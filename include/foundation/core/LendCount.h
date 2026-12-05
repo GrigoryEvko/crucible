@@ -50,8 +50,10 @@
 //   A plain count takes plain steps, for an owner with one owner thread.  Two
 //   frame doors of such an owner on two threads race on the count.  An atomic
 //   count takes relaxed atomic steps, so two threads can lend one owner at one
-//   time, as two borrow matches of one sum do.  A step in a constant evaluation
-//   is plain for each kind.
+//   time, as two borrow matches of one sum do.  Each atomic step is a raw door
+//   of the Atomic family (foundation/core/AtomicWord.h), so a model check of
+//   the family reaches the count.  A step in a constant evaluation is plain for
+//   each kind.
 //
 // Width of the word
 //   A count of one or two bytes ends the process at the lend past its largest
@@ -76,6 +78,7 @@
 // refuses a move while it is lent, so a copied count is zero.
 
 #include <foundation/Platform.h>
+#include <foundation/core/AtomicWord.h>
 #include <foundation/core/Fatal.h>
 
 #include <cstdint>
@@ -134,11 +137,11 @@ class LendCount final {
                 add_plainly_(open);
             } else {
                 if constexpr (tests_largest_) {
-                    if (__atomic_fetch_add(&open, 1, __ATOMIC_RELAXED) == largest_) [[unlikely]] {
+                    if (detail::fetch_add_word<detail::WordOrder::relaxed>(open, Word{1}) == largest_) [[unlikely]] {
                         detail::report_lend_count_overflow_();
                     }
                 } else {
-                    __atomic_fetch_add(&open, 1, __ATOMIC_RELAXED);
+                    static_cast<void>(detail::fetch_add_word<detail::WordOrder::relaxed>(open, Word{1}));
                 }
             }
         } else {
@@ -152,7 +155,7 @@ class LendCount final {
             if consteval {
                 --open;
             } else {
-                __atomic_fetch_sub(&open, 1, __ATOMIC_RELAXED);
+                static_cast<void>(detail::fetch_sub_word<detail::WordOrder::relaxed>(open, Word{1}));
             }
         } else {
             --open;

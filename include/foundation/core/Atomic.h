@@ -4,9 +4,10 @@
 // order in the name of each operation.
 //
 // Atomic<T> holds one value whose atomic operations do not take a lock on
-// this target.  Each operation uses the __atomic builtins on the plain
-// value, so it compiles to the instructions of the same std::atomic
-// operation.  The order is in the name:
+// this target.  Each operation is one call of a raw door of
+// foundation/core/AtomicWord.h, which holds each atomic builtin of the family,
+// so it compiles to the instructions of the same std::atomic operation.  The
+// order is in the name:
 //
 //   load_acquire()                 the value, with acquire order
 //   store_release(v)               stores v, with release order
@@ -153,19 +154,9 @@
 // orders no other data.
 //
 // Fence
-//   fence_seq_cst() is a fence with the sequentially consistent order.  It
-//   orders each store of the calling thread before it against each load of
-//   the calling thread after it, the store-load order.  Two threads that each
-//   store one cell, run the fence and load the cell of the other thread
-//   cannot both read the old values: at least one reads the store of the
-//   other.  The wait of a park and wake protocol needs that order.  The
-//   waiter enters a count of the waiters and then tests its condition again,
-//   and the waker stores the condition and then loads the count.
-//
-//   No acquire, release or acq_rel operation gives that order.  Each of them
-//   lets the core run a load before a store of the same thread to a
-//   different cell.  The x86-64 code is a locked OR of zero to the top of
-//   the stack (lock orq $0, (%rsp)), and the aarch64 code is dmb ish.
+//   fence_seq_cst() of foundation/core/AtomicWord.h is the fence of the
+//   family, with the sequentially consistent order.  This header includes
+//   it, so each cell and the fence come from one family.
 //
 // Wait
 //   A cell has no wait and no notify of its own.  This header is in
@@ -185,6 +176,7 @@
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/AtomicWord.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
 #include <foundation/reflect/Annotation.h>
@@ -458,20 +450,11 @@ class atomic_count_codec {
     [[nodiscard]] static constexpr T from_storage_(T word) noexcept { return word; }
 };
 
-// The memory order of a read-modify-write door of a cell.  A fetch of an
-// extreme reads the cell first with acquire order for acq_rel, and with
-// relaxed order for relaxed.
-enum class AtomicOrder : int {
-    relaxed = __ATOMIC_RELAXED,
-    acq_rel = __ATOMIC_ACQ_REL,
-};
-
-// The two kinds of a compare-and-swap (Atomic::cas_acq_rel and
-// Atomic::cas_weak_acq_rel).
-enum class CasStrength : unsigned char {
-    strong,
-    weak,
-};
+// The memory order of a read-modify-write door of a cell: relaxed or
+// acq_rel.  A fetch of an extreme reads the cell first with acquire order
+// for acq_rel, and with relaxed order for relaxed.
+template <WordOrder Order>
+concept StepOrder = Order == WordOrder::relaxed || Order == WordOrder::acq_rel;
 
 // The value that a fetch of an extreme keeps: the larger or the smaller.
 enum class AtomicExtreme : unsigned char {
@@ -479,12 +462,13 @@ enum class AtomicExtreme : unsigned char {
     min,
 };
 
-// The storage word of a cell of this family, and its raw doors.  Each form of
-// Atomic holds one as its member cell_, and each public door of a form is one
-// call into it.  The cell is a member and no base, because the escape walk
-// reads no base class.  Codec gives the word of a value and the value of a
-// word.  Each door is one atomic instruction, and the fetch of an extreme is
-// one loop of compare-and-swap operations, as the fallback of std::atomic is.
+// The storage word of a cell of this family.  Each form of Atomic holds one
+// as its member cell_, and each public door of a form is one call into it.
+// The cell is a member and no base, because the escape walk reads no base
+// class.  Codec gives the word of a value and the value of a word.  Each
+// door is one call of a raw door of foundation/core/AtomicWord.h, one atomic
+// instruction, and the fetch of an extreme is one loop of compare-and-swap
+// operations, as the fallback of std::atomic is.
 template <class T, class Codec>
 class AtomicWordCell {
     using storage_type = typename Codec::storage_type;
@@ -498,18 +482,14 @@ public:
 
     explicit constexpr AtomicWordCell(T initial) noexcept : word_{Codec::to_storage_(initial)} {}
 
-    [[nodiscard]] T load_acquire() const noexcept {
-        return Codec::from_storage_(__atomic_load_n(&word_, __ATOMIC_ACQUIRE));
-    }
+    [[nodiscard]] T load_acquire() const noexcept { return Codec::from_storage_(load_word<WordOrder::acquire>(word_)); }
 
-    [[nodiscard]] T load_relaxed() const noexcept {
-        return Codec::from_storage_(__atomic_load_n(&word_, __ATOMIC_RELAXED));
-    }
+    [[nodiscard]] T load_relaxed() const noexcept { return Codec::from_storage_(load_word<WordOrder::relaxed>(word_)); }
 
-    void store_release(T value) noexcept { __atomic_store_n(&word_, Codec::to_storage_(value), __ATOMIC_RELEASE); }
+    void store_release(T value) noexcept { store_word<WordOrder::release>(word_, Codec::to_storage_(value)); }
 
     [[nodiscard]] T exchange_acq_rel(T value) noexcept {
-        return Codec::from_storage_(__atomic_exchange_n(&word_, Codec::to_storage_(value), __ATOMIC_ACQ_REL));
+        return Codec::from_storage_(exchange_word<WordOrder::acq_rel>(word_, Codec::to_storage_(value)));
     }
 
     // A failure reads the cell with acquire order, and its error holds the
@@ -517,8 +497,8 @@ public:
     template <CasStrength Strength>
     [[nodiscard]] Result<Unit, CasRefusal<T>> cas_acq_rel(T expected, T desired) noexcept {
         storage_type observed = Codec::to_storage_(expected);
-        if (__atomic_compare_exchange_n(&word_, &observed, Codec::to_storage_(desired), Strength == CasStrength::weak,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (compare_exchange_word<Strength, WordOrder::acq_rel, WordOrder::acquire>(word_, observed,
+                                                                                    Codec::to_storage_(desired))) {
             return Unit{};
         }
         return err(CasRefusal<T>{Codec::from_storage_(observed)});
@@ -526,45 +506,45 @@ public:
 
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic operation
     // wraps too.  An integer is its own word, so these doors take no codec.
-    template <AtomicOrder Order>
-        requires std::same_as<storage_type, T>
+    template <WordOrder Order>
+        requires std::same_as<storage_type, T> && StepOrder<Order>
     [[nodiscard]] T fetch_add(T delta) noexcept {
-        return __atomic_fetch_add(&word_, delta, static_cast<int>(Order));
+        return fetch_add_word<Order>(word_, delta);
     }
 
-    template <AtomicOrder Order>
-        requires std::same_as<storage_type, T>
+    template <WordOrder Order>
+        requires std::same_as<storage_type, T> && StepOrder<Order>
     [[nodiscard]] T fetch_sub(T delta) noexcept {
-        return __atomic_fetch_sub(&word_, delta, static_cast<int>(Order));
+        return fetch_sub_word<Order>(word_, delta);
     }
 
-    template <AtomicOrder Order>
-        requires std::same_as<storage_type, T>
+    template <WordOrder Order>
+        requires std::same_as<storage_type, T> && StepOrder<Order>
     [[nodiscard]] T fetch_or(T bits) noexcept {
-        return __atomic_fetch_or(&word_, bits, static_cast<int>(Order));
+        return fetch_or_word<Order>(word_, bits);
     }
 
-    template <AtomicOrder Order>
-        requires std::same_as<storage_type, T>
+    template <WordOrder Order>
+        requires std::same_as<storage_type, T> && StepOrder<Order>
     [[nodiscard]] T fetch_and(T bits) noexcept {
-        return __atomic_fetch_and(&word_, bits, static_cast<int>(Order));
+        return fetch_and_word<Order>(word_, bits);
     }
 
-    template <AtomicOrder Order>
-        requires std::same_as<storage_type, T>
+    template <WordOrder Order>
+        requires std::same_as<storage_type, T> && StepOrder<Order>
     [[nodiscard]] T fetch_xor(T bits) noexcept {
-        return __atomic_fetch_xor(&word_, bits, static_cast<int>(Order));
+        return fetch_xor_word<Order>(word_, bits);
     }
 
     // GCC has no builtin for a maximum or a minimum.  A value that does not
     // change the cell writes nothing, and the door is then one load.
-    template <AtomicOrder Order, AtomicExtreme Kind>
-        requires std::same_as<storage_type, T>
+    template <WordOrder Order, AtomicExtreme Kind>
+        requires std::same_as<storage_type, T> && StepOrder<Order>
     [[nodiscard]] T fetch_extreme(T value) noexcept {
-        constexpr int read_order = Order == AtomicOrder::acq_rel ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED;
-        T observed = __atomic_load_n(&word_, read_order);
+        constexpr WordOrder read_order = Order == WordOrder::acq_rel ? WordOrder::acquire : WordOrder::relaxed;
+        T observed = load_word<read_order>(word_);
         while ((Kind == AtomicExtreme::max ? observed < value : value < observed)
-               && !__atomic_compare_exchange_n(&word_, &observed, value, true, static_cast<int>(Order), read_order)) {}
+               && !compare_exchange_word<CasStrength::weak, Order, read_order>(word_, observed, value)) {}
         return observed;
     }
 };
@@ -755,31 +735,31 @@ public:
     [[nodiscard]] T fetch_add_acq_rel(T delta) noexcept
         requires AtomicCount<T>
     {
-        return cell_.template fetch_add<detail::AtomicOrder::acq_rel>(delta);
+        return cell_.template fetch_add<detail::WordOrder::acq_rel>(delta);
     }
 
     [[nodiscard]] T fetch_sub_acq_rel(T delta) noexcept
         requires AtomicCount<T>
     {
-        return cell_.template fetch_sub<detail::AtomicOrder::acq_rel>(delta);
+        return cell_.template fetch_sub<detail::WordOrder::acq_rel>(delta);
     }
 
     [[nodiscard]] T fetch_or_acq_rel(T bits) noexcept
         requires AtomicBits<T>
     {
-        return cell_.template fetch_or<detail::AtomicOrder::acq_rel>(bits);
+        return cell_.template fetch_or<detail::WordOrder::acq_rel>(bits);
     }
 
     [[nodiscard]] T fetch_and_acq_rel(T bits) noexcept
         requires AtomicBits<T>
     {
-        return cell_.template fetch_and<detail::AtomicOrder::acq_rel>(bits);
+        return cell_.template fetch_and<detail::WordOrder::acq_rel>(bits);
     }
 
     [[nodiscard]] T fetch_xor_acq_rel(T bits) noexcept
         requires AtomicBits<T>
     {
-        return cell_.template fetch_xor<detail::AtomicOrder::acq_rel>(bits);
+        return cell_.template fetch_xor<detail::WordOrder::acq_rel>(bits);
     }
 
     // A value that does not change the cell writes nothing, and the operation
@@ -787,13 +767,13 @@ public:
     [[nodiscard]] T fetch_max_acq_rel(T value) noexcept
         requires AtomicCount<T>
     {
-        return cell_.template fetch_extreme<detail::AtomicOrder::acq_rel, detail::AtomicExtreme::max>(value);
+        return cell_.template fetch_extreme<detail::WordOrder::acq_rel, detail::AtomicExtreme::max>(value);
     }
 
     [[nodiscard]] T fetch_min_acq_rel(T value) noexcept
         requires AtomicCount<T>
     {
-        return cell_.template fetch_extreme<detail::AtomicOrder::acq_rel, detail::AtomicExtreme::min>(value);
+        return cell_.template fetch_extreme<detail::WordOrder::acq_rel, detail::AtomicExtreme::min>(value);
     }
 };
 
@@ -949,21 +929,21 @@ public:
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic
     // operation wraps too.
     [[nodiscard]] T fetch_add_relaxed(T delta) noexcept {
-        return cell_.template fetch_add<detail::AtomicOrder::relaxed>(delta);
+        return cell_.template fetch_add<detail::WordOrder::relaxed>(delta);
     }
 
     [[nodiscard]] T fetch_sub_relaxed(T delta) noexcept {
-        return cell_.template fetch_sub<detail::AtomicOrder::relaxed>(delta);
+        return cell_.template fetch_sub<detail::WordOrder::relaxed>(delta);
     }
 
     // A loop of weak compare-and-swap operations, as fetch_max_acq_rel is.
     // A value that does not change the count writes nothing.
     [[nodiscard]] T fetch_max_relaxed(T value) noexcept {
-        return cell_.template fetch_extreme<detail::AtomicOrder::relaxed, detail::AtomicExtreme::max>(value);
+        return cell_.template fetch_extreme<detail::WordOrder::relaxed, detail::AtomicExtreme::max>(value);
     }
 
     [[nodiscard]] T fetch_min_relaxed(T value) noexcept {
-        return cell_.template fetch_extreme<detail::AtomicOrder::relaxed, detail::AtomicExtreme::min>(value);
+        return cell_.template fetch_extreme<detail::WordOrder::relaxed, detail::AtomicExtreme::min>(value);
     }
 };
 
@@ -1008,8 +988,5 @@ public:
 
     [[nodiscard]] std::uint64_t read() const noexcept { return count_.load_acquire(); }
 };
-
-// The fence of the store-load order (the fence).
-CRUCIBLE_INLINE void fence_seq_cst() noexcept { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
 }  // namespace foundation::core
