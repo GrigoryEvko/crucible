@@ -329,7 +329,7 @@ CRUCIBLE_KIND(static_permission, "static-permission", permission_storage, by_rul
 // The rule escape-doors: a public function that returns a reference or a raw
 // pointer, and is no accessor, no mint and no hatch.
 CRUCIBLE_KIND(bare_door, "bare-door", escape_doors, by_rule, entity, directory, no_owner)
-// Such a function that is a hatch, such as into_raw.
+// Such a function that is a hatch, such as from_raw.
 CRUCIBLE_KIND(hatch, "hatch", escape_doors, by_rule, entity, directory, no_owner)
 // A public data member on the surface of a class that guards its storage.
 CRUCIBLE_KIND(public_member, "public-member", escape_doors, by_rule, entity, directory, no_owner)

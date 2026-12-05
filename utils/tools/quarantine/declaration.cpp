@@ -1517,7 +1517,7 @@ constexpr const char* kAccessors[] = {
 };
 
 // The explicit doors of the C boundary and of the hand-off of ownership.
-constexpr const char* kHatches[] = {"from_raw", "from_raw_nonnull", "into_raw", "release", "declassify"};
+constexpr const char* kHatches[] = {"from_raw", "release", "declassify"};
 
 bool is_one_of(const std::string& name, const char* const* names, std::size_t count) {
     for (std::size_t index = 0; index < count; ++index) {
