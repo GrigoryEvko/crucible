@@ -1428,6 +1428,15 @@ witness <fixy/os/Process.h> private | fixy::process::ForkedChild | fixy::process
 # runner of fixy/check/Property.h replays a failure.  The public constructor
 # from a seed and a run gives only the fixed stream of Philox values.
 witness <fixy/check/Property.h> private | fixy::check::Draw | fixy::check::Draw{forge::rvalue<fixy::check::ChoiceWords>()}
+# The plan of a property test holds the seed and the scale that the flags of
+# the test process give.  Its constructor is private, and only
+# mint_property_plan builds one, so a test that runs a property reads the
+# flags of the evidence search.
+witness <fixy/check/Property.h> private | fixy::check::PropertyPlan | fixy::check::PropertyPlan{}
+# The words of a failed run of a property, which each replay of the shrink
+# reads.  Its constructor is private, and only the runner of
+# fixy/check/Property.h takes the words of a failed run from Philox.
+witness <fixy/check/Property.h> private | fixy::check::ChoiceWords | fixy::check::ChoiceWords{forge::rvalue<foundation::effects::Alloc>(), foundation::core::ElementCount{0}, forge::rvalue<fixy::check::RunOrigin>()}
 # A TSC reader reads the counter of the core that its pin names.  Its one
 # door is mint_tsc_reader, which refuses a pin that is not in force on the
 # calling thread.

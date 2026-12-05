@@ -229,6 +229,12 @@ that the axis does not apply to the row.
 | `mint_swmr_stage_from_endpoint` | `include/fixy/channels/StageEndpointBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_writer_runtime_session` | `include/fixy/channels/SwmrSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 
+## include/fixy/check/
+
+| mint | site | nd | cx | ne | rq | cb | fit | HS14 |
+|---|---|---|---|---|---|---|---|---|
+| `mint_property_plan` | `include/fixy/check/Property.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+
 ## include/fixy/concurrent/
 
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
@@ -448,4 +454,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 83 | 47 | 28 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 206 | 72 | 130 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 207 | 73 | 130 | 4 | 0 | 0 |
