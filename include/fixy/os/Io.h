@@ -60,6 +60,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Side.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
@@ -341,7 +342,12 @@ namespace detail {
 // the count of bytes of each of the three maps, and the two counts of
 // entries.  A completion size of zero marks a completion ring that aliases
 // the submission ring.
-struct RingParts {
+//
+// The mark names_data_bytes (the erased object of foundation/core/Frame.h):
+// each pointer to void names a map that the kernel shares with the ring, and
+// no object of the program.  The struct has no member function, so no door of
+// it gives an object back.
+struct[[= ::foundation::core::names_data_bytes{}]] RingParts {
     int descriptor = -1;
     void* sq_ring = nullptr;
     std::size_t sq_size = 0;

@@ -119,4 +119,9 @@ static_assert(!std::is_constructible_v<IoUringRing, ::fixy::io::detail::RingPart
               "the constructor that claims a descriptor and three mappings must not be public: a caller who never "
               "called io_uring_setup could hand it numbers and the destructor would close and unmap them.");
 
+// The statement names_data_bytes of RingParts holds: the walk of an erased
+// object trusts it, so the pointers to the maps of the kernel are no hit.
+static_assert(::foundation::core::ReachesNoErasedObject<RingParts>);
+static_assert(::foundation::core::ReachesNoErasedObject<IoUringRing>);
+
 }  // namespace fixy::io::detail::io_surface_invariants
