@@ -62,6 +62,7 @@
 // so == and <=> agree on each value, a NaN and -0 too.
 
 #include <foundation/Linear.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -200,23 +201,26 @@ struct[[= equal_parts{}]] Record : detail::RecordCells<std::index_sequence_for<T
     // The hook of a structured binding.  The language fixes the name get and
     // finds it through argument-dependent lookup.  The rvalue form gives an
     // rvalue reference to the part, so a binding of an rvalue Record moves
-    // each part out one time.
+    // each part out one time.  Each form gives a part of the Record that it
+    // takes (gives_part).
     // The result types are deduced, because a Record of no part cannot name
     // a part type in a declaration.
     template <std::size_t I>
         requires(I < sizeof...(Ts))
-    [[nodiscard]][[= ::foundation::linear::binding_hook{}]] friend constexpr auto& get(Record& record) noexcept {
+    [[= ::foundation::linear::binding_hook{}]][[= ::foundation::transfer::gives_part<0>{}]]
+        [[nodiscard]] friend constexpr auto& get(Record& record) noexcept {
         return static_cast<detail::RecordCell<I, Ts...[I]>&>(record).part;
     }
     template <std::size_t I>
         requires(I < sizeof...(Ts))
-    [[nodiscard]][[= ::foundation::linear::binding_hook{}]] friend constexpr auto const&
-        get(Record const& record) noexcept {
+    [[= ::foundation::linear::binding_hook{}]][[= ::foundation::transfer::gives_part<0>{}]]
+        [[nodiscard]] friend constexpr auto const& get(Record const& record) noexcept {
         return static_cast<detail::RecordCell<I, Ts...[I]> const&>(record).part;
     }
     template <std::size_t I>
         requires(I < sizeof...(Ts))
-    [[nodiscard]][[= ::foundation::linear::binding_hook{}]] friend constexpr auto&& get(Record&& record) noexcept {
+    [[= ::foundation::linear::binding_hook{}]][[= ::foundation::transfer::gives_part<0>{}]]
+        [[nodiscard]] friend constexpr auto&& get(Record&& record) noexcept {
         return std::move(record).template take_part_<I>();
     }
 

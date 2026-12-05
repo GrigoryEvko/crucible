@@ -1977,6 +1977,9 @@ void visit_type_arguments(tree type, Visit visit) {
     }
 }
 bool function_carries_base_annotation(tree function, tree name, tree space);
+// The class of the annotation that function_carries_base_annotation() finds, or
+// null, so a caller reads its template arguments.
+tree function_base_annotation(tree function, tree name, tree space);
 bool is_std_move_cast(tree function);
 bool is_std_as_const(tree function);
 

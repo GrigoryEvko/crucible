@@ -2054,7 +2054,9 @@ public:
     // after the call.  A passing expect() costs one branch.  The rule
     // must-consume refuses expect() on an Option that it shows empty
     // (needs_full), so the branch stays only where the state is not known.
-    [[= ::foundation::linear::needs_full{}]] [[nodiscard]] constexpr T expect(Fmt<> why) && noexcept {
+    // The value is the value that the Option holds (gives_part).
+    [[= ::foundation::linear::needs_full{}]][[= ::foundation::transfer::gives_part{}]] [[nodiscard]] constexpr T
+        expect(Fmt<> why) && noexcept {
         slot_.expect_value_(why);
         T taken(slot_.begin_take_());
         slot_.end_take_();
@@ -3518,7 +3520,8 @@ public:
     // cannot fail there.  An error gives the reason and the place of the
     // call to fatal(), and the process ends.  A Result of Unit gives no
     // value, so its expect() gives void and the caller discards nothing.
-    [[nodiscard]] constexpr T expect(Fmt<> why) && noexcept
+    // The value is the value that the Result holds (gives_part).
+    [[= ::foundation::transfer::gives_part{}]] [[nodiscard]] constexpr T expect(Fmt<> why) && noexcept
         requires(!std::same_as<T, Unit>)
     {
         slot_.expect_value_(why);

@@ -2054,21 +2054,126 @@ bool is_null_pointer_constant(tree node) {
     return node != NULL_TREE && TREE_CODE(node) == INTEGER_CST && integer_zerop(node);
 }
 
+// The position of the argument whose part the result of FUNCTION names, by
+// the mark gives_part of foundation/Transfer.h on a declaration of the base:
+// kObjectPart for the object of a member function, an argument position from
+// 0, or kNoPart when FUNCTION carries no such mark.  A mark on a declaration
+// outside the base, and a mark with a position on a function with an object,
+// give kNoPart.
+constexpr int kNoPart = -2;
+constexpr int kObjectPart = -1;
+
+int marked_part_of(tree function) {
+    static tree const name = get_identifier("gives_part");
+    static tree const transfer = get_identifier("transfer");
+    tree const annotation = function_base_annotation(function, name, transfer);
+    if (annotation == NULL_TREE || !in_base_file(function)) {
+        return kNoPart;
+    }
+    tree const info = CLASS_TYPE_P(annotation) ? CLASSTYPE_TEMPLATE_INFO(annotation) : NULL_TREE;
+    tree const arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
+    tree const pack = arguments != NULL_TREE && TREE_VEC_LENGTH(arguments) > 0 ? TREE_VEC_ELT(arguments, 0) : NULL_TREE;
+    tree const values = pack != NULL_TREE && ARGUMENT_PACK_P(pack) ? ARGUMENT_PACK_ARGS(pack) : NULL_TREE;
+    bool const has_object = DECL_LANG_SPECIFIC(function) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(function);
+    if (values == NULL_TREE || TREE_VEC_LENGTH(values) == 0) {
+        return has_object ? kObjectPart : kNoPart;
+    }
+    tree const value = TREE_VEC_ELT(values, 0);
+    bool const is_position = TREE_VEC_LENGTH(values) == 1 && value != NULL_TREE && TREE_CODE(value) == INTEGER_CST
+                          && tree_fits_uhwi_p(value) && tree_to_uhwi(value) < 64;
+    return is_position && !has_object ? static_cast<int>(tree_to_uhwi(value)) : kNoPart;
+}
+
+// True when a call of FUNCTION on an object gives a part of that object by a
+// statement: the mark gives_part with no position.  The load of an atomic cell
+// gives the value that a writer stored, so no load states a part.
+bool keeps_object_part(tree function) { return function != NULL_TREE && marked_part_of(function) == kObjectPart; }
+
+// The position of the argument whose part a call of the functions that CALLEE
+// names gives, when each of them states the same one: the mark gives_part with
+// a position, or get of the standard library, whose argument 0 is a tuple, a
+// pair or an array.  kNoPart for each other callee.  A call of a template
+// names its candidates by an overload set, and each candidate must agree.
+int free_part_position(tree callee) {
+    static tree const get = get_identifier("get");
+    for (int depth = 0; callee != NULL_TREE && depth < kTypeDepth; ++depth) {
+        if (TREE_CODE(callee) == ADDR_EXPR || TREE_CODE(callee) == TEMPLATE_ID_EXPR) {
+            callee = TREE_OPERAND(callee, 0);
+            continue;
+        }
+        break;
+    }
+    if (callee == NULL_TREE
+        || (TREE_CODE(callee) != OVERLOAD && TREE_CODE(callee) != FUNCTION_DECL
+            && TREE_CODE(callee) != TEMPLATE_DECL)) {
+        return kNoPart;
+    }
+    int position = kNoPart;
+    bool is_first = true;
+    for (ovl_iterator candidate(callee, true); candidate; ++candidate) {
+        tree const function = STRIP_TEMPLATE(*candidate);
+        if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL) {
+            return kNoPart;
+        }
+        int const stated = DECL_NAME(function) == get && is_std_scope(function) ? 0 : marked_part_of(function);
+        if (stated < 0 || (!is_first && stated != position)) {
+            return kNoPart;
+        }
+        position = stated;
+        is_first = false;
+    }
+    return position;
+}
+
+// True when CALLEE, a member access of a template whose member is a name with
+// no declaration, names only member functions that keep the part of their
+// object (keeps_object_part): each member function of that name in the
+// classes of the type of the object (member_classes), and at least one.
+bool is_dependent_part_call(tree callee) {
+    tree member_name = TREE_OPERAND(callee, 1);
+    if (member_name != NULL_TREE && TREE_CODE(member_name) == TEMPLATE_ID_EXPR) {
+        member_name = TREE_OPERAND(member_name, 0);
+    }
+    tree object_type = TREE_TYPE(TREE_OPERAND(callee, 0));
+    if (member_name == NULL_TREE || TREE_CODE(member_name) != IDENTIFIER_NODE || object_type == NULL_TREE) {
+        return false;
+    }
+    if (TYPE_REF_P(object_type)) {
+        object_type = TREE_TYPE(object_type);
+    }
+    bool has_function = false;
+    for (tree holder : member_classes(object_type, 0)) {
+        for (tree member = TYPE_FIELDS(holder); member != NULL_TREE; member = DECL_CHAIN(member)) {
+            tree const function = member_function(member);
+            if (function == NULL_TREE || DECL_NAME(function) != member_name) {
+                continue;
+            }
+            if (!keeps_object_part(function)) {
+                return false;
+            }
+            has_function = true;
+        }
+    }
+    return has_function;
+}
+
 // True when the call CALL gives a part of a root of ROOTS (gives_part).  A
 // call keeps the part of its object or of its argument only through one of
 // these functions:
 //   * a getter with a name of kAccessors or an operator, of a part.  The
 //     getter is a member function, and its object is the part.
-//   * expect of a part, as of the Option of a reference that a getter gives,
-//     and load and exchange of a part, as of an atomic member.
+//   * a member function of a part that states the part of its object: the
+//     mark gives_part of foundation/Transfer.h on a declaration of the base,
+//     as the expect of an Option carries it.  A template names a member of a
+//     dependent object by an identifier, and then each member function of
+//     that name in the classes of the object states it.
 //   * each other member function of a part that the call names, when each
 //     return of that function gives a part of its own object.  The walk
 //     records the function, and is_part_function reads it.
-//   * the function get that is no member, of a part: the get of a Record or
-//     of a tuple.
+//   * a function with no object that states the part of its argument at a
+//     position, by the mark with a position, as the get of a Record and the
+//     read door first_of_ carry it, and the get of the standard library.
 //   * a move cast of the library, such as std::move, of a part.
-//   * the read doors first_of_ and strided_first_of_ of a view that is a
-//     part.  The view is the last argument.
 // Each other call gives no part: the rule cannot read what it returns.
 bool call_gives_part(tree call, PartRoots& roots, int depth) {
     tree callee = CALL_EXPR_FN(call);
@@ -2081,14 +2186,16 @@ bool call_gives_part(tree call, PartRoots& roots, int depth) {
     tree const target = callee_declaration(callee);
     bool const is_operator =
         target != NULL_TREE ? DECL_OVERLOADED_OPERATOR_P(target) && !DECL_CONV_FN_P(target) : false;
-    bool const keeps_object = is_one_of(name, kAccessors, sizeof(kAccessors) / sizeof(kAccessors[0])) || is_operator
-                           || name == "expect" || name == "load" || name == "exchange";
     // A member call of a template names its object in the callee, and a
     // member name with no object names *this.  A member call of a body that
     // is no template has its object as its first argument.
     bool const is_member_callee =
         target != NULL_TREE && DECL_LANG_SPECIFIC(target) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(target);
     bool const names_object = TREE_CODE(callee) == COMPONENT_REF || TREE_CODE(callee) == BASELINK;
+    bool const keeps_object =
+        is_one_of(name, kAccessors, sizeof(kAccessors) / sizeof(kAccessors[0])) || is_operator
+        || (is_member_callee && keeps_object_part(target))
+        || (target == NULL_TREE && TREE_CODE(callee) == COMPONENT_REF && is_dependent_part_call(callee));
     if (names_object || is_member_callee) {
         // The member functions that the call names and that are no getter by
         // their name.  A template names a member of a dependent object by an
@@ -2129,13 +2236,11 @@ bool call_gives_part(tree call, PartRoots& roots, int depth) {
         return false;
     }
     bool const is_move = target != NULL_TREE ? is_std_move_cast(target) : false;
-    if (name == "get" || is_move) {
+    if (is_move) {
         return gives_part(CALL_EXPR_ARG(call, 0), roots, depth + 1);
     }
-    if (name == "first_of_" || name == "strided_first_of_") {
-        return gives_part(CALL_EXPR_ARG(call, count - 1), roots, depth + 1);
-    }
-    return false;
+    int const position = free_part_position(callee);
+    return position >= 0 && position < count && gives_part(CALL_EXPR_ARG(call, position), roots, depth + 1);
 }
 
 // True when the value NODE of a return statement gives a part of a root of

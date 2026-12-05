@@ -1,7 +1,9 @@
 # The rule table of a control of the rule escape-doors: include/fixy/ is base
 # code, and parts.cpp is quarantined.  The header moves a member with
-# std::move.
+# std::move, and it names the mark gives_part of foundation/Transfer.h.
 layer low 0 include/fixy/
+allow low <foundation/Transfer.h>
 allow low <utility>
+admit foundation::transfer | the mark gives_part, which the planted header names
 admit std::move arity 1 | a cast to an rvalue reference
 quarantine parts.cpp

@@ -450,6 +450,16 @@ struct shares final {};
 // resource by its number.  Only the quarantine plugin reads the two marks.
 struct owns_by_number final {};
 struct refers_by_number final {};
+// A function whose result names a part of an object that it reads: a part of
+// its own object, or of its argument at Position, as the get of a Record gives
+// an element of the Record that it takes.  An empty list names the object of a
+// member function, and one position names an argument of a function with no
+// object, from 0.  Only the quarantine plugin reads the mark, and only on a
+// function of the base: the rule escape-doors reads a call of such a function
+// on a part as that part.
+template <std::size_t... Position>
+    requires(sizeof...(Position) <= 1 && ((Position < 64) && ...))
+struct gives_part final {};
 
 // A statement of the facts of a class that is only declared, and the seal of
 // a registry of such statements (the opaque types).  is_synchronized states

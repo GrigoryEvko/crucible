@@ -1,0 +1,60 @@
+#pragma once
+
+// Functions with the names load, exchange, expect, get, first_of_ and
+// strided_first_of_ that carry no mark gives_part, and getters that read a
+// part through them.  Each such function gives a global, which is no part of
+// the object or of the argument that it reads.
+namespace plant {
+
+inline int global_value = 0;
+
+// A cell whose private member functions only its friends call.  The rule
+// reads no private function, so no line names these three.
+class Cell {
+    friend class Owner;
+
+    int* load() noexcept { return &global_value; }
+    int* exchange(int*) noexcept { return &global_value; }
+    int& expect() noexcept { return global_value; }
+};
+
+// Free functions whose argument is a cell.
+inline int* get(Cell&) noexcept { return &global_value; }
+inline int* first_of_(Cell&) noexcept { return &global_value; }
+inline int* strided_first_of_(int, Cell&) noexcept { return &global_value; }
+
+// Getters whose returns call such a function on a member cell.
+class Owner {
+public:
+    int* data() noexcept { return cell.load(); }
+    int* front() noexcept { return cell.exchange(nullptr); }
+    int& value() noexcept { return cell.expect(); }
+    int* back() noexcept { return get(cell); }
+    int* peek() noexcept { return first_of_(cell); }
+    int* at() noexcept { return strided_first_of_(0, cell); }
+
+private:
+    Cell cell;
+};
+
+// A cell of a class template, and the pattern of a getter that names its load
+// by the name, because the type of the member names a parameter.
+template <class T>
+class TypedCell {
+    template <class>
+    friend class Holder;
+
+    int* load() noexcept { return &global_value; }
+
+    T value_{};
+};
+template <class T>
+class Holder {
+public:
+    int* observe() noexcept { return cell_.load(); }
+
+private:
+    TypedCell<T> cell_;
+};
+
+}  // namespace plant

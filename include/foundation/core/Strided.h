@@ -451,9 +451,11 @@ template <class Lanes>
 // lanes.  A reader takes a view that a mint made, so it makes no view.  Only
 // the two mints and the operations of a view make a view, through the private
 // constructors (the doors of the parts below).  The rule owners keeps each
-// caller outside the base out of detail.
+// caller outside the base out of detail.  The element pointer is a part of
+// the view (gives_part).
 template <class T, std::size_t Rank>
-[[nodiscard]] constexpr T* strided_first_of_(StridedView<T, Rank> const& view) noexcept;
+[[= ::foundation::transfer::gives_part<0>{}]] [[nodiscard]] constexpr T*
+    strided_first_of_(StridedView<T, Rank> const& view) noexcept;
 template <class T, std::size_t Rank>
 [[nodiscard]] constexpr StridedLanes<Rank> const& strided_lanes_of_(StridedView<T, Rank> const& view) noexcept;
 

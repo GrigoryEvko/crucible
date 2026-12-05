@@ -5,15 +5,19 @@
 # pointer past a count, a conditional with a null pointer constant in one arm,
 # the move of a member, the load and the exchange of a cell that is a member,
 # the expect of the answer of a getter, the get of a member pair, the read
-# door of a member run, and a getter with an explicit object parameter.  A
-# function with no object reads a class parameter that it takes by reference:
-# the get of a pair that is no member, a static member function, and a get
-# that a class template defines as a friend, in the function of an instance
-# that the unit makes.  A getter through a member function of a part that is
-# no getter by its name is no door when each return of that function gives a
-# part of its own object: the private take_part_ of the rvalue get, and a
-# chain of four member functions, which is inside the bound of the walk.  The
-# pattern of a class template is read from its tree.
+# door of a member run, and a getter with an explicit object parameter.  The
+# exchange, the expect, the get and the read door state the part that they
+# give by the mark gives_part of foundation/Transfer.h.  A function with no
+# object reads a class parameter that it takes by reference: the get of a
+# pair that is no member, a static member function, and a get that a class
+# template defines as a friend, in the function of an instance that the unit
+# makes.  A getter through a member function of a part that is no getter by
+# its name is no door when each return of that function gives a part of its
+# own object: the load of the cell, the private take_part_ of the rvalue get,
+# and a chain of four member functions, which is inside the bound of the
+# walk.  The pattern of a class template is read from its tree, also the
+# exchange of a member cell whose type names a parameter of the template.
 compile error parts.cpp mode=error
+flag error -freflection
 flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Parts.h
 exit error pass

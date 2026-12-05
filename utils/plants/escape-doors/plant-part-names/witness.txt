@@ -1,0 +1,25 @@
+# A name alone states no part.  A public function of a base header with the
+# name of a getter is a door of the rule escape-doors when its return calls a
+# function with the name load (29), exchange (30), expect (31), get (32),
+# first_of_ (33) or strided_first_of_ (34) on a member, and that function
+# carries no mark gives_part and gives a global.  The same holds for the
+# pattern of a class template that names the load of a member by the name
+# (54).  The member functions of the cell are private, so no other line
+# names their global.  The get that is no member is a door itself (22).  In
+# the mode error each finding is an error.
+compile report parts.cpp
+flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Parts.h
+exit report pass
+finding report escape-doors bare-door include/fixy/Parts.h:22:13 | plant::get(plant::Cell&)
+finding report escape-doors bare-door include/fixy/Parts.h:29:10 | plant::Owner::data()
+finding report escape-doors bare-door include/fixy/Parts.h:30:10 | plant::Owner::front()
+finding report escape-doors bare-door include/fixy/Parts.h:31:10 | plant::Owner::value()
+finding report escape-doors bare-door include/fixy/Parts.h:32:10 | plant::Owner::back()
+finding report escape-doors bare-door include/fixy/Parts.h:33:10 | plant::Owner::peek()
+finding report escape-doors bare-door include/fixy/Parts.h:34:10 | plant::Owner::at()
+finding report escape-doors bare-door include/fixy/Parts.h:54:10 | plant::Holder::observe()
+finding report process-wide-state unmarked-static include/fixy/Parts.h:9:12 | plant::global_value
+
+compile error parts.cpp mode=error findings=report errors=report
+flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Parts.h
+exit error fail

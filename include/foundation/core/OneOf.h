@@ -43,6 +43,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
@@ -217,10 +218,11 @@ public:
     // The fatal unwrap at a boundary.  The reason tells why the active
     // alternative is T there.  A different alternative gives the reason and
     // the place of the call to fatal(), and the process ends.  A passing
-    // expect() costs one branch.
+    // expect() costs one branch.  The value is the alternative that the
+    // OneOf holds (gives_part).
     template <class T>
         requires ::foundation::reflect::OccursIn<T, Ts...>
-    [[nodiscard]] constexpr T expect(Fmt<> why) && noexcept {
+    [[= ::foundation::transfer::gives_part{}]] [[nodiscard]] constexpr T expect(Fmt<> why) && noexcept {
         constexpr std::size_t index = ::foundation::reflect::index_of_v<T, Ts...>;
         if (index_() != index) [[unlikely]] {
             fatal(why);

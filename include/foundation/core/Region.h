@@ -969,8 +969,10 @@ public:
     // operations of the base layer, such as copy() and fill().  It is a
     // friend that is no template, so no explicit specialization reaches it,
     // and the tag keeps each caller outside the base out.  Argument-dependent
-    // lookup finds it: first_of_(detail::BaseLayerRead{}, view).
-    [[nodiscard]] friend constexpr T* first_of_(detail::BaseLayerRead const& /*tag*/, View view) noexcept {
+    // lookup finds it: first_of_(detail::BaseLayerRead{}, view).  The pointer
+    // is a part of the view (gives_part).
+    [[= ::foundation::transfer::gives_part<1>{}]] [[nodiscard]] friend constexpr T*
+        first_of_(detail::BaseLayerRead const& /*tag*/, View view) noexcept {
         return view.first_;
     }
 
@@ -1648,8 +1650,10 @@ public:
 
     // The pointer of the first element, for the free operations of the base
     // layer, such as copy() and write_each().  The tag keeps each caller
-    // outside the base out, as for first_of_ of a View.
-    [[nodiscard]] friend constexpr T* first_of_(detail::BaseLayerRead const& /*tag*/, ViewMut const& view) noexcept {
+    // outside the base out, as for first_of_ of a View.  The pointer is a
+    // part of the view (gives_part).
+    [[= ::foundation::transfer::gives_part<1>{}]] [[nodiscard]] friend constexpr T*
+        first_of_(detail::BaseLayerRead const& /*tag*/, ViewMut const& view) noexcept {
         return view.read_first_();
     }
 

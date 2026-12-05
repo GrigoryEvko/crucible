@@ -1,17 +1,21 @@
 #pragma once
 
+#include <foundation/Transfer.h>
+
 #include <utility>
 
 // Each public function of a base header with the name of a getter whose
 // returns each give a part of the object that it reads.
 namespace control {
 
-// A cell with a load and an exchange, as an atomic cell has.
+// A cell with a load and an exchange, as an atomic cell has.  The load gives
+// a part by its body.  The exchange gives a copy of the previous value, and
+// the mark gives_part states that the copy is a part of the cell.
 template <class T>
 class Cell {
 public:
     [[nodiscard]] T load() const noexcept { return value_; }
-    [[nodiscard]] T exchange(T next) noexcept {
+    [[= ::foundation::transfer::gives_part{}]] [[nodiscard]] T exchange(T next) noexcept {
         T const previous = value_;
         value_ = next;
         return previous;
@@ -22,7 +26,8 @@ private:
 };
 
 // The place of one element, as a Ref is, and the answer of a getter that can
-// find no element, as an Option of a Ref is.
+// find no element, as an Option of a Ref is.  The expect states the part of
+// its object by the mark gives_part, as the expect of an Option does.
 class Place {
 public:
     constexpr explicit Place(int* target) noexcept : target_{target} {}
@@ -34,21 +39,24 @@ private:
 class Found {
 public:
     constexpr explicit Found(int* target) noexcept : target_{target} {}
-    [[nodiscard]] Place expect(const char*) const noexcept { return Place{target_}; }
+    [[= ::foundation::transfer::gives_part{}]] [[nodiscard]] Place expect(const char*) const noexcept {
+        return Place{target_};
+    }
 
 private:
     int* target_ = nullptr;
 };
 
 // A pair with a get that is no member, as a Record has.  The get gives a part
-// of a class parameter that it takes by reference.
+// of a class parameter that it takes by reference, and the mark gives_part
+// states the position of that parameter.
 template <class First, class Second>
 struct Pair {
     First first{};
     Second second{};
 };
 template <class First, class Second>
-[[nodiscard]] First& get(Pair<First, Second>& pair) noexcept {
+[[= ::foundation::transfer::gives_part<0>{}]] [[nodiscard]] First& get(Pair<First, Second>& pair) noexcept {
     return pair.first;
 }
 
@@ -99,12 +107,16 @@ private:
     Link<3> chain_;
 };
 
-// A run of elements and its read door, as a view of the base has.
+// A run of elements and its read door, as a view of the base has.  The mark
+// gives_part states that the door gives a part of its last parameter.
 struct Run {
     int* first = nullptr;
 };
 struct BaseRead {};
-[[nodiscard]] inline int* first_of_(BaseRead const&, Run const& run) noexcept { return run.first; }
+[[= ::foundation::transfer::gives_part<1>{}]] [[nodiscard]] inline int* first_of_(BaseRead const&,
+                                                                                  Run const& run) noexcept {
+    return run.first;
+}
 
 class Owner {
 public:
@@ -149,20 +161,24 @@ struct Ports {
     [[nodiscard]] static int& input(Owner& owner) noexcept { return owner.get(); }
 };
 
-// The pattern of a class template: a member, the get of a member pair, and
-// the pointer past a count.
+// The pattern of a class template: a member, the get of a member pair, the
+// pointer past a count, and the exchange of a member cell whose type names a
+// parameter of the template.  The pattern names that exchange by its name,
+// and the exchange of each class of the cell carries the mark.
 template <class T>
 class Holder {
 public:
     [[nodiscard]] T& get() noexcept { return value_; }
     [[nodiscard]] T& input() noexcept { return ::control::get(ports_); }
     [[nodiscard]] T* end() noexcept { return ptr_ + count_; }
+    [[nodiscard]] T* consume() noexcept { return slot_.exchange(nullptr); }
 
 private:
     T value_{};
     T* ptr_ = nullptr;
     unsigned long count_ = 0;
     Pair<T, long> ports_;
+    Cell<T*> slot_;
 };
 
 }  // namespace control

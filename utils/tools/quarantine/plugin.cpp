@@ -1045,28 +1045,35 @@ OwnedPositions owned_positions(tree type) {
     return owned;
 }
 
-bool function_carries_base_annotation(tree function, tree name, tree space) {
+tree function_base_annotation(tree function, tree name, tree space) {
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL) {
-        return false;
+        return NULL_TREE;
     }
-    if (carries_base_annotation(DECL_ATTRIBUTES(function), name, space)) {
-        return true;
+    if (tree found = find_base_annotation(DECL_ATTRIBUTES(function), name, space)) {
+        return found;
     }
     if (DECL_LANG_SPECIFIC(function) == nullptr || !DECL_TEMPLATE_INFO(function)) {
-        return false;
+        return NULL_TREE;
     }
     tree template_decl = DECL_TI_TEMPLATE(function);
     if (template_decl == NULL_TREE || TREE_CODE(template_decl) != TEMPLATE_DECL) {
-        return false;
+        return NULL_TREE;
     }
     tree pattern = DECL_TEMPLATE_RESULT(template_decl);
-    if (pattern != NULL_TREE && pattern != function && carries_base_annotation(DECL_ATTRIBUTES(pattern), name, space)) {
-        return true;
+    if (pattern != NULL_TREE && pattern != function) {
+        if (tree found = find_base_annotation(DECL_ATTRIBUTES(pattern), name, space)) {
+            return found;
+        }
     }
     tree general = most_general_template(template_decl);
     tree general_pattern = general != NULL_TREE ? DECL_TEMPLATE_RESULT(general) : NULL_TREE;
     return general_pattern != NULL_TREE && general_pattern != pattern
-        && carries_base_annotation(DECL_ATTRIBUTES(general_pattern), name, space);
+             ? find_base_annotation(DECL_ATTRIBUTES(general_pattern), name, space)
+             : NULL_TREE;
+}
+
+bool function_carries_base_annotation(tree function, tree name, tree space) {
+    return function_base_annotation(function, name, space) != NULL_TREE;
 }
 
 bool is_std_move_cast(tree function) {
