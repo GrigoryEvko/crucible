@@ -1,7 +1,8 @@
 // Tests of foundation/core/Choice.h: Option, none, expect, expect_none,
 // value_or, match, ok_or, some, take, fill, replace, the loop of zero or one
 // turns and the conversion of an error, also for a linear payload and a linear
-// error.
+// error.  The models of an Option and a Result run as properties of
+// fixy/check/Property.h, which shrink a failure to a small input.
 
 #include <foundation/core/Choice.h>
 
@@ -15,15 +16,21 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
 namespace {
 
+using ::fixy::check::Draw;
 using ::fixy::check::expect_dies;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 using ::foundation::core::Box;
 using ::foundation::core::none;
 using ::foundation::core::Option;
@@ -236,21 +243,19 @@ void test_owning_assignment() {
 // The property: two Options compare equal exactly when a plain model of one
 // flag and one value gives equal pairs.  The values come from a small range,
 // so equal payloads occur often.
-void test_equality_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDC401CE000002u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::uint64_t const left_value = stream.next_word() & 3u;
-        std::uint64_t const right_value = stream.next_word() & 3u;
-        bool const left_holds = (stream.next_word() & 1u) != 0;
-        bool const right_holds = (stream.next_word() & 1u) != 0;
+void test_equality_agrees_with_plain_model(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "the equality of two Options agrees with the model", RunCount{4096}, [](Draw& draw) noexcept {
+        std::uint64_t const left_value = draw.integer<std::uint64_t>(0, 3);
+        std::uint64_t const right_value = draw.integer<std::uint64_t>(0, 3);
+        bool const left_holds = draw.boolean();
+        bool const right_holds = draw.boolean();
         Option<std::uint64_t> const left =
             left_holds ? Option<std::uint64_t>::some(left_value) : Option<std::uint64_t>{};
         Option<std::uint64_t> const right =
             right_holds ? Option<std::uint64_t>::some(right_value) : Option<std::uint64_t>{};
         bool const model_equal = left_holds == right_holds && (!left_holds || left_value == right_value);
-        CRUCIBLE_FATAL_INVARIANT((left == right) == model_equal);
-        CRUCIBLE_FATAL_INVARIANT((left != right) == !model_equal);
-    }
+        return (left == right) == model_equal && (left != right) == !model_equal;
+    });
 }
 
 // A linear payload takes the owning form, so a move of the Option moves the
@@ -673,33 +678,36 @@ void test_lend_ends_with_the_match() {
 // Option agrees with a plain model of one flag and one value.  The loop
 // makes one turn exactly when the model holds a value, and expect,
 // value_or and match give the value back.
-void test_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDC401CE000001u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::uint64_t const model_value = stream.next_wide();
-        bool const model_holds = (stream.next_word() & 1u) != 0;
-        Option<std::uint64_t> wide = model_holds ? Option<std::uint64_t>::some(model_value) : Option<std::uint64_t>{};
-        CRUCIBLE_FATAL_INVARIANT(wide.is_some() == model_holds);
-        int turns = 0;
-        for (std::uint64_t const& value : wide) {
-            CRUCIBLE_FATAL_INVARIANT(value == model_value);
-            ++turns;
-        }
-        CRUCIBLE_FATAL_INVARIANT(turns == (model_holds ? 1 : 0));
-        std::uint64_t const fallback = ~model_value;
-        std::uint64_t const matched = wide.match([](std::uint64_t const& value) noexcept { return value; },
-                                                 [fallback] noexcept { return fallback; });
-        CRUCIBLE_FATAL_INVARIANT(matched == (model_holds ? model_value : fallback));
-        CRUCIBLE_FATAL_INVARIANT(static_cast<Option<std::uint64_t>&&>(wide).value_or(fallback) == matched);
+void test_agrees_with_plain_model(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "an Option agrees with the model of a flag and a value", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const model_value = draw.word();
+                 bool const model_holds = draw.boolean();
+                 // A slot below the highest word, which is the empty value of
+                 // the niche.
+                 std::uint32_t const raw_slot = draw.integer<std::uint32_t>(0, 0xFFFFFFFEu);
+                 Option<std::uint64_t> wide =
+                     model_holds ? Option<std::uint64_t>::some(model_value) : Option<std::uint64_t>{};
+                 if (wide.is_some() != model_holds) return false;
+                 int turns = 0;
+                 bool are_turns_right = true;
+                 for (std::uint64_t const& value : wide) {
+                     are_turns_right = are_turns_right && value == model_value;
+                     ++turns;
+                 }
+                 if (!are_turns_right || turns != (model_holds ? 1 : 0)) return false;
+                 std::uint64_t const fallback = ~model_value;
+                 std::uint64_t const matched = wide.match([](std::uint64_t const& value) noexcept { return value; },
+                                                          [fallback] noexcept { return fallback; });
+                 if (matched != (model_holds ? model_value : fallback)) return false;
+                 if (static_cast<Option<std::uint64_t>&&>(wide).value_or(fallback) != matched) return false;
 
-        std::uint32_t const raw_slot = static_cast<std::uint32_t>(stream.below(0xFFFFFFFFu));
-        Option<SlotNumber> slot = model_holds ? Option<SlotNumber>::some(SlotNumber{raw_slot}) : Option<SlotNumber>{};
-        CRUCIBLE_FATAL_INVARIANT(slot.is_some() == model_holds);
-        if (model_holds) {
-            CRUCIBLE_FATAL_INVARIANT(static_cast<Option<SlotNumber>&&>(slot).expect("the model holds a slot").raw
-                                     == raw_slot);
-        }
-    }
+                 Option<SlotNumber> slot =
+                     model_holds ? Option<SlotNumber>::some(SlotNumber{raw_slot}) : Option<SlotNumber>{};
+                 if (slot.is_some() != model_holds) return false;
+                 return !model_holds
+                     || static_cast<Option<SlotNumber>&&>(slot).expect("the model holds a slot").raw == raw_slot;
+             });
 }
 
 using ::foundation::core::err;
@@ -877,20 +885,17 @@ void test_result_linear_error() {
 
 // The property: half_of agrees with a plain model for random values, on
 // each road to the value and to the error.
-void test_result_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDC401CE000002u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        int const value = static_cast<int>(stream.below(1u << 20));
+void test_result_agrees_with_plain_model(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "half_of agrees with the model on each road", RunCount{4096}, [](Draw& draw) noexcept {
+        int const value = draw.integer<int>(0, (1 << 20) - 1);
         bool const model_is_even = value % 2 == 0;
         Result<int, Refusal> const outcome = half_of(value);
-        CRUCIBLE_FATAL_INVARIANT(outcome.is_ok() == model_is_even);
         int const matched =
             outcome.match([](int const& half) noexcept { return half; }, [](Refusal) noexcept { return -1; });
-        CRUCIBLE_FATAL_INVARIANT(matched == (model_is_even ? value / 2 : -1));
-        CRUCIBLE_FATAL_INVARIANT(half_of(value).value_or(-1) == matched);
-        CRUCIBLE_FATAL_INVARIANT(half_of(value).ok().is_some() == model_is_even);
-        CRUCIBLE_FATAL_INVARIANT(outcome.err().is_some() == !model_is_even);
-    }
+        return outcome.is_ok() == model_is_even && matched == (model_is_even ? value / 2 : -1)
+            && half_of(value).value_or(-1) == matched && half_of(value).ok().is_some() == model_is_even
+            && outcome.err().is_some() == !model_is_even;
+    });
 }
 
 // ok_or gives the payload as a Result, or the error.  An owning or linear
@@ -1109,35 +1114,33 @@ void test_combinator_lend_aborts() {
 
 // The property: each combinator gives the value of the match that it
 // replaces, for random values and each state.
-void test_combinators_agree_with_match() {
-    ::crucible::test::PhiloxStream stream{0x5EEDC401CE000003u};
-    auto const scaled = [](std::uint64_t value) noexcept { return value * 3u + 1u; };
-    auto const is_odd = [](std::uint64_t const& value) noexcept { return (value & 1u) != 0; };
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::uint64_t const model_value = stream.next_wide();
-        bool const model_holds = (stream.next_word() & 1u) != 0;
+void test_combinators_agree_with_match(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "each combinator agrees with its match", RunCount{4096}, [](Draw& draw) noexcept {
+        auto const scaled = [](std::uint64_t value) noexcept { return value * 3u + 1u; };
+        auto const is_odd = [](std::uint64_t const& value) noexcept { return (value & 1u) != 0; };
+        std::uint64_t const model_value = draw.word();
+        bool const model_holds = draw.boolean();
+        int const value = draw.integer<int>(0, (1 << 20) - 1);
         std::uint64_t const fallback = ~model_value;
         auto const option = [&]() noexcept {
             return model_holds ? Option<std::uint64_t>::some(model_value) : Option<std::uint64_t>{};
         };
-        std::uint64_t const matched = option().match([&](std::uint64_t value) noexcept { return scaled(value); },
+        std::uint64_t const matched = option().match([&](std::uint64_t held) noexcept { return scaled(held); },
                                                      [&] noexcept { return fallback; });
-        CRUCIBLE_FATAL_INVARIANT(option().map(scaled).value_or(fallback) == matched);
         bool const is_kept = model_holds && is_odd(model_value);
-        CRUCIBLE_FATAL_INVARIANT(option().filter(is_odd).is_some() == is_kept);
-        CRUCIBLE_FATAL_INVARIANT(option().is_some_and(is_odd) == is_kept);
-        CRUCIBLE_FATAL_INVARIANT(option().is_none_or(is_odd) == (!model_holds || is_odd(model_value)));
+        bool const are_option_roads_right = option().map(scaled).value_or(fallback) == matched
+                                         && option().filter(is_odd).is_some() == is_kept
+                                         && option().is_some_and(is_odd) == is_kept
+                                         && option().is_none_or(is_odd) == (!model_holds || is_odd(model_value));
 
-        int const value = static_cast<int>(stream.below(1u << 20));
         bool const model_is_even = value % 2 == 0;
         int const mapped = half_of(value).map([](int half) noexcept { return half + 1; }).value_or(-1);
-        CRUCIBLE_FATAL_INVARIANT(mapped == (model_is_even ? value / 2 + 1 : -1));
-        CRUCIBLE_FATAL_INVARIANT(
-            half_of(value)
-                .map_err([](Refusal) noexcept { return NetRefusal{Refusal::full}; })
-                .is_err_and([](NetRefusal const& refusal) noexcept { return refusal.cause == Refusal::full; })
-            == !model_is_even);
-    }
+        return are_option_roads_right && mapped == (model_is_even ? value / 2 + 1 : -1)
+            && half_of(value)
+                       .map_err([](Refusal) noexcept { return NetRefusal{Refusal::full}; })
+                       .is_err_and([](NetRefusal const& refusal) noexcept { return refusal.cause == Refusal::full; })
+                   == !model_is_even;
+    });
 }
 
 // as_ref gives the payload of a named niche or plain Option as an Option of
@@ -1588,7 +1591,7 @@ void test_each_short_value() {
 }
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_each_short_value();
     test_empty_states();
     test_some();
@@ -1598,7 +1601,7 @@ int main() {
     test_end_cursor_read_aborts();
     test_owning_payload();
     test_owning_assignment();
-    test_equality_agrees_with_plain_model();
+    test_equality_agrees_with_plain_model(test, plan);
     test_linear_payload();
     test_lvalue_copy_payload();
     test_value_or();
@@ -1614,14 +1617,14 @@ int main() {
     test_nested_sums();
     test_lent_write_aborts();
     test_lend_ends_with_the_match();
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     test_result_roads();
     test_result_of_unit();
     test_result_owning_value();
     test_result_owning_assignment();
     test_the_end_of_an_old_part_finds_the_new_one();
     test_result_linear_error();
-    test_result_agrees_with_plain_model();
+    test_result_agrees_with_plain_model(test, plan);
     test_ok_or();
     test_error_conversion();
     test_free_some();
@@ -1629,7 +1632,7 @@ int main() {
     test_option_combinators_linear();
     test_result_combinators();
     test_combinator_lend_aborts();
-    test_combinators_agree_with_match();
+    test_combinators_agree_with_match(test, plan);
     test_as_ref();
     test_named_option_doors();
     test_replace_reads_the_old_payload_first();

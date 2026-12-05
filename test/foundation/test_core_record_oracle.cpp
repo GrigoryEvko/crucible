@@ -6,15 +6,18 @@
 // same size and the same type at each index.  A Record of empty parts must
 // take no more bytes than the std forms.  Each std form stays in the one
 // opt-out region of the class ORACLE, and each function of the region takes
-// and gives plain values only.
+// and gives plain values only.  The parts of the compares come from a
+// property of fixy/check/Property.h, which shrinks a failure to small parts.
 
 #include <foundation/core/Record.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/reflect/TypeList.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <compare>
 #include <cstddef>
@@ -25,6 +28,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Record;
 using ::foundation::reflect::Pack;
 using ::foundation::reflect::pack_at_t;
@@ -70,28 +77,26 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The compares of a Record of three parts agree with the compares of the
 // std::tuple of the same parts.  The values are small, so equal prefixes
-// are frequent.  Linear in the count of trials.
-void test_compares_agree_with_the_tuple() {
-    ::crucible::test::PhiloxStream stream{0x5EEDC0DE0000B001u};
-    for (int trial = 0; trial < 50000; ++trial) {
-        auto const first = static_cast<std::uint32_t>(stream.below(3));
-        auto const second = static_cast<std::uint8_t>(stream.below(3));
-        auto const third = static_cast<std::int64_t>(stream.below(5)) - 2;
-        auto const other_first = static_cast<std::uint32_t>(stream.below(3));
-        auto const other_second = static_cast<std::uint8_t>(stream.below(3));
-        auto const other_third = static_cast<std::int64_t>(stream.below(5)) - 2;
+// are frequent.  Linear in the count of runs.
+void test_compares_agree_with_the_tuple(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the compares of a Record agree with the tuple", RunCount{50000}, [](Draw& draw) noexcept {
+        std::uint32_t const first = draw.integer<std::uint32_t>(0, 2);
+        std::uint8_t const second = draw.integer<std::uint8_t>(0, 2);
+        std::int64_t const third = draw.integer<std::int64_t>(-2, 2);
+        std::uint32_t const other_first = draw.integer<std::uint32_t>(0, 2);
+        std::uint8_t const other_second = draw.integer<std::uint8_t>(0, 2);
+        std::int64_t const other_third = draw.integer<std::int64_t>(-2, 2);
         Record<std::uint32_t, std::uint8_t, std::int64_t> const left{first, second, third};
         Record<std::uint32_t, std::uint8_t, std::int64_t> const right{other_first, other_second, other_third};
-        bool const is_equal = left == right;
-        CRUCIBLE_FATAL_INVARIANT(is_equal == tuple_equal(first, second, third, other_first, other_second, other_third));
-        CRUCIBLE_FATAL_INVARIANT(order_number(left <=> right)
-                                 == tuple_order(first, second, third, other_first, other_second, other_third));
-    }
+        return (left == right) == tuple_equal(first, second, third, other_first, other_second, other_third)
+            && order_number(left <=> right)
+                   == tuple_order(first, second, third, other_first, other_second, other_third);
+    });
 }
 
 }  // namespace
 
-int main() {
-    test_compares_agree_with_the_tuple();
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    test_compares_agree_with_the_tuple(test, plan);
     return 0;
 }

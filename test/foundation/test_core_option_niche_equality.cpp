@@ -13,10 +13,13 @@
 // value of the niche.  The packed word has a niche that takes more than one
 // pattern, and its empty slot holds the one word of niche_empty.  The marked
 // classes (Index, BrandedIndex and RunAddress) also check that their own ==
-// agrees with the identity of their bytes over fixed and Philox values.
+// agrees with the identity of their bytes over fixed values and over the
+// drawn values of properties of fixy/check/Property.h.
 
 #include <foundation/core/Branded.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
@@ -29,7 +32,7 @@
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/Region.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +40,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::BitField;
 using ::foundation::core::EqualsByBytes;
 using ::foundation::core::FixedArray;
@@ -180,53 +187,63 @@ void packed_word_empty_is_one_pattern() noexcept {
     CRUCIBLE_FATAL_INVARIANT(holds_same_bytes(empty, all_bits));
 }
 
-// The own == of each marked class agrees with the identity of its bytes, over
-// fixed values and over Philox draws.
-void marked_classes_compare_their_bytes() noexcept {
-    crucible::test::PhiloxStream stream{0x5EEDBEEF5EEDBEEFull};
-    for (int trial = 0; trial < 512; ++trial) {
-        std::uint64_t const first = stream.below(64);
-        std::uint64_t const second = trial % 4 == 0 ? first : stream.below(64);
-        TestIndex const left = TestIndex::check(first).expect("the draw is below the count");
-        TestIndex const right = TestIndex::check(second).expect("the draw is below the count");
-        CRUCIBLE_FATAL_INVARIANT((left == right) == holds_same_bytes(left, right));
-    }
+// Two positions below 64, the same position in about one draw of four, so
+// the two answers of == come often.
+struct PositionPair {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
 
-    bool const is_address_right = with_line([&stream](auto run) noexcept {
-        bool is_right = true;
-        for (int trial = 0; trial < 512; ++trial) {
-            std::uint64_t const first = stream.below(64);
-            std::uint64_t const second = trial % 4 == 0 ? first : stream.below(64);
-            RunAddress const left = mint_run_address(run, first).expect("the line holds 64 bytes");
-            RunAddress const right = mint_run_address(run, second).expect("the line holds 64 bytes");
-            is_right = is_right && (left == right) == holds_same_bytes(left, right);
-        }
-        return is_right;
+[[nodiscard]] PositionPair draw_positions(Draw& draw) noexcept {
+    std::uint64_t const first = draw.integer<std::uint64_t>(0, 63);
+    bool const is_same = draw.integer<std::uint32_t>(0, 3) == 0;
+    std::uint64_t const second = is_same ? first : draw.integer<std::uint64_t>(0, 63);
+    return PositionPair{first, second};
+}
+
+// The own == of each marked class agrees with the identity of its bytes, over
+// fixed values and over drawn positions.  Each run draws its positions before
+// it opens the line or the scope.
+void marked_classes_compare_their_bytes(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    property(test, plan, "the == of an Index is the identity of its bytes", RunCount{512}, [](Draw& draw) noexcept {
+        PositionPair const positions = draw_positions(draw);
+        TestIndex const left = TestIndex::check(positions.first).expect("the draw is below the count");
+        TestIndex const right = TestIndex::check(positions.second).expect("the draw is below the count");
+        return (left == right) == holds_same_bytes(left, right);
     });
-    CRUCIBLE_FATAL_INVARIANT(is_address_right);
+
+    property(test, plan, "the == of a RunAddress is the identity of its bytes", RunCount{512}, [](Draw& draw) noexcept {
+        PositionPair const positions = draw_positions(draw);
+        return with_line([positions](auto run) noexcept {
+            RunAddress const left = mint_run_address(run, positions.first).expect("the line holds 64 bytes");
+            RunAddress const right = mint_run_address(run, positions.second).expect("the line holds 64 bytes");
+            return (left == right) == holds_same_bytes(left, right);
+        });
+    });
 
     FixedArray<int, 64> const values{};
-    bool const is_branded_right = ::foundation::core::mint_branded_scope(values.view(), [&stream](auto view) noexcept {
-        bool is_right = true;
-        for (int trial = 0; trial < 512; ++trial) {
-            std::uint64_t const first = stream.below(64);
-            std::uint64_t const second = trial % 4 == 0 ? first : stream.below(64);
-            auto const left = view.index(first).expect("the draw is below the count");
-            auto const right = view.index(second).expect("the draw is below the count");
-            is_right = is_right && (left == right) == holds_same_bytes(left, right);
-        }
+    property(test, plan, "the == of a BrandedIndex is the identity of its bytes", RunCount{512},
+             [&values](Draw& draw) noexcept {
+                 PositionPair const positions = draw_positions(draw);
+                 return ::foundation::core::mint_branded_scope(values.view(), [positions](auto view) noexcept {
+                     auto const left = view.index(positions.first).expect("the draw is below the count");
+                     auto const right = view.index(positions.second).expect("the draw is below the count");
+                     return (left == right) == holds_same_bytes(left, right);
+                 });
+             });
+    bool const are_doors_checked = ::foundation::core::mint_branded_scope(values.view(), [](auto view) noexcept {
         auto const low = view.index(0).expect("the view holds a first index");
         auto const high = view.index(63).expect("the view holds a last index");
         doors_leave_the_empty_bytes(low);
         equality_agrees(low, high);
-        return is_right;
+        return true;
     });
-    CRUCIBLE_FATAL_INVARIANT(is_branded_right);
+    CRUCIBLE_FATAL_INVARIANT(are_doors_checked);
 }
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     doors_leave_the_empty_bytes(TestId{7});
     equality_agrees(TestId{7}, TestId{8});
 
@@ -252,7 +269,7 @@ int main() {
         return 0;
     });
 
-    marked_classes_compare_their_bytes();
+    marked_classes_compare_their_bytes(test, plan);
     ::foundation::core::report(::foundation::core::Sink::Out, "test_core_option_niche_equality: all tests passed\n");
     return 0;
 }

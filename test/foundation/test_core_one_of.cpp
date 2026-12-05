@@ -1,6 +1,7 @@
 // Tests of foundation/core/OneOf.h: the construction of each alternative,
 // is, which, expect, the two matches, get, an owning alternative and a linear
-// alternative, and a property test against a model of a tag and a value.
+// alternative, and a property of fixy/check/Property.h against a model of a
+// tag and a value, which shrinks a failure to a small input.
 
 #include <foundation/core/OneOf.h>
 
@@ -12,16 +13,21 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
 namespace {
 
 using ::fixy::TestRunnerCtx;
+using ::fixy::check::Draw;
 using ::fixy::check::expect_dies;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::OneOf;
 
 enum class Refusal : std::uint8_t {
@@ -362,14 +368,13 @@ void test_owed_linear_alternative_end_aborts([[maybe_unused]] TestRunnerCtx cons
     CRUCIBLE_FATAL_INVARIANT(live_tokens == 0);
 }
 
-// For each trial, a model of a tag and a value agrees with the OneOf: one
+// For each run, a model of a tag and a value agrees with the OneOf: one
 // is<T> holds, the match and expect<T> give the value, and a copy holds the
 // same alternative.
-void test_agrees_with_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDC401CE000003u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::uint64_t const wide = stream.next_wide();
-        std::uint32_t const tag = static_cast<std::uint32_t>(stream.below(4u));
+void test_agrees_with_model(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a OneOf agrees with the model of a tag and a value", RunCount{4096}, [](Draw& draw) noexcept {
+        std::uint64_t const wide = draw.word();
+        std::uint32_t const tag = draw.integer<std::uint32_t>(0, 3);
         using Model = OneOf<std::uint64_t, std::uint32_t, Refusal, std::uint8_t>;
         Model const built = [&]() noexcept -> Model {
             switch (tag) {
@@ -386,7 +391,7 @@ void test_agrees_with_model() {
         Model const copied = built;
         int const holds = (copied.is<std::uint64_t>() ? 1 : 0) + (copied.is<std::uint32_t>() ? 1 : 0)
                         + (copied.is<Refusal>() ? 1 : 0) + (copied.is<std::uint8_t>() ? 1 : 0);
-        CRUCIBLE_FATAL_INVARIANT(holds == 1);
+        if (holds != 1) return false;
         std::uint64_t const read =
             copied.match([](std::uint64_t const& value) noexcept { return value; },
                          [](std::uint32_t const& value) noexcept { return std::uint64_t{value}; },
@@ -396,26 +401,20 @@ void test_agrees_with_model() {
                          [](std::uint8_t const& value) noexcept { return std::uint64_t{value}; });
         switch (tag) {
             case 0:
-                CRUCIBLE_FATAL_INVARIANT(read == wide);
-                CRUCIBLE_FATAL_INVARIANT(Model{built}.expect<std::uint64_t>("the model holds a wide value") == wide);
-                break;
+                return read == wide && Model{built}.expect<std::uint64_t>("the model holds a wide value") == wide;
             case 1:
-                CRUCIBLE_FATAL_INVARIANT(read == static_cast<std::uint32_t>(wide));
-                break;
+                return read == static_cast<std::uint32_t>(wide);
             case 2:
-                CRUCIBLE_FATAL_INVARIANT(read == (wide & 1u));
-                break;
+                return read == (wide & 1u);
             default:
-                CRUCIBLE_FATAL_INVARIANT(read == static_cast<std::uint8_t>(wide));
-                break;
+                return read == static_cast<std::uint8_t>(wide);
         }
-    }
+    });
 }
 
 }  // namespace
 
-int main() {
-    TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_each_alternative();
     test_which_refuses_a_forged_tag(test);
     test_match_refuses_a_forged_tag(test);
@@ -426,6 +425,6 @@ int main() {
     test_lent_alternative_write_aborts(test);
     test_linear_alternative();
     test_owed_linear_alternative_end_aborts(test);
-    test_agrees_with_model();
+    test_agrees_with_model(test, plan);
     return 0;
 }

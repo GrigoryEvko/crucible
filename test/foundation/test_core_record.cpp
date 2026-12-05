@@ -1,5 +1,7 @@
 // Tests of foundation/core/Record.h and of the Pack of
-// foundation/reflect/TypeList.h.
+// foundation/reflect/TypeList.h.  The compares of Records of drawn parts run
+// as properties of fixy/check/Property.h, which shrink a failure to small
+// parts.
 
 #include <foundation/core/Record.h>
 
@@ -9,7 +11,10 @@
 #include <foundation/Platform.h>
 #include <foundation/reflect/TypeList.h>
 
-#include "philox_stream.h"
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
+
+#include "property_main.h"
 
 #include <compare>
 #include <cstddef>
@@ -19,8 +24,13 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Record;
 using ::foundation::reflect::Pack;
+using Test = ::fixy::TestRunnerCtx;
 
 // The count of live CountedPart objects.  A Record must destroy each part
 // one time and leak none.
@@ -267,49 +277,68 @@ template <class R>
     return key;
 }
 
-// The property: for Records of random parts, a binding gives back each part
-// in order, == and <=> agree with the model, and a copy is equal.  A second
-// stream with the same seed gives the values again.  Linear in the count of
-// trials.
-template <class... Ts>
-void check_against_the_model(std::uint64_t seed, int trials) {
-    ::crucible::test::PhiloxStream stream{seed};
-    ::crucible::test::PhiloxStream replay{seed};
-    for (int trial = 0; trial < trials; ++trial) {
-        Record<Ts...> const left{static_cast<Ts>(stream.below(3))...};
-        Record<Ts...> const right{static_cast<Ts>(stream.below(3))...};
-        auto const& [... left_parts] = left;
-        bool const are_left_parts_back = ((left_parts == static_cast<Ts>(replay.below(3))) && ...);
-        auto const& [... right_parts] = right;
-        bool const are_right_parts_back = ((right_parts == static_cast<Ts>(replay.below(3))) && ...);
-        CRUCIBLE_FATAL_INVARIANT(are_left_parts_back && are_right_parts_back);
+// The digits of the parts of one Record, in the order of the parts.
+template <std::size_t Count>
+using Digits = ::foundation::core::FixedList<std::uint8_t, Count>;
 
-        std::uint64_t const left_key = lexicographic_key(left);
-        std::uint64_t const right_key = lexicographic_key(right);
-        std::strong_ordering const order = left <=> right;
-        CRUCIBLE_FATAL_INVARIANT((left == right) == (left_key == right_key));
-        CRUCIBLE_FATAL_INVARIANT(std::is_lt(order) == (left_key < right_key));
-        CRUCIBLE_FATAL_INVARIANT(std::is_gt(order) == (left_key > right_key));
-        Record<Ts...> const copy = left;
-        CRUCIBLE_FATAL_INVARIANT(copy == left && std::is_eq(copy <=> left));
-    }
+// Draws a part of 0, 1 or 2, and appends its digit to digits.
+template <class T, std::size_t Count>
+[[nodiscard]] T draw_part(Draw& draw, Digits<Count>& digits) noexcept {
+    std::uint8_t const digit = draw.integer<std::uint8_t>(0, 2);
+    static_cast<void>(digits.append(digit).expect("a Record has one digit for each part"));
+    return ::foundation::core::narrow<T>(digit).expect("each part takes a digit");
 }
 
-void test_agrees_with_the_model() {
-    constexpr int trials = 17000;
-    check_against_the_model<std::uint8_t>(0x5EEDC0DE0000A001u, trials);
-    check_against_the_model<std::uint8_t, std::uint16_t>(0x5EEDC0DE0000A002u, trials);
-    check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t>(0x5EEDC0DE0000A003u, trials);
-    check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t>(0x5EEDC0DE0000A004u, trials);
-    check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int8_t>(0x5EEDC0DE0000A005u,
-                                                                                                    trials);
+// The number in base 3 of the digits, the first digit the most significant:
+// the model of the key of a Record, which reads no code of the Record.
+template <std::size_t Count>
+[[nodiscard]] std::uint64_t key_of_digits(Digits<Count> const& digits) noexcept {
+    std::uint64_t key = 0;
+    for (std::uint8_t const digit : digits) {
+        key = key * 3u + std::uint64_t{digit};
+    }
+    return key;
+}
+
+// The property: for Records of drawn parts, a binding gives back each part in
+// order, so the key of the binding is the key of the digits, == and <=> agree
+// with the model, and a copy is equal.  Linear in the count of runs.
+template <class... Ts>
+void check_against_the_model(Test const& test, PropertyPlan const& plan, ::foundation::core::TextView name) {
+    property(test, plan, name, RunCount{17000}, [](Draw& draw) noexcept {
+        Digits<sizeof...(Ts)> left_digits{};
+        Digits<sizeof...(Ts)> right_digits{};
+        // The initializers of a braced list run in order, so the digits keep
+        // the order of the parts.
+        Record<Ts...> const left{draw_part<Ts>(draw, left_digits)...};
+        Record<Ts...> const right{draw_part<Ts>(draw, right_digits)...};
+        std::uint64_t const left_key = key_of_digits(left_digits);
+        std::uint64_t const right_key = key_of_digits(right_digits);
+        if (lexicographic_key(left) != left_key || lexicographic_key(right) != right_key) return false;
+
+        std::strong_ordering const order = left <=> right;
+        Record<Ts...> const copy = left;
+        return (left == right) == (left_key == right_key) && std::is_lt(order) == (left_key < right_key)
+            && std::is_gt(order) == (left_key > right_key) && copy == left && std::is_eq(copy <=> left);
+    });
+}
+
+void test_agrees_with_the_model(Test const& test, PropertyPlan const& plan) {
+    check_against_the_model<std::uint8_t>(test, plan, "a Record of one part agrees with the model");
+    check_against_the_model<std::uint8_t, std::uint16_t>(test, plan, "a Record of two parts agrees with the model");
+    check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t>(
+        test, plan, "a Record of three parts agrees with the model");
+    check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t>(
+        test, plan, "a Record of four parts agrees with the model");
+    check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int8_t>(
+        test, plan, "a Record of five parts agrees with the model");
     check_against_the_model<std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int8_t, std::int32_t>(
-        0x5EEDC0DE0000A006u, trials);
+        test, plan, "a Record of six parts agrees with the model");
 }
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_initialization();
     test_bindings();
     test_at();
@@ -319,6 +348,6 @@ int main() {
     test_pinned_part();
     test_pairs_of_an_iteration();
     test_hook_wins_against_a_foreign_get();
-    test_agrees_with_the_model();
+    test_agrees_with_the_model(test, plan);
     return 0;
 }

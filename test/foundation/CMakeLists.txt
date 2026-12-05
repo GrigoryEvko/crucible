@@ -2755,11 +2755,14 @@ foundation_neg_compile_test(neg_core_fixed_text_zero_capacity
 # whose return takes the failure.
 foundation_test(test_core_call_ref)
 foundation_test(test_core_choice)
+crucible_property_test(test_core_choice)
 foundation_test(test_core_try)
 foundation_test(test_core_one_of)
+crucible_property_test(test_core_one_of)
 # The differential test of the sums against std::optional, std::expected and
-# std::variant, with a fixed Philox seed.
+# std::variant, on the steps of a property.
 foundation_test(test_core_choice_oracle)
+crucible_property_test(test_core_choice_oracle)
 
 foundation_neg_compile_test(neg_core_option_reference_payload
   "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
@@ -3477,7 +3480,9 @@ foundation_neg_compile_test(neg_core_surface_not_class
 # operations take a Pack only, an index below the count, and a type that is
 # in the Pack one time.
 foundation_test(test_core_record)
+crucible_property_test(test_core_record)
 foundation_test(test_core_record_oracle)
+crucible_property_test(test_core_record_oracle)
 
 # ── The Protocol family ───────────────────────────────────────────────
 #
@@ -4423,6 +4428,7 @@ foundation_test(test_core_data_address)
 # leaves the bytes of the empty value, and the == agrees with the form of two
 # states.
 foundation_test(test_core_option_niche_equality)
+crucible_property_test(test_core_option_niche_equality)
 # The key of a foreign address.  No byte door makes one, no pointer and no
 # order comes back from one, only the members of its owner re-mint its
 # address or make the key of a word, and its mint takes a class as the owner
