@@ -1,10 +1,10 @@
 #include <foundation/diag/Runtime.h>
 #include <foundation/diag/JsonEmitter.h>
 
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Abort.h>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -17,17 +17,19 @@ void default_violation_sink(Category cat, ViolationContextText const& fn, Violat
 // One sink for the process.  A program installs its sink one time, and a
 // violation in any shared library that links this file reaches it.  The
 // object is inline, so that it has the vague linkage that the marker needs.
-// No header declares it, so only this file names it.
-CRUCIBLE_PROCESS_WIDE inline constinit std::atomic<violation_sink_t> violation_sink_slot{&default_violation_sink};
+// No header declares it, so only this file names it.  It is a cell of the
+// Atomic family (foundation/core/Atomic.h), so a model check of the family
+// reaches it.
+CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<violation_sink_t> violation_sink_slot{&default_violation_sink};
 
 violation_sink_t set_violation_sink(violation_sink_t sink) noexcept {
-    return violation_sink_slot.exchange(sink, std::memory_order_acq_rel);
+    return violation_sink_slot.exchange_acq_rel(sink);
 }
 
-violation_sink_t current_violation_sink() noexcept { return violation_sink_slot.load(std::memory_order_acquire); }
+violation_sink_t current_violation_sink() noexcept { return violation_sink_slot.load_acquire(); }
 
 void report_violation(Category cat, ViolationContextText const& fn, ViolationDetailText const& detail) noexcept {
-    const auto sink = violation_sink_slot.load(std::memory_order_acquire);
+    const auto sink = violation_sink_slot.load_acquire();
     if (sink) [[likely]] {
         sink(cat, fn, detail);
     }

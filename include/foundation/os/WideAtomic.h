@@ -36,7 +36,8 @@
 //
 //   WideAtomic<T> is the instruction form when the target has it, else the
 //   lock form.  So a WideAtomic has 16 bytes at x86-64 v2 and above and on
-//   aarch64, and 32 bytes at x86-64 v1.  The engine builds one library for
+//   aarch64, and 32 bytes at x86-64 v1.  The build of a model check of the
+//   Atomic family takes the lock form on each target (the alias below).  The engine builds one library for
 //   each level, and a cell is Pinned and never goes into a file, so no cell
 //   crosses two levels.
 //
@@ -294,8 +295,12 @@ public:
     }
 };
 
-// The cell of 128 bits of the target (the two forms).
-#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
+// The cell of 128 bits of the target (the two forms).  A model check of the
+// Atomic family swaps the raw word doors of foundation/core/AtomicWord.h, which
+// hold no step of 16 bytes, and it cannot swap inline assembly.  So the build
+// of a model check defines CRUCIBLE_MODEL_CHECK and takes the lock form, whose
+// lock word is a cell of the family.
+#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16) && !defined(CRUCIBLE_MODEL_CHECK)
 template <WideAtomicValue T>
 using WideAtomic = WideAtomicByInstruction<T>;
 #else
