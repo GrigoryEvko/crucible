@@ -6,6 +6,9 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 
+#include <atomic>
+#include <cstdint>
+
 namespace fixy::spin {
 
 static_assert(alignof(UnwitnessedSpinLock) >= 64 && alignof(UnwitnessedBlockingLock) >= 64,

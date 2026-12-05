@@ -2,6 +2,9 @@
 
 #include <crucible/observe/HdrHistogram.h>
 
+#include <atomic>
+#include <cstdint>
+
 namespace crucible::observe {
 
 // A standard library may substitute mutex-backed operations where the target

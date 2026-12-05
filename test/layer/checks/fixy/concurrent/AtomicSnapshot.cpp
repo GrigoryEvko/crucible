@@ -13,6 +13,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/core/TypeParts.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace fixy::concurrent {

@@ -2,6 +2,9 @@
 
 #include <crucible/topology/Ptp.h>
 
+#include <atomic>
+#include <cstdint>
+
 namespace crucible::topology {
 
 // On an ISA that lacks the required instruction the standard library
