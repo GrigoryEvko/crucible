@@ -5,18 +5,21 @@
 // open enumeration takes each value.  The loops go over each value of the
 // small types.  for_each_field reads each member of a class, the private
 // members too, in the order of the declarations.
-// for_each_base reads each direct base of a class in the same order.
+// for_each_base reads each direct base of a class in the same order.  The
+// drawn words of the decode of a niche and of bit_cast come from properties
+// of fixy/check/Property.h, which shrink a failure to a small word.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +35,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::bit_cast;
 using ::foundation::core::decode;
 using ::foundation::core::enum_from;
@@ -254,18 +261,18 @@ void test_decode_keeps_each_bit_pattern_of_a_plain_type() {
 // The empty value of a niche gives no value, as the whole To and as a part,
 // and each other value of the word decodes.  The bool beside the part is
 // checked too.
-void test_decode_refuses_the_empty_value_of_a_niche() {
+void test_decode_refuses_the_empty_value_of_a_niche(PropertyPlan const& plan) {
     CRUCIBLE_TEST_ASSERT(kTest, decode<NicheWord>(opaque(std::uint32_t{0xFFFFFFFFu})).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, decode<NicheWord>(opaque(std::uint32_t{0xFFFFFFFEu})).is_some());
     CRUCIBLE_TEST_ASSERT(kTest, decode<NicheWord>(opaque(std::uint32_t{0})).expect("0 is no empty value").value == 0);
-    ::crucible::test::PhiloxStream stream{90};
-    for (int index = 0; index < 100000; ++index) {
-        std::uint32_t const word = stream.next_word();
-        std::uint64_t const flag = stream.below(3);
-        std::uint64_t const bits = (flag << 32) | word;
-        bool const is_value = flag <= 1 && word != 0xFFFFFFFFu;
-        CRUCIBLE_TEST_ASSERT(kTest, decode<FlaggedWord>(opaque(bits)).is_some() == is_value);
-    }
+    property(kTest, plan, "decode of a word beside a bool refuses the empty word and a bad bool", RunCount{100000},
+             [](Draw& draw) noexcept {
+                 std::uint32_t const word = draw.integer<std::uint32_t>(0, 0xFFFFFFFFu);
+                 std::uint64_t const flag = draw.integer<std::uint64_t>(0, 2);
+                 std::uint64_t const bits = (flag << 32) | word;
+                 bool const is_value = flag <= 1 && word != 0xFFFFFFFFu;
+                 return decode<FlaggedWord>(opaque(bits)).is_some() == is_value;
+             });
     CRUCIBLE_TEST_ASSERT(kTest, decode<FlaggedWord>(opaque(std::uint64_t{0x00000001FFFFFFFF})).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, decode<FlaggedWord>(opaque(std::uint64_t{0x00000000FFFFFFFF})).is_none());
 }
@@ -293,18 +300,15 @@ void test_open_enumeration_takes_each_value() {
 
 // bit_cast keeps each bit, and a float source is a source: each pattern
 // goes to a word and back.
-void test_bit_cast_keeps_each_bit() {
-    ::crucible::test::PhiloxStream stream{91};
-    for (int index = 0; index < 100000; ++index) {
-        std::uint64_t const wide = stream.next_wide();
-        auto const narrow = static_cast<std::uint32_t>(wide);
+void test_bit_cast_keeps_each_bit(PropertyPlan const& plan) {
+    property(kTest, plan, "bit_cast keeps each bit of a word", RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const wide = draw.word();
+        std::uint32_t const narrow = draw.integer<std::uint32_t>(0, 0xFFFFFFFFu);
         double const as_double = bit_cast<double>(opaque(wide));
         float const as_float = bit_cast<float>(opaque(narrow));
-        CRUCIBLE_TEST_ASSERT(kTest, bit_cast<std::uint64_t>(opaque(as_double)) == wide);
-        CRUCIBLE_TEST_ASSERT(kTest, bit_cast<std::uint32_t>(opaque(as_float)) == narrow);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, decode<std::uint64_t>(opaque(as_double)).expect("each bit of a double is a value bit") == wide);
-    }
+        return bit_cast<std::uint64_t>(opaque(as_double)) == wide && bit_cast<std::uint32_t>(opaque(as_float)) == narrow
+            && decode<std::uint64_t>(opaque(as_double)).expect("each bit of a double is a value bit") == wide;
+    });
 }
 
 // A class whose members are private, as the value of a strong id is.
@@ -420,7 +424,7 @@ void test_for_each_base_reads_each_base_in_order() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_enum_from_gives_exactly_the_enumerators();
     test_decode_bool_takes_only_zero_and_one();
     test_decode_refuses_a_value_between_enumerators();
@@ -428,9 +432,9 @@ int main() {
     test_decode_checks_a_base_and_a_nested_member();
     test_decode_checks_each_element_of_an_array();
     test_decode_keeps_each_bit_pattern_of_a_plain_type();
-    test_decode_refuses_the_empty_value_of_a_niche();
+    test_decode_refuses_the_empty_value_of_a_niche(plan);
     test_open_enumeration_takes_each_value();
-    test_bit_cast_keeps_each_bit();
+    test_bit_cast_keeps_each_bit(plan);
     test_for_each_field_reads_private_members_in_order();
     test_for_each_field_gives_no_call_for_an_empty_class();
     test_for_each_field_reads_own_members_and_bit_fields();

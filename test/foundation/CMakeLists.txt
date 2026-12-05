@@ -4979,9 +4979,11 @@ foundation_neg_compile_test(neg_os_wide_atomic_padded_value
 # refused: an address, a union, a bit-field, an empty class and a sealed
 # class.  enum_from and enum_at refuse an enumeration with no enumerator.
 foundation_test(test_core_scalar)
+crucible_property_test(test_core_scalar)
 # Each operation of the family gives the answer of its std form for each
 # input that the std form defines.
 foundation_test(test_core_scalar_oracle)
+crucible_property_test(test_core_scalar_oracle)
 # The fixed text and the padded text of the Report family give the text of
 # printf for each value, count of decimals, width, side and sign.
 foundation_test(test_core_fixed_text)
@@ -5073,6 +5075,7 @@ foundation_neg_compile_test(neg_core_match_enum_linear_capture
 # long double are no number of the family.  The two operands of an
 # operation have one type, and widening_mul takes unsigned operands.
 foundation_test(test_core_scalar_arith)
+crucible_property_test(test_core_scalar_arith)
 
 foundation_neg_compile_test(neg_core_scalar_max_of_bool
   "use of invalid variable template .max_of<bool>."
@@ -5125,6 +5128,7 @@ foundation_neg_compile_test(neg_core_strict_from_narrower_integer
 # only from its two doors, widen takes only a pair whose values all fit, and
 # narrow gives an integer.
 foundation_test(test_core_scalar_convert)
+crucible_property_test(test_core_scalar_convert)
 
 foundation_neg_compile_test(neg_core_scalar_compare_float
   "no matching function for call to .compare\\(double, double\\)."
@@ -5160,6 +5164,7 @@ foundation_neg_compile_test(neg_core_scalar_unsigned_abs_unsigned
 # The bit operations.  Each operation other than byteswap takes an unsigned
 # value, and the Integer gate refuses bool.
 foundation_test(test_core_scalar_bits)
+crucible_property_test(test_core_scalar_bits)
 
 foundation_neg_compile_test(neg_core_scalar_popcount_signed
   "no matching function for call to .popcount\\(int\\)."
@@ -5171,6 +5176,7 @@ foundation_neg_compile_test(neg_core_scalar_rotl_bool
 # The operations of a floating value.  Each one takes float or double, so
 # long double and an integer do not compile.
 foundation_test(test_core_scalar_float)
+crucible_property_test(test_core_scalar_float)
 
 foundation_neg_compile_test(neg_core_scalar_fp_long_double
   "no matching function for call to .is_nan\\(long double\\)."
@@ -5182,6 +5188,7 @@ foundation_neg_compile_test(neg_core_scalar_fp_sqrt_integer
 # exchange and swap move a value with no throw.  A Pinned type does not
 # move, and a const object cannot take a value.
 foundation_test(test_core_scalar_values)
+crucible_property_test(test_core_scalar_values)
 
 foundation_neg_compile_test(neg_core_scalar_exchange_pinned
   "no matching function for call to .exchange\\(Anchored&, Anchored\\)."
@@ -5245,6 +5252,7 @@ foundation_neg_compile_test(neg_core_values_as_const_temporary
 # An Id holds an unsigned word of a tag class, with no default constructor
 # and no arithmetic.  Its highest word is the niche of its Option.
 foundation_test(test_core_scalar_id)
+crucible_property_test(test_core_scalar_id)
 
 foundation_neg_compile_test(neg_core_scalar_id_signed_word
   "template constraint failure for .template<class Tag, class Word>  requires \\(UnsignedInteger<Word>\\) && \\(is_class_v<Tag>\\) class foundation::core::Id."
@@ -5264,6 +5272,7 @@ foundation_neg_compile_test(neg_core_scalar_id_default
 # units, a conversion keeps the dimension, and a float quantity and an
 # integer quantity do not meet in one operation.
 foundation_test(test_core_scalar_quantity)
+crucible_property_test(test_core_scalar_quantity)
 
 foundation_neg_compile_test(neg_core_scalar_quantity_not_a_unit
   "template constraint failure for .template<class UnitTag, class Rep>  requires \\(QuantityUnit<UnitTag>\\) && \\(Arithmetic<Rep>\\) class foundation::core::Quantity."

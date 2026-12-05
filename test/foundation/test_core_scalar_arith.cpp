@@ -1,7 +1,8 @@
 // Tests of foundation/core/Arithmetic.h at run time.  Each operation is
 // compared with a model in a 128-bit integer: over each pair of 8-bit
-// values, over each pair of the edge values of each width, and over Philox
-// pairs of each width.  The checked form has a value exactly when the exact
+// values, over each pair of the edge values of each width, and over the
+// pairs of a property of each width (fixy/check/Property.h), which shrinks a
+// failure to a small pair.  The checked form has a value exactly when the exact
 // result fits, the wrapping form is the exact result modulo 2^bits, and the
 // saturating form is the exact result clamped to the limits.  A zero divisor
 // of saturating_div ends the process.  checked_mul_div agrees with a long
@@ -18,9 +19,10 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 #include <type_traits>
@@ -29,6 +31,11 @@ namespace {
 
 namespace core = ::foundation::core;
 using core::Option;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 
 __extension__ using Signed128 = __int128;
 __extension__ using Unsigned128 = unsigned __int128;
@@ -99,66 +106,66 @@ template <class T>
     return Exact<T>{negative ? -signed_magnitude : signed_magnitude, true};
 }
 
-// Each operation of the header on one pair, against the model.
+// True when each operation of the header on one pair agrees with the model.
 template <class T>
-void check_pair(T left, T right) {
+[[nodiscard]] bool agrees_on_pair(T left, T right) noexcept {
     T const a = opaque(left);
     T const b = opaque(right);
     Signed128 const sum = static_cast<Signed128>(a) + static_cast<Signed128>(b);
     Signed128 const difference = static_cast<Signed128>(a) - static_cast<Signed128>(b);
     Exact<T> const product = exact_product(a, b);
 
-    CRUCIBLE_FATAL_INVARIANT(core::checked_add(a, b).is_some() == fits<T>(sum));
-    CRUCIBLE_FATAL_INVARIANT(!fits<T>(sum) || holds(core::checked_add(a, b), static_cast<T>(sum)));
-    CRUCIBLE_FATAL_INVARIANT(core::wrapping_add(a, b) == modulo<T>(static_cast<Unsigned128>(sum)));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_add(a, b) == clamp_to<T>(sum));
+    if (core::checked_add(a, b).is_some() != fits<T>(sum)) return false;
+    if (fits<T>(sum) && !holds(core::checked_add(a, b), static_cast<T>(sum))) return false;
+    if (core::wrapping_add(a, b) != modulo<T>(static_cast<Unsigned128>(sum))) return false;
+    if (core::saturating_add(a, b) != clamp_to<T>(sum)) return false;
 
-    CRUCIBLE_FATAL_INVARIANT(core::checked_sub(a, b).is_some() == fits<T>(difference));
-    CRUCIBLE_FATAL_INVARIANT(!fits<T>(difference) || holds(core::checked_sub(a, b), static_cast<T>(difference)));
-    CRUCIBLE_FATAL_INVARIANT(core::wrapping_sub(a, b) == modulo<T>(static_cast<Unsigned128>(difference)));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_sub(a, b) == clamp_to<T>(difference));
+    if (core::checked_sub(a, b).is_some() != fits<T>(difference)) return false;
+    if (fits<T>(difference) && !holds(core::checked_sub(a, b), static_cast<T>(difference))) return false;
+    if (core::wrapping_sub(a, b) != modulo<T>(static_cast<Unsigned128>(difference))) return false;
+    if (core::saturating_sub(a, b) != clamp_to<T>(difference)) return false;
 
     bool const product_fits = product.fits_model && fits<T>(product.value);
-    CRUCIBLE_FATAL_INVARIANT(core::checked_mul(a, b).is_some() == product_fits);
-    CRUCIBLE_FATAL_INVARIANT(!product_fits || holds(core::checked_mul(a, b), static_cast<T>(product.value)));
+    if (core::checked_mul(a, b).is_some() != product_fits) return false;
+    if (product_fits && !holds(core::checked_mul(a, b), static_cast<T>(product.value))) return false;
     Unsigned128 const wide_product =
         static_cast<Unsigned128>(static_cast<Signed128>(a)) * static_cast<Unsigned128>(static_cast<Signed128>(b));
-    CRUCIBLE_FATAL_INVARIANT(core::wrapping_mul(a, b) == modulo<T>(wide_product));
+    if (core::wrapping_mul(a, b) != modulo<T>(wide_product)) return false;
     T const saturated = product.fits_model ? clamp_to<T>(product.value)
                                            : (is_negative(a) != is_negative(b) ? core::min_of<T> : core::max_of<T>);
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_mul(a, b) == saturated);
+    if (core::saturating_mul(a, b) != saturated) return false;
 
     // A strict form gives the exact result where it fits, and Strict<T> is
     // the strict form.  The death tests below end each other pair.
     core::Strict<T> const strict_a{a};
     core::Strict<T> const strict_b{b};
     if (fits<T>(sum)) {
-        CRUCIBLE_FATAL_INVARIANT(core::strict_add(a, b) == static_cast<T>(sum));
-        CRUCIBLE_FATAL_INVARIANT((strict_a + strict_b).raw() == static_cast<T>(sum));
+        if (core::strict_add(a, b) != static_cast<T>(sum)) return false;
+        if ((strict_a + strict_b).raw() != static_cast<T>(sum)) return false;
     }
     if (fits<T>(difference)) {
-        CRUCIBLE_FATAL_INVARIANT(core::strict_sub(a, b) == static_cast<T>(difference));
-        CRUCIBLE_FATAL_INVARIANT((strict_a - strict_b).raw() == static_cast<T>(difference));
+        if (core::strict_sub(a, b) != static_cast<T>(difference)) return false;
+        if ((strict_a - strict_b).raw() != static_cast<T>(difference)) return false;
     }
     if (product_fits) {
-        CRUCIBLE_FATAL_INVARIANT(core::strict_mul(a, b) == static_cast<T>(product.value));
-        CRUCIBLE_FATAL_INVARIANT((strict_a * strict_b).raw() == static_cast<T>(product.value));
+        if (core::strict_mul(a, b) != static_cast<T>(product.value)) return false;
+        if ((strict_a * strict_b).raw() != static_cast<T>(product.value)) return false;
     }
 
     if (b == T{0}) {
-        CRUCIBLE_FATAL_INVARIANT(core::checked_div(a, b).is_none() && core::checked_rem(a, b).is_none());
+        if (core::checked_div(a, b).is_some() || core::checked_rem(a, b).is_some()) return false;
     } else {
         Signed128 const quotient = static_cast<Signed128>(a) / static_cast<Signed128>(b);
         Signed128 const remainder = static_cast<Signed128>(a) % static_cast<Signed128>(b);
-        CRUCIBLE_FATAL_INVARIANT(core::checked_div(a, b).is_some() == fits<T>(quotient));
-        CRUCIBLE_FATAL_INVARIANT(!fits<T>(quotient) || holds(core::checked_div(a, b), static_cast<T>(quotient)));
-        CRUCIBLE_FATAL_INVARIANT(holds(core::checked_rem(a, b), static_cast<T>(remainder)));
-        CRUCIBLE_FATAL_INVARIANT(core::saturating_div(a, b) == clamp_to<T>(quotient));
-        CRUCIBLE_FATAL_INVARIANT(core::strict_rem(a, b) == static_cast<T>(remainder));
-        CRUCIBLE_FATAL_INVARIANT((strict_a % strict_b).raw() == static_cast<T>(remainder));
+        if (core::checked_div(a, b).is_some() != fits<T>(quotient)) return false;
+        if (fits<T>(quotient) && !holds(core::checked_div(a, b), static_cast<T>(quotient))) return false;
+        if (!holds(core::checked_rem(a, b), static_cast<T>(remainder))) return false;
+        if (core::saturating_div(a, b) != clamp_to<T>(quotient)) return false;
+        if (core::strict_rem(a, b) != static_cast<T>(remainder)) return false;
+        if ((strict_a % strict_b).raw() != static_cast<T>(remainder)) return false;
         if (fits<T>(quotient)) {
-            CRUCIBLE_FATAL_INVARIANT(core::strict_div(a, b) == static_cast<T>(quotient));
-            CRUCIBLE_FATAL_INVARIANT((strict_a / strict_b).raw() == static_cast<T>(quotient));
+            if (core::strict_div(a, b) != static_cast<T>(quotient)) return false;
+            if ((strict_a / strict_b).raw() != static_cast<T>(quotient)) return false;
         }
     }
 
@@ -167,62 +174,64 @@ void check_pair(T left, T right) {
     Unsigned128 const left_magnitude = magnitude_of(a);
     Unsigned128 const right_magnitude = magnitude_of(b);
     if (divisor == 0) {
-        CRUCIBLE_FATAL_INVARIANT(left_magnitude == 0 && right_magnitude == 0);
+        if (left_magnitude != 0 || right_magnitude != 0) return false;
     } else {
-        CRUCIBLE_FATAL_INVARIANT(left_magnitude % divisor == 0 && right_magnitude % divisor == 0);
+        if (left_magnitude % divisor != 0 || right_magnitude % divisor != 0) return false;
         Unsigned128 const left_rest = left_magnitude / divisor;
         Unsigned128 const right_rest = right_magnitude / divisor;
-        CRUCIBLE_FATAL_INVARIANT(
-            core::gcd(opaque(static_cast<std::uint64_t>(left_rest)), static_cast<std::uint64_t>(right_rest)) == 1u
-            || left_rest == 0 || right_rest == 0);
+        if (!(core::gcd(opaque(static_cast<std::uint64_t>(left_rest)), static_cast<std::uint64_t>(right_rest)) == 1u
+              || left_rest == 0 || right_rest == 0)) {
+            return false;
+        }
     }
 
     // midpoint is the floor of the exact mean, and the two orders give one
     // result.
     Signed128 const mean = sum >= 0 ? sum / 2 : -((-sum + 1) / 2);
-    CRUCIBLE_FATAL_INVARIANT(core::midpoint(a, b) == static_cast<T>(mean));
-    CRUCIBLE_FATAL_INVARIANT(core::midpoint(b, a) == static_cast<T>(mean));
+    return core::midpoint(a, b) == static_cast<T>(mean) && core::midpoint(b, a) == static_cast<T>(mean);
 }
 
-// The negation and the shifts of one value, against the model.
+// True when the negation and the shifts of one value agree with the model.
 template <class T>
-void check_value(T input) {
+[[nodiscard]] bool agrees_on_value(T input) noexcept {
     T const value = opaque(input);
     Signed128 const negation = -static_cast<Signed128>(value);
-    CRUCIBLE_FATAL_INVARIANT(core::checked_neg(value).is_some() == fits<T>(negation));
-    CRUCIBLE_FATAL_INVARIANT(!fits<T>(negation) || holds(core::checked_neg(value), static_cast<T>(negation)));
-    CRUCIBLE_FATAL_INVARIANT(core::wrapping_neg(value) == modulo<T>(static_cast<Unsigned128>(negation)));
+    if (core::checked_neg(value).is_some() != fits<T>(negation)) return false;
+    if (fits<T>(negation) && !holds(core::checked_neg(value), static_cast<T>(negation))) return false;
+    if (core::wrapping_neg(value) != modulo<T>(static_cast<Unsigned128>(negation))) return false;
     if constexpr (std::is_signed_v<T>) {
         Signed128 const absolute = value < T{0} ? negation : static_cast<Signed128>(value);
-        CRUCIBLE_FATAL_INVARIANT(core::checked_abs(value).is_some() == fits<T>(absolute));
-        CRUCIBLE_FATAL_INVARIANT(!fits<T>(absolute) || holds(core::checked_abs(value), static_cast<T>(absolute)));
+        if (core::checked_abs(value).is_some() != fits<T>(absolute)) return false;
+        if (fits<T>(absolute) && !holds(core::checked_abs(value), static_cast<T>(absolute))) return false;
     }
     for (int count = -2; count < core::bits_of<T> + 2; ++count) {
         bool const in_range = count >= 0 && count < core::bits_of<T>;
         int const step = static_cast<int>(static_cast<unsigned>(count) & static_cast<unsigned>(core::bits_of<T> - 1));
         Signed128 const scaled = in_range ? static_cast<Signed128>(value) * (Signed128{1} << count) : 0;
-        CRUCIBLE_FATAL_INVARIANT(core::checked_shl(value, count).is_some() == (in_range && fits<T>(scaled)));
-        CRUCIBLE_FATAL_INVARIANT(!(in_range && fits<T>(scaled))
-                                 || holds(core::checked_shl(value, count), static_cast<T>(scaled)));
-        CRUCIBLE_FATAL_INVARIANT(core::checked_shr(value, count).is_some() == in_range);
+        if (core::checked_shl(value, count).is_some() != (in_range && fits<T>(scaled))) return false;
+        if (in_range && fits<T>(scaled) && !holds(core::checked_shl(value, count), static_cast<T>(scaled))) {
+            return false;
+        }
+        if (core::checked_shr(value, count).is_some() != in_range) return false;
         // The right shift is the floor of the quotient by 2^n.
         Signed128 const power = Signed128{1} << step;
         Signed128 const floored = static_cast<Signed128>(value) >= 0
                                     ? static_cast<Signed128>(value) / power
                                     : -((-static_cast<Signed128>(value) + power - 1) / power);
-        CRUCIBLE_FATAL_INVARIANT(!in_range || holds(core::checked_shr(value, count), static_cast<T>(floored)));
+        if (in_range && !holds(core::checked_shr(value, count), static_cast<T>(floored))) return false;
         if (in_range && fits<T>(scaled)) {
-            CRUCIBLE_FATAL_INVARIANT(core::strict_shl(value, count) == static_cast<T>(scaled));
-            CRUCIBLE_FATAL_INVARIANT((core::Strict<T>{value} << count).raw() == static_cast<T>(scaled));
+            if (core::strict_shl(value, count) != static_cast<T>(scaled)) return false;
+            if ((core::Strict<T>{value} << count).raw() != static_cast<T>(scaled)) return false;
         }
         if (in_range) {
-            CRUCIBLE_FATAL_INVARIANT(core::strict_shr(value, count) == static_cast<T>(floored));
-            CRUCIBLE_FATAL_INVARIANT((core::Strict<T>{value} >> count).raw() == static_cast<T>(floored));
+            if (core::strict_shr(value, count) != static_cast<T>(floored)) return false;
+            if ((core::Strict<T>{value} >> count).raw() != static_cast<T>(floored)) return false;
         }
-        CRUCIBLE_FATAL_INVARIANT(core::wrapping_shr(value, count) == static_cast<T>(floored));
+        if (core::wrapping_shr(value, count) != static_cast<T>(floored)) return false;
         Unsigned128 const shifted = static_cast<Unsigned128>(static_cast<Signed128>(value)) << step;
-        CRUCIBLE_FATAL_INVARIANT(core::wrapping_shl(value, count) == modulo<T>(shifted));
+        if (core::wrapping_shl(value, count) != modulo<T>(shifted)) return false;
     }
+    return true;
 }
 
 // The values at the edges of a type: the limits, zero, one, minus one and
@@ -258,34 +267,33 @@ inline constexpr int edge_count = 10;
 template <class T>
 void check_edges() {
     for (int first = 0; first < edge_count; ++first) {
-        check_value(edge_value<T>(first));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_value(edge_value<T>(first)));
         for (int second = 0; second < edge_count; ++second) {
-            check_pair(edge_value<T>(first), edge_value<T>(second));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_pair(edge_value<T>(first), edge_value<T>(second)));
         }
     }
 }
 
+// The property: each operation agrees with the model on a pair of each
+// magnitude, and on a pair with a right operand below 64, which reaches the
+// small divisors and the shifts.
 template <class T>
-void check_random(std::uint64_t seed, int count) {
-    ::crucible::test::PhiloxStream stream{seed};
-    for (int index = 0; index < count; ++index) {
-        T const left = static_cast<T>(stream.next_wide());
-        T const right = static_cast<T>(stream.next_wide());
-        // A narrow right operand reaches the small divisors and the shifts.
-        T const small = static_cast<T>(stream.below(64));
-        check_pair(left, right);
-        check_pair(left, small);
-        check_value(left);
-    }
+void check_draws(Test const& test, PropertyPlan const& plan, core::TextView name) {
+    property(test, plan, name, RunCount{20000}, [](Draw& draw) noexcept {
+        T const left = draw.magnitude<T>();
+        T const right = draw.magnitude<T>();
+        T const small = draw.integer<T>(T{0}, T{63});
+        return agrees_on_pair(left, right) && agrees_on_pair(left, small) && agrees_on_value(left);
+    });
 }
 
 void test_each_pair_of_bytes() {
     for (int left = 0; left < 256; ++left) {
-        check_value(static_cast<std::uint8_t>(left));
-        check_value(static_cast<std::int8_t>(left));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_value(static_cast<std::uint8_t>(left)));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_value(static_cast<std::int8_t>(left)));
         for (int right = 0; right < 256; ++right) {
-            check_pair(static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right));
-            check_pair(static_cast<std::int8_t>(left), static_cast<std::int8_t>(right));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_pair(static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right)));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_pair(static_cast<std::int8_t>(left), static_cast<std::int8_t>(right)));
         }
     }
 }
@@ -301,41 +309,43 @@ void test_edges_of_each_width() {
     check_edges<unsigned long long>();
 }
 
-void test_philox_pairs_of_each_width() {
-    check_random<std::int16_t>(42, 20000);
-    check_random<std::uint16_t>(43, 20000);
-    check_random<std::int32_t>(44, 20000);
-    check_random<std::uint32_t>(45, 20000);
-    check_random<std::int64_t>(46, 20000);
-    check_random<std::uint64_t>(47, 20000);
+void test_drawn_pairs_of_each_width(Test const& test, PropertyPlan const& plan) {
+    check_draws<std::int16_t>(test, plan, "the operations of int16 agree with the model");
+    check_draws<std::uint16_t>(test, plan, "the operations of uint16 agree with the model");
+    check_draws<std::int32_t>(test, plan, "the operations of int32 agree with the model");
+    check_draws<std::uint32_t>(test, plan, "the operations of uint32 agree with the model");
+    check_draws<std::int64_t>(test, plan, "the operations of int64 agree with the model");
+    check_draws<std::uint64_t>(test, plan, "the operations of uint64 agree with the model");
 }
 
-// The widening product of two words is the 128-bit product, with the low
-// half first.
+// True when the widening product of two words is the 128-bit product, with
+// the low half first.
 template <class T>
-void check_widening(T left, T right) {
+[[nodiscard]] bool agrees_on_widening(T left, T right) noexcept {
     Unsigned128 const product = static_cast<Unsigned128>(opaque(left)) * static_cast<Unsigned128>(opaque(right));
     core::WideProduct<T> const halves = core::widening_mul(opaque(left), opaque(right));
-    CRUCIBLE_FATAL_INVARIANT(halves.low == static_cast<T>(product));
-    CRUCIBLE_FATAL_INVARIANT(halves.high == static_cast<T>(product >> core::bits_of<T>));
+    return halves.low == static_cast<T>(product) && halves.high == static_cast<T>(product >> core::bits_of<T>);
 }
 
-void test_widening_mul() {
+void test_widening_mul(Test const& test, PropertyPlan const& plan) {
     for (int left = 0; left < 256; ++left) {
         for (int right = 0; right < 256; ++right) {
-            check_widening(static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right));
+            CRUCIBLE_FATAL_INVARIANT(
+                agrees_on_widening(static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right)));
         }
     }
-    ::crucible::test::PhiloxStream stream{48};
-    for (int index = 0; index < 100000; ++index) {
-        std::uint64_t const left = stream.next_wide();
-        std::uint64_t const right = stream.next_wide();
-        check_widening(left, right);
-        check_widening(static_cast<std::uint32_t>(left), static_cast<std::uint32_t>(right));
-        check_widening(static_cast<std::uint16_t>(left), static_cast<std::uint16_t>(right));
-    }
-    check_widening(core::max_of<std::uint64_t>, core::max_of<std::uint64_t>);
-    check_widening(core::max_of<unsigned long long>, core::max_of<unsigned long long>);
+    property(test, plan, "the widening product is the 128-bit product", RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const left = draw.word();
+        std::uint64_t const right = draw.word();
+        std::uint32_t const half_left = draw.magnitude<std::uint32_t>();
+        std::uint32_t const half_right = draw.magnitude<std::uint32_t>();
+        std::uint16_t const short_left = draw.magnitude<std::uint16_t>();
+        std::uint16_t const short_right = draw.magnitude<std::uint16_t>();
+        return agrees_on_widening(left, right) && agrees_on_widening(half_left, half_right)
+            && agrees_on_widening(short_left, short_right);
+    });
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_widening(core::max_of<std::uint64_t>, core::max_of<std::uint64_t>));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_widening(core::max_of<unsigned long long>, core::max_of<unsigned long long>));
 }
 
 // The floor of a * b / c of the exact product, or no value: the model takes
@@ -359,53 +369,57 @@ template <class T>
     return Option<T>::some(static_cast<T>(quotient));
 }
 
+// True when checked_mul_div and mul_div_floor agree with the long division.
 template <class T>
-void check_mul_div(T left, T right, T divisor) {
+[[nodiscard]] bool agrees_on_mul_div(T left, T right, T divisor) noexcept {
     Option<T> const expected = long_division(left, right, divisor);
     Option<T> const found = core::checked_mul_div(opaque(left), opaque(right), opaque(divisor));
-    CRUCIBLE_FATAL_INVARIANT(found.is_some() == expected.is_some());
-    CRUCIBLE_FATAL_INVARIANT(Option<T>{found}.value_or(T{0}) == Option<T>{expected}.value_or(T{0}));
-    if (expected.is_some()) {
-        CRUCIBLE_FATAL_INVARIANT(core::mul_div_floor(opaque(left), opaque(right), opaque(divisor))
-                                 == Option<T>{expected}.value_or(T{0}));
-    }
+    if (found.is_some() != expected.is_some()) return false;
+    if (Option<T>{found}.value_or(T{0}) != Option<T>{expected}.value_or(T{0})) return false;
+    return expected.is_none()
+        || core::mul_div_floor(opaque(left), opaque(right), opaque(divisor)) == Option<T>{expected}.value_or(T{0});
+}
+
+// True when the quotient of a drawn product agrees with the long division.
+// The left operand takes each value, and the right operand and the divisor
+// take each magnitude, so small divisors and quotients past the type both
+// occur.
+template <class T>
+[[nodiscard]] bool agrees_on_drawn_mul_div(Draw& draw) noexcept {
+    T const left = draw.integer<T>(T{0}, core::max_of<T>);
+    T const right = draw.magnitude<T>();
+    T const divisor = draw.magnitude<T>();
+    return agrees_on_mul_div(left, right, divisor);
 }
 
 // checked_mul_div agrees with the long division of the exact product: over
-// each triple of 4-bit values, over the edges of each width, and over Philox
-// triples of each width.  The divisor of a random triple is a random word
-// shifted right by a random count, so small divisors and quotients past the
-// type both occur.
-void test_mul_div_against_long_division() {
+// each triple of 4-bit values, over the edges of each width, and over the
+// drawn triples of a property of each width.
+void test_mul_div_against_long_division(Test const& test, PropertyPlan const& plan) {
     for (unsigned left = 0; left < 16; ++left) {
         for (unsigned right = 0; right < 16; ++right) {
             for (unsigned divisor = 0; divisor < 16; ++divisor) {
-                check_mul_div(static_cast<std::uint8_t>(left * 17), static_cast<std::uint8_t>(right * 17),
-                              static_cast<std::uint8_t>(divisor));
+                CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(static_cast<std::uint8_t>(left * 17),
+                                                           static_cast<std::uint8_t>(right * 17),
+                                                           static_cast<std::uint8_t>(divisor)));
             }
         }
     }
     std::uint64_t const top = core::max_of<std::uint64_t>;
-    check_mul_div(top, top, top);
-    check_mul_div(top, top, top - 1);
-    check_mul_div(top, std::uint64_t{1}, std::uint64_t{1});
-    check_mul_div(top, std::uint64_t{2}, std::uint64_t{2});
-    check_mul_div(top, std::uint64_t{2}, std::uint64_t{1});
-    check_mul_div(std::uint64_t{1} << 63, std::uint64_t{2}, std::uint64_t{2});
-    check_mul_div(std::uint64_t{0}, top, std::uint64_t{0});
-    check_mul_div(core::max_of<std::uint32_t>, core::max_of<std::uint32_t>, core::max_of<std::uint32_t>);
-    check_mul_div(core::max_of<std::uint32_t>, std::uint32_t{2}, std::uint32_t{1});
-    ::crucible::test::PhiloxStream stream{50};
-    for (int index = 0; index < 100000; ++index) {
-        std::uint64_t const left = stream.next_wide();
-        std::uint64_t const right = stream.next_wide() >> stream.below(64);
-        std::uint64_t const divisor = stream.next_wide() >> stream.below(64);
-        check_mul_div(left, right, divisor);
-        check_mul_div(static_cast<std::uint32_t>(left), static_cast<std::uint32_t>(right),
-                      static_cast<std::uint32_t>(divisor));
-        check_mul_div(static_cast<std::uint16_t>(left), static_cast<std::uint16_t>(right),
-                      static_cast<std::uint16_t>(divisor));
-    }
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(top, top, top));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(top, top, top - 1));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(top, std::uint64_t{1}, std::uint64_t{1}));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(top, std::uint64_t{2}, std::uint64_t{2}));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(top, std::uint64_t{2}, std::uint64_t{1}));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(std::uint64_t{1} << 63, std::uint64_t{2}, std::uint64_t{2}));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(std::uint64_t{0}, top, std::uint64_t{0}));
+    CRUCIBLE_FATAL_INVARIANT(
+        agrees_on_mul_div(core::max_of<std::uint32_t>, core::max_of<std::uint32_t>, core::max_of<std::uint32_t>));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_mul_div(core::max_of<std::uint32_t>, std::uint32_t{2}, std::uint32_t{1}));
+    property(test, plan, "checked_mul_div agrees with the long division", RunCount{100000}, [](Draw& draw) noexcept {
+        return agrees_on_drawn_mul_div<std::uint64_t>(draw) && agrees_on_drawn_mul_div<std::uint32_t>(draw)
+            && agrees_on_drawn_mul_div<std::uint16_t>(draw);
+    });
 }
 
 // gcd agrees with the algorithm of Euclid, also at the minimum of a signed
@@ -422,17 +436,16 @@ template <class T>
     return static_cast<std::make_unsigned_t<T>>(first);
 }
 
-void test_gcd_against_euclid() {
-    ::crucible::test::PhiloxStream stream{49};
-    for (int index = 0; index < 100000; ++index) {
-        std::uint64_t const left = stream.next_wide();
-        std::uint64_t const right = stream.next_wide() >> stream.below(64);
-        CRUCIBLE_FATAL_INVARIANT(core::gcd(opaque(left), opaque(right)) == euclid(left, right));
-        auto const signed_left = static_cast<std::int64_t>(left);
-        auto const signed_right = static_cast<std::int64_t>(right);
-        CRUCIBLE_FATAL_INVARIANT(core::gcd(opaque(signed_left), opaque(signed_right))
-                                 == euclid(signed_left, signed_right));
-    }
+void test_gcd_against_euclid(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "gcd agrees with the algorithm of Euclid", RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const left = draw.word();
+        std::uint64_t const right = draw.magnitude<std::uint64_t>();
+        std::int64_t const signed_left =
+            draw.integer<std::int64_t>(core::min_of<std::int64_t>, core::max_of<std::int64_t>);
+        std::int64_t const signed_right = draw.magnitude<std::int64_t>();
+        return core::gcd(opaque(left), opaque(right)) == euclid(left, right)
+            && core::gcd(opaque(signed_left), opaque(signed_right)) == euclid(signed_left, signed_right);
+    });
     CRUCIBLE_FATAL_INVARIANT(core::gcd(opaque(core::min_of<std::int64_t>), std::int64_t{0}) == std::uint64_t{1} << 63);
     CRUCIBLE_FATAL_INVARIANT(core::gcd(opaque(std::int32_t{0}), std::int32_t{0}) == 0u);
 }
@@ -626,18 +639,18 @@ void test_strict_compound_forms() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_each_pair_of_bytes();
     test_edges_of_each_width();
-    test_philox_pairs_of_each_width();
-    test_widening_mul();
-    test_gcd_against_euclid();
-    test_mul_div_against_long_division();
-    test_saturating_div_ends_on_zero(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
-    test_mul_div_floor_ends(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
-    test_strict_sums_end(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
-    test_strict_refusals_end(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
-    test_strict_report_names_the_caller(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
+    test_drawn_pairs_of_each_width(test, plan);
+    test_widening_mul(test, plan);
+    test_gcd_against_euclid(test, plan);
+    test_mul_div_against_long_division(test, plan);
+    test_saturating_div_ends_on_zero(test);
+    test_mul_div_floor_ends(test);
+    test_strict_sums_end(test);
+    test_strict_refusals_end(test);
+    test_strict_report_names_the_caller(test);
     test_strict_compound_forms();
     return 0;
 }

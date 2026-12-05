@@ -10,7 +10,9 @@
 // whose bits change with the target, and fp::sqrt gives the canonical quiet
 // NaN, so the test compares only the class of such a result.  Each std form
 // stays in the one opt-out region of the class ORACLE, and each function of
-// the region takes and gives plain values only.
+// the region takes and gives plain values only.  The random inputs come from
+// properties of fixy/check/Property.h, which shrink a failure to a small
+// input.
 
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
@@ -21,10 +23,12 @@
 #include <foundation/core/Number.h>
 #include <foundation/core/Scalar.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <algorithm>
 #include <bit>
@@ -39,6 +43,11 @@ namespace {
 
 namespace core = ::foundation::core;
 namespace fp = ::foundation::core::fp;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 
 // The order of two values as a number: -1, 0 or 1.
 [[nodiscard]] int order_number(std::strong_ordering order) noexcept {
@@ -200,51 +209,38 @@ static_assert(float_limits_agree<float, std::uint32_t>() && float_limits_agree<d
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// A word of each magnitude: the shift makes a small word as frequent as a
-// large word.
-[[nodiscard]] std::uint64_t draw_word(::crucible::test::PhiloxStream& stream) noexcept {
-    return stream.next_wide() >> stream.below(64);
-}
-
-// A signed value of each magnitude and of each sign.
-[[nodiscard]] std::int64_t draw_signed(::crucible::test::PhiloxStream& stream) noexcept {
-    std::uint64_t const magnitude = draw_word(stream);
-    return static_cast<std::int64_t>(stream.below(2) == 0 ? magnitude : 0 - magnitude);
-}
-
-void check_bits(std::uint64_t word, int count) {
-    CRUCIBLE_FATAL_INVARIANT(core::popcount(word) == std_popcount(word));
-    CRUCIBLE_FATAL_INVARIANT(core::countl_zero(word) == std_countl_zero(word));
-    CRUCIBLE_FATAL_INVARIANT(core::countr_zero(word) == std_countr_zero(word));
-    CRUCIBLE_FATAL_INVARIANT(core::countl_one(word) == std_countl_one(word));
-    CRUCIBLE_FATAL_INVARIANT(core::countr_one(word) == std_countr_one(word));
-    CRUCIBLE_FATAL_INVARIANT(core::bit_width(word) == std_bit_width(word));
-    CRUCIBLE_FATAL_INVARIANT(core::has_single_bit(word) == std_has_single_bit(word));
-    CRUCIBLE_FATAL_INVARIANT(core::bit_floor(word) == std_bit_floor(word));
+// True when the bit operations agree with <bit> for word and count.
+[[nodiscard]] bool agrees_on_bits(std::uint64_t word, int count) noexcept {
+    if (core::popcount(word) != std_popcount(word)) return false;
+    if (core::countl_zero(word) != std_countl_zero(word)) return false;
+    if (core::countr_zero(word) != std_countr_zero(word)) return false;
+    if (core::countl_one(word) != std_countl_one(word)) return false;
+    if (core::countr_one(word) != std_countr_one(word)) return false;
+    if (core::bit_width(word) != std_bit_width(word)) return false;
+    if (core::has_single_bit(word) != std_has_single_bit(word)) return false;
+    if (core::bit_floor(word) != std_bit_floor(word)) return false;
     auto const short_word = static_cast<std::uint16_t>(word);
-    CRUCIBLE_FATAL_INVARIANT(core::countl_zero(short_word) == std_countl_zero_short(short_word));
+    if (core::countl_zero(short_word) != std_countl_zero_short(short_word)) return false;
     // A ceiling is never 0, so the fallback 0 shows an empty Option.
-    if (word <= (std::uint64_t{1} << 63)) {
-        CRUCIBLE_FATAL_INVARIANT(core::bit_ceil(word).value_or(0) == std_bit_ceil(word));
-    } else {
-        CRUCIBLE_FATAL_INVARIANT(core::bit_ceil(word).is_none());
-    }
-    CRUCIBLE_FATAL_INVARIANT(core::rotl(word, count) == std_rotl(word, count));
-    CRUCIBLE_FATAL_INVARIANT(core::rotr(word, count) == std_rotr(word, count));
-    CRUCIBLE_FATAL_INVARIANT(core::byteswap(word) == std_byteswap(word));
+    bool const is_ceiling = word <= (std::uint64_t{1} << 63) ? core::bit_ceil(word).value_or(0) == std_bit_ceil(word)
+                                                             : core::bit_ceil(word).is_none();
+    if (!is_ceiling) return false;
+    if (core::rotl(word, count) != std_rotl(word, count)) return false;
+    if (core::rotr(word, count) != std_rotr(word, count)) return false;
+    if (core::byteswap(word) != std_byteswap(word)) return false;
     auto const signed_short = static_cast<std::int16_t>(word);
-    CRUCIBLE_FATAL_INVARIANT(core::byteswap(signed_short) == std_byteswap_short(signed_short));
+    return core::byteswap(signed_short) == std_byteswap_short(signed_short);
 }
 
 // The bit operations agree with <bit> for each word and each count, also
-// for the minimum of int as a count.  Linear in the count of trials.
-void test_bit_operations_agree() {
-    ::crucible::test::PhiloxStream stream{0x5EED00000000B175u};
-    for (int trial = 0; trial < 20000; ++trial) {
-        std::uint64_t const word = opaque(draw_word(stream));
-        check_bits(word, opaque(static_cast<int>(stream.next_word())));
-        check_bits(word, opaque(static_cast<int>(stream.below(131)) - 65));
-    }
+// for the minimum of int as a count.  Linear in the count of runs.
+void test_bit_operations_agree(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "the bit operations agree with <bit>", RunCount{20000}, [](Draw& draw) noexcept {
+        std::uint64_t const word = opaque(draw.magnitude<std::uint64_t>());
+        int const any_count = opaque(draw.integer<int>(core::min_of<int>, core::max_of<int>));
+        int const near_count = opaque(draw.integer<int>(-65, 65));
+        return agrees_on_bits(word, any_count) && agrees_on_bits(word, near_count);
+    });
     core::FixedArray<std::uint64_t, 6> const words{std::uint64_t{0},
                                                    std::uint64_t{1},
                                                    std::uint64_t{2},
@@ -254,93 +250,103 @@ void test_bit_operations_agree() {
     core::FixedArray<int, 6> const counts{core::min_of<int>, core::max_of<int>, 0, -1, 64, -64};
     for (std::uint64_t const word : words) {
         for (int const count : counts) {
-            check_bits(opaque(word), opaque(count));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_bits(opaque(word), opaque(count)));
         }
     }
 }
 
-void check_compares(std::int64_t signed_value, std::uint64_t unsigned_value, std::int64_t other) {
-    CRUCIBLE_FATAL_INVARIANT(order_number(core::compare(signed_value, unsigned_value))
-                             == std_order(signed_value, unsigned_value));
+// True when the compares, the range tests, the narrowing, min, max and clamp
+// agree with their std forms.
+[[nodiscard]] bool agrees_on_compares(std::int64_t signed_value, std::uint64_t unsigned_value,
+                                      std::int64_t other) noexcept {
+    if (order_number(core::compare(signed_value, unsigned_value)) != std_order(signed_value, unsigned_value)) {
+        return false;
+    }
     auto const left = static_cast<std::uint32_t>(unsigned_value);
     auto const right = static_cast<std::int16_t>(signed_value);
-    CRUCIBLE_FATAL_INVARIANT(order_number(core::compare(left, right)) == std_order_short(left, right));
+    if (order_number(core::compare(left, right)) != std_order_short(left, right)) return false;
     bool const fits_byte = std_in_range_int8(signed_value);
-    CRUCIBLE_FATAL_INVARIANT(core::fits<std::int8_t>(signed_value) == fits_byte);
-    CRUCIBLE_FATAL_INVARIANT(core::narrow<std::int8_t>(signed_value).is_some() == fits_byte);
-    CRUCIBLE_FATAL_INVARIANT(!fits_byte || core::narrow<std::int8_t>(signed_value).value_or(0) == signed_value);
-    CRUCIBLE_FATAL_INVARIANT(core::fits<std::uint32_t>(signed_value) == std_in_range_uint32(signed_value));
-    CRUCIBLE_FATAL_INVARIANT(core::fits<std::int32_t>(unsigned_value) == std_in_range_int32(unsigned_value));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_narrow<std::int8_t>(signed_value)
-                             == std_saturating_cast_int8(signed_value));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_narrow<std::uint32_t>(signed_value)
-                             == std_saturating_cast_uint32(signed_value));
-    CRUCIBLE_FATAL_INVARIANT(core::min(signed_value, other) == std_min(signed_value, other));
-    CRUCIBLE_FATAL_INVARIANT(core::max(signed_value, other) == std_max(signed_value, other));
+    if (core::fits<std::int8_t>(signed_value) != fits_byte) return false;
+    if (core::narrow<std::int8_t>(signed_value).is_some() != fits_byte) return false;
+    if (fits_byte && core::narrow<std::int8_t>(signed_value).value_or(0) != signed_value) return false;
+    if (core::fits<std::uint32_t>(signed_value) != std_in_range_uint32(signed_value)) return false;
+    if (core::fits<std::int32_t>(unsigned_value) != std_in_range_int32(unsigned_value)) return false;
+    if (core::saturating_narrow<std::int8_t>(signed_value) != std_saturating_cast_int8(signed_value)) return false;
+    if (core::saturating_narrow<std::uint32_t>(signed_value) != std_saturating_cast_uint32(signed_value)) {
+        return false;
+    }
+    if (core::min(signed_value, other) != std_min(signed_value, other)) return false;
+    if (core::max(signed_value, other) != std_max(signed_value, other)) return false;
     std::int64_t const lo = std_min(other, signed_value);
     std::int64_t const hi = std_max(other, signed_value);
     core::Bounds<std::int64_t> const range =
         core::Bounds<std::int64_t>::of(lo, hi).expect("the minimum of two values is not more than their maximum");
     std::int64_t const value = static_cast<std::int64_t>(unsigned_value);
-    CRUCIBLE_FATAL_INVARIANT(core::clamp(value, range) == std_clamp(value, lo, hi));
+    return core::clamp(value, range) == std_clamp(value, lo, hi);
 }
 
 // The exact compares, the range tests and the narrowing agree with
 // std::cmp_less, std::in_range and std::saturating_cast, and min, max and
-// clamp agree with <algorithm> for integers.  Linear in the count of
-// trials.
-void test_compares_agree() {
-    ::crucible::test::PhiloxStream stream{0x5EED00000000C0A7u};
-    for (int trial = 0; trial < 20000; ++trial) {
-        check_compares(opaque(draw_signed(stream)), opaque(draw_word(stream)), opaque(draw_signed(stream)));
-    }
+// clamp agree with <algorithm> for integers.  Linear in the count of runs.
+void test_compares_agree(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "the compares agree with <utility>", RunCount{20000}, [](Draw& draw) noexcept {
+        std::int64_t const signed_value = opaque(draw.magnitude<std::int64_t>());
+        std::uint64_t const unsigned_value = opaque(draw.magnitude<std::uint64_t>());
+        std::int64_t const other = opaque(draw.magnitude<std::int64_t>());
+        return agrees_on_compares(signed_value, unsigned_value, other);
+    });
     core::FixedArray<std::int64_t, 8> const edges{
         core::min_of<std::int64_t>, core::max_of<std::int64_t>, std::int64_t{-1},         std::int64_t{0},
         std::int64_t{127},          std::int64_t{-129},         std::int64_t{4294967295}, std::int64_t{4294967296}};
     for (std::int64_t const edge : edges) {
         for (std::int64_t const other : edges) {
-            check_compares(opaque(edge), opaque(static_cast<std::uint64_t>(other)), opaque(other));
+            CRUCIBLE_FATAL_INVARIANT(
+                agrees_on_compares(opaque(edge), opaque(static_cast<std::uint64_t>(other)), opaque(other)));
         }
     }
 }
 
-void check_arithmetic(std::int32_t left, std::int32_t right) {
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_add(left, right) == std_saturating_add(left, right));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_sub(left, right) == std_saturating_sub(left, right));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_mul(left, right) == std_saturating_mul(left, right));
+// True when the saturating arithmetic agrees with <numeric>.
+[[nodiscard]] bool agrees_on_arithmetic(std::int32_t left, std::int32_t right) noexcept {
+    if (core::saturating_add(left, right) != std_saturating_add(left, right)) return false;
+    if (core::saturating_sub(left, right) != std_saturating_sub(left, right)) return false;
+    if (core::saturating_mul(left, right) != std_saturating_mul(left, right)) return false;
     auto const first = static_cast<std::uint32_t>(left);
     auto const second = static_cast<std::uint32_t>(right);
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_add(first, second) == std_saturating_add_unsigned(first, second));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_sub(first, second) == std_saturating_sub_unsigned(first, second));
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_mul(first, second) == std_saturating_mul_unsigned(first, second));
+    return core::saturating_add(first, second) == std_saturating_add_unsigned(first, second)
+        && core::saturating_sub(first, second) == std_saturating_sub_unsigned(first, second)
+        && core::saturating_mul(first, second) == std_saturating_mul_unsigned(first, second);
 }
 
-void check_gcd(std::int64_t left, std::int64_t right) {
-    CRUCIBLE_FATAL_INVARIANT(core::gcd(left, right) == static_cast<std::uint64_t>(std_gcd(left, right)));
+// True when gcd agrees with <numeric>, signed and unsigned.
+[[nodiscard]] bool agrees_on_gcd(std::int64_t left, std::int64_t right) noexcept {
+    if (core::gcd(left, right) != static_cast<std::uint64_t>(std_gcd(left, right))) return false;
     auto const first = static_cast<std::uint64_t>(left);
     auto const second = static_cast<std::uint64_t>(right);
-    CRUCIBLE_FATAL_INVARIANT(core::gcd(first, second) == std_gcd_unsigned(first, second));
+    return core::gcd(first, second) == std_gcd_unsigned(first, second);
 }
 
 // The saturating arithmetic and gcd agree with <numeric>.  A shared factor
 // gives a gcd other than 1.  gcd of the minimum of a signed type has no std
-// answer, so the factors are below 2^21.  Linear in the count of trials.
-void test_arithmetic_agrees() {
-    ::crucible::test::PhiloxStream stream{0x5EED00000000A417u};
-    for (int trial = 0; trial < 20000; ++trial) {
-        check_arithmetic(opaque(static_cast<std::int32_t>(draw_signed(stream))),
-                         opaque(static_cast<std::int32_t>(draw_signed(stream))));
-        auto const factor = static_cast<std::int64_t>(stream.below(std::uint64_t{1} << 20) + 1);
-        auto const left = factor * static_cast<std::int64_t>(stream.below(std::uint64_t{1} << 21));
-        auto const right = factor * static_cast<std::int64_t>(stream.below(std::uint64_t{1} << 21));
-        check_gcd(opaque(stream.below(2) == 0 ? left : -left), opaque(right));
-    }
+// answer, so the factors are below 2^21.  Linear in the count of runs.
+void test_arithmetic_agrees(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "the saturating arithmetic and gcd agree with <numeric>", RunCount{20000},
+             [](Draw& draw) noexcept {
+                 std::int32_t const first = opaque(draw.magnitude<std::int32_t>());
+                 std::int32_t const second = opaque(draw.magnitude<std::int32_t>());
+                 std::int64_t const factor = draw.integer<std::int64_t>(1, std::int64_t{1} << 20);
+                 std::int64_t const left = factor * draw.integer<std::int64_t>(0, (std::int64_t{1} << 21) - 1);
+                 std::int64_t const right = factor * draw.integer<std::int64_t>(0, (std::int64_t{1} << 21) - 1);
+                 bool const is_negative = draw.boolean();
+                 return agrees_on_arithmetic(first, second)
+                     && agrees_on_gcd(opaque(is_negative ? -left : left), opaque(right));
+             });
     core::FixedArray<std::int32_t, 6> const edges{
         core::min_of<std::int32_t>, core::max_of<std::int32_t>, 0, -1, 1, 46341};
     for (std::int32_t const edge : edges) {
         for (std::int32_t const other : edges) {
-            check_arithmetic(opaque(edge), opaque(other));
-            check_gcd(opaque(std::int64_t{edge}), opaque(std::int64_t{other}));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_arithmetic(opaque(edge), opaque(other)));
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_gcd(opaque(std::int64_t{edge}), opaque(std::int64_t{other})));
         }
     }
 }
@@ -354,57 +360,60 @@ template <class T>
 [[nodiscard]] std::uint64_t bits_of_double(double value) noexcept { return core::bit_cast<std::uint64_t>(value); }
 [[nodiscard]] std::uint32_t bits_of_float(float value) noexcept { return core::bit_cast<std::uint32_t>(value); }
 
-void check_double(double value) {
-    CRUCIBLE_FATAL_INVARIANT(bits_of_double(value) == std_bits(value));
-    CRUCIBLE_FATAL_INVARIANT(family_classes(value) == std_classes(value));
-    CRUCIBLE_FATAL_INVARIANT(bits_of_double(fp::abs(value)) == std_bits(std_fabs(value)));
+// True when the bits, the classes, abs and sqrt of a double agree with the
+// std forms.
+[[nodiscard]] bool agrees_on_double(double value) noexcept {
+    if (bits_of_double(value) != std_bits(value)) return false;
+    if (family_classes(value) != std_classes(value)) return false;
+    if (bits_of_double(fp::abs(value)) != std_bits(std_fabs(value))) return false;
     double const root = fp::sqrt(value);
     double const expected = std_sqrt(value);
     if ((std_classes(expected) & 1) != 0) {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_double(root) == bits_of_double(core::quiet_nan_of<double>));
-    } else {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_double(root) == std_bits(expected));
+        return bits_of_double(root) == bits_of_double(core::quiet_nan_of<double>);
     }
+    return bits_of_double(root) == std_bits(expected);
 }
 
-void check_double_pair(double left, double right) {
-    CRUCIBLE_FATAL_INVARIANT(bits_of_double(fp::copy_sign(left, right)) == std_bits(std_copysign(left, right)));
-    CRUCIBLE_FATAL_INVARIANT(bits_of_double(core::min(left, right)) == std_bits(std_min_double(left, right)));
-    CRUCIBLE_FATAL_INVARIANT(bits_of_double(core::max(left, right)) == std_bits(std_max_double(left, right)));
-    CRUCIBLE_FATAL_INVARIANT(order_number(core::compare(fp::total_key(left), fp::total_key(right)))
-                             == std_total_order(left, right));
+// True when copy_sign, min, max and the total order of two doubles agree
+// with the std forms.
+[[nodiscard]] bool agrees_on_double_pair(double left, double right) noexcept {
+    return bits_of_double(fp::copy_sign(left, right)) == std_bits(std_copysign(left, right))
+        && bits_of_double(core::min(left, right)) == std_bits(std_min_double(left, right))
+        && bits_of_double(core::max(left, right)) == std_bits(std_max_double(left, right))
+        && order_number(core::compare(fp::total_key(left), fp::total_key(right))) == std_total_order(left, right);
 }
 
-void check_double_triple(double left, double right, double addend) {
+// True when the fused multiply-add of three doubles agrees with std::fma.
+[[nodiscard]] bool agrees_on_double_triple(double left, double right, double addend) noexcept {
     double const fused = fp::fma(left, right, addend);
     double const expected = std_fma(left, right, addend);
     if ((std_classes(expected) & 1) != 0) {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_double(fused) == bits_of_double(core::quiet_nan_of<double>));
-    } else {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_double(fused) == std_bits(expected));
+        return bits_of_double(fused) == bits_of_double(core::quiet_nan_of<double>);
     }
+    return bits_of_double(fused) == std_bits(expected);
 }
 
-void check_float(float value, float other, float addend) {
-    CRUCIBLE_FATAL_INVARIANT(bits_of_float(value) == std_bits_float(value));
-    CRUCIBLE_FATAL_INVARIANT(family_classes(value) == std_classes_float(value));
-    CRUCIBLE_FATAL_INVARIANT(bits_of_float(fp::abs(value)) == std_bits_float(std_fabs_float(value)));
+// True when each float operation agrees with its std form.
+[[nodiscard]] bool agrees_on_float(float value, float other, float addend) noexcept {
+    if (bits_of_float(value) != std_bits_float(value)) return false;
+    if (family_classes(value) != std_classes_float(value)) return false;
+    if (bits_of_float(fp::abs(value)) != std_bits_float(std_fabs_float(value))) return false;
     float const root = fp::sqrt(value);
     float const expected_root = std_sqrt_float(value);
-    if ((std_classes_float(expected_root) & 1) != 0) {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_float(root) == bits_of_float(core::quiet_nan_of<float>));
-    } else {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_float(root) == std_bits_float(expected_root));
+    bool const is_root_agreed = (std_classes_float(expected_root) & 1) != 0
+                                  ? bits_of_float(root) == bits_of_float(core::quiet_nan_of<float>)
+                                  : bits_of_float(root) == std_bits_float(expected_root);
+    if (!is_root_agreed) return false;
+    if (order_number(core::compare(fp::total_key(value), fp::total_key(other)))
+        != std_total_order_float(value, other)) {
+        return false;
     }
-    CRUCIBLE_FATAL_INVARIANT(order_number(core::compare(fp::total_key(value), fp::total_key(other)))
-                             == std_total_order_float(value, other));
     float const fused = fp::fma(value, other, addend);
     float const expected_fused = std_fma_float(value, other, addend);
     if ((std_classes_float(expected_fused) & 1) != 0) {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_float(fused) == bits_of_float(core::quiet_nan_of<float>));
-    } else {
-        CRUCIBLE_FATAL_INVARIANT(bits_of_float(fused) == std_bits_float(expected_fused));
+        return bits_of_float(fused) == bits_of_float(core::quiet_nan_of<float>);
     }
+    return bits_of_float(fused) == std_bits_float(expected_fused);
 }
 
 // The bits of each special double: each zero, each one, each infinity, a
@@ -423,54 +432,59 @@ constexpr core::FixedArray<std::uint32_t, 17> kSpecialFloats{
     0x7F800001u, 0x00800000u, 0x00000001u, 0x807FFFFFu, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x3F000000u, 0x40000000u};
 
 // The float operations, bit_cast and the total order agree with <cmath>,
-// <bit> and std::strong_order for each special value and for random bits.
+// <bit> and std::strong_order for each special value and for drawn bits.
 // A value in [1, 2) makes the fused multiply-add round.  The specials are
-// cubic in their count, and the random part is linear in the count of
-// trials.
-void test_floats_agree() {
+// cubic in their count, and the drawn part is linear in the count of runs.
+void test_floats_agree(Test const& test, PropertyPlan const& plan) {
     for (std::uint64_t const left_bits : kSpecialDoubles) {
         double const left = core::bit_cast<double>(opaque(left_bits));
-        check_double(left);
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_double(left));
         for (std::uint64_t const right_bits : kSpecialDoubles) {
             double const right = core::bit_cast<double>(opaque(right_bits));
-            check_double_pair(left, right);
+            CRUCIBLE_FATAL_INVARIANT(agrees_on_double_pair(left, right));
             for (std::uint64_t const addend_bits : kSpecialDoubles) {
-                check_double_triple(left, right, core::bit_cast<double>(opaque(addend_bits)));
+                CRUCIBLE_FATAL_INVARIANT(
+                    agrees_on_double_triple(left, right, core::bit_cast<double>(opaque(addend_bits))));
             }
         }
     }
     for (std::uint32_t const value_bits : kSpecialFloats) {
         for (std::uint32_t const other_bits : kSpecialFloats) {
             for (std::uint32_t const addend_bits : kSpecialFloats) {
-                check_float(core::bit_cast<float>(opaque(value_bits)), core::bit_cast<float>(opaque(other_bits)),
-                            core::bit_cast<float>(opaque(addend_bits)));
+                CRUCIBLE_FATAL_INVARIANT(agrees_on_float(core::bit_cast<float>(opaque(value_bits)),
+                                                         core::bit_cast<float>(opaque(other_bits)),
+                                                         core::bit_cast<float>(opaque(addend_bits))));
             }
         }
     }
-    ::crucible::test::PhiloxStream stream{0x5EED00000000F10Au};
-    constexpr std::uint64_t one_bits = 0x3FF0000000000000u;
-    for (int trial = 0; trial < 20000; ++trial) {
-        double const left = core::bit_cast<double>(opaque(stream.next_wide()));
-        double const right = core::bit_cast<double>(opaque(stream.next_wide()));
-        check_double(left);
-        check_double_pair(left, right);
-        check_double_triple(left, right, core::bit_cast<double>(opaque(stream.next_wide())));
-        double const near_left = core::bit_cast<double>(opaque(one_bits | (stream.next_wide() >> 12)));
-        double const near_right = core::bit_cast<double>(opaque(one_bits | (stream.next_wide() >> 12)));
-        check_double_triple(near_left, near_right,
-                            -core::bit_cast<double>(opaque(one_bits | (stream.next_wide() >> 12))));
-        check_float(core::bit_cast<float>(opaque(stream.next_word())),
-                    core::bit_cast<float>(opaque(stream.next_word())),
-                    core::bit_cast<float>(opaque(stream.next_word())));
-    }
+    property(test, plan, "the float operations agree with <cmath>", RunCount{20000}, [](Draw& draw) noexcept {
+        constexpr std::uint64_t one_bits = 0x3FF0000000000000u;
+        constexpr std::uint64_t fraction_bits = (std::uint64_t{1} << 52) - 1;
+        double const left = core::bit_cast<double>(opaque(draw.word()));
+        double const right = core::bit_cast<double>(opaque(draw.word()));
+        double const addend = core::bit_cast<double>(opaque(draw.word()));
+        double const near_left =
+            core::bit_cast<double>(opaque(one_bits | draw.integer<std::uint64_t>(0, fraction_bits)));
+        double const near_right =
+            core::bit_cast<double>(opaque(one_bits | draw.integer<std::uint64_t>(0, fraction_bits)));
+        double const near_addend =
+            -core::bit_cast<double>(opaque(one_bits | draw.integer<std::uint64_t>(0, fraction_bits)));
+        float const value = core::bit_cast<float>(opaque(draw.integer<std::uint32_t>(0, 0xFFFFFFFFu)));
+        float const other = core::bit_cast<float>(opaque(draw.integer<std::uint32_t>(0, 0xFFFFFFFFu)));
+        float const float_addend = core::bit_cast<float>(opaque(draw.integer<std::uint32_t>(0, 0xFFFFFFFFu)));
+        return agrees_on_double(left) && agrees_on_double_pair(left, right)
+            && agrees_on_double_triple(left, right, addend)
+            && agrees_on_double_triple(near_left, near_right, near_addend)
+            && agrees_on_float(value, other, float_addend);
+    });
 }
 
 }  // namespace
 
-int main() {
-    test_bit_operations_agree();
-    test_compares_agree();
-    test_arithmetic_agrees();
-    test_floats_agree();
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
+    test_bit_operations_agree(test, plan);
+    test_compares_agree(test, plan);
+    test_arithmetic_agrees(test, plan);
+    test_floats_agree(test, plan);
     return 0;
 }

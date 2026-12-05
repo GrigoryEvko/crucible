@@ -2,19 +2,27 @@
 // value and puts the new one, and swap exchanges two values, for words, for
 // a class of two members and for a class that only moves.  A count of the
 // moves shows that each operation moves each value and copies none.  as_const
-// gives a view of the object itself.
+// gives a view of the object itself.  The drawn words come from a property of
+// fixy/check/Property.h, which shrinks a failure to small words.
 
 #include <foundation/core/Values.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
 namespace {
 
 namespace core = ::foundation::core;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 
 template <class T>
 [[gnu::noipa, nodiscard]] T opaque(T value) noexcept {
@@ -53,21 +61,19 @@ public:
     [[nodiscard]] bool is_held() const noexcept { return is_held_; }
 };
 
-void test_exchange_and_swap_of_words() {
-    ::crucible::test::PhiloxStream stream{70};
-    for (int index = 0; index < 100000; ++index) {
-        std::uint64_t const first = stream.next_wide();
-        std::uint64_t const second = stream.next_wide();
+void test_exchange_and_swap_of_words(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "exchange and swap of two words", RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const first = draw.word();
+        std::uint64_t const second = draw.word();
         std::uint64_t slot = opaque(first);
-        CRUCIBLE_FATAL_INVARIANT(core::exchange(slot, opaque(second)) == first);
-        CRUCIBLE_FATAL_INVARIANT(slot == second);
+        bool const is_exchanged = core::exchange(slot, opaque(second)) == first && slot == second;
         std::uint64_t left = opaque(first);
         std::uint64_t right = opaque(second);
         core::swap(left, right);
-        CRUCIBLE_FATAL_INVARIANT(left == second && right == first);
+        bool const is_swapped = left == second && right == first;
         core::swap(left, left);
-        CRUCIBLE_FATAL_INVARIANT(left == second);
-    }
+        return is_exchanged && is_swapped && left == second;
+    });
 }
 
 void test_exchange_and_swap_of_a_class() {
@@ -112,8 +118,8 @@ void test_as_const_views_the_object() {
 
 }  // namespace
 
-int main() {
-    test_exchange_and_swap_of_words();
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
+    test_exchange_and_swap_of_words(test, plan);
     test_exchange_and_swap_of_a_class();
     test_each_value_moves_and_none_copies();
     test_as_const_views_the_object();

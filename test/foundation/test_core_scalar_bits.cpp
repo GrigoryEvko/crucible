@@ -1,14 +1,17 @@
 // Tests of foundation/core/Bits.h at run time.  Each operation is compared
 // with a model that reads one bit at a time: over each 8-bit value, each
-// 16-bit value, and Philox values of 32 and 64 bits.  A rotation is compared
-// for a set of counts that holds the negative counts, the counts past the
-// width and the limits of int.
+// 16-bit value, and the values of 32 and 64 bits of a property
+// (fixy/check/Property.h), which shrinks a failure to a small value.  A
+// rotation is compared for a set of counts that holds the negative counts,
+// the counts past the width and the limits of int.
 
 #include <foundation/core/Bits.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
@@ -16,6 +19,11 @@ namespace {
 
 namespace core = ::foundation::core;
 using core::Option;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 
 // The value, through a call that the optimizer cannot read, so each
 // operation runs at run time.
@@ -110,45 +118,50 @@ void for_each_count(Body&& body) {
     body(core::max_of<int>);
 }
 
+// True when each count of the bits of value agrees with the model.
 template <class T>
-void check_counts(T value) {
+[[nodiscard]] bool agrees_on_counts(T value) noexcept {
     int const width = core::bits_of<T>;
     int const ones = model_popcount(value);
     int const leading = model_countl_zero(value);
-    CRUCIBLE_FATAL_INVARIANT(core::popcount(opaque(value)) == ones);
-    CRUCIBLE_FATAL_INVARIANT(core::countl_zero(opaque(value)) == leading);
-    CRUCIBLE_FATAL_INVARIANT(core::countr_zero(opaque(value)) == model_countr_zero(value));
-    CRUCIBLE_FATAL_INVARIANT(core::countl_one(opaque(value)) == model_countl_zero(static_cast<T>(~value)));
-    CRUCIBLE_FATAL_INVARIANT(core::countr_one(opaque(value)) == model_countr_zero(static_cast<T>(~value)));
-    CRUCIBLE_FATAL_INVARIANT(core::bit_width(opaque(value)) == width - leading);
-    CRUCIBLE_FATAL_INVARIANT(core::has_single_bit(opaque(value)) == (ones == 1));
+    if (core::popcount(opaque(value)) != ones) return false;
+    if (core::countl_zero(opaque(value)) != leading) return false;
+    if (core::countr_zero(opaque(value)) != model_countr_zero(value)) return false;
+    if (core::countl_one(opaque(value)) != model_countl_zero(static_cast<T>(~value))) return false;
+    if (core::countr_one(opaque(value)) != model_countr_zero(static_cast<T>(~value))) return false;
+    if (core::bit_width(opaque(value)) != width - leading) return false;
+    if (core::has_single_bit(opaque(value)) != (ones == 1)) return false;
 
     // The floor is the highest one bit alone, and the ceiling is the next
     // power when the value is not a power, or no value past the top bit.
     T const floor = value == T{0} ? T{0} : with_bit(T{0}, width - 1 - leading);
-    CRUCIBLE_FATAL_INVARIANT(core::bit_floor(opaque(value)) == floor);
+    if (core::bit_floor(opaque(value)) != floor) return false;
     Option<T> ceiling = core::bit_ceil(opaque(value));
+    bool is_ceiling = false;
     if (value <= T{1}) {
-        CRUCIBLE_FATAL_INVARIANT(ceiling.is_some() && static_cast<Option<T>&&>(ceiling).value_or(T{0}) == T{1});
+        is_ceiling = ceiling.is_some() && static_cast<Option<T>&&>(ceiling).value_or(T{0}) == T{1};
     } else if (ones == 1) {
-        CRUCIBLE_FATAL_INVARIANT(ceiling.is_some() && static_cast<Option<T>&&>(ceiling).value_or(T{0}) == value);
+        is_ceiling = ceiling.is_some() && static_cast<Option<T>&&>(ceiling).value_or(T{0}) == value;
     } else if (leading == 0) {
-        CRUCIBLE_FATAL_INVARIANT(ceiling.is_none());
+        is_ceiling = ceiling.is_none();
     } else {
         T const next = with_bit(T{0}, width - leading);
-        CRUCIBLE_FATAL_INVARIANT(ceiling.is_some() && static_cast<Option<T>&&>(ceiling).value_or(T{0}) == next);
+        is_ceiling = ceiling.is_some() && static_cast<Option<T>&&>(ceiling).value_or(T{0}) == next;
     }
-    CRUCIBLE_FATAL_INVARIANT(core::byteswap(opaque(value)) == model_byteswap(value));
+    return is_ceiling && core::byteswap(opaque(value)) == model_byteswap(value);
 }
 
+// True when each rotation of value agrees with the model.
 template <class T>
-void check_rotations(T value) {
-    for_each_count([value](int count) {
+[[nodiscard]] bool agrees_on_rotations(T value) noexcept {
+    bool is_agreed = true;
+    for_each_count([value, &is_agreed](int count) {
         T const left = model_rotl(value, count);
         T const right = model_rotl(value, -static_cast<long long>(count));
-        CRUCIBLE_FATAL_INVARIANT(core::rotl(opaque(value), opaque(count)) == left);
-        CRUCIBLE_FATAL_INVARIANT(core::rotr(opaque(value), opaque(count)) == right);
+        is_agreed = is_agreed && core::rotl(opaque(value), opaque(count)) == left
+                 && core::rotr(opaque(value), opaque(count)) == right;
     });
+    return is_agreed;
 }
 
 template <class T>
@@ -159,38 +172,41 @@ void check_masks() {
     for_each_count(check);
 }
 
-void test_each_value_of_8_and_16_bits() {
+void test_each_value_of_8_and_16_bits(Test const& test, PropertyPlan const& plan) {
     for (int value = 0; value < 256; ++value) {
-        check_counts(static_cast<std::uint8_t>(value));
-        check_rotations(static_cast<std::uint8_t>(value));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(static_cast<std::uint8_t>(value)));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_rotations(static_cast<std::uint8_t>(value)));
     }
     for (int value = 0; value < 65536; ++value) {
-        check_counts(static_cast<std::uint16_t>(value));
+        CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(static_cast<std::uint16_t>(value)));
     }
-    ::crucible::test::PhiloxStream stream{50};
-    for (int index = 0; index < 4096; ++index) {
-        check_rotations(static_cast<std::uint16_t>(stream.next_wide()));
-    }
+    property(test, plan, "the rotations of 16 bits agree with the model", RunCount{4096}, [](Draw& draw) noexcept {
+        return agrees_on_rotations(draw.integer<std::uint16_t>(0, core::max_of<std::uint16_t>));
+    });
 }
 
-void test_philox_values_of_32_and_64_bits() {
-    ::crucible::test::PhiloxStream stream{51};
-    for (int index = 0; index < 100000; ++index) {
-        // A shift of the draw reaches the values with many leading zeros.
-        std::uint64_t const wide = stream.next_wide() >> stream.below(64);
-        check_counts(wide);
-        check_counts(static_cast<std::uint32_t>(wide));
-        if (index % 100 == 0) {
-            check_rotations(wide);
-            check_rotations(static_cast<std::uint32_t>(wide));
-        }
-    }
-    check_counts(core::max_of<std::uint64_t>);
-    check_counts(core::max_of<unsigned long long>);
-    check_counts(std::uint64_t{0});
+// The counts of the values of each magnitude, which reach the values with
+// many leading zeros, agree with the model.  The rotations take one run of
+// 100.
+void test_drawn_values_of_32_and_64_bits(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "the counts of 32 and 64 bits agree with the model", RunCount{100000},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const wide = draw.magnitude<std::uint64_t>();
+                 std::uint32_t const half = draw.magnitude<std::uint32_t>();
+                 return agrees_on_counts(wide) && agrees_on_counts(half);
+             });
+    property(test, plan, "the rotations of 32 and 64 bits agree with the model", RunCount{1000},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const wide = draw.magnitude<std::uint64_t>();
+                 std::uint32_t const half = draw.magnitude<std::uint32_t>();
+                 return agrees_on_rotations(wide) && agrees_on_rotations(half);
+             });
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(core::max_of<std::uint64_t>));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(core::max_of<unsigned long long>));
+    CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(std::uint64_t{0}));
 }
 
-void test_masks_and_signed_byteswap() {
+void test_masks_and_signed_byteswap(Test const& test, PropertyPlan const& plan) {
     check_masks<std::uint8_t>();
     check_masks<std::uint16_t>();
     check_masks<std::uint32_t>();
@@ -199,23 +215,21 @@ void test_masks_and_signed_byteswap() {
         auto const byte = static_cast<std::int8_t>(value);
         CRUCIBLE_FATAL_INVARIANT(core::byteswap(opaque(byte)) == byte);
     }
-    ::crucible::test::PhiloxStream stream{52};
-    for (int index = 0; index < 10000; ++index) {
-        std::uint64_t const wide = stream.next_wide();
-        auto const signed_wide = static_cast<std::int64_t>(wide);
-        auto const signed_half = static_cast<std::int16_t>(wide);
-        CRUCIBLE_FATAL_INVARIANT(core::byteswap(opaque(signed_wide))
-                                 == static_cast<std::int64_t>(model_byteswap(wide)));
-        CRUCIBLE_FATAL_INVARIANT(core::byteswap(opaque(signed_half))
-                                 == static_cast<std::int16_t>(model_byteswap(static_cast<std::uint16_t>(wide))));
-    }
+    property(test, plan, "byteswap of a signed value agrees with the model", RunCount{10000}, [](Draw& draw) noexcept {
+        std::uint64_t const wide = draw.word();
+        std::uint16_t const short_word = draw.integer<std::uint16_t>(0, core::max_of<std::uint16_t>);
+        auto const signed_wide = core::bit_cast<std::int64_t>(wide);
+        auto const signed_half = core::bit_cast<std::int16_t>(short_word);
+        return core::byteswap(opaque(signed_wide)) == core::bit_cast<std::int64_t>(model_byteswap(wide))
+            && core::byteswap(opaque(signed_half)) == core::bit_cast<std::int16_t>(model_byteswap(short_word));
+    });
 }
 
 }  // namespace
 
-int main() {
-    test_each_value_of_8_and_16_bits();
-    test_philox_values_of_32_and_64_bits();
-    test_masks_and_signed_byteswap();
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
+    test_each_value_of_8_and_16_bits(test, plan);
+    test_drawn_values_of_32_and_64_bits(test, plan);
+    test_masks_and_signed_byteswap(test, plan);
     return 0;
 }

@@ -1,20 +1,24 @@
 // Tests of foundation/core/Float.h at run time.  Each class, sign_bit, abs,
 // copy_sign and total_key is compared with a model that reads the bits of
-// the value, over Philox bit patterns of float and double and over each
+// the value, over the drawn bit patterns of float and double and over each
 // edge pattern: each sign, 0, the subnormal values, the normal limits, the
 // infinities and the NaNs of each payload.  total_key is one to one, so a
-// compare of two keys is a compare of two bit patterns.  sqrt gives the
-// canonical NaN for each negative value and each NaN, and fma rounds one
-// time.  The differential test against the standard library is
+// compare of two keys is a compare of two bit patterns, and it keeps the
+// order of the drawn values of the float draw.  sqrt gives the canonical NaN
+// for each negative value and each NaN, and fma rounds one time.  The draws
+// come from properties of fixy/check/Property.h, which shrink a failure to a
+// small input.  The differential test against the standard library is
 // test_core_scalar_oracle.cpp.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Float.h>
 #include <foundation/core/Scalar.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
@@ -22,6 +26,11 @@ namespace {
 
 namespace core = ::foundation::core;
 namespace fp = ::foundation::core::fp;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 
 // The value, through a call that the optimizer cannot read, so each
 // operation runs at run time.
@@ -80,34 +89,36 @@ template <class T>
     return static_cast<WordOf<T>>(bits & static_cast<WordOf<T>>((WordOf<T>{1} << Layout<T>::significand) - 1));
 }
 
+// True when each operation of the bits agrees with the model on bits, and
+// copy_sign takes the sign of other.
 template <class T>
-void check_bits(WordOf<T> bits, WordOf<T> other) {
+[[nodiscard]] bool agrees_on_bits(WordOf<T> bits, WordOf<T> other) noexcept {
     T const value = value_of<T>(bits);
     WordOf<T> const exponent = exponent_of<T>(bits);
     WordOf<T> const fraction = fraction_of<T>(bits);
     bool const is_top = exponent == Layout<T>::exponent_mask;
     bool const is_nan = is_top && fraction != 0;
-    CRUCIBLE_FATAL_INVARIANT(fp::total_key(opaque(value)) == model_key<T>(bits));
-    CRUCIBLE_FATAL_INVARIANT(fp::is_nan(opaque(value)) == is_nan);
-    CRUCIBLE_FATAL_INVARIANT(fp::is_inf(opaque(value)) == (is_top && fraction == 0));
-    CRUCIBLE_FATAL_INVARIANT(fp::is_finite(opaque(value)) == !is_top);
-    CRUCIBLE_FATAL_INVARIANT(fp::is_normal(opaque(value)) == (exponent != 0 && !is_top));
-    CRUCIBLE_FATAL_INVARIANT(fp::sign_bit(opaque(value)) == ((bits & sign_mask<T>) != 0));
+    if (fp::total_key(opaque(value)) != model_key<T>(bits)) return false;
+    if (fp::is_nan(opaque(value)) != is_nan) return false;
+    if (fp::is_inf(opaque(value)) != (is_top && fraction == 0)) return false;
+    if (fp::is_finite(opaque(value)) != !is_top) return false;
+    if (fp::is_normal(opaque(value)) != (exponent != 0 && !is_top)) return false;
+    if (fp::sign_bit(opaque(value)) != ((bits & sign_mask<T>) != 0)) return false;
 
     // abs and copy_sign change only the sign bit, also of a NaN.
     WordOf<T> const magnitude = static_cast<WordOf<T>>(bits & static_cast<WordOf<T>>(~sign_mask<T>));
     WordOf<T> const signed_copy = static_cast<WordOf<T>>(magnitude | (other & sign_mask<T>));
-    CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::abs(opaque(value))) == model_key<T>(magnitude));
-    CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::copy_sign(opaque(value), opaque(value_of<T>(other))))
-                             == model_key<T>(signed_copy));
+    if (fp::total_key(fp::abs(opaque(value))) != model_key<T>(magnitude)) return false;
+    if (fp::total_key(fp::copy_sign(opaque(value), opaque(value_of<T>(other)))) != model_key<T>(signed_copy)) {
+        return false;
+    }
 
     // sqrt: the canonical NaN for each NaN and each value below -0.
     bool const is_negative = (bits & sign_mask<T>) != 0 && magnitude != 0;
     if (is_nan || is_negative) {
-        CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::sqrt(opaque(value))) == model_key<T>(Layout<T>::quiet_nan));
-    } else {
-        CRUCIBLE_FATAL_INVARIANT(!fp::is_nan(fp::sqrt(opaque(value))));
+        return fp::total_key(fp::sqrt(opaque(value))) == model_key<T>(Layout<T>::quiet_nan);
     }
+    return !fp::is_nan(fp::sqrt(opaque(value)));
 }
 
 // Each edge pattern of the type, with each sign.
@@ -133,49 +144,49 @@ void for_each_edge(auto&& body) {
     }
 }
 
+// The property: each operation agrees with the model on a drawn bit pattern,
+// on the same pattern with the top exponent, which reaches the infinities
+// and the NaNs that a uniform draw almost never gives, and on the same
+// pattern with an exponent below the top.
 template <class T>
-void test_each_operation_of_the_bits() {
-    ::crucible::test::PhiloxStream stream{sizeof(T) == 4 ? 60u : 61u};
+void test_each_operation_of_the_bits(Test const& test, PropertyPlan const& plan, core::TextView name) {
     auto const check_against_each_edge = [](WordOf<T> edge) {
-        for_each_edge<T>([edge](WordOf<T> other) { check_bits<T>(edge, other); });
+        for_each_edge<T>([edge](WordOf<T> other) { CRUCIBLE_FATAL_INVARIANT(agrees_on_bits<T>(edge, other)); });
     };
     for_each_edge<T>(check_against_each_edge);
-    for (int index = 0; index < 200000; ++index) {
-        auto const bits = static_cast<WordOf<T>>(stream.next_wide());
-        auto const other = static_cast<WordOf<T>>(stream.next_wide());
-        check_bits<T>(bits, other);
-        // A pattern with the top exponent reaches the infinities and the
-        // NaNs, which a uniform draw almost never gives.
+    property(test, plan, name, RunCount{200000}, [](Draw& draw) noexcept {
+        WordOf<T> const bits = draw.integer<WordOf<T>>(0, core::max_of<WordOf<T>>);
+        WordOf<T> const other = draw.integer<WordOf<T>>(0, core::max_of<WordOf<T>>);
         WordOf<T> const top = static_cast<WordOf<T>>(Layout<T>::exponent_mask << Layout<T>::significand);
-        check_bits<T>(static_cast<WordOf<T>>(bits | top), other);
-        check_bits<T>(static_cast<WordOf<T>>(bits & static_cast<WordOf<T>>(~top)), other);
-    }
+        return agrees_on_bits<T>(bits, other) && agrees_on_bits<T>(static_cast<WordOf<T>>(bits | top), other)
+            && agrees_on_bits<T>(static_cast<WordOf<T>>(bits & static_cast<WordOf<T>>(~top)), other);
+    });
 }
 
-// The key keeps the order of two numbers.  -0 and +0 compare equal, and
-// the key puts -0 first.
+// The key keeps the order of two values of the float draw, which gives the
+// zeros, the subnormal limits and the infinities in about half of its
+// draws.  -0 and +0 compare equal, and the key puts -0 first.
 template <class T>
-void test_total_key_keeps_the_order() {
-    ::crucible::test::PhiloxStream stream{sizeof(T) == 4 ? 62u : 63u};
-    for (int index = 0; index < 200000; ++index) {
-        T const left = value_of<T>(static_cast<WordOf<T>>(stream.next_wide()));
-        T const right = value_of<T>(static_cast<WordOf<T>>(stream.next_wide()));
-        if (fp::is_nan(left) || fp::is_nan(right)) continue;
-        if (left < right) CRUCIBLE_FATAL_INVARIANT(fp::total_key(opaque(left)) < fp::total_key(opaque(right)));
-        if (right < left) CRUCIBLE_FATAL_INVARIANT(fp::total_key(opaque(right)) < fp::total_key(opaque(left)));
-    }
+void test_total_key_keeps_the_order(Test const& test, PropertyPlan const& plan, core::TextView name) {
+    property(test, plan, name, RunCount{200000}, [](Draw& draw) noexcept {
+        T const left = draw.floating<T>();
+        T const right = draw.floating<T>();
+        if (fp::is_nan(left) || fp::is_nan(right)) return true;
+        if (left < right) return fp::total_key(opaque(left)) < fp::total_key(opaque(right));
+        if (right < left) return fp::total_key(opaque(right)) < fp::total_key(opaque(left));
+        return true;
+    });
     CRUCIBLE_FATAL_INVARIANT(fp::total_key(opaque(-T{0})) < fp::total_key(opaque(T{0})));
 }
 
 // sqrt of a square is exact, sqrt of +inf is +inf, and sqrt keeps -0.
 template <class T>
-void test_sqrt_of_squares_and_limits() {
-    ::crucible::test::PhiloxStream stream{sizeof(T) == 4 ? 64u : 65u};
-    std::uint64_t const bound = sizeof(T) == 4 ? (std::uint64_t{1} << 12) : (std::uint64_t{1} << 26);
-    for (int index = 0; index < 100000; ++index) {
-        auto const root = static_cast<T>(stream.below(bound));
-        CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::sqrt(opaque(root * root))) == fp::total_key(root));
-    }
+void test_sqrt_of_squares_and_limits(Test const& test, PropertyPlan const& plan, core::TextView name) {
+    property(test, plan, name, RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const highest = sizeof(T) == 4 ? (std::uint64_t{1} << 12) - 1 : (std::uint64_t{1} << 26) - 1;
+        auto const root = static_cast<T>(draw.integer<std::uint64_t>(0, highest));
+        return fp::total_key(fp::sqrt(opaque(root * root))) == fp::total_key(root);
+    });
     CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::sqrt(opaque(core::infinity_of<T>)))
                              == fp::total_key(core::infinity_of<T>));
     CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::sqrt(opaque(-T{0}))) == fp::total_key(-T{0}));
@@ -185,17 +196,17 @@ void test_sqrt_of_squares_and_limits() {
 
 // fma of small integers is exact, an fma that overflows gives an infinity,
 // and the one rounding keeps the low bits of a product.
-void test_fma_rounds_one_time() {
-    ::crucible::test::PhiloxStream stream{66};
-    for (int index = 0; index < 100000; ++index) {
-        auto const left = static_cast<std::int64_t>(stream.below(1u << 21)) - (1 << 20);
-        auto const right = static_cast<std::int64_t>(stream.below(1u << 21)) - (1 << 20);
-        auto const addend = static_cast<std::int64_t>(stream.below(1u << 21)) - (1 << 20);
+void test_fma_rounds_one_time(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "fma of small integers is exact", RunCount{100000}, [](Draw& draw) noexcept {
+        constexpr std::int64_t bound = std::int64_t{1} << 20;
+        std::int64_t const left = draw.integer<std::int64_t>(-bound, bound - 1);
+        std::int64_t const right = draw.integer<std::int64_t>(-bound, bound - 1);
+        std::int64_t const addend = draw.integer<std::int64_t>(-bound, bound - 1);
         double const exact = static_cast<double>(left * right + addend);
         double const fused =
             fp::fma(opaque(static_cast<double>(left)), opaque(static_cast<double>(right)), static_cast<double>(addend));
-        CRUCIBLE_FATAL_INVARIANT(fp::total_key(fused) == fp::total_key(exact));
-    }
+        return fp::total_key(fused) == fp::total_key(exact);
+    });
     CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::fma(opaque(0.1), opaque(10.0), -1.0)) == fp::total_key(0x1p-54));
     CRUCIBLE_FATAL_INVARIANT(fp::total_key(fp::fma(opaque(1e300), opaque(1e300), 0.0))
                              == fp::total_key(core::infinity_of<double>));
@@ -204,13 +215,13 @@ void test_fma_rounds_one_time() {
 
 }  // namespace
 
-int main() {
-    test_each_operation_of_the_bits<float>();
-    test_each_operation_of_the_bits<double>();
-    test_total_key_keeps_the_order<float>();
-    test_total_key_keeps_the_order<double>();
-    test_sqrt_of_squares_and_limits<float>();
-    test_sqrt_of_squares_and_limits<double>();
-    test_fma_rounds_one_time();
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
+    test_each_operation_of_the_bits<float>(test, plan, "each operation of the bits of a float agrees with the model");
+    test_each_operation_of_the_bits<double>(test, plan, "each operation of the bits of a double agrees with the model");
+    test_total_key_keeps_the_order<float>(test, plan, "the key of a float keeps the order");
+    test_total_key_keeps_the_order<double>(test, plan, "the key of a double keeps the order");
+    test_sqrt_of_squares_and_limits<float>(test, plan, "sqrt of the square of a float is exact");
+    test_sqrt_of_squares_and_limits<double>(test, plan, "sqrt of the square of a double is exact");
+    test_fma_rounds_one_time(test, plan);
     return 0;
 }

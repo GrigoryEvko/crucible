@@ -1,16 +1,19 @@
 // Tests of foundation/core/Compare.h and foundation/core/Convert.h at run
 // time.  compare, fits and the conversions are compared with a model in a
 // 64-bit integer: over each value of the 8-bit and 16-bit types to each of
-// those types, over the edges of the 32-bit and 64-bit types, and over
-// Philox values.  The conversions of a float are compared with values whose
+// those types, over the edges of the 32-bit and 64-bit types, and over the
+// values of a property (fixy/check/Property.h), which shrinks a failure to a
+// small value.  The conversions of a float are compared with values whose
 // truncation the test knows: an integer and a fraction of two bits.
 
 #include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <compare>
 #include <cstdint>
@@ -19,6 +22,11 @@ namespace {
 
 namespace core = ::foundation::core;
 using core::Option;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using Test = ::fixy::TestRunnerCtx;
 
 // The value, through a call that the optimizer cannot read, so each
 // operation runs at run time.
@@ -137,52 +145,44 @@ void test_edges_of_the_wide_types() {
     CRUCIBLE_FATAL_INVARIANT(core::widen<double>(opaque(std::int32_t{-7})) <= -7.0);
 }
 
-// The round trip of Philox values: narrow gives a value exactly when the
-// value comes back, and saturating_narrow is the clamp.
+// True when narrow gives a value exactly when the value comes back, and
+// saturating_narrow is the clamp.
 template <class To>
-void check_round_trip(std::int64_t value) {
+[[nodiscard]] bool round_trips(std::int64_t value) noexcept {
     std::int64_t const kept = opaque(value);
     bool const is_held = core::narrow<To>(kept).is_some();
-    CRUCIBLE_FATAL_INVARIANT(is_held == model_fits<To>(kept));
-    if (is_held) {
-        To const narrowed = core::narrow<To>(kept).expect("the model holds the value");
-        CRUCIBLE_FATAL_INVARIANT(core::widen<std::int64_t>(narrowed) == kept);
+    if (is_held != model_fits<To>(kept)) return false;
+    if (is_held && core::widen<std::int64_t>(core::narrow<To>(kept).expect("the model holds the value")) != kept) {
+        return false;
     }
-    CRUCIBLE_FATAL_INVARIANT(core::saturating_narrow<To>(kept) == model_clamp<To>(kept));
+    return core::saturating_narrow<To>(kept) == model_clamp<To>(kept);
 }
 
-void test_round_trip_of_philox_values() {
-    ::crucible::test::PhiloxStream stream{42};
-    for (int index = 0; index < 200000; ++index) {
-        // A random width reaches the edges of each type.
-        std::int64_t const value = static_cast<std::int64_t>(stream.next_wide()) >> stream.below(64);
-        check_round_trip<std::int8_t>(value);
-        check_round_trip<std::uint8_t>(value);
-        check_round_trip<std::int16_t>(value);
-        check_round_trip<std::uint16_t>(value);
-        check_round_trip<std::int32_t>(value);
-        check_round_trip<std::uint32_t>(value);
-    }
+// The property: the round trip of a value of each magnitude, which reaches
+// the edges of each type.
+void test_round_trip_of_drawn_values(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "narrow round trips a value of each magnitude", RunCount{200000}, [](Draw& draw) noexcept {
+        std::int64_t const value = draw.magnitude<std::int64_t>();
+        return round_trips<std::int8_t>(value) && round_trips<std::uint8_t>(value) && round_trips<std::int16_t>(value)
+            && round_trips<std::uint16_t>(value) && round_trips<std::int32_t>(value)
+            && round_trips<std::uint32_t>(value);
+    });
 }
 
 // narrow of a float truncates toward zero.  A value k + q / 4 of an integer
 // k and q in 0 to 3 is exact in a double, and its truncation is k, or k + 1
 // for a negative k with q > 0.
-void test_narrow_of_a_double_truncates_toward_zero() {
-    ::crucible::test::PhiloxStream stream{43};
-    for (int index = 0; index < 200000; ++index) {
-        auto const whole = static_cast<std::int32_t>(stream.next_word());
-        auto const quarters = static_cast<int>(stream.below(4));
+void test_narrow_of_a_double_truncates_toward_zero(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "narrow of a double truncates toward zero", RunCount{200000}, [](Draw& draw) noexcept {
+        std::int32_t const whole = draw.integer<std::int32_t>(core::min_of<std::int32_t>, core::max_of<std::int32_t>);
+        int const quarters = draw.integer<int>(0, 3);
         double const value = static_cast<double>(whole) + 0.25 * quarters;
         std::int64_t const truncated = whole < 0 && quarters > 0 ? std::int64_t{whole} + 1 : std::int64_t{whole};
-        CRUCIBLE_FATAL_INVARIANT(holds(core::narrow<std::int64_t>(opaque(value)), truncated));
-        CRUCIBLE_FATAL_INVARIANT(core::narrow<std::int32_t>(opaque(value)).is_some()
-                                 == model_fits<std::int32_t>(truncated));
-        CRUCIBLE_FATAL_INVARIANT(core::saturating_narrow<std::int16_t>(opaque(value))
-                                 == model_clamp<std::int16_t>(truncated));
-        CRUCIBLE_FATAL_INVARIANT(core::narrow<std::uint32_t>(opaque(value)).is_some()
-                                 == model_fits<std::uint32_t>(truncated));
-    }
+        return holds(core::narrow<std::int64_t>(opaque(value)), truncated)
+            && core::narrow<std::int32_t>(opaque(value)).is_some() == model_fits<std::int32_t>(truncated)
+            && core::saturating_narrow<std::int16_t>(opaque(value)) == model_clamp<std::int16_t>(truncated)
+            && core::narrow<std::uint32_t>(opaque(value)).is_some() == model_fits<std::uint32_t>(truncated);
+    });
 }
 
 // The edges of the conversion of a float: a NaN, the infinities, -0, the
@@ -255,12 +255,12 @@ void test_min_max_and_clamp() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_each_small_value_to_each_small_type();
     test_compare_of_each_pair_of_bytes();
     test_edges_of_the_wide_types();
-    test_round_trip_of_philox_values();
-    test_narrow_of_a_double_truncates_toward_zero();
+    test_round_trip_of_drawn_values(test, plan);
+    test_narrow_of_a_double_truncates_toward_zero(test, plan);
     test_edges_of_a_float();
     test_min_max_and_clamp();
     return 0;

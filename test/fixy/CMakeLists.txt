@@ -2692,9 +2692,10 @@ fixy_neg_compile_test(neg_bytes_fit_exceeded
   "fixy::bytes_fit_v<64, 72>. evaluates to false")
 fixy_test(test_bits)
 # div_ceil, align_up and ilog2 hold their definitions on each pair of bytes,
-# the edges of each width and Philox draws.  A zero divisor and the minimum
-# by -1 of div_ceil end the process.
+# the edges of each width and the draws of a property.  A zero divisor and
+# the minimum by -1 of div_ceil end the process.
 fixy_test(test_core_integer_rounding)
+crucible_property_test(test_core_integer_rounding)
 # The storage formats f16, bf16, fp8_e4m3 and fp8_e5m2.  Each widen gives the
 # bits of the PyTorch table of storage_float/, and each round holds the
 # boundary table with each difference from PyTorch named.  F16C gives the

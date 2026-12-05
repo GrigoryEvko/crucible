@@ -6,7 +6,9 @@
 // the least multiple of a that is not less than v, or no value when a is not
 // a power of two or the multiple is past the maximum.  ilog2(v) is the k with
 // 2^k <= v < 2^(k+1), or no value for 0.  The inputs are each pair of 8-bit
-// values, the edge values of each width and Philox values.
+// values, the edge values of each width and the values of each magnitude of
+// a property (fixy/check/Property.h), which shrinks a failure to a small
+// input.
 //
 // A zero divisor and the minimum by -1 of div_ceil end the process.  Each
 // death runs in a child process through expect_dies of the Check family.
@@ -14,15 +16,20 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
-#include "../foundation/philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 #include <type_traits>
 
 namespace {
 
+using ::fixy::check::Draw;
 using ::fixy::check::expect_dies;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 
 __extension__ using Signed128 = __int128;
 
@@ -57,11 +64,12 @@ template <class T>
     }
 }
 
+// True when div_ceil gives the ceiling, for each pair that it takes.
 template <class T>
-void check_div_ceil(::fixy::TestRunnerCtx const& test, T dividend, T divisor) {
-    if (divisor == T{0} || is_minimum_by_minus_one(dividend, divisor)) return;
+[[nodiscard]] bool divides_to_the_ceiling(T dividend, T divisor) noexcept {
+    if (divisor == T{0} || is_minimum_by_minus_one(dividend, divisor)) return true;
     T const quotient = ::fixy::div_ceil(opaque(dividend), opaque(divisor));
-    CRUCIBLE_TEST_ASSERT(test, is_ceiling(dividend, divisor, quotient));
+    return is_ceiling(dividend, divisor, quotient);
 }
 
 // The least multiple of alignment that is not less than value, in 128 bits,
@@ -73,33 +81,27 @@ template <class T>
     return quotient * step;
 }
 
+// True when align_up gives the least multiple, or no value when the
+// alignment is no power of two or the multiple is past the maximum.
 template <class T>
-void check_align_up(::fixy::TestRunnerCtx const& test, T value, T alignment) {
+[[nodiscard]] bool aligns_up(T value, T alignment) noexcept {
     ::fixy::Option<T> const aligned = ::fixy::align_up(opaque(value), opaque(alignment));
     bool const is_power = alignment != T{0} && (alignment & static_cast<T>(alignment - T{1})) == T{0};
-    if (!is_power) {
-        CRUCIBLE_TEST_ASSERT(test, aligned.is_none());
-        return;
-    }
+    if (!is_power) return aligned.is_none();
     Signed128 const multiple = least_multiple(value, alignment);
-    if (multiple > static_cast<Signed128>(::fixy::max_of<T>)) {
-        CRUCIBLE_TEST_ASSERT(test, aligned.is_none());
-        return;
-    }
-    CRUCIBLE_TEST_ASSERT(test, holds(aligned, static_cast<T>(multiple)));
+    if (multiple > static_cast<Signed128>(::fixy::max_of<T>)) return aligned.is_none();
+    return holds(aligned, static_cast<T>(multiple));
 }
 
+// True when ilog2 gives the k with 2^k <= value < 2^(k+1), or no value for 0.
 template <class T>
-void check_ilog2(::fixy::TestRunnerCtx const& test, T value) {
+[[nodiscard]] bool gives_the_logarithm(T value) noexcept {
     ::fixy::Option<int> logarithm = ::fixy::ilog2(opaque(value));
-    if (value == T{0}) {
-        CRUCIBLE_TEST_ASSERT(test, logarithm.is_none());
-        return;
-    }
+    if (value == T{0}) return logarithm.is_none();
     int const exponent = static_cast<::fixy::Option<int>&&>(logarithm).value_or(-1);
-    CRUCIBLE_TEST_ASSERT(test, exponent >= 0 && exponent < ::fixy::bits_of<T>);
+    if (exponent < 0 || exponent >= ::fixy::bits_of<T>) return false;
     Signed128 const power = Signed128{1} << exponent;
-    CRUCIBLE_TEST_ASSERT(test, power <= static_cast<Signed128>(value) && static_cast<Signed128>(value) < power * 2);
+    return power <= static_cast<Signed128>(value) && static_cast<Signed128>(value) < power * 2;
 }
 
 // The values at the edges of a type: the limits, zero, one, minus one, the
@@ -136,65 +138,68 @@ template <class T>
 void check_edges(::fixy::TestRunnerCtx const& test) {
     for (int first = 0; first < edge_count; ++first) {
         for (int second = 0; second < edge_count; ++second) {
-            check_div_ceil(test, edge_value<T>(first), edge_value<T>(second));
+            CRUCIBLE_TEST_ASSERT(test, divides_to_the_ceiling(edge_value<T>(first), edge_value<T>(second)));
             if constexpr (std::is_unsigned_v<T>) {
-                check_align_up(test, edge_value<T>(first), edge_value<T>(second));
+                CRUCIBLE_TEST_ASSERT(test, aligns_up(edge_value<T>(first), edge_value<T>(second)));
             }
         }
         if constexpr (std::is_unsigned_v<T>) {
-            check_ilog2(test, edge_value<T>(first));
+            CRUCIBLE_TEST_ASSERT(test, gives_the_logarithm(edge_value<T>(first)));
             for (int power = 0; power < ::fixy::bits_of<T>; ++power) {
                 auto const alignment = static_cast<T>(T{1} << power);
-                check_align_up(test, edge_value<T>(first), alignment);
-                check_ilog2(test, alignment);
-                check_ilog2(test, static_cast<T>(alignment - T{1}));
+                CRUCIBLE_TEST_ASSERT(test, aligns_up(edge_value<T>(first), alignment));
+                CRUCIBLE_TEST_ASSERT(test, gives_the_logarithm(alignment));
+                CRUCIBLE_TEST_ASSERT(test, gives_the_logarithm(static_cast<T>(alignment - T{1})));
             }
         }
     }
 }
 
+// The property: the three definitions hold on a dividend and a divisor of
+// each magnitude, which reach the small values and the small divisors, and
+// on an alignment of each power of two.
 template <class T>
-void check_random(::fixy::TestRunnerCtx const& test, std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    for (int index = 0; index < 20000; ++index) {
-        // A shift of a draw reaches the small values and the small divisors.
-        auto const dividend = static_cast<T>(stream.next_wide() >> stream.below(64));
-        auto const divisor = static_cast<T>(stream.next_wide() >> stream.below(64));
-        check_div_ceil(test, dividend, divisor);
+void check_draws(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan, ::fixy::TextView name) {
+    property(test, plan, name, RunCount{20000}, [](Draw& draw) noexcept {
+        T const dividend = draw.magnitude<T>();
+        T const divisor = draw.magnitude<T>();
         if constexpr (std::is_unsigned_v<T>) {
-            auto const alignment = static_cast<T>(T{1} << stream.below(static_cast<std::uint64_t>(::fixy::bits_of<T>)));
-            check_align_up(test, dividend, alignment);
-            check_align_up(test, dividend, divisor);
-            check_ilog2(test, dividend);
+            T const alignment = T{1} << draw.integer<int>(0, ::fixy::bits_of<T> - 1);
+            return divides_to_the_ceiling(dividend, divisor) && aligns_up(dividend, alignment)
+                && aligns_up(dividend, divisor) && gives_the_logarithm(dividend);
+        } else {
+            return divides_to_the_ceiling(dividend, divisor);
         }
-    }
+    });
 }
 
 void test_each_pair_of_bytes(::fixy::TestRunnerCtx const& test) {
     for (int left = 0; left < 256; ++left) {
-        check_ilog2(test, static_cast<std::uint8_t>(left));
+        CRUCIBLE_TEST_ASSERT(test, gives_the_logarithm(static_cast<std::uint8_t>(left)));
         for (int right = 0; right < 256; ++right) {
-            check_div_ceil(test, static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right));
-            check_div_ceil(test, static_cast<std::int8_t>(left), static_cast<std::int8_t>(right));
-            check_align_up(test, static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right));
+            CRUCIBLE_TEST_ASSERT(
+                test, divides_to_the_ceiling(static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right)));
+            CRUCIBLE_TEST_ASSERT(
+                test, divides_to_the_ceiling(static_cast<std::int8_t>(left), static_cast<std::int8_t>(right)));
+            CRUCIBLE_TEST_ASSERT(test, aligns_up(static_cast<std::uint8_t>(left), static_cast<std::uint8_t>(right)));
         }
     }
     for (int value = 0; value < 65536; ++value) {
-        check_ilog2(test, static_cast<std::uint16_t>(value));
+        CRUCIBLE_TEST_ASSERT(test, gives_the_logarithm(static_cast<std::uint16_t>(value)));
     }
 }
 
-void test_edges_and_draws_of_each_width(::fixy::TestRunnerCtx const& test) {
+void test_edges_and_draws_of_each_width(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     check_edges<std::int16_t>(test);
     check_edges<std::uint16_t>(test);
     check_edges<std::int32_t>(test);
     check_edges<std::uint32_t>(test);
     check_edges<std::int64_t>(test);
     check_edges<std::uint64_t>(test);
-    check_random<std::int32_t>(test, 61);
-    check_random<std::uint32_t>(test, 62);
-    check_random<std::int64_t>(test, 63);
-    check_random<std::uint64_t>(test, 64);
+    check_draws<std::int32_t>(test, plan, "div_ceil holds its definition on int32");
+    check_draws<std::uint32_t>(test, plan, "div_ceil, align_up and ilog2 hold their definitions on uint32");
+    check_draws<std::int64_t>(test, plan, "div_ceil holds its definition on int64");
+    check_draws<std::uint64_t>(test, plan, "div_ceil, align_up and ilog2 hold their definitions on uint64");
 }
 
 // The sum (a + b - 1) of the usual ceiling wraps near the maximum.  div_ceil
@@ -227,10 +232,9 @@ void divide_byte_minimum_by_minus_one() noexcept {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_each_pair_of_bytes(test);
-    test_edges_and_draws_of_each_width(test);
+    test_edges_and_draws_of_each_width(test, plan);
     test_no_wrap_near_the_maximum(test);
 
     ::fixy::TextView const zero_divisor{"div_ceil got the divisor 0, which gives no quotient"};
