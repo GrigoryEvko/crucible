@@ -1,6 +1,7 @@
 // Tests of the bit sets of foundation/core/BitSet.h: each verb of BitSet and
 // HeapBitSet, the walk in the order of the indexes, the refusal of an id past
-// the count, and a property test against a model of plain flags.
+// the count, and properties of fixy/check/Property.h against a model of plain
+// flags, which shrink a failure to a short sequence of steps.
 
 #include <foundation/core/BitSet.h>
 
@@ -10,8 +11,9 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +21,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::BitId;
 using ::foundation::core::BitSet;
 using ::foundation::core::FixedArray;
@@ -333,161 +339,198 @@ struct HeapSide {
 // compare after each change is the check that each door keeps the top bits
 // clear.  Complexity: O(count).
 template <class Side>
-void expect_agrees(typename Side::Set const& set, Model const& model) {
+[[nodiscard]] bool agrees_with(typename Side::Set const& set, Model const& model) noexcept {
     std::size_t members = 0;
     for (std::size_t raw = 0; raw != model.count; ++raw) {
-        CRUCIBLE_FATAL_INVARIANT(Side::test(set, raw) == model.at(raw));
+        if (Side::test(set, raw) != model.at(raw)) return false;
         members += model.at(raw) ? 1uz : 0uz;
     }
-    CRUCIBLE_FATAL_INVARIANT(set.size() == members && set.is_empty() == (members == 0));
-    std::size_t const walked = set.with_keys([&model](auto const& keys) noexcept {
+    if (set.size() != members || set.is_empty() != (members == 0)) return false;
+    bool is_walk_right = true;
+    std::size_t const walked = set.with_keys([&model, &is_walk_right](auto const& keys) noexcept {
         std::size_t next = 0;
         std::size_t count = 0;
         for (auto const member : keys) {
             std::size_t const raw = Side::raw_of(member);
-            CRUCIBLE_FATAL_INVARIANT(raw >= next && raw < model.count && model.at(raw));
-            for (std::size_t skipped = next; skipped != raw; ++skipped) {
-                CRUCIBLE_FATAL_INVARIANT(!model.at(skipped));
+            is_walk_right = is_walk_right && raw >= next && raw < model.count && model.at(raw);
+            // The loop reads the model only below a member of the model.
+            for (std::size_t skipped = next; is_walk_right && skipped != raw; ++skipped) {
+                is_walk_right = !model.at(skipped);
             }
             next = raw + 1;
             ++count;
         }
         return count;
     });
-    CRUCIBLE_FATAL_INVARIANT(walked == members);
+    return is_walk_right && walked == members;
 }
+
+// One step of the property of two sets: the set that it changes, an index,
+// the operation, and the gate of a clear, which clears in one step of eight.
+struct SetStep {
+    std::uint32_t target = 0;
+    std::uint32_t raw = 0;
+    std::uint32_t operation = 0;
+    std::uint32_t clear_gate = 0;
+};
+
+template <class Side>
+[[nodiscard]] SetStep draw_set_step(Draw& draw) noexcept {
+    SetStep step{};
+    step.target = draw.integer<std::uint32_t>(0, 1);
+    step.raw = draw.integer<std::uint32_t>(0, Side::count - 1);
+    step.operation = draw.integer<std::uint32_t>(0, 15);
+    step.clear_gate = draw.integer<std::uint32_t>(0, 7);
+    return step;
+}
+
+// Applies the operation of one step to the target set and to its model:
+// unite, intersect, subtract or flip with the other set, a clear when the
+// gate is 0, a reset of the index in five operations of sixteen, and else a
+// set of the index.
+template <class Side>
+void apply_set_step(SetStep const& step, typename Side::Set& target, Model& target_model,
+                    typename Side::Set const& other, Model const& other_model) noexcept {
+    std::size_t const raw = step.raw;
+    switch (step.operation) {
+        case 0:
+            Side::unite(target, other);
+            for (std::size_t at = 0; at != Side::count; ++at)
+                target_model.put(at, target_model.at(at) || other_model.at(at));
+            break;
+        case 1:
+            Side::intersect(target, other);
+            for (std::size_t at = 0; at != Side::count; ++at)
+                target_model.put(at, target_model.at(at) && other_model.at(at));
+            break;
+        case 2:
+            Side::subtract(target, other);
+            for (std::size_t at = 0; at != Side::count; ++at)
+                target_model.put(at, target_model.at(at) && !other_model.at(at));
+            break;
+        case 3:
+            Side::flip(target, other);
+            for (std::size_t at = 0; at != Side::count; ++at)
+                target_model.put(at, target_model.at(at) != other_model.at(at));
+            break;
+        case 4:
+            if (step.clear_gate == 0) {
+                target.clear();
+                for (std::size_t at = 0; at != Side::count; ++at)
+                    target_model.put(at, false);
+            }
+            break;
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+        case 9:
+            Side::reset(target, raw);
+            target_model.put(raw, false);
+            break;
+        default:
+            Side::set(target, raw);
+            target_model.put(raw, true);
+            break;
+    }
+}
+
+// The most steps of one run, and the count of the runs of each property:
+// about 2048 steps, at 32 steps in a run on average.
+inline constexpr std::size_t kMaxSetSteps = 64;
+inline constexpr std::uint64_t kSetRuns = 64;
 
 // The property: random sets, resets, clears and changes of two sets keep each
 // set equal to its model, and the queries agree with the queries of the
-// models.  The stream has a fixed seed for each count.
+// models.  A run draws its steps first, so a failure shrinks to a short
+// sequence of steps.
 template <class Side>
-void expect_property(std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    typename Side::Set first = Side::make();
-    typename Side::Set second = Side::make();
-    Model first_model{};
-    Model second_model{};
-    first_model.count = Side::count;
-    second_model.count = Side::count;
-    for (int step = 0; step < 2048; ++step) {
-        bool const is_first = stream.below(2) == 0;
-        typename Side::Set& target = is_first ? first : second;
-        Model& target_model = is_first ? first_model : second_model;
-        typename Side::Set const& other = is_first ? second : first;
-        Model const& other_model = is_first ? second_model : first_model;
-        std::size_t const raw = static_cast<std::size_t>(stream.below(Side::count));
-        switch (stream.below(16)) {
-            case 0:
-                Side::unite(target, other);
-                for (std::size_t at = 0; at != Side::count; ++at)
-                    target_model.put(at, target_model.at(at) || other_model.at(at));
-                break;
-            case 1:
-                Side::intersect(target, other);
-                for (std::size_t at = 0; at != Side::count; ++at)
-                    target_model.put(at, target_model.at(at) && other_model.at(at));
-                break;
-            case 2:
-                Side::subtract(target, other);
-                for (std::size_t at = 0; at != Side::count; ++at)
-                    target_model.put(at, target_model.at(at) && !other_model.at(at));
-                break;
-            case 3:
-                Side::flip(target, other);
-                for (std::size_t at = 0; at != Side::count; ++at)
-                    target_model.put(at, target_model.at(at) != other_model.at(at));
-                break;
-            case 4:
-                if (stream.below(8) == 0) {
-                    target.clear();
-                    for (std::size_t at = 0; at != Side::count; ++at)
-                        target_model.put(at, false);
-                }
-                break;
-            case 5:
-            case 6:
-            case 7:
-            case 8:
-            case 9:
-                Side::reset(target, raw);
-                target_model.put(raw, false);
-                break;
-            default:
-                Side::set(target, raw);
-                target_model.put(raw, true);
-                break;
+void expect_property(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan, ::foundation::core::TextView name) {
+    property(test, plan, name, RunCount{kSetRuns}, [](Draw& draw) noexcept {
+        ::foundation::core::FixedList<SetStep, kMaxSetSteps> const steps =
+            draw.list<kMaxSetSteps>([](Draw& inner) noexcept { return draw_set_step<Side>(inner); });
+        typename Side::Set first = Side::make();
+        typename Side::Set second = Side::make();
+        Model first_model{};
+        Model second_model{};
+        first_model.count = Side::count;
+        second_model.count = Side::count;
+        for (SetStep const& step : steps) {
+            bool const is_first = step.target == 0;
+            typename Side::Set& target = is_first ? first : second;
+            Model& target_model = is_first ? first_model : second_model;
+            typename Side::Set const& other = is_first ? second : first;
+            Model const& other_model = is_first ? second_model : first_model;
+            apply_set_step<Side>(step, target, target_model, other, other_model);
+            if (!agrees_with<Side>(first, first_model) || !agrees_with<Side>(second, second_model)) return false;
+            bool const is_first_inside = first_model.is_subset_of(second_model);
+            bool const is_second_inside = second_model.is_subset_of(first_model);
+            if (first.is_subset_of(second) != is_first_inside || second.is_subset_of(first) != is_second_inside
+                || first.is_disjoint_from(second) != first_model.is_disjoint_from(second_model)
+                || (first == second) != (is_first_inside && is_second_inside)) {
+                return false;
+            }
         }
-        expect_agrees<Side>(first, first_model);
-        expect_agrees<Side>(second, second_model);
-        bool const is_first_inside = first_model.is_subset_of(second_model);
-        bool const is_second_inside = second_model.is_subset_of(first_model);
-        CRUCIBLE_FATAL_INVARIANT(first.is_subset_of(second) == is_first_inside);
-        CRUCIBLE_FATAL_INVARIANT(second.is_subset_of(first) == is_second_inside);
-        CRUCIBLE_FATAL_INVARIANT(first.is_disjoint_from(second) == first_model.is_disjoint_from(second_model));
-        CRUCIBLE_FATAL_INVARIANT((first == second) == (is_first_inside && is_second_inside));
-    }
+        return true;
+    });
 }
 
 // The property of the one door from a word, mint_bit_set_from_bits: a word
 // with a bit at or past N gives no set, and each other word gives the set of
 // its bits, whose size() is the popcount of the word.  So no set that the door
-// gives holds a bit at or past N.  The stream has a fixed seed.
+// gives holds a bit at or past N.  A word of each magnitude has its bits past
+// N clear in about half of the words of a narrow set.
 template <std::size_t N>
-void expect_mint_from_bits_keeps_top_bits_clear(std::uint64_t seed) {
+void expect_mint_from_bits_keeps_top_bits_clear(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan,
+                                                ::foundation::core::TextView name) {
     using Word = decltype(BitSet<N>{}.bits());
     constexpr std::size_t bits_of_word = sizeof(Word) * 8;
-    ::crucible::test::PhiloxStream stream{seed};
-    for (int step = 0; step < 4096; ++step) {
-        // A word of each width, so the bits past N are clear in about half of
-        // the words of a narrow set.
-        std::uint64_t const raw = stream.below(~std::uint64_t{0}) >> stream.below(bits_of_word);
-        Word const word = static_cast<Word>(raw);
+    property(test, plan, name, RunCount{4096}, [](Draw& draw) noexcept {
+        Word const word = draw.magnitude<Word>();
         bool has_top_bit = false;
         if constexpr (N < bits_of_word) {
             has_top_bit = (std::uint64_t{word} >> N) != 0;
         }
         auto const minted = mint_bit_set_from_bits<N>(word);
-        CRUCIBLE_FATAL_INVARIANT(minted.is_some() == !has_top_bit);
         bool const is_set_of_the_word = minted.match(
             [word](BitSet<N> const& set) noexcept {
                 return set.size() == static_cast<std::size_t>(::foundation::core::popcount(std::uint64_t{word}))
                     && set.bits() == word;
             },
             []() noexcept { return true; });
-        CRUCIBLE_FATAL_INVARIANT(is_set_of_the_word);
-    }
+        return minted.is_some() == !has_top_bit && is_set_of_the_word;
+    });
 }
 
-void test_sets_agree_with_the_model() {
-    expect_mint_from_bits_keeps_top_bits_clear<1>(0x4001u);
-    expect_mint_from_bits_keeps_top_bits_clear<5>(0x4005u);
-    expect_mint_from_bits_keeps_top_bits_clear<8>(0x4008u);
-    expect_mint_from_bits_keeps_top_bits_clear<15>(0x4015u);
-    expect_mint_from_bits_keeps_top_bits_clear<33>(0x4033u);
-    expect_mint_from_bits_keeps_top_bits_clear<63>(0x4063u);
-    expect_mint_from_bits_keeps_top_bits_clear<64>(0x4064u);
-    expect_property<FixedSide<1>>(0x1001u);
-    expect_property<FixedSide<5>>(0x1005u);
-    expect_property<FixedSide<8>>(0x1008u);
-    expect_property<FixedSide<15>>(0x1015u);
-    expect_property<FixedSide<16>>(0x1016u);
-    expect_property<FixedSide<33>>(0x1033u);
-    expect_property<FixedSide<63>>(0x1063u);
-    expect_property<FixedSide<64>>(0x1064u);
-    expect_property<FixedSide<65>>(0x1065u);
-    expect_property<FixedSide<130>>(0x1130u);
-    expect_property<HeapSide<1>>(0x2001u);
-    expect_property<HeapSide<63>>(0x2063u);
-    expect_property<HeapSide<64>>(0x2064u);
-    expect_property<HeapSide<65>>(0x2065u);
-    expect_property<HeapSide<130>>(0x2130u);
-    expect_property<HeapSide<1000>>(0x3000u);
+void test_sets_agree_with_the_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    expect_mint_from_bits_keeps_top_bits_clear<1>(test, plan, "the set of a word of a BitSet of 1");
+    expect_mint_from_bits_keeps_top_bits_clear<5>(test, plan, "the set of a word of a BitSet of 5");
+    expect_mint_from_bits_keeps_top_bits_clear<8>(test, plan, "the set of a word of a BitSet of 8");
+    expect_mint_from_bits_keeps_top_bits_clear<15>(test, plan, "the set of a word of a BitSet of 15");
+    expect_mint_from_bits_keeps_top_bits_clear<33>(test, plan, "the set of a word of a BitSet of 33");
+    expect_mint_from_bits_keeps_top_bits_clear<63>(test, plan, "the set of a word of a BitSet of 63");
+    expect_mint_from_bits_keeps_top_bits_clear<64>(test, plan, "the set of a word of a BitSet of 64");
+    expect_property<FixedSide<1>>(test, plan, "two BitSets of 1 agree with the model");
+    expect_property<FixedSide<5>>(test, plan, "two BitSets of 5 agree with the model");
+    expect_property<FixedSide<8>>(test, plan, "two BitSets of 8 agree with the model");
+    expect_property<FixedSide<15>>(test, plan, "two BitSets of 15 agree with the model");
+    expect_property<FixedSide<16>>(test, plan, "two BitSets of 16 agree with the model");
+    expect_property<FixedSide<33>>(test, plan, "two BitSets of 33 agree with the model");
+    expect_property<FixedSide<63>>(test, plan, "two BitSets of 63 agree with the model");
+    expect_property<FixedSide<64>>(test, plan, "two BitSets of 64 agree with the model");
+    expect_property<FixedSide<65>>(test, plan, "two BitSets of 65 agree with the model");
+    expect_property<FixedSide<130>>(test, plan, "two BitSets of 130 agree with the model");
+    expect_property<HeapSide<1>>(test, plan, "two HeapBitSets of 1 agree with the model");
+    expect_property<HeapSide<63>>(test, plan, "two HeapBitSets of 63 agree with the model");
+    expect_property<HeapSide<64>>(test, plan, "two HeapBitSets of 64 agree with the model");
+    expect_property<HeapSide<65>>(test, plan, "two HeapBitSets of 65 agree with the model");
+    expect_property<HeapSide<130>>(test, plan, "two HeapBitSets of 130 agree with the model");
+    expect_property<HeapSide<1000>>(test, plan, "two HeapBitSets of 1000 agree with the model");
 }
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_fixed_set_verbs();
     test_heap_set_verbs();
     test_heap_sets_of_two_counts();
@@ -495,6 +538,6 @@ int main() {
     test_refusals(test);
     test_domain_keys_and_words();
     test_role_keys_and_words();
-    test_sets_agree_with_the_model();
+    test_sets_agree_with_the_model(test, plan);
     return 0;
 }

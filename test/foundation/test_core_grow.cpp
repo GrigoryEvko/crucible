@@ -2,7 +2,9 @@
 // the refusal at the maximum, the try append and its refused growth in a child
 // under an address-space limit, an append of a part of the same text, the frame
 // door, the freeze into a HeapText, the foreign doors of Region.h, and the CText
-// of a text that keeps a zero after its characters.
+// of a text that keeps a zero after its characters.  The model of the count of
+// a text runs as a property of fixy/check/Property.h, which shrinks a failure
+// to a small maximum and few appends.
 // test/fixy/test_core_grow_lend.cpp holds the deaths of the lend count.
 
 #include <foundation/core/Grow.h>
@@ -14,9 +16,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
 #include "limited_child.h"
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +34,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::CText;
 using ::foundation::core::FixedArray;
 using ::foundation::core::GrowRefusal;
@@ -210,30 +217,31 @@ void test_freeze() {
 
 // The property: random appends to a text agree with a model of its count, and a
 // refusal comes exactly at the maximum.
-void test_agrees_with_a_model() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::crucible::test::PhiloxStream stream{0x5EEDA77A00000002u};
-    for (int trial = 0; trial < 64; ++trial) {
-        std::size_t const maximum = stream.below(500);
-        GrowText text = mint_grow_text(maximum);
-        std::size_t const appends = stream.below(600);
-        std::size_t model_count = 0;
-        for (std::size_t turn = 0; turn < appends; ++turn) {
-            bool const is_refused = text.append(alloc, 'x').is_err();
-            CRUCIBLE_TEST_ASSERT(kTest, is_refused == (model_count == maximum));
-            if (!is_refused) {
-                ++model_count;
-            }
-        }
-        std::size_t const written = text.with_view([](TextView characters) noexcept {
-            std::size_t found = 0;
-            for (char const character : characters) {
-                found += character == 'x' ? 1 : 0;
-            }
-            return found;
-        });
-        CRUCIBLE_TEST_ASSERT(kTest, text.size() == model_count && written == model_count);
-    }
+void test_agrees_with_a_model(PropertyPlan const& plan) {
+    property(kTest, plan, "the appends of a text agree with a model of its count", RunCount{64},
+             [](Draw& draw) noexcept {
+                 ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+                 std::size_t const maximum = draw.integer<std::size_t>(0, 499);
+                 std::size_t const appends = draw.integer<std::size_t>(0, 599);
+                 GrowText text = mint_grow_text(maximum);
+                 std::size_t model_count = 0;
+                 bool is_agreed = true;
+                 for (std::size_t turn = 0; turn < appends; ++turn) {
+                     bool const is_refused = text.append(alloc, 'x').is_err();
+                     is_agreed = is_agreed && is_refused == (model_count == maximum);
+                     if (!is_refused) {
+                         ++model_count;
+                     }
+                 }
+                 std::size_t const written = text.with_view([](TextView characters) noexcept {
+                     std::size_t found = 0;
+                     for (char const character : characters) {
+                         found += character == 'x' ? 1 : 0;
+                     }
+                     return found;
+                 });
+                 return is_agreed && text.size() == model_count && written == model_count;
+             });
 }
 
 // The foreign doors give a View and a TextView of a run that a caller holds,
@@ -318,14 +326,14 @@ void test_c_text_doors() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_text_appends();
     test_try_append();
     test_try_append_refused_growth(kTest);
     test_text_appends_itself();
     test_frame_door();
     test_freeze();
-    test_agrees_with_a_model();
+    test_agrees_with_a_model(plan);
     test_foreign_doors();
     test_c_text_doors();
     return 0;

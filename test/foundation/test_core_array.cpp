@@ -1,6 +1,8 @@
 // Tests of foundation/core/Index.h and foundation/core/Array.h: the checked
 // index, the loop of the indexes, and the FixedArray with its View, its
-// proven reads and its compare.
+// proven reads and its compare.  The models of the check of an index and of
+// the writes of a FixedArray run as properties of fixy/check/Property.h,
+// which shrink a failure to a small input.
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
@@ -10,9 +12,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +31,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::Index;
 using ::foundation::core::index;
@@ -55,16 +62,16 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 
 // The check of an index is a value exactly when the number is below the
 // count.  A plain compare is the model.
-void test_index_check_agrees_with_the_model() {
-    ::crucible::test::PhiloxStream stream{0x1D3C4ECC0000A001u};
-    for (int trial = 0; trial < 4096; ++trial) {
-        std::size_t const raw = stream.below(40);
+void test_index_check_agrees_with_the_model(PropertyPlan const& plan) {
+    property(kTest, plan, "the check of an index agrees with a compare", RunCount{4096}, [](Draw& draw) noexcept {
+        std::size_t const raw = draw.integer<std::size_t>(0, 39);
         auto checked = Index<32>::check(raw);
-        CRUCIBLE_TEST_ASSERT(kTest, checked.is_some() == (raw < 32));
+        bool is_agreed = checked.is_some() == (raw < 32);
         for (Index<32> const position : checked) {
-            CRUCIBLE_TEST_ASSERT(kTest, position.raw() == raw);
+            is_agreed = is_agreed && position.raw() == raw;
         }
-    }
+        return is_agreed;
+    });
     CRUCIBLE_TEST_ASSERT(kTest, Index<1>::check(0).is_some());
     CRUCIBLE_TEST_ASSERT(kTest, Index<1>::check(1).is_none());
 }
@@ -763,34 +770,53 @@ void test_fixed_array_view_of_a_static_is_constant() {
     CRUCIBLE_TEST_ASSERT(kTest, sum_of(values) == 10);
 }
 
-// The property: random writes at checked indexes through the keyed element door
-// give the elements of the same writes into a std::array.
-void test_fixed_array_agrees_with_std_array() {
-    ::crucible::test::PhiloxStream stream{0xA77A1E5E0000B002u};
-    auto array = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint64_t, 64>);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::array is the model of the writes of a FixedArray")
-    std::array<std::uint64_t, 64> model{};
-    for (int trial = 0; trial < 8192; ++trial) {
-        std::size_t const raw = stream.below(80);
-        std::uint64_t const value = stream.next_wide();
-        for (Index<64> const position : Index<64>::check(raw)) {
-            array.with_element(position, [value](std::uint64_t& element) noexcept { element = value; });
-        }
-        if (raw < model.size()) model[raw] = value;
-    }
-    std::size_t position = 0;
-    for (Index<64> const index : array.indices()) {
-        CRUCIBLE_TEST_ASSERT(kTest, array.read(index) == model[position]);
-        ++position;
-    }
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+// One write of a run of writes: a position that is past the count in one
+// write of five, and a value.
+struct Write {
+    std::size_t raw = 0;
+    std::uint64_t value = 0;
+};
+
+// The most writes of one run, and the count of the runs: about 8192 writes,
+// at 64 writes in a run on average.
+inline constexpr std::size_t kMaxWrites = 128;
+inline constexpr std::uint64_t kWriteRuns = 128;
+
+// The property: random writes at checked indexes through the keyed element
+// door give the elements of the same writes into a std::array.
+void test_fixed_array_agrees_with_std_array(PropertyPlan const& plan) {
+    property(kTest, plan, "the writes of a FixedArray agree with std::array", RunCount{kWriteRuns},
+             [](Draw& draw) noexcept {
+                 ::foundation::core::FixedList<Write, kMaxWrites> const writes =
+                     draw.list<kMaxWrites>([](Draw& inner) noexcept {
+                         std::size_t const raw = inner.integer<std::size_t>(0, 79);
+                         return Write{raw, inner.word()};
+                     });
+                 auto array = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint64_t, 64>);
+                 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::array is the model of the writes of a FixedArray")
+                 std::array<std::uint64_t, 64> model{};
+                 for (Write const& write : writes) {
+                     for (Index<64> const position : Index<64>::check(write.raw)) {
+                         std::uint64_t const value = write.value;
+                         array.with_element(position, [value](std::uint64_t& element) noexcept { element = value; });
+                     }
+                     if (write.raw < model.size()) model[write.raw] = write.value;
+                 }
+                 bool is_agreed = true;
+                 std::size_t position = 0;
+                 for (Index<64> const index : array.indices()) {
+                     is_agreed = is_agreed && array.read(index) == model[position];
+                     ++position;
+                 }
+                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+                 return is_agreed;
+             });
 }
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    test_index_check_agrees_with_the_model();
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    test_index_check_agrees_with_the_model(plan);
     test_index_range_visits_each_index_in_order();
     test_index_cursor_at_the_end_aborts(test);
     test_fixed_array_starts_with_zeros();
@@ -818,7 +844,7 @@ int main() {
     test_get_reads_below_the_count_in_a_holder();
     test_fixed_array_of_a_type_with_no_default();
     test_fixed_array_view_of_a_static_is_constant();
-    test_fixed_array_agrees_with_std_array();
+    test_fixed_array_agrees_with_std_array(plan);
     ::fixy::check::pass(kTest, "test_core_array: all tests passed\n");
     return 0;
 }

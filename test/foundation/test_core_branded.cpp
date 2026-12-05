@@ -1,16 +1,18 @@
 // Tests of the branded scope of the Region family: index, at, indices,
 // enumerate and parallel of the BrandedView that mint_branded_scope gives its
-// body.  The property compares the scope with the reads of the same run
-// through a proven Index of the array.
+// body.  The property of fixy/check/Property.h compares the scope with the
+// reads of the same run through a proven Index of the array, and shrinks a
+// failure to a small run and a small window.
 
 #include <foundation/core/Branded.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +27,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::Index;
 using ::foundation::core::mint_branded_scope;
@@ -130,17 +136,16 @@ void test_parallel_view_shares_the_index() {
 
 // The property: for random runs and random windows, each index of the scope
 // reads the element of the model at the same position.
-void test_scope_agrees_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0x6B7A8C9D0E1F2031u};
-    Run run;
-    for (int trial = 0; trial < 512; ++trial) {
+void test_scope_agrees_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "a branded scope agrees with the index model", RunCount{512}, [](Draw& draw) noexcept {
+        Run run{};
         for (auto const index : run.indices()) {
-            run.set(index, stream.next_wide());
+            run.set(index, draw.word());
         }
-        std::size_t const offset = stream.below(run_size + 1);
-        std::size_t const size = stream.below(run_size - offset + 1);
+        std::size_t const offset = draw.integer<std::size_t>(0, run_size);
+        std::size_t const size = draw.integer<std::size_t>(0, run_size - offset);
         View<std::uint64_t const> const window = run.view().window(offset, size).expect("the window fits");
-        bool const is_equal = mint_branded_scope(window, [&run, offset, size](auto view) noexcept {
+        return mint_branded_scope(window, [&run, offset, size](auto view) noexcept {
             bool equal = view.size() == size;
             std::size_t position = 0;
             for (auto const [index, element] : view.enumerate()) {
@@ -150,8 +155,7 @@ void test_scope_agrees_with_the_index_model() {
             }
             return equal && position == size && view.index(size).is_none();
         });
-        CRUCIBLE_TEST_ASSERT(kTest, is_equal);
-    }
+    });
 }
 
 // take_next of a kept cursor of indices() and of enumerate() gives each index
@@ -237,13 +241,12 @@ void test_cursors_at_the_end_abort(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_scope_reads_each_element();
     test_scope_of_an_empty_view();
     test_scope_past_32_bits();
     test_parallel_view_shares_the_index();
-    test_scope_agrees_with_the_index_model();
+    test_scope_agrees_with_the_index_model(plan);
     test_take_next_of_a_scope();
     test_cursors_at_the_end_abort(test);
     ::fixy::check::pass(kTest, "test_core_branded: all tests passed\n");

@@ -3791,6 +3791,7 @@ foundation_neg_compile_test(neg_core_runs_code_of_assignment_outside_the_base
   "neg_core_runs_code_of_assignment_outside_the_base\\.cpp:[0-9]+:[0-9]+: error: static assertion failed"
   "a statement outside the base makes a written assignment no code")
 foundation_test(test_core_box)
+crucible_property_test(test_core_box)
 # A node that holds a Box of its own type compiles and builds, in each order of
 # the first question of a unit (box_self_node.h).  GCC keeps the results of
 # constraints in a cache that its garbage collector empties, and a later read
@@ -3816,6 +3817,7 @@ target_link_options(test_core_hole PRIVATE -Wl,--wrap=malloc,--wrap=aligned_allo
 # report of AddressSanitizer, and only a build with AddressSanitizer
 # registers them.
 foundation_test(test_core_bump_arena)
+crucible_property_test(test_core_bump_arena)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   foundation_test(test_core_bump_arena_poison)
   set_tests_properties(test_core_bump_arena_poison PROPERTIES
@@ -4423,6 +4425,7 @@ foundation_neg_compile_test(neg_core_address_key_of_word
 # device and the gate of a run of bytes are disjunctions, so their fixtures
 # take a concept depth of 3, and each regex names the part that fails.
 foundation_test(test_core_data_address)
+crucible_property_test(test_core_data_address)
 # The == of an Option of a niche payload whose equal is the identity of its
 # bytes compares the bytes of the two slots.  Each door that empties a slot
 # leaves the bytes of the empty value, and the == agrees with the form of two
@@ -5360,6 +5363,7 @@ foundation_neg_compile_test(neg_byte_view_drops_const
 # a predicate that can throw, a key with no total order and the bytes of a
 # padded or a temporary object.
 foundation_test(test_core_array)
+crucible_property_test(test_core_array)
 foundation_test(test_core_window_stack)
 foundation_test(test_core_algorithms)
 foundation_test(test_core_iteration)
@@ -5768,6 +5772,7 @@ foundation_neg_compile_test(neg_core_lower_bound_float_key
 # allocation capability, an element that copies and an alignment that is a
 # power of two.  It does not copy, and a view of a temporary is refused.
 foundation_test(test_core_heap_array)
+crucible_property_test(test_core_heap_array)
 foundation_test(test_core_fixed_heap_array)
 
 # A holder Keyed owns a HeapArray, a MaskedArray or a FixedArray and the one
@@ -5851,6 +5856,7 @@ foundation_neg_compile_test(neg_core_lend_count_lend_copied
 # refuses an append past it.  The foreign doors give a View and a TextView of a
 # run that a caller holds.
 foundation_test(test_core_grow)
+crucible_property_test(test_core_grow)
 
 # An append takes the allocation capability, and a text does not copy.
 foundation_neg_compile_test(neg_core_grow_text_append_without_allocation_marker
@@ -6008,6 +6014,7 @@ foundation_neg_compile_test(neg_core_live_list_of_linear_element
 # inside a word, at a word and past a word.  An id past the count of a heap
 # set ends the process.
 foundation_test(test_core_bit_set)
+crucible_property_test(test_core_bit_set)
 
 # A BitSet takes an Index of its own count or of a smaller one, and no number.
 # A HeapBitSet takes the id of its own domain, does not copy, and its mint
@@ -6493,6 +6500,7 @@ foundation_neg_compile_test(neg_core_c_text_mint_from_pointer
 # The branded scope gives proven indexes of a View of a dynamic extent: each
 # index reads the element of the model, and a cursor never leaves its loop.
 foundation_test(test_core_branded)
+crucible_property_test(test_core_branded)
 
 # The columns of one count: the mint builds each element from one call of the
 # init of its column, one row of a scope reads each column, and the fill door

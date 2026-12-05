@@ -1,21 +1,28 @@
 // Tests of foundation/core/DataAddress.h: the two mints of a RunAddress, the
 // pair DataAddress<Device>, is_aligned, ==, foreign_pointer, and the Options
-// of the two types.
+// of the two types.  The model of the mints and of == runs as a property of
+// fixy/check/Property.h, which shrinks a failure to small offsets.
 
 #include <foundation/core/DataAddress.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <utility>
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::DataAddress;
 using ::foundation::core::FixedArray;
 using ::foundation::core::foreign_pointer;
@@ -132,29 +139,31 @@ void test_alignment() {
 
 // The property: for random offsets, a mint gives an address exactly when
 // the offset is at most the count, and two pairs are equal exactly when
-// their offsets and their devices are equal.
-void test_agrees_with_plain_model() {
-    with_line([](auto run) noexcept {
-        ::crucible::test::PhiloxStream stream{0x5EEDDA7A00000001u};
-        for (int trial = 0; trial < 1024; ++trial) {
-            auto const first_offset = stream.below(70);
-            auto const second_offset = stream.below(70);
-            TestDevice const first_device = stream.below(2) == 0 ? kHost : kAccelerator;
-            TestDevice const second_device = stream.below(2) == 0 ? kHost : kAccelerator;
-            Option<RunAddress> const first = mint_run_address(run, first_offset);
-            Option<RunAddress> const second = mint_run_address(run, second_offset);
-            CRUCIBLE_FATAL_INVARIANT(first.is_some() == (first_offset <= 64));
-            CRUCIBLE_FATAL_INVARIANT(second.is_some() == (second_offset <= 64));
-            for (RunAddress const first_address : first) {
-                for (RunAddress const second_address : second) {
-                    bool const is_same = first_offset == second_offset && first_device == second_device;
-                    CRUCIBLE_FATAL_INVARIANT(
-                        (HostData{first_address, first_device} == HostData{second_address, second_device}) == is_same);
-                    CRUCIBLE_FATAL_INVARIANT((first_address == second_address) == (first_offset == second_offset));
+// their offsets and their devices are equal.  A run draws its offsets and
+// devices before it opens the line.
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(
+        test, plan, "the mints and == of a DataAddress agree with the model", RunCount{1024}, [](Draw& draw) noexcept {
+            std::size_t const first_offset = draw.integer<std::size_t>(0, 69);
+            std::size_t const second_offset = draw.integer<std::size_t>(0, 69);
+            TestDevice const first_device = draw.boolean() ? kAccelerator : kHost;
+            TestDevice const second_device = draw.boolean() ? kAccelerator : kHost;
+            return with_line([first_offset, second_offset, first_device, second_device](auto run) noexcept {
+                Option<RunAddress> const first = mint_run_address(run, first_offset);
+                Option<RunAddress> const second = mint_run_address(run, second_offset);
+                bool is_agreed = first.is_some() == (first_offset <= 64) && second.is_some() == (second_offset <= 64);
+                for (RunAddress const first_address : first) {
+                    for (RunAddress const second_address : second) {
+                        bool const is_same = first_offset == second_offset && first_device == second_device;
+                        is_agreed = is_agreed
+                                 && (HostData{first_address, first_device} == HostData{second_address, second_device})
+                                        == is_same
+                                 && (first_address == second_address) == (first_offset == second_offset);
+                    }
                 }
-            }
-        }
-    });
+                return is_agreed;
+            });
+        });
 }
 
 // The owner of the keys of the test: the one class whose members re-mint an
@@ -199,13 +208,13 @@ void test_foreign_address_key() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_mint_from_bytes();
     test_mint_refuses();
     test_device_is_part_of_the_value();
     test_foreign_round_trip();
     test_alignment();
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     test_foreign_address_key();
     return 0;
 }

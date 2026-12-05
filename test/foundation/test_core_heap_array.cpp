@@ -1,5 +1,7 @@
 // Tests of foundation/core/Array.h: HeapArray, its five mints, and the try
-// forms of the four mints that take a count.
+// forms of the four mints that take a count.  The model of a count and a fill
+// runs as a property of fixy/check/Property.h, which shrinks a failure to a
+// small count.
 
 #include <foundation/core/Array.h>
 
@@ -14,9 +16,10 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
 #include "limited_child.h"
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +28,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::ElementCount;
 using ::foundation::core::HeapArray;
 using ::foundation::core::mint_heap_array;
@@ -392,27 +399,38 @@ void test_fresh_storage_ends_once() {
 // The property: an array of a random count and a random fill holds the fill
 // at each position, get agrees with the count, and a write through get
 // shows in the loop.  A plain count and a plain sum are the model.
-void test_agrees_with_plain_model() {
+struct FilledArray {
+    std::size_t count = 0;
+    // The position of the write, below a count that is not zero.
+    std::size_t position = 0;
+    std::uint32_t fill = 0;
+    std::uint32_t padding = 0;
+};
+
+[[nodiscard]] bool agrees_with_the_sum(FilledArray const& case_of) noexcept {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::crucible::test::PhiloxStream stream{0x5EEDA77A00000001u};
-    for (int trial = 0; trial < 256; ++trial) {
-        std::size_t const count = stream.below(300);
-        std::uint32_t const fill = static_cast<std::uint32_t>(stream.next_wide());
-        HeapArray<std::uint32_t> array = mint_heap_array(alloc, count, fill);
-        CRUCIBLE_FATAL_INVARIANT(array.size() == count);
-        std::uint64_t model_sum = static_cast<std::uint64_t>(fill) * count;
-        if (count != 0) {
-            std::size_t const position = stream.below(count);
-            array.set(position, fill + 1);
-            model_sum += 1;
-        }
-        std::uint64_t sum = 0;
-        for (std::uint32_t const element : array) {
-            sum += element;
-        }
-        CRUCIBLE_FATAL_INVARIANT(sum == model_sum);
-        CRUCIBLE_FATAL_INVARIANT(!array.get(count).is_some());
+    HeapArray<std::uint32_t> array = mint_heap_array(alloc, case_of.count, case_of.fill);
+    if (array.size() != case_of.count) return false;
+    std::uint64_t model_sum = static_cast<std::uint64_t>(case_of.fill) * case_of.count;
+    if (case_of.count != 0) {
+        array.set(case_of.position, case_of.fill + 1);
+        model_sum += 1;
     }
+    std::uint64_t sum = 0;
+    for (std::uint32_t const element : array) {
+        sum += element;
+    }
+    return sum == model_sum && !array.get(case_of.count).is_some();
+}
+
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a HeapArray of a count and a fill agrees with the model", RunCount{256},
+             [](Draw& draw) noexcept {
+                 std::size_t const count = draw.integer<std::size_t>(0, 299);
+                 std::uint32_t const fill = draw.integer<std::uint32_t>(0, 0xFFFFFFFFu);
+                 std::size_t const position = count == 0 ? 0 : draw.integer<std::size_t>(0, count - 1);
+                 return agrees_with_the_sum(FilledArray{count, position, fill, 0});
+             });
 }
 
 // An element whose address is its identity.  It keeps the address of its
@@ -835,8 +853,7 @@ void test_update_past_the_count_aborts(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_empty_array();
     test_fill_and_reads();
     test_element_door_writes_in_place();
@@ -849,7 +866,7 @@ int main() {
     test_try_forms_give_arrays();
     test_try_forms_refuse_counts(test);
     test_fresh_storage_ends_once();
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     test_with_builds_in_place();
     test_copy_of_view();
     test_zeroed();

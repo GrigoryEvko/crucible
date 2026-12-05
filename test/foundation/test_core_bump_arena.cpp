@@ -1,5 +1,6 @@
 // Tests of foundation/core/BumpArena.h: the allocations, the brands and the
-// epochs.
+// epochs.  The model of the arrays of an epoch runs as a property of
+// fixy/check/Property.h, which shrinks a failure to few small arrays.
 
 #include <foundation/core/BumpArena.h>
 
@@ -15,7 +16,9 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include "philox_stream.h"
+#include <fixy/check/Property.h>
+
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +27,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Address;
 using ::foundation::core::address_of;
 using ::foundation::core::ArenaRun;
@@ -426,6 +433,13 @@ void test_long_run_keeps_its_blocks() {
                              <= EpochArena<Scratch::Arena>::default_retained_bytes_limit);
 }
 
+// The value, through a call that the optimizer cannot read, so the code that
+// takes it runs at run time.
+template <class T>
+[[gnu::noipa, nodiscard]] T opaque(T value) noexcept {
+    return value;
+}
+
 // A block size above zero stays above zero after each plus, and a sum past
 // the largest size_t saturates there.  A block size of zero does not compile
 // (neg_core_arena_block_size_zero).
@@ -435,9 +449,8 @@ void test_block_size_stays_above_zero() {
     static_assert(floor.plus(Bytes{0}).bytes() == Bytes{16});
     static_assert(floor.plus(Bytes{48}).bytes() == Bytes{64});
     static_assert(floor.plus(Bytes{~std::size_t{0}}).bytes() == Bytes{~std::size_t{0}});
-    // A count that the compiler cannot fold: below(1) is zero at run time.
-    ::crucible::test::PhiloxStream stream{0x5EEDA7E4A0000002u};
-    Bytes const counted{std::size_t{240} + stream.below(1)};
+    // A count that the compiler cannot fold.
+    Bytes const counted{opaque(std::size_t{240})};
     ::foundation::core::ArenaBlockSize const block = floor.plus(counted);
     CRUCIBLE_FATAL_INVARIANT(block.bytes() == Bytes{256});
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
@@ -468,40 +481,53 @@ void test_wrong_uses_end_the_process(::fixy::TestRunnerCtx const& test) {
 // The property: arrays of random counts and alignments in random epochs sit
 // at their alignment and never overlap.  Each array holds its own fill after
 // each later array of the epoch, so a later array wrote none of its bytes.
-// The fills of the epoch are the model.
-void test_agrees_with_plain_model() {
-    ::crucible::test::PhiloxStream stream{0x5EEDA7E4A0000001u};
-    Scratch scratch{Bytes{512}};
-    for (int trial = 0; trial < 64; ++trial) {
-        scratch.arena.with_epoch([&stream](ScratchEpoch& epoch) noexcept {
-            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-            ::foundation::core::FixedArray<View<Wide const>, 32> arrays{};
-            for (auto const position : arrays.indices()) {
-                std::size_t const count = 1 + stream.below(40);
-                std::uint64_t const fill = position.raw() + 1;
-                if (stream.below(2) == 0) {
-                    auto const odd = epoch.array<std::uint32_t>(alloc, 1, 0);
-                    CRUCIBLE_FATAL_INVARIANT(first_address(odd.view()).is_aligned<alignof(std::uint32_t)>());
-                }
-                auto const lines_run = epoch.array(alloc, count, Wide{.first = fill});
-                View<Wide const> const lines = lines_run.view();
-                arrays.set(position, lines);
-                CRUCIBLE_FATAL_INVARIANT(first_address(arrays.at(position)).is_aligned<64>());
-            }
-            for (auto [position, slot] : arrays.enumerate()) {
-                for (Wide const& line : *slot) {
-                    CRUCIBLE_FATAL_INVARIANT(line.first == position.raw() + 1);
-                    CRUCIBLE_FATAL_INVARIANT(line.last == 0);
-                }
-            }
-        });
-    }
+// The fills of the epoch are the model.  A run draws the count of each array
+// and the gate of a small odd array before it opens the epoch, because a
+// frame door refuses a body that holds the Draw.
+struct EpochRequest {
+    std::size_t count = 0;
+    // An odd array of one word comes before the array when the gate is 0.
+    std::uint64_t odd_gate = 0;
+};
+
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the arrays of an epoch keep their alignment and their fill", RunCount{64},
+             [](Draw& draw) noexcept {
+                 ::foundation::core::FixedArray<EpochRequest, 32> requests{};
+                 for (auto const position : requests.indices()) {
+                     std::size_t const count = draw.integer<std::size_t>(1, 40);
+                     requests.set(position, EpochRequest{count, draw.integer<std::uint64_t>(0, 1)});
+                 }
+                 Scratch scratch{Bytes{512}};
+                 bool is_right = true;
+                 scratch.arena.with_epoch([&requests, &is_right](ScratchEpoch& epoch) noexcept {
+                     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+                     ::foundation::core::FixedArray<View<Wide const>, 32> arrays{};
+                     for (auto const position : arrays.indices()) {
+                         EpochRequest const request = requests.at(position);
+                         std::uint64_t const fill = position.raw() + 1;
+                         if (request.odd_gate == 0) {
+                             auto const odd = epoch.array<std::uint32_t>(alloc, 1, 0);
+                             is_right = is_right && first_address(odd.view()).is_aligned<alignof(std::uint32_t)>();
+                         }
+                         auto const lines_run = epoch.array(alloc, request.count, Wide{.first = fill});
+                         View<Wide const> const lines = lines_run.view();
+                         arrays.set(position, lines);
+                         is_right = is_right && first_address(arrays.at(position)).is_aligned<64>();
+                     }
+                     for (auto [position, slot] : arrays.enumerate()) {
+                         for (Wide const& line : *slot) {
+                             is_right = is_right && line.first == position.raw() + 1 && line.last == 0;
+                         }
+                     }
+                 });
+                 return is_right;
+             });
 }
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_make_builds_the_object();
     test_array_fills_each_element();
     test_window_keeps_the_run();
@@ -517,6 +543,6 @@ int main() {
     test_long_run_keeps_its_blocks();
     test_block_size_stays_above_zero();
     test_wrong_uses_end_the_process(test);
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     return 0;
 }

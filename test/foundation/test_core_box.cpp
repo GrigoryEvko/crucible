@@ -1,20 +1,20 @@
-// Tests of foundation/core/Ref.h: Box and mint_box.
+// Tests of foundation/core/Ref.h: Box and mint_box.  The model of a chain of
+// moves runs as a property of fixy/check/Property.h, which shrinks a failure
+// to a small input.
 
 #include <foundation/core/Ref.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/ScopedView.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
-#include <fixy/Ctx.h>
-#include <fixy/check/Check.h>
-
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +23,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Box;
 using ::foundation::core::mint_box;
 
@@ -518,20 +522,20 @@ void test_each_alignment() {
 // The property: boxes built from random values, moved along a random
 // chain, give back the values they were built from.  A plain model holds
 // the values.
-void test_agrees_with_plain_model() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::crucible::test::PhiloxStream stream{0x5EEDB0C5000000A1u};
-    for (int trial = 0; trial < 512; ++trial) {
-        std::uint64_t const model_value = stream.next_wide();
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a Box keeps its value along a chain of moves", RunCount{512}, [](Draw& draw) noexcept {
+        ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+        std::uint64_t const model_value = draw.word();
+        int const hops = draw.integer<int>(0, 4);
         Box<std::uint64_t> source = mint_box<std::uint64_t>(alloc, model_value);
-        int const hops = static_cast<int>(stream.below(5));
         Box<std::uint64_t> current{std::move(source)};
         for (int hop = 0; hop < hops; ++hop) {
             Box<std::uint64_t> next{std::move(current)};
             current = std::move(next);
         }
-        CRUCIBLE_FATAL_INVARIANT(*current == model_value);
-    }
+        return ::foundation::core::with_view(
+            current, [model_value](std::uint64_t const& value) noexcept { return value == model_value; });
+    });
 }
 
 // An owner that holds a Box of a type that this point only declares.  The
@@ -851,13 +855,12 @@ void test_word_borrow(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_mint_and_access();
     test_destruction_counts();
     test_mint_built_object_that_cannot_move();
     test_self_move_assignment_keeps_the_object();
     test_consume();
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_consume_of_moved_from_aborts(test);
     test_borrow_of_moved_from_aborts(test);
     test_frame_door();
@@ -869,7 +872,7 @@ int main() {
     test_frame_with_arguments();
     test_frame_consumes_a_forwarded_token();
     test_each_alignment();
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     test_box_of_a_declared_type();
     test_option_of_a_box_of_a_declared_type();
     test_word_round_trip(test);
