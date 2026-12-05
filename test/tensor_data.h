@@ -16,7 +16,7 @@ namespace crucible::test {
 // The host pointer of an address, as a pointer to T, or null for no
 // address.
 template <class T = void>
-[[nodiscard]] T* host_ptr(::fixy::Option<::fixy::RunAddress> address) noexcept {
+[[nodiscard]] T* host_ptr(::fixy::Option<::fixy::RunAddress> const address) noexcept {
     return address.match(
         [](::fixy::RunAddress found) noexcept -> T* {
             return static_cast<T*>(::foundation::core::foreign_pointer(found));
@@ -29,7 +29,7 @@ template <class T = void>
 // process.  A front end can give a CPU tensor the index -1 or 0, so the door
 // reads the type of the device only.
 template <class T = void>
-[[nodiscard]] T* host_ptr(::fixy::Option<TensorData> data) noexcept {
+[[nodiscard]] T* host_ptr(::fixy::Option<TensorData> const data) noexcept {
     return data.match(
         [](TensorData found) noexcept -> T* {
             CRUCIBLE_FATAL_INVARIANT(found.device().type() == DeviceType::CPU);
