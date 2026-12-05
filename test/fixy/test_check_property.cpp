@@ -3,13 +3,15 @@
 // A property that holds passes each run.  The draws of one name and plan are
 // the same in each replay, and a second name or seed gives a second stream.
 // The scale of the plan multiplies each count, and the plan refuses each
-// argument that is no flag.  Each draw stays in its range: the float draw
-// gives each of its 16 edge values in its first runs, the range draw gives
-// the edges of its range, and the list, enumerator and one_of draws give
-// each of their forms.  A property that fails ends the test with the shrunk
-// input, and the shrunk input is the least input that fails: 1000 for
-// x < 1000, -101 for -100 <= x, [3, 101] for a list that must not hold 3 and
-// a value above 100.  A run of more words than the record replays as it ran.
+// argument that is no flag.  Each draw stays in its range: the magnitude
+// draw gives small and large values of each sign in its first runs, the
+// float draw gives each of its 16 edge values in its first runs, the range
+// draw gives the edges of its range, and the list, enumerator and one_of
+// draws give each of their forms.  A property that fails ends the test with
+// the shrunk input, and the shrunk input is the least input that fails: 1000
+// for x < 1000, -101 for -100 <= x, 2^40 for a magnitude below 2^40, [3, 101]
+// for a list that must not hold 3 and a value above 100.  A run of more words
+// than the record replays as it ran.
 // An oracle compares popcount of the Scalar family with a model that counts
 // the bits one at a time.  Each failure runs inside expect_dies, which
 // requires its report.  The edge values of the float draws are bit patterns
@@ -182,6 +184,70 @@ void draws_stay_in_range(Test const& test) {
     CRUCIBLE_TEST_ASSERT(test, negative_count > 800 && negative_count < 1200);
     CRUCIBLE_TEST_ASSERT(test, true_count > 800 && true_count < 1200);
     pass(test, "  draws_stay_in_range: PASSED\n");
+}
+
+// The sizes of the values of the magnitude draw: one count for each kind.
+struct MagnitudeTally {
+    std::uint32_t small_word = 0;
+    std::uint32_t large_word = 0;
+    std::uint32_t small_positive = 0;
+    std::uint32_t small_negative = 0;
+    std::uint32_t large_positive = 0;
+    std::uint32_t large_negative = 0;
+    std::uint32_t negative_byte = 0;
+    std::uint32_t positive_byte = 0;
+};
+
+// The magnitude draw gives a value below 2^8 and a value above 2^56 in its
+// first 256 runs, each with each sign for a signed type, and both signs for
+// a type of 8 bits.
+void magnitude_draw_gives_each_size(Test const& test) {
+    constexpr std::uint64_t small_bound = std::uint64_t{1} << 8;
+    constexpr std::uint64_t large_bound = std::uint64_t{1} << 56;
+    constexpr std::int64_t small_signed = std::int64_t{1} << 8;
+    constexpr std::int64_t large_signed = std::int64_t{1} << 56;
+    MagnitudeTally tally{};
+    property(test, fixed_plan(test), "the magnitude draw gives each size", RunCount{256},
+             [&tally](Draw& draw) noexcept {
+                 std::uint64_t const word = draw.magnitude<std::uint64_t>();
+                 std::int64_t const value = draw.magnitude<std::int64_t>();
+                 std::int8_t const byte = draw.magnitude<std::int8_t>();
+                 tally.small_word += word < small_bound ? 1U : 0U;
+                 tally.large_word += word > large_bound ? 1U : 0U;
+                 tally.small_positive += value > 0 && value < small_signed ? 1U : 0U;
+                 tally.small_negative += value < 0 && value > -small_signed ? 1U : 0U;
+                 tally.large_positive += value > large_signed ? 1U : 0U;
+                 tally.large_negative += value < -large_signed ? 1U : 0U;
+                 tally.negative_byte += byte < 0 ? 1U : 0U;
+                 tally.positive_byte += byte > 0 ? 1U : 0U;
+                 return true;
+             });
+    CRUCIBLE_TEST_ASSERT(test, tally.small_word > 0 && tally.large_word > 0);
+    CRUCIBLE_TEST_ASSERT(test, tally.small_positive > 0 && tally.small_negative > 0);
+    CRUCIBLE_TEST_ASSERT(test, tally.large_positive > 0 && tally.large_negative > 0);
+    CRUCIBLE_TEST_ASSERT(test, tally.negative_byte > 0 && tally.positive_byte > 0);
+    pass(test, "  magnitude_draw_gives_each_size: PASSED\n");
+}
+
+// A word of at least 2^40 fails, and the shrink gives exactly 2^40: the
+// hidden count of bits shrinks to 41, and then the value to the least one
+// that fails.  A signed value below -2^40 shrinks to -(2^40 + 1).
+void magnitude_shrinks_to_the_least_value(Test const& test) {
+    expect_dies(
+        test,
+        [&test] noexcept {
+            property(test, fixed_plan(test), "a word of each magnitude below 2^40", RunCount{500},
+                     [](Draw& draw) noexcept { return draw.magnitude<std::uint64_t>() < (std::uint64_t{1} << 40); });
+        },
+        ::fixy::TextView{"property: the shrunk input: 1099511627776\n"});
+    expect_dies(
+        test,
+        [&test] noexcept {
+            property(test, fixed_plan(test), "a value of each magnitude of -2^40 or more", RunCount{500},
+                     [](Draw& draw) noexcept { return draw.magnitude<std::int64_t>() >= -(std::int64_t{1} << 40); });
+        },
+        ::fixy::TextView{"property: the shrunk input: -1099511627777\n"});
+    pass(test, "  magnitude_shrinks_to_the_least_value: PASSED\n");
 }
 
 // The 16 edge values of the float draw, in the order of Draw::floating:
@@ -486,11 +552,13 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     plan_refuses_other_arguments(test);
     scale_multiplies_the_count(test);
     draws_stay_in_range(test);
+    magnitude_draw_gives_each_size(test);
     float_draw_gives_each_edge(test);
     float_range_stays_inside(test);
     enumerator_and_one_of_draws(test);
     failing_property_shrinks(test);
     list_shrinks_to_its_least_form(test);
+    magnitude_shrinks_to_the_least_value(test);
     other_draws_shrink(test);
     long_failure_replays(test);
     capped_failure_replays(test);

@@ -46,6 +46,8 @@
 //   takes one or more words:
 //     word()                      a word of 64 bits
 //     integer(low, high)          an integer of the range
+//     magnitude<T>()              an integer of T of each magnitude: a
+//                                 small value is as frequent as a large one
 //     boolean()                   a bool
 //     floating<T>()               each value of a float or a double, with
 //                                 the 16 edge values in about half of the
@@ -56,10 +58,11 @@
 //     enumerator<E>()             one enumerator of E
 //     one_of(arms...)             the value of one arm, as a OneOf
 //   A value moves toward a simple value as its words move toward zero: an
-//   integer toward the value of its range nearest to zero, a float toward
-//   +0 or the value of its range nearest to zero, a list toward fewer
-//   elements, an enumerator toward the first one, and a one_of toward its
-//   first arm.  The word zero gives that simple value.
+//   integer toward the value of its range nearest to zero, a magnitude
+//   toward fewer bits and then toward zero, a float toward +0 or the value
+//   of its range nearest to zero, a list toward fewer elements, an
+//   enumerator toward the first one, and a one_of toward its first arm.
+//   The word zero gives that simple value.
 //
 // Shrink
 //   The words of a run are its choice sequence.  A fresh run records no
@@ -417,6 +420,35 @@ public:
         show_(std::is_signed_v<T> ? detail::ShownKind::signed_integer : detail::ShownKind::unsigned_integer,
               bits_of_(value));
         return value;
+    }
+
+    // An integer of T of each magnitude (the draws), so a small value is as
+    // frequent as a large one.  A hidden first word picks a count of bits
+    // from 0 to the width of T.  The value is an integer of that count of
+    // bits, as in integer: from 0 to 2^count - 1 for an unsigned T, and from
+    // -2^(count - 1) to 2^(count - 1) - 1 for a signed T.  The count is the
+    // first word, so the shrink lowers it first, and the report shows only
+    // the value.  The word zero gives 0.
+    template <std::integral T>
+        requires(!std::same_as<T, bool>)
+    [[nodiscard]] T magnitude() noexcept {
+        constexpr std::uint64_t width = ::foundation::core::bits_of<T>;
+        ++hidden_depth_;
+        std::uint64_t const count = integer<std::uint64_t>(0, width);
+        --hidden_depth_;
+        // The bits of the bounds, in two's complement for a negative bound.
+        std::uint64_t low = 0;
+        std::uint64_t high = 0;
+        if (count != 0) {
+            if constexpr (std::is_signed_v<T>) {
+                std::uint64_t const half = std::uint64_t{1} << (count - 1);
+                low = std::uint64_t{0} - half;
+                high = half - 1;
+            } else {
+                high = ~std::uint64_t{0} >> (64 - count);
+            }
+        }
+        return integer<T>(value_of_bits_<T>(low), value_of_bits_<T>(high));
     }
 
     // A bool, false for the word zero.
