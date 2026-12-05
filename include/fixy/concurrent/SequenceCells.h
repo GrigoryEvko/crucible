@@ -67,6 +67,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/RingCells.h>
 
 #include <array>
 #include <cstddef>
@@ -110,11 +111,11 @@ class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchro
     // cell (the spacing of the cells).
     struct PackedCell {
         ::foundation::core::Atomic<std::uint64_t> word{};
-        T value{};
+        ::foundation::core::RingCell<T> value{};
     };
     struct alignas(64) LineCell {
         ::foundation::core::Atomic<std::uint64_t> word{};
-        T value{};
+        ::foundation::core::RingCell<T> value{};
     };
     using Cell = std::conditional_t<Spacing == CellSpacing::line, LineCell, PackedCell>;
 
@@ -191,7 +192,7 @@ public:
     // claim of the ticket, and write_turn gave free for its cell.
     void publish(WriteTicket ticket, T const& value) noexcept {
         Cell& cell = cell_(ticket.ticket_);
-        cell.value = value;
+        cell.value.store(value);
         cell.word.store_release(free_word_(ticket.ticket_) + 1);
     }
 
@@ -207,15 +208,17 @@ public:
     // true.
     [[nodiscard]] T take(ReadTicket ticket) noexcept {
         Cell& cell = cell_(ticket.ticket_);
-        T const value = cell.value;
+        T const value = cell.value.load();
         cell.word.store_release(free_word_(ticket.ticket_) + 2);
         return value;
     }
 
 private:
     // The cells.  The word of each cell is atomic.  The value of a cell is
-    // plain: the write ticket of its ticket admits its write, and the read
-    // ticket admits its read and the free of its cell.
+    // plain, a RingCell of foundation/core/RingCells.h, so a model check of
+    // the Atomic family records each access: the write ticket of its ticket
+    // admits its write, and the read ticket admits its read and the free of
+    // its cell.
     alignas(64) std::array<Cell, Capacity> cells_{};
 };
 

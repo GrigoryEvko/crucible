@@ -1335,6 +1335,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::Counter, "the writer of a count, a tag in the type of a cell: it holds nothing"},
     {^^::foundation::core::ThreadClaim, "the writer of a claim cell, a tag in the type of a cell: it holds nothing"},
     {^^::foundation::core::CasLost, "the error of a swap whose failure reads with relaxed order: it holds nothing"},
+    {^^::foundation::core::RingCells,
+     "the plain cells of a ring: process state that the protocol of the ring orders, never a value in a kernel "
+     "signature"},
+    {^^::foundation::core::RingCell,
+     "one plain cell of a ring: process state that a turn word orders, never a value in a kernel signature"},
     {^^::foundation::core::View,
      "a borrow of a run of elements: it owns nothing and makes no claim about what the elements hold"},
     {^^::foundation::core::ViewCursor,

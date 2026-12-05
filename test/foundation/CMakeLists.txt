@@ -5821,6 +5821,9 @@ foundation_neg_compile_test(neg_core_oracle_cell_check_with_temporary_site
 # ends the process at the lend that it cannot count.  A lend comes from a named
 # count, and it does not copy.
 foundation_test(test_core_lend_count)
+# The plain cells of a ring: a cell gives back its store, a run wraps at the
+# end of the cells, and a run longer than the cells ends the process.
+foundation_test(test_core_ring_cells)
 foundation_neg_compile_test(neg_core_lend_count_lend_of_temporary
   "use of deleted function .foundation::core::LendCount<Word, Step>::Lend foundation::core::LendCount<Word, Step>::lend\\(\\) &&"
   "a lend of a temporary LendCount counts in an object that the full expression ends")
@@ -8075,7 +8078,7 @@ foundation_neg_compile_test(neg_net_reflect_growth_without_door
 foreach(_death_test
     test_aligned_bytes test_core_array test_core_bit_set test_core_box test_core_branded test_core_bump_arena test_core_choice
     test_core_columns test_core_enum_match test_core_grow test_core_heap test_core_heap_array test_core_hole test_core_iteration test_core_lend_count test_core_link test_core_list
-    test_core_masked_array test_core_one_of test_core_report test_core_run_set test_core_scalar_arith test_core_text test_diag
+    test_core_masked_array test_core_one_of test_core_report test_core_ring_cells test_core_run_set test_core_scalar_arith test_core_text test_diag
     test_core_live_list test_core_segment_list test_core_slot_map test_core_small_list test_core_sort test_core_walk test_lattice_closure test_moved_from_token test_os_x86_level test_platform test_report_sink_pipe
     test_singleton_root test_swiss_table_buffer test_swiss_table_buffer_ignore test_thread_local_ref
     test_core_window_stack)

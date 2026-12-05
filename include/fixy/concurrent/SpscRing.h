@@ -84,14 +84,14 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/RingCells.h>
 #include <foundation/effects/Effect.h>
 
-#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <type_traits>
 
 // The claims the carriers in this header make that no lattice grades.
@@ -128,17 +128,22 @@ public:
                                                  "Capacity is a power of two.");
 
 private:
-    static constexpr std::uint64_t MASK = std::uint64_t{Capacity - 1};
+    using cell_index = ::foundation::core::Index<Capacity>;
+
+    // The cell of a position: its low bits, with one and and no compare.
+    [[nodiscard]] static constexpr cell_index cell_of_(std::uint64_t position) noexcept {
+        return cell_index::mask(static_cast<std::size_t>(position));
+    }
 
 public:
     SpscRing() noexcept = default;
 
-    // The slot at (h & MASK) is free once h - t < Capacity holds: the
-    // consumer last read that slot at tail position h - Capacity and
-    // has moved past it.  So (h & MASK) and (t & MASK) never name the
-    // same slot while both are in flight, and the non-atomic cell write
-    // races with nothing.  The cached tail is at most the tail, so the
-    // test on the cached tail implies the test on the tail (the caches).
+    // The cell of position h is free once h - t < Capacity holds: the
+    // consumer last read that cell at tail position h - Capacity and has
+    // moved past it.  So the cells of h and t are never one cell while both
+    // are in flight, and the plain cell write races with nothing.  The
+    // cached tail is at most the tail, so the test on the cached tail
+    // implies the test on the tail (the caches).
     [[nodiscard, gnu::hot]] bool try_push(const T& item) noexcept { return push_<IndexPublish::checked>(item); }
 
     // The push of the one producer that the proof names (the proven form).
@@ -163,7 +168,7 @@ public:
         if (cached_head_.get() <= t) [[unlikely]] {
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
-        const T result = buffer_[t & MASK];
+        const T result = cells_.load(cell_of_(t));
         tail_.advance_sole_writer_from(prove_tail_writer_(), t, t + 1);
         own_tail_.bump();
         return ::foundation::core::Option<T>::some(result);
@@ -177,7 +182,7 @@ public:
         if (cached_head_.get() <= t) [[unlikely]] {
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
-        const T result = buffer_[t & MASK];
+        const T result = cells_.load(cell_of_(t));
         tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own_tail_, ::fixy::WideStep<Capacity>::one());
         return ::foundation::core::Option<T>::some(result);
     }
@@ -234,15 +239,15 @@ public:
         return cached_head_.get() > own_tail_.get() || items_after_head_load_() != 0;
     }
 
-    // The bulk copies go through std::memcpy rather than a std::simd
-    // store loop.  The compiler lowers a bounded contiguous memcpy to
-    // the widest store the target ISA offers, so the explicit vector
-    // form buys nothing and adds a header dependency.  The View of the
-    // caller gives its first element through the door of the base.  The
-    // push reads the tail again only when the cached tail leaves less room
-    // than the batch asks, so it takes the same count as a read of the tail
-    // at that point (the caches).  The batch is visible to the consumer at
-    // the one release store of the head.
+    // The bulk copies go through the run doors of the cells
+    // (foundation/core/RingCells.h), which copy with memcpy rather than a
+    // std::simd store loop.  The compiler lowers a bounded contiguous memcpy
+    // to the widest store the target ISA offers, so the explicit vector form
+    // buys nothing and adds a header dependency.  The push reads the tail
+    // again only when the cached tail leaves less room than the batch asks,
+    // so it takes the same count as a read of the tail at that point (the
+    // caches).  The batch is visible to the consumer at the one release
+    // store of the head.
     [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const> items) noexcept {
         if (items.size() == 0) [[unlikely]]
             return 0;
@@ -254,20 +259,13 @@ public:
         if (free_slots == 0) [[unlikely]]
             return 0;
         const std::size_t count = free_slots < items.size() ? free_slots : items.size();
-
-        const std::uint64_t start_pos = h & MASK;
-        const std::size_t room_to_end = Capacity - start_pos;
-        const std::size_t first = room_to_end < count ? room_to_end : count;
-        const std::size_t second = count - first;
-
-        T const* const source = first_of_(::foundation::core::detail::BaseLayerRead{}, items);
-        std::memcpy(buffer_.data() + start_pos, source, first * sizeof(T));
-        if (second > 0) [[unlikely]] {
-            std::memcpy(buffer_.data(), source + first, second * sizeof(T));
-        }
+        // The check of the step comes before the copy, so it also proves the
+        // bound of the run that the copy asks.
+        const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
+        cells_.store_run(cell_of_(h), items.prefix_up_to(count));
 
         head_.advance_sole_writer_from(prove_head_writer_(), h, h + count);
-        own_head_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
+        own_head_.advance(step);
         return count;
     }
 
@@ -345,7 +343,7 @@ private:
         if (h - cached_tail_.get() >= Capacity) [[unlikely]] {
             if (free_after_tail_load_() == 0) return false;
         }
-        buffer_[h & MASK] = item;
+        cells_.store(cell_of_(h), item);
         if constexpr (Publish == IndexPublish::proven) {
             head_.advance_sole_writer_by_wide_step(prove_head_writer_(), own_head_, ::fixy::WideStep<Capacity>::one());
         } else {
@@ -376,7 +374,7 @@ private:
         if (cached_head_.get() <= t) [[unlikely]] {
             if (items_after_head_load_() == 0) return ::foundation::core::none;
         }
-        const T result = buffer_[t & MASK];
+        const T result = cells_.load(cell_of_(t));
         own_tail_.bump();
         const std::uint64_t deferred = deferred_pops_ + 1;
         if (deferred >= Interval) [[unlikely]] {
@@ -410,20 +408,12 @@ private:
         if (available == 0) [[unlikely]]
             return 0;
         const std::size_t count = available < out.size() ? available : out.size();
-
-        const std::uint64_t start_pos = t & MASK;
-        const std::size_t room_to_end = Capacity - start_pos;
-        const std::size_t first = room_to_end < count ? room_to_end : count;
-        const std::size_t second = count - first;
-
-        T* const target = first_of_(::foundation::core::detail::BaseLayerRead{}, out);
-        std::memcpy(target, buffer_.data() + start_pos, first * sizeof(T));
-        if (second > 0) [[unlikely]] {
-            std::memcpy(target + first, buffer_.data(), second * sizeof(T));
-        }
+        // The check of the step comes before the copy, as in the batch push.
+        const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
+        cells_.load_run(cell_of_(t), out.prefix_up_to(count));
 
         tail_.advance_sole_writer_from(prove_tail_writer_(), t, t + count);
-        own_tail_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
+        own_tail_.advance(step);
         return count;
     }
 
@@ -480,7 +470,9 @@ private:
     ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
     std::uint64_t deferred_pops_ = 0;
 
-    alignas(64) std::array<T, Capacity> buffer_{};
+    // The plain cells, whose each access is a door of RingCells, so a model
+    // check of the Atomic family records each access.
+    alignas(64)::foundation::core::RingCells<T, Capacity> cells_{};
 };
 
 }  // namespace fixy::concurrent
