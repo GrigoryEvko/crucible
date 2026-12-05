@@ -93,6 +93,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
@@ -326,6 +327,16 @@ namespace fixy {
 // The home of the owner states of fixy, for an OwnerHomes list of the probe
 // of the owners.
 inline constexpr std::meta::info owner_state_home = ^^detail::owner;
+
+// The mapping that OwnedMmap::release gives: the address and the length of
+// its pages, which the caller unmaps on its own schedule.  The mark
+// names_data_bytes (the erased object of foundation/core/Frame.h): the address
+// names the pages of the mapping, and no object of the program.  The record
+// has no member function, so no door of it gives an object back.
+struct[[= ::foundation::core::names_data_bytes{}]] ReleasedMapping {
+    void* address = nullptr;
+    std::size_t length = 0;
+};
 
 // The claims the carriers in this header make that no lattice grades.
 // foundation/diag/RowHash.h folds each identity, so every carrier here
@@ -1156,9 +1167,9 @@ public:
     // lives in the type and costs nothing at run time.  The owner is empty
     // when the call returns, and no unmap runs.
     template <atom::IsLeakAtom LeakAtom>
-    [[nodiscard]] std::pair<void*, std::size_t> release(LeakAtom) && noexcept {
+    [[nodiscard]] ReleasedMapping release(LeakAtom) && noexcept {
         State held = this->take_state_();
-        return {held.address, held.length};
+        return ReleasedMapping{.address = held.address, .length = held.length};
     }
 
 private:

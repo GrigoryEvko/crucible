@@ -64,6 +64,11 @@ static_assert(!can_release<DummyTag>);
 static_assert(!can_release<void*>);
 static_assert(!can_release<int>);
 
+// The release gives a ReleasedMapping, whose statement names_data_bytes the
+// walk of an erased object trusts: its address is no erased object.
+static_assert(std::is_same_v<decltype(std::declval<SmokeOwnedMmap>().release(SampleLeak{})), ReleasedMapping>);
+static_assert(::foundation::core::ReachesNoErasedObject<ReleasedMapping>);
+
 // The bits of each tag, pinned to the words of foundation/os/MapWords.h,
 // which src/foundation/os/Syscall.cpp compares with <linux/mman.h>.
 namespace word = ::foundation::os;

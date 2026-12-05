@@ -1393,6 +1393,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::os::LineTooLong,
      "the error of a line longer than the buffer of its reader: it holds nothing, and it is never a value in a "
      "kernel signature"},
+    {^^::fixy::ReleasedMapping,
+     "the address and the length of the pages of a mapping that its owner released: it owns nothing and makes no "
+     "claim about the bytes"},
     {^^::fixy::mmap::ReadersLive, kPayload},
     {^^::fixy::mmap::LockedRegion, "the mapping inside a locked mapping: a body of the lock gets it by reference, and "
                                    "it is never a value in a signature"},
