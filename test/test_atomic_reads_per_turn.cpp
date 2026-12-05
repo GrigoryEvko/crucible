@@ -156,10 +156,12 @@ int main() {
     failures += failures_of(
         fixy::TextView{"AtomicMonotonic::get"},
         [&monotonic] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept { return monotonic.get(); }, 0u);
+    fixy::AtomicMonotonic<std::uint64_t, fixy::Counter> tickets =
+        fixy::mint_atomic_monotonic<std::uint64_t, fixy::Counter>(0);
     failures += failures_of(
-        fixy::TextView{"AtomicMonotonic::load_relaxed"},
-        [&monotonic] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept {
-            return monotonic.load_relaxed();
+        fixy::TextView{"AtomicMonotonic::load_seed"},
+        [&tickets] [[gnu::always_inline, gnu::no_instrument_function]] () noexcept {
+            return tickets.load_seed().value();
         },
         0u);
 

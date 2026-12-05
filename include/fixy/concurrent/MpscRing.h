@@ -42,8 +42,9 @@
 // Writers
 //   Each part of the ring has its writer in a type, so two threads can write
 //   the ring at the same time (foundation/Transfer.h).  The producers share
-//   the head, an atomic counter of many writers.  A push writes the value of
-//   a cell with the write ticket that its compare-and-swap of the head won.
+//   the head, a counter of tickets that publishes no data (the writer Counter
+//   of fixy/Mutation.h).  A push writes the value of a cell with the write
+//   ticket that the swap of its seed of the head won.
 //   The tail has one writer, the consumer, and each pop takes the proof of
 //   the consumer, which only Owner makes.  A pop reads the value of a cell
 //   and frees the cell with a read ticket, which the ring mints only under
@@ -59,6 +60,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
@@ -105,8 +107,9 @@ public:
 
     MpscRing() noexcept = default;
 
-    // The head is a counter of many writers.  Its load seeds the
-    // compare-and-swap of the claim, and the claim carries no data: the
+    // The head is a counter of tickets (the writer Counter of
+    // fixy/Mutation.h): a producer takes its ticket with the seed of the head
+    // and its swap of relaxed order, and the claim carries no data.  The
     // release store of the turn word of the cell publishes the item, and the
     // acquire load of the turn word by the consumer reads it.  The turn word
     // that a producer reads with acquire order before its claim shows that
@@ -118,23 +121,22 @@ public:
         // is an atomic step, so a read through the reference after it loads
         // the item from memory again.
         const T value = item;
-        std::uint64_t pos = head_.load_relaxed();
+        auto seed = head_.load_seed();
         for (;;) {
+            std::uint64_t const pos = seed.value();
             CellTicket const ticket{pos};
             CellTurn const turn = cells_.write_turn(ticket);
             if (turn == CellTurn::behind) [[unlikely]] {
                 return false;
             }
             if (turn == CellTurn::ahead) [[unlikely]] {
-                pos = head_.load_relaxed();
+                seed.reload();
                 continue;
             }
-            std::uint64_t expected = pos;
-            if (head_.compare_exchange_advance_weak_relaxed(expected, pos + 1)) [[likely]] {
+            if (seed.advance_weak_relaxed(pos + 1)) [[likely]] {
                 cells_.publish(write_ticket_(ticket), value);
                 return true;
             }
-            pos = expected;
         }
     }
 
@@ -150,24 +152,23 @@ public:
         if (N > Capacity) [[unlikely]]
             return 0;
         T const* const source = first_of_(::foundation::core::detail::BaseLayerRead{}, items);
-        std::uint64_t pos = head_.load_relaxed();
+        auto seed = head_.load_seed();
         for (;;) {
+            std::uint64_t const pos = seed.value();
             CellTurn const turn = cells_.write_turn(CellTicket{pos + N - 1});
             if (turn == CellTurn::behind) [[unlikely]] {
                 return 0;
             }
             if (turn == CellTurn::ahead) [[unlikely]] {
-                pos = head_.load_relaxed();
+                seed.reload();
                 continue;
             }
-            std::uint64_t expected = pos;
-            if (head_.compare_exchange_advance_weak_relaxed(expected, pos + N)) [[likely]] {
+            if (seed.advance_weak_relaxed(pos + N)) [[likely]] {
                 for (std::size_t i = 0; i < N; ++i) {
                     cells_.publish(write_ticket_(CellTicket{pos + i}), source[i]);
                 }
                 return N;
             }
-            pos = expected;
         }
     }
 
@@ -251,7 +252,7 @@ private:
     // read.  The proof names the one writer of the tail, so the tail still
     // holds pos at the publish (the writers).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_one_() noexcept {
-        const std::uint64_t pos = tail_.peek_relaxed();
+        const std::uint64_t pos = tail_.peek_relaxed(prove_consumer_());
         CellTicket const ticket{pos};
         if (!cells_.is_published(ticket)) {
             return ::foundation::core::none;
@@ -268,7 +269,7 @@ private:
         const std::size_t cap = Capacity < out.size() ? Capacity : out.size();
         if (cap == 0) return 0;
 
-        const std::uint64_t pos0 = tail_.peek_relaxed();
+        const std::uint64_t pos0 = tail_.peek_relaxed(prove_consumer_());
         T* const target = first_of_(::foundation::core::detail::BaseLayerRead{}, out);
         std::size_t R = 0;
         while (R < cap) {
@@ -311,7 +312,8 @@ private:
     // size, and asserts both in its own header.
 
     cells_type cells_{};
-    ::fixy::AtomicMonotonic<std::uint64_t> head_ = ::fixy::mint_atomic_monotonic<std::uint64_t>(0);
+    ::fixy::AtomicMonotonic<std::uint64_t, ::foundation::core::Counter> head_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, ::foundation::core::Counter>(0);
     ::fixy::AtomicMonotonic<std::uint64_t, tail_writer_> tail_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, tail_writer_>(0);
 };

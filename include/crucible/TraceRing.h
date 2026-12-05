@@ -665,8 +665,8 @@ public:
         Producer& producer = ends.producer();
         Consumer& consumer = ends.consumer();
         TraceRing& ring = *producer.owner_;
-        ring.head_.reset_under_quiescence();
-        ring.tail_.reset_under_quiescence();
+        ring.head_.reset_under_quiescence(prove_head_writer_());
+        ring.tail_.reset_under_quiescence(prove_tail_writer_());
         consumer.state_.own_tail.reset_under_quiescence(::fixy::WideStart::zero());
         producer.state_.cached_tail.reset_under_quiescence();
         producer.state_.own_head.reset_under_quiescence(::fixy::WideStart::zero());

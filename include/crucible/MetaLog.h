@@ -222,7 +222,7 @@ private:
 
         // The rewind of a reset: the counter and the copy go back to zero.
         void rewind(Consumer& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-            value_.reset_under_quiescence();
+            value_.reset_under_quiescence(prove_tail_writer_());
             consumer.state_.own_tail.reset_under_quiescence(::fixy::WideStart::zero());
         }
 
@@ -232,7 +232,7 @@ private:
         // second writer, fails it.  The consumer reads its own last store.
         void check_copy_(Consumer const& consumer) const noexcept CRUCIBLE_NO_THREAD_SAFETY {
             if constexpr (::foundation::has_test_oracles) {
-                CRUCIBLE_FATAL_INVARIANT(value_.peek_relaxed() == consumer.state_.own_tail.get());
+                CRUCIBLE_FATAL_INVARIANT(value_.peek_relaxed(prove_tail_writer_()) == consumer.state_.own_tail.get());
             }
         }
 
@@ -454,7 +454,7 @@ public:
         Consumer& consumer = ends.consumer();
         MetaLog& log = *producer.owner_;
         producer_state& state = producer.state_;
-        log.head_.reset_under_quiescence();
+        log.head_.reset_under_quiescence(prove_head_writer_());
         log.tail_.rewind(consumer);
         state.cached_tail.reset_under_quiescence();
         state.own_head.reset_under_quiescence(::fixy::WideStart::zero());

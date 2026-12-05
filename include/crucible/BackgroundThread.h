@@ -510,24 +510,26 @@ public:
     // push of the region, and the key of the region that the entry held
     // before, which left the queue.  A queue of no entry takes no region out:
     // it held none.  Complexity: O(1).
-    [[nodiscard]] QueuePush<Key> push(Stage const& /*stage*/, DagRef<RegionNode> region, Key key) noexcept {
-        const uint64_t pushes_before = total_.peek_relaxed();
+    [[nodiscard]] QueuePush<Key> push(Stage const& stage, DagRef<RegionNode> region, Key key) noexcept {
+        auto const proof = stage.template prove_sole_writer<TotalWriter>();
+        const uint64_t pushes_before = total_.peek_relaxed(proof);
         const uint64_t capacity = entries_.size();
         ::fixy::Option<Key> pushed_out{};
         if (capacity != 0) {
             // The exchange takes the entry by value and calls no body.
             pushed_out = entries_.exchange(pushes_before % capacity, Entry{.key = ::fixy::some(key)}).key;
         }
-        (void)total_.bump();
+        total_.advance_sole_writer_by_proof_from(proof, pushes_before, pushes_before + 1u);
         return QueuePush<Key>{.queued = QueuedRegion{region, pushes_before}, .pushed_out = pushed_out};
     }
 
     // True while the queue holds the region of the push: fewer than capacity()
     // pushes came after it.  No queue holds the region of no push.
     // Complexity: O(1).
-    [[nodiscard]] bool holds(Stage const& /*stage*/, QueuedRegion const& queued) const noexcept {
+    [[nodiscard]] bool holds(Stage const& stage, QueuedRegion const& queued) const noexcept {
         if (queued.node().is_none()) return false;
-        const uint64_t pushes_after = total_.peek_relaxed() - queued.pushes_before_ - 1u;
+        const uint64_t pushes_after =
+            total_.peek_relaxed(stage.template prove_sole_writer<TotalWriter>()) - queued.pushes_before_ - 1u;
         return pushes_after < entries_.size();
     }
 
@@ -574,11 +576,13 @@ private:
     };
 
     ::fixy::HeapArray<Entry> entries_;
-    // The publish stage is the one writer of the count (the writer of a COUNTER
-    // of fixy/Mutation.h), so push and holds read it with relaxed order.
+    // The publish stage is the one writer of the count (the writer of a counter
+    // of fixy/Mutation.h).  The token of the stage makes the proof, and one
+    // thread at a time holds the token, so push and holds read the count with
+    // relaxed order, and push publishes it with a plain release store.
     struct TotalWriter final {};
-    ::fixy::AtomicMonotonic<uint64_t, ::fixy::SoleWriterProof<UncompiledRegionQueue, TotalWriter>> total_ =
-        ::fixy::mint_atomic_monotonic<uint64_t, ::fixy::SoleWriterProof<UncompiledRegionQueue, TotalWriter>>(0);
+    ::fixy::AtomicMonotonic<uint64_t, ::fixy::SoleWriterProof<Stage, TotalWriter>> total_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, ::fixy::SoleWriterProof<Stage, TotalWriter>>(0);
 };
 
 // The columns of a run of ops, one row for each op: the ring entry, the
@@ -850,6 +854,24 @@ public:
         // trivial takes the class out of trivially copyable and out of
         // implicit-lifetime, and costs nothing: the body is empty.
         ~StageProof() {}
+
+        // The proof that the holder of this token is the one writer of the
+        // counters of the stage in the role Role (the proof of the one writer
+        // of foundation/SoleWriterProof.h), such as the count of the
+        // uncompiled queue for the publish stage.  Only the token makes it, so
+        // a counter keyed by the token takes no write from a thread with no
+        // token.  One thread at a time holds the token of a stage: the loop of
+        // the stage, or a job of the owner mailbox.  A job runs on the publish
+        // stage, or on its caller only after the swap of the mailbox from
+        // closed_mark_ to inline_mark_ (acq_rel), and the caller stores
+        // closed_mark_ with release order after the job.  The stage opens the
+        // mailbox only from closed_mark_.  So each handoff of the token is an
+        // acquire and release pair, and each write of the last holder happens
+        // before each read of the next one.  The proof costs no instruction.
+        template <class Role>
+        [[nodiscard]] ::foundation::SoleWriterProof<StageProof, Role> prove_sole_writer() const noexcept {
+            return ::foundation::SoleWriterProof<StageProof, Role>{};
+        }
     };
 
     // The call of the callback of each published region.
@@ -1538,8 +1560,8 @@ private:
     //   - divergent_op_: the op of the last restart request.  The producer
     //     writes it.
     //   - applied_: the point of the last reset that the detect stage applied.
-    //     The detect stage writes it (the writer of a COUNTER of
-    //     fixy/Mutation.h).
+    //     The detect stage writes it (the writer of a counter of
+    //     fixy/Mutation.h), with the proof that its stage token makes.
     // The detect stage reads the three cells of the request and writes the
     // applied point in apply_due.  It gives the cells to the frames of a batch
     // as an argument, and no other part of the thread, because the thread holds
@@ -1571,13 +1593,17 @@ private:
         [[nodiscard]] IterationDetector::OpKey divergent_op() const noexcept { return divergent_op_.load_acquire(); }
         [[nodiscard]] StreamPoint applied() const noexcept { return applied_.get(); }
 
-        // The applied point, as its one writer reads it: the detect stage.
-        [[nodiscard]] StreamPoint applied_by_detect_stage() const noexcept { return applied_.peek_relaxed(); }
+        // The applied point, as its one writer reads it: the detect stage, with
+        // the proof that its token makes.  Each other thread reads applied().
+        [[nodiscard]] StreamPoint applied_by_detect_stage(DetectStage const& stage) const noexcept {
+            return applied_.peek_relaxed(stage.prove_sole_writer<AppliedWriter>());
+        }
 
         // Applies the requested reset to the state of the detect stage when the
         // count of ops that the stage read is at its point.  The detect stage
-        // calls it before each op and after each batch, with its state.
-        void apply_due(DetectState& detect) noexcept;
+        // calls it before each op and after each batch, with its token and its
+        // state.
+        void apply_due(DetectStage const& stage, DetectState& detect) noexcept;
 
     private:
         // The cells of the request are mutable, because the const requests
@@ -1591,8 +1617,8 @@ private:
         mutable ::fixy::Atomic<NumericsHash> numerics_{kDefaultNumerics.value()};
         mutable ::fixy::Atomic<IterationDetector::OpKey> divergent_op_{IterationDetector::OpKey{}};
         struct AppliedWriter final {};
-        ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<ResetCells, AppliedWriter>> applied_ =
-            ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<ResetCells, AppliedWriter>>(
+        ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>> applied_ =
+            ::fixy::mint_atomic_monotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>>(
                 StreamPoint{});
     };
     ResetCells reset_{};

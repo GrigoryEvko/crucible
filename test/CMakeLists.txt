@@ -2359,6 +2359,15 @@ crucible_neg_compile_test(neg_background_thread_build_scratch_of_a_running_pipel
 crucible_neg_compile_test(neg_background_thread_publish_scratch_with_a_stopped_handle
   "cannot convert .const crucible::BackgroundThread::Stopped<.anonymous.::Scope>. to .const crucible::BackgroundThread::PublishStage&."
   "initializing argument 1 of")
+# The proof of the one writer of a counter of a stage comes only from the
+# token of that stage, so code with no token makes no proof, and the proof of
+# one stage writes no counter of another stage.
+crucible_neg_compile_test(neg_background_thread_stage_proof_without_a_token
+  "foundation::SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>.* is private within this context"
+  "neg_background_thread_stage_proof_without_a_token\\.cpp:[0-9]+:[0-9]+: error:")
+crucible_neg_compile_test(neg_background_thread_stage_proof_of_another_stage
+  "no matching function for call to .*advance_sole_writer_by_proof_from\\(foundation::SoleWriterProof<crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>, .anonymous.::Role>, uint64_t, uint64_t\\)"
+  "neg_background_thread_stage_proof_of_another_stage\\.cpp:[0-9]+:[0-9]+: error:")
 # A BackgroundThread stands in a frame or in a holder, so its constructor takes
 # their key.  The handle of the frame does not leave it: the door refuses it as
 # the result, and no object of static storage holds it.  The door owns its body.

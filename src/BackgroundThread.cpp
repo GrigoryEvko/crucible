@@ -617,9 +617,11 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
 // after it carries them.  Each applied restart reads the op of the newest
 // restart request after it reads the point, so it reads the op of that point
 // or of a newer request (request_restart).
-void BackgroundThread::ResetCells::apply_due(DetectState& detect) noexcept {
+void BackgroundThread::ResetCells::apply_due(DetectStage const& stage, DetectState& detect) noexcept {
+    auto const proof = stage.prove_sole_writer<AppliedWriter>();
     const StreamPoint requested = requested_.get();
-    if (requested == applied_.peek_relaxed()) return;
+    const StreamPoint applied = applied_.peek_relaxed(proof);
+    if (requested == applied) return;
     CRUCIBLE_FATAL_INVARIANT(requested.ops_before() >= detect.stream_ops);
     if (requested.ops_before() != detect.stream_ops) return;
     if (requested.restarts_detector()) {
@@ -629,7 +631,7 @@ void BackgroundThread::ResetCells::apply_due(DetectState& detect) noexcept {
     // The cell holds the hash of a FoldableNumericsHash (numerics_), so the
     // checked mint holds.  It runs one time for each applied reset.
     detect.stream_numerics = ::fixy::mint_refined<foldable_hash>(numerics_.load_acquire());
-    applied_.advance(requested);
+    applied_.advance_sole_writer_by_proof_from(proof, applied, requested);
 }
 
 // The floor is the position of a held op or the cursor of the detect stage,
@@ -994,7 +996,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
-                reset.apply_due(state);
+                reset.apply_due(stage, state);
                 ++state.stream_ops;
 
                 state.pending_ops.push(
@@ -1007,7 +1009,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
                 if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash)) {
                     (void)iterations.bump();
                     detail::bg_pipeline::push_some(
-                        ctx, output, state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage()));
+                        ctx, output,
+                        state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage)));
                 }
                 state.drop_unclaimable_ops(stage);
             }
@@ -1024,7 +1027,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
             owner.reset_, owner.iterations_completed, detect, sink);
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.
-        owner.reset_.apply_due(detect);
+        owner.reset_.apply_due(stage, detect);
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.

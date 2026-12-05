@@ -109,16 +109,33 @@ static_assert(sizeof(AtomicMonotonic<std::uint64_t>) >= 64);
 static_assert(
     std::is_same_v<MaxObserved<std::uint32_t>, AtomicMonotonic<std::uint32_t, void, std::less<std::uint32_t>>>);
 
-// Only the cell of one writer reads its own value with relaxed order.  A
-// cell of many writers has no such read, and its writers seed a
-// compare-exchange with load_relaxed.
-template <class Cell>
-concept HasPeekRelaxed = requires(Cell const& cell) { cell.peek_relaxed(); };
+// Only the cell of one writer reads its own value with relaxed order, and the
+// read takes the proof of the writer.  A cell of many writers has no relaxed
+// read, and a counter of tickets seeds its swap with load_seed.  The counter
+// of one writer and the counter of tickets take no write of many writers.
+template <class Cell, class... Proof>
+concept HasPeekRelaxed = requires(Cell const& cell, Proof const&... proof) { cell.peek_relaxed(proof...); };
 template <class Cell>
 concept HasLoadRelaxed = requires(Cell const& cell) { cell.load_relaxed(); };
-static_assert(HasPeekRelaxed<AtomicMonotonic<std::uint64_t, ProofOwner::Proof>>);
+template <class Cell>
+concept HasLoadSeed = requires(Cell& cell) { cell.load_seed(); };
+template <class Cell>
+concept AdvancesShared = requires(Cell& cell) {
+    cell.advance(typename Cell::value_type{});
+    cell.try_advance(typename Cell::value_type{});
+    cell.bump();
+};
+static_assert(HasPeekRelaxed<AtomicMonotonic<std::uint64_t, ProofOwner::Proof>, ProofOwner::Proof>);
+static_assert(!HasPeekRelaxed<AtomicMonotonic<std::uint64_t, ProofOwner::Proof>>);
 static_assert(!HasPeekRelaxed<AtomicMonotonic<std::uint64_t>>);
-static_assert(HasLoadRelaxed<AtomicMonotonic<std::uint64_t>>);
+static_assert(!HasLoadRelaxed<AtomicMonotonic<std::uint64_t>>
+              && !HasLoadRelaxed<AtomicMonotonic<std::uint64_t, ProofOwner::Proof>>);
+static_assert(HasLoadSeed<AtomicMonotonic<std::uint64_t, ::fixy::Counter>>
+              && !HasLoadSeed<AtomicMonotonic<std::uint64_t>>
+              && !HasLoadSeed<AtomicMonotonic<std::uint64_t, ProofOwner::Proof>>);
+static_assert(AdvancesShared<AtomicMonotonic<std::uint64_t>>);
+static_assert(!AdvancesShared<AtomicMonotonic<std::uint64_t, ProofOwner::Proof>>
+              && !AdvancesShared<AtomicMonotonic<std::uint64_t, ::fixy::Counter>>);
 
 // ── Diagnostic surface ───────────────────────────────────────────────
 static_assert(fa::GradedWrapper<Monotonic<std::uint64_t>>);
@@ -638,19 +655,22 @@ int check_atomic_monotonic() {
     {
         AtomicMonotonic<std::uint64_t, ProofOwner::Proof> spsc_head =
             ::fixy::mint_atomic_monotonic<std::uint64_t, ProofOwner::Proof>(0);
-        const std::uint64_t h0 = spsc_head.peek_relaxed();
+        const std::uint64_t h0 = spsc_head.peek_relaxed(ProofOwner::proof());
         if (h0 != 0ULL) return 122;
-        spsc_head.advance(h0 + 1);
-        if (spsc_head.peek_relaxed() != 1ULL) return 123;
+        spsc_head.advance_sole_writer_by_proof_from(ProofOwner::proof(), h0, h0 + 1);
+        if (spsc_head.peek_relaxed(ProofOwner::proof()) != 1ULL) return 123;
         if (spsc_head.get() != 1ULL) return 124;
-        if (spsc_head.load_relaxed() != 1ULL) return 125;
 
         for (std::uint64_t i = 1; i < 16; ++i) {
-            const std::uint64_t h = spsc_head.peek_relaxed();
+            const std::uint64_t h = spsc_head.peek_relaxed(ProofOwner::proof());
             if (h != i) return 126;
-            spsc_head.advance(h + 1);
+            spsc_head.advance_sole_writer_by_proof_from(ProofOwner::proof(), h, h + 1);
         }
         if (spsc_head.get() != 16ULL) return 127;
+
+        // The one writer resets the counter with its proof.
+        spsc_head.reset_under_quiescence(ProofOwner::proof());
+        if (spsc_head.get() != 0ULL) return 125;
     }
 
     // Reset moves the counter backwards, which advance forbids. The caller
@@ -681,8 +701,7 @@ int check_atomic_monotonic() {
             ::fixy::mint_atomic_monotonic<std::uint64_t, ProofOwner::Proof>(0);
 
         if (counter.get() != 0ULL) return 132;
-        if (counter.peek_relaxed() != 0ULL) return 133;
-        if (counter.load_relaxed() != 0ULL) return 134;
+        if (counter.peek_relaxed(ProofOwner::proof()) != 0ULL) return 133;
 
         counter.advance_sole_writer_from(ProofOwner::proof(), 0ULL, 7ULL);
         if (counter.get() != 7ULL) return 135;
@@ -729,29 +748,32 @@ int check_atomic_monotonic() {
         if (!ok) return 141;
         if (top.get() != 7ULL) return 142;
 
-        // The seq_cst form is what a work-stealing pop needs.  A stale
-        // guess fails and reports the value too.
-        observed = 7ULL;
-        ok = top.compare_exchange_advance_seq_cst(observed, 8ULL);
+        // The seq_cst form is what a work-stealing pop needs.  Its failure
+        // reads with relaxed order, so it reports no value, and the counter
+        // keeps its value.
+        ok = top.compare_exchange_advance_seq_cst(7ULL, 8ULL);
         if (!ok) return 143;
         if (top.get() != 8ULL) return 144;
-        observed = 7ULL;
-        ok = top.compare_exchange_advance_seq_cst(observed, 9ULL);
+        ok = top.compare_exchange_advance_seq_cst(7ULL, 9ULL);
         if (ok) return 194;
-        if (observed != 8ULL) return 195;
+        if (top.get() != 8ULL) return 195;
     }
 
-    // The relaxed weak form claims a ticket, as a producer of the MPSC ring
-    // does: a loop on the reported value takes the next ticket.
+    // The seed of a counter of tickets claims a ticket, as a producer of the
+    // MPSC ring does: a failure reads the counter into the seed, and the loop
+    // takes the next ticket.
     {
-        AtomicMonotonic<std::uint64_t> head = ::fixy::mint_atomic_monotonic<std::uint64_t>(10);
-        std::uint64_t observed = 9ULL;  // deliberately stale guess
-        bool claimed = false;
-        for (int retries = 0; retries < 16 && !claimed; ++retries) {
-            claimed = head.compare_exchange_advance_weak_relaxed(observed, observed + 1);
-        }
-        if (!claimed) return 196;
+        AtomicMonotonic<std::uint64_t, ::fixy::Counter> head =
+            ::fixy::mint_atomic_monotonic<std::uint64_t, ::fixy::Counter>(10);
+        auto seed = head.load_seed();
+        if (seed.value() != 10ULL) return 196;
+        while (!seed.advance_weak_relaxed(seed.value() + 1)) {}
         if (head.get() != 11ULL) return 197;
+        // The seed holds 10 and the counter 11, so the swap fails and reads 11.
+        if (seed.advance_weak_relaxed(12ULL)) return 230;
+        if (seed.value() != 11ULL || head.get() != 11ULL) return 231;
+        seed.reload();
+        if (seed.value() != 11ULL) return 232;
     }
 
     // The weak form may fail spuriously, so the caller must loop on the
@@ -771,8 +793,8 @@ int check_atomic_monotonic() {
     }
 
     // A work-stealing pop needs a bare seq_cst fence between the owner's
-    // bottom store and its load of top. The fence sits on the counter type so
-    // that it reads next to the two calls it separates.
+    // bottom store and its load of top.  The fence is the fence of the Atomic
+    // family (foundation/core/AtomicWord.h).
     {
         AtomicMonotonic<std::uint64_t, ProofOwner::Proof> bottom =
             ::fixy::mint_atomic_monotonic<std::uint64_t, ProofOwner::Proof>(0);
@@ -780,8 +802,8 @@ int check_atomic_monotonic() {
 
         // One thread only. No race is exercised here, just the API shape.
         bottom.advance_sole_writer_from(ProofOwner::proof(), 0ULL, 5ULL);
-        AtomicMonotonic<std::uint64_t>::fence_seq_cst();
-        const auto t = top.load_relaxed();
+        ::fixy::fence_seq_cst();
+        const auto t = top.get();
         if (t != 0ULL) return 147;
         if (bottom.get() != 5ULL) return 148;
     }

@@ -246,7 +246,7 @@ int main() {
         [&] {
             auto counter = ::fixy::mint_atomic_monotonic<uint64_t, PublishOwner::Proof>(0);
             return bench::run("head.peek_relaxed", [&] {
-                auto h = counter.peek_relaxed();
+                auto h = counter.peek_relaxed(PublishOwner::proof());
                 bench::do_not_optimize(h);
             });
         }(),

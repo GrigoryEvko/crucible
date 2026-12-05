@@ -218,7 +218,7 @@ private:
         // The first of the two critical points.  It orders the bottom
         // decrement globally ahead of the load of top, so a thief
         // cannot slip in between and be missed.
-        ::fixy::AtomicMonotonic<std::int64_t>::fence_seq_cst();
+        ::foundation::core::fence_seq_cst();
         // The thieves write top, so the owner is not its one writer, and the
         // read takes acquire order: a relaxed read is only for the own
         // variable of the thread.  The fence above carries the order of the
@@ -255,7 +255,7 @@ private:
         // The second critical point.  It keeps the bottom load from
         // moving ahead of the top load, where it would miss an owner
         // decrement that happened after that load.
-        ::fixy::AtomicMonotonic<std::int64_t>::fence_seq_cst();
+        ::foundation::core::fence_seq_cst();
         // Acquire, to pair with the release store of bottom in push_bottom_,
         // and so observe the cell the owner just wrote.
         std::int64_t const b = bottom_.load_acquire();

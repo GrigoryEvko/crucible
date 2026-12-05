@@ -18,13 +18,13 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/reflect/Instance.h>
 
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -1004,34 +1004,57 @@ template <typename Ptr>
 // transfer property, the shared write included, exactly when T is Sendable.
 //
 // Writer of a counter
-//   The second type argument names the writer.  void names a counter that
-//   each thread can advance, with a compare-and-swap.  A SoleWriterProof<
-//   Owner, Role> names a counter of one writer, the holder of that proof
-//   (the proof of the one writer of foundation/SoleWriterProof.h).  The
-//   publishes of the one writer take exactly that proof type, and only Owner
-//   makes it, so a proof of another owner or another role has no overload.
-//   The writer of a counter of one writer reads its own value with relaxed
-//   order (peek_relaxed).  A counter of many writers has no such read,
-//   because a writer there reads values that a different thread stored.
+//   The second type argument names the writer, and the counter holds its
+//   value in the cell of the Atomic family of that writer
+//   (foundation/core/Atomic.h).  So a model check of the family reaches each
+//   counter.
+//
+//   - void names a counter that each thread can advance, with a
+//     compare-and-swap of acquire and release order.  Its cell is Atomic<T>.
+//   - A SoleWriterProof<Owner, Role> names a counter of one writer, the
+//     holder of that proof (the proof of the one writer of
+//     foundation/SoleWriterProof.h).  Its cell is the cell of an owner,
+//     Atomic<T, SoleWriterProof<Owner, Role>>, which has no read-modify-write.
+//     So each door of many writers is deleted on it, and each read and write
+//     of the one writer takes the proof: the publishes, the relaxed read of
+//     its own value (peek_relaxed) and the reset.  Only Owner makes the
+//     proof, so a proof of another owner or another role has no overload.
+//   - Counter (foundation/core/Atomic.h) names a counter of tickets that
+//     publishes no data, such as the head of a ring of many producers.  Its
+//     cell is the count of the family.  A thread takes a ticket with the
+//     seed of the counter (load_seed) and its swap of relaxed order, and the
+//     count gives the reason that the relaxed read carries no data.
+//
+//   A counter of many writers has no relaxed read of its value, because a
+//   writer there reads values that a different thread stored.
 
 // The proof of the one writer of a counter (the proof of the one writer of
 // foundation/SoleWriterProof.h).
 using ::foundation::SoleWriterProof;
 
 // True when the writer of a counter is the proof of one writer (the writer of
-// A COUNTER).
+// a counter).
 template <typename Writer>
 inline constexpr bool names_sole_writer_v = false;
 template <class Owner, class Role>
 inline constexpr bool names_sole_writer_v<SoleWriterProof<Owner, Role>> = true;
 
 // The gate of the reads and the writes of the one writer of a counter:
-// peek_relaxed, advance_sole_writer_from, advance_sole_writer_by_proof and
-// advance_sole_writer_by_proof_from.
-// Each of the members asks for this one concept, so a stronger gate changes
-// one place.
+// peek_relaxed, advance_sole_writer_from, advance_sole_writer_by_proof,
+// advance_sole_writer_by_proof_from and the reset with a proof.  Each of the
+// members asks for this one concept, so a stronger gate changes one place.
 template <typename Writer>
 concept SoleWriterCounter = names_sole_writer_v<Writer>;
+
+// The gate of the doors of a counter of many writers that publish:
+// try_advance, advance, bump_by, bump, the compare-and-swap forms and the
+// reset with no proof (the writer of a counter).
+template <typename Writer>
+concept SharedCounter = std::is_void_v<Writer>;
+
+// The gate of the seed of a counter of tickets (the writer of a counter).
+template <typename Writer>
+concept TicketCounter = std::same_as<Writer, ::foundation::core::Counter>;
 
 template <typename T, typename Writer = void, typename Cmp = std::less<T>>
     requires std::is_trivially_copyable_v<T>
@@ -1041,9 +1064,14 @@ template <typename T, typename Writer, typename Cmp>
     requires std::is_trivially_copyable_v<T>
 class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) AtomicMonotonic
     : ::foundation::Pinned<AtomicMonotonic<T, Writer, Cmp>> {
-    static_assert(std::is_void_v<Writer> || SoleWriterCounter<Writer>,
+    static_assert(SharedCounter<Writer> || SoleWriterCounter<Writer> || TicketCounter<Writer>,
                   "AtomicMonotonic<T, Writer, Cmp>: the writer is void, for a counter that each thread can advance, "
-                  "or SoleWriterProof<Owner, Role>, for a counter of one writer (the writer of a counter)");
+                  "SoleWriterProof<Owner, Role>, for a counter of one writer, or Counter, for a counter of tickets "
+                  "that publishes no data (the writer of a counter)");
+    static_assert(::foundation::core::AtomicValue<T>,
+                  "AtomicMonotonic<T, Writer, Cmp>: the counter holds T in a cell of the Atomic family "
+                  "(foundation/core/Atomic.h), so T has one bit pattern for each value, and its atomic steps take "
+                  "no lock");
 
     // The proof type of the publishes of the one writer: the writer itself.  A
     // counter of many writers names a class that no code can make, so its
@@ -1053,7 +1081,10 @@ class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) Atom
     };
     using sole_writer_proof_ = std::conditional_t<SoleWriterCounter<Writer>, Writer, no_sole_writer_>;
 
-    std::atomic<T> value_;
+    // The cell of the Atomic family of the writer (the writer of a counter).
+    using cell_type = ::foundation::core::Atomic<T, Writer>;
+
+    cell_type value_;
 
     static constexpr bool kIsLess = AscendingOrder<T, Cmp>;
     static constexpr bool kIsGreater = DescendingOrder<T, Cmp>;
@@ -1065,6 +1096,18 @@ class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) Atom
         requires std::is_trivially_copyable_v<U>
     friend constexpr AtomicMonotonic<U, W, C> mint_atomic_monotonic(U initial) noexcept;
 
+    // The value that a compare-and-swap read: true when it stored, and else
+    // the value of its refusal goes into expected.
+    [[nodiscard]] static bool stored_or_seen_(
+        ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<T>> const& outcome,
+        T& expected) noexcept {
+        return outcome.match([](::foundation::core::Unit) noexcept { return true; },
+                             [&expected](::foundation::core::CasRefusal<T> refusal) noexcept {
+                                 expected = refusal.observed;
+                                 return false;
+                             });
+    }
+
 public:
     using value_type = T;
     using comparator_type = Cmp;
@@ -1072,77 +1115,132 @@ public:
     using row_payload = T;
     using writer_type = Writer;
 
+    // The seed of a counter of tickets (the writer of a counter): the seed of
+    // its count (foundation/core/Atomic.h), and a swap that keeps the counter
+    // monotonic.  It reads its counter when it is built, and it steps only its
+    // counter.
+    class [[nodiscard]] Seed final {
+        typename cell_type::Seed seed_;
+
+    public:
+        // The seed of counter: one read of the counter with relaxed order.
+        explicit Seed(AtomicMonotonic& counter) noexcept : seed_{counter.value_} {}
+
+        Seed(Seed const&) = delete("a seed belongs to one loop of one counter");
+        Seed& operator=(Seed const&) = delete("a seed belongs to one loop of one counter");
+        ~Seed() = default;
+
+        // The value that the seed read.  A counter of tickets publishes no
+        // data, so the value carries none.
+        [[nodiscard]] T value() const noexcept { return seed_.value(); }
+
+        // Reads the counter again, with relaxed order.
+        void reload() noexcept { seed_.reload(); }
+
+        // A weak compare-and-swap of relaxed order from the value of the seed
+        // to desired, which must be ahead of it under Cmp.  A failure reads
+        // the counter into the seed.  It can fail with no other writer, so a
+        // caller runs it in a loop.
+        [[nodiscard]] bool advance_weak_relaxed(T desired) noexcept {
+            CRUCIBLE_PRE(Cmp{}(seed_.value(), desired));
+            return seed_.cas_weak_relaxed(desired);
+        }
+    };
+
     // The value, with acquire order: the read of each thread.  It pairs with
     // the release half of each write.  A read that takes an order as an
     // argument does not exist: the order of each read is in its name.
-    [[nodiscard]] T get() const noexcept { return value_.load(std::memory_order_acquire); }
+    [[nodiscard]] T get() const noexcept { return value_.load_acquire(); }
 
-    T load(std::memory_order) const noexcept = delete(
-        "AtomicMonotonic: the order of a read is in its name.  get() reads with acquire order, peek_relaxed() is the "
-        "read of the one writer of its own value, and load_relaxed() seeds a compare-and-swap loop");
+    template <class Order = int>
+    T load(Order) const noexcept = delete(
+        "AtomicMonotonic: the order of a read is in its name.  get() reads with acquire order, peek_relaxed(proof) is "
+        "the read of the one writer of its own value, and load_seed() seeds the swap of a counter of tickets");
 
-    // Relaxed is sound only because the caller is the sole writer of
-    // this counter and is reading its own value. A reader on another
-    // thread needs get(), whose acquire pairs with the release half of
-    // advance and bump.
-    [[nodiscard]] T peek_relaxed() const noexcept
+    // Relaxed is sound only because the caller is the one writer of this
+    // counter and reads its own value, and the proof shows it.  A reader on
+    // another thread needs get(), whose acquire pairs with the release of
+    // each publish.
+    [[nodiscard]] T peek_relaxed(sole_writer_proof_ const& proof) const noexcept
         requires SoleWriterCounter<Writer>
     {
-        return value_.load(std::memory_order_relaxed);
+        return value_.load_owned(proof);
     }
     T peek_relaxed() const noexcept
         requires(!SoleWriterCounter<Writer>)
     = delete("AtomicMonotonic::peek_relaxed: a counter of many writers has no thread that reads its own last store. "
-             "Read it with get(), or seed a compare-exchange with load_relaxed()");
+             "Read it with get(), or take a ticket of a counter of tickets with load_seed()");
+    T peek_relaxed() const noexcept
+        requires SoleWriterCounter<Writer>
+    = delete("AtomicMonotonic::peek_relaxed: the relaxed read of a counter of one writer takes the proof of that "
+             "writer, because only its own value needs no order.  A thread that holds no proof reads with get()");
 
-    // The seed of a compare-and-swap loop of a writer that is not the one
-    // writer.  No thread owns the value that it reads, and the read gives
-    // the caller no data: the compare-and-swap that follows it reads the
-    // value again in its own atomic step.  On success that step makes the
-    // edge of the order, and on failure it gives the expected value of the
-    // next turn.  So the seed needs no order.
-    [[nodiscard]] T load_relaxed() const noexcept { return value_.load(std::memory_order_relaxed); }
+    T load_relaxed() const noexcept = delete(
+        "AtomicMonotonic::load_relaxed: no counter gives a relaxed read with no proof.  Read with get(), read the own "
+        "value of the one writer with peek_relaxed(proof), or take a ticket of a counter of tickets with load_seed()");
 
-    [[nodiscard]] bool try_advance(T new_value) noexcept {
+    // The seed of a loop that takes a ticket of a counter of tickets, with
+    // relaxed order (the writer of a counter).  The seed refers to the
+    // counter, so a temporary counter makes no seed.
+    [[nodiscard]] Seed load_seed() & noexcept
+        requires TicketCounter<Writer>
+    {
+        return Seed{*this};
+    }
+    Seed load_seed() && = delete("a seed refers to its counter, and a temporary counter ends at the end of the full "
+                                 "expression");
+
+    [[nodiscard]] bool try_advance(T new_value) noexcept
+        requires SharedCounter<Writer>
+    {
         if constexpr (kFastPathEligible && kIsLess) {
-            const T prev = value_.fetch_max(new_value, std::memory_order_acq_rel);
+            const T prev = value_.fetch_max_acq_rel(new_value);
             return prev < new_value;
         } else if constexpr (kFastPathEligible && kIsGreater) {
-            const T prev = value_.fetch_min(new_value, std::memory_order_acq_rel);
+            const T prev = value_.fetch_min_acq_rel(new_value);
             return prev > new_value;
         } else {
             Cmp cmp;
-            T observed = value_.load(std::memory_order_acquire);
+            T observed = value_.load_acquire();
             while (cmp(observed, new_value)) {
-                if (value_.compare_exchange_weak(observed, new_value, std::memory_order_acq_rel,
-                                                 std::memory_order_acquire))
-                    return true;
+                if (stored_or_seen_(value_.cas_weak_acq_rel(observed, new_value), observed)) return true;
             }
             return false;
         }
     }
+    bool try_advance(T new_value) noexcept
+        requires(!SharedCounter<Writer>)
+    = delete("AtomicMonotonic::try_advance: the counter takes no write of many writers.  The one writer of a "
+             "counter of one writer publishes with its proof (advance_sole_writer_*), and a counter of tickets takes "
+             "a ticket with load_seed()");
 
     // Safe with many writers.  The value it replaces is read in the same
     // atomic step as the replacement, and the precondition holds on that
     // value, so a writer that another writer overtook fails the check.
     // fetch_max and fetch_min never store a value behind the current one,
     // and the compare-exchange loop checks before it stores.
-    void advance(T new_value) noexcept {
+    void advance(T new_value) noexcept
+        requires SharedCounter<Writer>
+    {
         if constexpr (kFastPathEligible && kIsLess) {
-            const T replaced = value_.fetch_max(new_value, std::memory_order_acq_rel);
+            const T replaced = value_.fetch_max_acq_rel(new_value);
             CRUCIBLE_PRE(replaced < new_value);
         } else if constexpr (kFastPathEligible && kIsGreater) {
-            const T replaced = value_.fetch_min(new_value, std::memory_order_acq_rel);
+            const T replaced = value_.fetch_min_acq_rel(new_value);
             CRUCIBLE_PRE(replaced > new_value);
         } else {
             Cmp cmp;
-            T observed = value_.load(std::memory_order_acquire);
+            T observed = value_.load_acquire();
             do {
                 CRUCIBLE_PRE(cmp(observed, new_value));
-            } while (!value_.compare_exchange_weak(observed, new_value, std::memory_order_acq_rel,
-                                                   std::memory_order_acquire));
+            } while (!stored_or_seen_(value_.cas_weak_acq_rel(observed, new_value), observed));
         }
     }
+    void advance(T new_value) noexcept
+        requires(!SharedCounter<Writer>)
+    = delete("AtomicMonotonic::advance: the counter takes no write of many writers.  The one writer of a counter of "
+             "one writer publishes with its proof (advance_sole_writer_*), and a counter of tickets takes a ticket "
+             "with load_seed()");
 
     // For the one thread that writes this counter, such as the producer
     // of a single-producer ring.  The proof is the writer that the type of
@@ -1160,15 +1258,15 @@ public:
     // the check and the store here, another writer can pass the new value.
     // A counter of many writers has no such write, so the member asks for
     // the gate of the one writer, as peek_relaxed does.
-    void advance_sole_writer_from(sole_writer_proof_ const& /*proof*/, T current, T new_value) noexcept
+    void advance_sole_writer_from(sole_writer_proof_ const& proof, T current, T new_value) noexcept
         requires SoleWriterCounter<Writer>
     {
         CRUCIBLE_PRE(Cmp{}(current, new_value));
         // Equal under the order, which asks of T no operator==.  The relaxed
         // load reads the own last store of the one writer.
-        T const stored = value_.load(std::memory_order_relaxed);
+        T const stored = value_.load_owned(proof);
         CRUCIBLE_FATAL_INVARIANT(!Cmp{}(current, stored) && !Cmp{}(stored, current));
-        value_.store(new_value, std::memory_order_release);
+        value_.store_release(proof, new_value);
     }
     template <class Owner, class Role>
     void advance_sole_writer_from(SoleWriterProof<Owner, Role> const& /*proof*/, T current, T new_value) noexcept
@@ -1210,13 +1308,13 @@ public:
     // The store is a plain release, and the call
     // loads nothing from the counter, so a reader that polls the line of the
     // counter costs the writer no transfer of that line.
-    void advance_sole_writer_by_proof(sole_writer_proof_ const& /*proof*/, Monotonic<T, Cmp>& own, T new_value) noexcept
+    void advance_sole_writer_by_proof(sole_writer_proof_ const& proof, Monotonic<T, Cmp>& own, T new_value) noexcept
         requires SoleWriterCounter<Writer>
     {
         T const current = own.get();
         CRUCIBLE_FATAL_INVARIANT(Cmp{}(current, new_value));
         own.advance_from_checked_(current, new_value);
-        value_.store(new_value, std::memory_order_release);
+        value_.store_release(proof, new_value);
     }
     template <class Owner, class Role>
     void advance_sole_writer_by_proof(SoleWriterProof<Owner, Role> const& /*proof*/, Monotonic<T, Cmp>& own,
@@ -1235,12 +1333,12 @@ public:
     // The order of the counter goes up (Cmp puts 0 before 1), as the order of
     // a wide copy does.
     template <std::uint64_t MaxStep>
-    void advance_sole_writer_by_wide_step(sole_writer_proof_ const& /*proof*/, WideMonotonic<MaxStep>& own,
+    void advance_sole_writer_by_wide_step(sole_writer_proof_ const& proof, WideMonotonic<MaxStep>& own,
                                           WideStep<MaxStep> step) noexcept
         requires SoleWriterCounter<Writer> && std::same_as<T, std::uint64_t> && (Cmp{}(T{0}, T{1}))
     {
         own.advance(step);
-        value_.store(own.get(), std::memory_order_release);
+        value_.store_release(proof, own.get());
     }
 
     // The publish of the one writer from a value of the counter that the
@@ -1251,11 +1349,11 @@ public:
     // check compares current and new_value in registers, in each build and
     // under each contract semantic.  The store is a plain release, and the call
     // loads nothing from the counter.
-    void advance_sole_writer_by_proof_from(sole_writer_proof_ const& /*proof*/, T current, T new_value) noexcept
+    void advance_sole_writer_by_proof_from(sole_writer_proof_ const& proof, T current, T new_value) noexcept
         requires SoleWriterCounter<Writer>
     {
         CRUCIBLE_FATAL_INVARIANT(Cmp{}(current, new_value));
-        value_.store(new_value, std::memory_order_release);
+        value_.store_release(proof, new_value);
     }
     template <class Owner, class Role>
     void advance_sole_writer_by_proof_from(SoleWriterProof<Owner, Role> const& /*proof*/, T current,
@@ -1275,13 +1373,13 @@ public:
     // compare-exchange that stores the step reads, and it is checked
     // before the store.
     [[nodiscard]] T bump_by(T delta) noexcept
-        requires std::integral<T> && (kIsLess || kIsGreater)
+        requires SharedCounter<Writer> && std::integral<T> && (kIsLess || kIsGreater)
     {
         CRUCIBLE_PRE(::foundation::decide::non_negative(delta));
         // Each writer of the counter reads a value that a different thread
         // can have stored, so the seed and the failure of the compare-and-
         // swap read with acquire order.
-        T observed = value_.load(std::memory_order_acquire);
+        T observed = value_.load_acquire();
         for (;;) {
             if constexpr (kIsLess) {
                 CRUCIBLE_PRE(::foundation::decide::no_overflow_sum(observed, delta));
@@ -1289,45 +1387,73 @@ public:
                 CRUCIBLE_PRE(observed >= static_cast<T>(std::numeric_limits<T>::min() + delta));
             }
             const T stepped = kIsLess ? static_cast<T>(observed + delta) : static_cast<T>(observed - delta);
-            if (value_.compare_exchange_weak(observed, stepped, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            // A swap that stores leaves observed as it was: the value that the
+            // step replaced.
+            if (stored_or_seen_(value_.cas_weak_acq_rel(observed, stepped), observed)) {
                 return observed;
             }
         }
     }
+    T bump_by(T delta) noexcept
+        requires(!SharedCounter<Writer>)
+    = delete("AtomicMonotonic::bump_by: the counter takes no write of many writers.  The one writer of a counter of "
+             "one writer publishes with its proof (advance_sole_writer_*), and a counter of tickets takes a ticket "
+             "with load_seed()");
 
     [[nodiscard]] T bump() noexcept
-        requires std::integral<T> && (kIsLess || kIsGreater)
+        requires SharedCounter<Writer> && std::integral<T> && (kIsLess || kIsGreater)
     {
         return bump_by(T{1});
     }
+    T bump() noexcept
+        requires(!SharedCounter<Writer>)
+    = delete("AtomicMonotonic::bump: the counter takes no write of many writers.  The one writer of a counter of one "
+             "writer publishes with its proof (advance_sole_writer_*), and a counter of tickets takes a ticket with "
+             "load_seed()");
 
     // The only way to move the counter backward, and the reason
     // Pinned does not make reset impossible. Safe only when every
     // thread touching the counter is quiescent. The caller owns that
-    // precondition, because the type system cannot prove it.
-    void reset_under_quiescence(T value = T{}) noexcept { value_.store(value, std::memory_order_release); }
+    // precondition, because the type system cannot prove it.  The reset
+    // of a counter of one writer takes the proof of that writer, and a
+    // counter of tickets has no store.
+    void reset_under_quiescence(T value = T{}) noexcept
+        requires SharedCounter<Writer>
+    {
+        value_.store_release(value);
+    }
+    void reset_under_quiescence(sole_writer_proof_ const& proof, T value = T{}) noexcept
+        requires SoleWriterCounter<Writer>
+    {
+        value_.store_release(proof, value);
+    }
+    void reset_under_quiescence(T value = T{}) noexcept
+        requires(!SharedCounter<Writer>)
+    = delete("AtomicMonotonic::reset_under_quiescence: the reset of a counter of one writer takes the proof of that "
+             "writer, and a counter of tickets has no store");
 
     // Compare-and-swap forms.  Each advances the counter from EXPECTED
-    // to DESIRED, and DESIRED must be ahead of EXPECTED under Cmp.  A
-    // failure writes the value that it read into EXPECTED.  The order of
-    // each form is in its name, so no caller gives an order, and no form
-    // takes a failure order that the standard forbids.
+    // to DESIRED, and DESIRED must be ahead of EXPECTED under Cmp.  The
+    // order of each form is in its name, so no caller gives an order, and
+    // no form takes a failure order that the standard forbids.
 
-    // Strong.  acq_rel on success, acquire on failure.
+    // Strong.  acq_rel on success, acquire on failure.  A failure writes the
+    // value that it read into EXPECTED.
     [[nodiscard]] bool compare_exchange_advance_acq_rel(T& expected, T desired) noexcept
-        requires(kIsLess || kIsGreater)
+        requires SharedCounter<Writer> && (kIsLess || kIsGreater)
     {
         CRUCIBLE_PRE(Cmp{}(expected, desired));
-        return value_.compare_exchange_strong(expected, desired, std::memory_order_acq_rel, std::memory_order_acquire);
+        return stored_or_seen_(value_.cas_acq_rel(expected, desired), expected);
     }
 
     // Weak, for a loop: it can fail with no other writer.  acq_rel on
-    // success, acquire on failure.
+    // success, acquire on failure.  A failure writes the value that it read
+    // into EXPECTED.
     [[nodiscard]] bool compare_exchange_advance_weak_acq_rel(T& expected, T desired) noexcept
-        requires(kIsLess || kIsGreater)
+        requires SharedCounter<Writer> && (kIsLess || kIsGreater)
     {
         CRUCIBLE_PRE(Cmp{}(expected, desired));
-        return value_.compare_exchange_weak(expected, desired, std::memory_order_acq_rel, std::memory_order_acquire);
+        return stored_or_seen_(value_.cas_weak_acq_rel(expected, desired), expected);
     }
 
     // Strong.  seq_cst on success, relaxed on failure: the order of the top
@@ -1335,33 +1461,13 @@ public:
     // 2013).  The owner and a thief race for the last item at top, and the
     // single total order of the seq_cst operations with the fences of the
     // deque decides which one takes it.  A failure only gives up the item,
-    // and it reads no data, so it needs no order.
-    [[nodiscard]] bool compare_exchange_advance_seq_cst(T& expected, T desired) noexcept
-        requires(kIsLess || kIsGreater)
+    // and it reads with relaxed order, so it gives no value.
+    [[nodiscard]] bool compare_exchange_advance_seq_cst(T expected, T desired) noexcept
+        requires SharedCounter<Writer> && (kIsLess || kIsGreater)
     {
         CRUCIBLE_PRE(Cmp{}(expected, desired));
-        return value_.compare_exchange_strong(expected, desired, std::memory_order_seq_cst, std::memory_order_relaxed);
+        return value_.cas_seq_cst(expected, desired).is_ok();
     }
-
-    // Weak, relaxed on success and on failure: the claim of a ticket of the
-    // MPSC ring of fixy/concurrent/MpscRing.h.  The claim carries no data:
-    // the release store of the turn word of the cell publishes the item, and
-    // the acquire load of the turn word by the consumer reads it.  The
-    // producer reads the turn word of its cell with acquire order before the
-    // claim.  So the claim needs no order.
-    [[nodiscard]] bool compare_exchange_advance_weak_relaxed(T& expected, T desired) noexcept
-        requires(kIsLess || kIsGreater)
-    {
-        CRUCIBLE_PRE(Cmp{}(expected, desired));
-        return value_.compare_exchange_weak(expected, desired, std::memory_order_relaxed, std::memory_order_relaxed);
-    }
-
-    // A pure global ordering operation that touches no atomic, so it
-    // is static. It lives on this class because every call site that
-    // needs it brackets the fence with loads and stores of a counter
-    // of this type, and keeping the two together makes the pairing
-    // visible.
-    static void fence_seq_cst() noexcept { std::atomic_thread_fence(std::memory_order_seq_cst); }
 };
 
 template <typename T, typename Writer, typename Cmp>

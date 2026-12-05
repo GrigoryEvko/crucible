@@ -442,6 +442,14 @@ fixy_neg_compile_test(neg_mutation_atomic_monotonic_user_copy
 fixy_neg_compile_test(neg_mutation_atomic_monotonic_peek_shared
   "a counter of many writers has no thread that reads its own last store"
   "fixy::AtomicMonotonic<T, Writer, Cmp>::peek_relaxed\\(\\) const")
+# The relaxed read of a counter of one writer takes the proof of that writer,
+# and the counter takes no write of many writers.
+fixy_neg_compile_test(neg_mutation_atomic_monotonic_peek_without_proof
+  "use of deleted function"
+  "the relaxed read of a counter of one writer takes the proof of that writer")
+fixy_neg_compile_test(neg_mutation_atomic_monotonic_shared_write_of_one_writer
+  "use of deleted function"
+  "AtomicMonotonic::advance: the counter takes no write of many writers")
 fixy_neg_compile_test(neg_mutation_atomic_monotonic_sole_step_shared
   "a counter of many writers has no one writer"
   "fixy::AtomicMonotonic<T, Writer, Cmp>::advance_sole_writer_from\\(const foundation::SoleWriterProof<Owner, Role>&, T, T\\)")
