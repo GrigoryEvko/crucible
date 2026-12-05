@@ -16,9 +16,9 @@
 
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/TypeParts.h>
 
-#include <atomic>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -36,26 +36,24 @@ namespace fixy::handle {
 // captures the cell by reference passes the store check.
 template <typename Tag, typename WriteAuth>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] PublishCommitCell {
-    alignas(64) std::atomic<uint64_t> value_{0};
+    // A cell of the Atomic family (foundation/core/Atomic.h), so a model check
+    // of the family reaches the count.
+    alignas(64)::foundation::core::Atomic<uint64_t> value_{uint64_t{0}};
 
 public:
     using tag_type = Tag;
     using write_auth_type = WriteAuth;
 
     // The release half of acq_rel pairs with load_acquire below.
-    uint64_t bump_by(WriteAuth const& /*auth*/, uint64_t delta) noexcept {
-        return value_.fetch_add(delta, std::memory_order_acq_rel);
-    }
+    uint64_t bump_by(WriteAuth const& /*auth*/, uint64_t delta) noexcept { return value_.fetch_add_acq_rel(delta); }
 
     uint64_t bump(WriteAuth const& auth) noexcept { return bump_by(auth, 1); }
 
     // The read of the one writer of its own count: the holder of the token
-    // stores each value of the cell, so the read needs no order.  A reader on
-    // another thread reads the count with load_acquire, because a relaxed read
-    // is only for the own variable of the thread.
-    [[nodiscard]] uint64_t peek_relaxed(WriteAuth const& /*auth*/) const noexcept {
-        return value_.load(std::memory_order_relaxed);
-    }
+    // stores each value of the cell.  The cell of each thread has no relaxed
+    // read, so the read takes acquire order, which is the same plain load on
+    // x86-64.  A reader on another thread reads the count with load_acquire.
+    [[nodiscard]] uint64_t peek_relaxed(WriteAuth const& /*auth*/) const noexcept { return value_.load_acquire(); }
 
     constexpr PublishCommitCell() noexcept = default;
 
@@ -74,7 +72,7 @@ public:
     // No read here is gnu::pure.  The publishing stage changes the value
     // between two reads, and a pure read lets the compiler fold the reads of
     // a wait loop into one.
-    [[nodiscard]] uint64_t load_acquire() const noexcept { return value_.load(std::memory_order_acquire); }
+    [[nodiscard]] uint64_t load_acquire() const noexcept { return value_.load_acquire(); }
 };
 
 }  // namespace fixy::handle
