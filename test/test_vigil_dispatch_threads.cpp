@@ -212,8 +212,8 @@ void test_released_claim_lets_another_thread_claim(::fixy::TestRunnerCtx const& 
                 ::crucible::test::thread_bound_at<ClaimBrand>(address.load_acquire()).claim.release_claim();
             });
         },
-        ::fixy::TextView{
-            "foundation: fatal invariant failed: holder == detail::producer_claim::calling_thread_identity()"});
+        ::fixy::TextView{"foundation: fatal invariant failed: holder_.load_acquire() == "
+                         "::foundation::core::ThreadIdentity::no_thread"});
 
     ClaimBrand first;
     first.claim.release_claim();

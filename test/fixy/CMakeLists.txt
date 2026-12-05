@@ -9066,7 +9066,7 @@ fixy_neg_compile_test(neg_kernel_ctx_from_temporary_scope
   "a temporary scope ends at the end of the full expression")
 fixy_neg_compile_test(neg_kernel_ctx_direct_construction
   "is private within this context"
-  "KernelSource\\(uint64_t, uintptr_t\\)")
+  "KernelSource\\(uint64_t, foundation::core::ThreadIdentity\\)")
 fixy_neg_compile_test(neg_kernel_ctx_from_a_word
   "no matching function for call to .mint_kernel_context<\\{anonymous\\}::KernelBrand>\\(const foundation::os::FpControlWord&\\)."
   "is not derived from .const foundation::os::FpScope<")

@@ -27,6 +27,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -586,9 +587,7 @@ private:
     // Holds no mask: the call asked for no pin.
     PriorAffinity() noexcept = default;
     explicit PriorAffinity(AffinityMask const& mask) noexcept
-        : mask_{mask},
-          owner_{::foundation::effects::detail::producer_claim::calling_thread_identity()},
-          is_held_{true} {}
+        : mask_{mask}, owner_{::foundation::core::calling_thread_identity()}, is_held_{true} {}
 
     // The door below is the one friend.  A friend function with a result of
     // this class would name the class before it is complete, and the Result
@@ -596,9 +595,9 @@ private:
     friend class PriorAffinityDoor;
 
     AffinityMask mask_{};
-    // The identity of the thread that pinned, from foundation/effects/Ctx.h.
-    // Zero names no thread.
-    std::uintptr_t owner_ = 0;
+    // The identity of the thread that pinned (foundation/core/Atomic.h), or
+    // no thread.
+    ::foundation::core::ThreadIdentity owner_ = ::foundation::core::ThreadIdentity::no_thread;
     bool is_held_ = false;
 };
 

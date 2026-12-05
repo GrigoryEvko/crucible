@@ -121,14 +121,14 @@ public:
     }
 
 private:
-    TimingSink() noexcept : owner_{::foundation::effects::detail::producer_claim::calling_thread_identity()} {}
+    TimingSink() noexcept : owner_{::foundation::core::calling_thread_identity()} {}
 
     template <std::size_t FriendSlots>
         requires IsTimingSlotCount<FriendSlots>
     friend TimingSink<FriendSlots> mint_timing_sink() noexcept;
 
     void require_owner_() const noexcept {
-        CRUCIBLE_FATAL_INVARIANT(owner_ == ::foundation::effects::detail::producer_claim::calling_thread_identity());
+        CRUCIBLE_FATAL_INVARIANT(owner_ == ::foundation::core::calling_thread_identity());
     }
 
     // The owner is the one writer of each slot, so no other write comes
@@ -147,7 +147,7 @@ private:
     };
 
     ::foundation::core::FixedArray<Cell, Slots> slots_{};
-    std::uintptr_t owner_ = 0;
+    ::foundation::core::ThreadIdentity owner_ = ::foundation::core::ThreadIdentity::no_thread;
     // No byte route builds a sink, so each sink has the owner of its mint.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };

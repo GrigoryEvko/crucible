@@ -712,7 +712,7 @@ witness <foundation/effects/Effect.h> no-match | foundation::effects::detail::Co
 witness <foundation/effects/Ctx.h> private | foundation::effects::host::ProducerClaim<forge::brand> | foundation::effects::host::ProducerClaim<forge::brand>{}
 # The source of a kernel context is built only by the context, and only the
 # mint of a kernel context builds the context, from a live FP scope.
-witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee> | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee>{std::uint64_t{1}, std::uintptr_t{1}}
+witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee> | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee>{std::uint64_t{1}, foundation::core::ThreadIdentity::no_thread}
 # The source of a held context is built only by its context, from the
 # source of the context that takes a gate (mint_held_context).
 witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}> | foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}>{foundation::effects::ctx_cap::HeldBuild{}, forge::lvalue<foundation::effects::Bg const>()}

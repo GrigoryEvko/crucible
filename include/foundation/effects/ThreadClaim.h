@@ -14,23 +14,22 @@
 // a brand.  This cell keeps no such rule.
 //
 // The identity
-//   The cell keeps the identity of the thread as a word (calling_thread_identity
-//   of foundation/effects/Ctx.h), and no integer of it leaves the cell.  A
-//   thread that ends while it holds the cell leaves it held.  A new thread can
-//   get the identity of the ended thread, and it then holds the cell.  So the
+//   The cell is the claim cell of the Atomic family (the claim of a thread of
+//   foundation/core/Atomic.h), which reads the identity of the calling thread
+//   itself, so no identity leaves the cell and no door takes one.  A thread
+//   that ends while it holds the cell leaves it held.  A new thread can get
+//   the identity of the ended thread, and it then holds the cell.  So the
 //   holder gives the cell up before it ends.
 //
 // The orders
-//   try_claim takes a free cell with an exchange of acquire and release order,
-//   and release frees it with a release store.  So each write of the last
-//   holder happens before each access of the next holder.  is_held_by_caller
-//   reads the cell with an acquire load.  On x86-64 that load is a plain mov.
+//   try_claim takes a free cell with a swap of acquire order, and release
+//   frees it with a release store.  So each write of the last holder happens
+//   before each access of the next holder.  is_held_by_caller compares the
+//   holder with the calling thread with relaxed order: only the calling
+//   thread stores its own identity, so the compare reads its own last store.
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/effects/Ctx.h>
-
-#include <cstdint>
 
 // The cell owns no key of a context, so it stands outside the namespace host,
 // whose classes own the keys.
@@ -46,34 +45,27 @@ public:
     ~ThreadClaimCell() = default;
 
     // True when the calling thread holds the cell.  A load and a comparison.
-    [[nodiscard]] CRUCIBLE_INLINE bool is_held_by_caller() const noexcept {
-        return holder_.load_acquire() == detail::producer_claim::calling_thread_identity();
-    }
+    [[nodiscard]] CRUCIBLE_INLINE bool is_held_by_caller() const noexcept { return holder_.is_held_by_caller(); }
 
     // Takes a free cell for the calling thread.  True when the calling thread
     // holds the cell after the call, also when it held the cell before.  False
     // when another thread holds the cell, and the cell does not change then.
     [[nodiscard]] bool try_claim() noexcept {
-        const std::uintptr_t caller = detail::producer_claim::calling_thread_identity();
-        return holder_.cas_acq_rel(std::uintptr_t{0}, caller)
-            .match([](::foundation::core::Unit) noexcept { return true; },
-                   [caller](::foundation::core::CasRefusal<std::uintptr_t> refused) noexcept {
-                       return refused.observed == caller;
-                   });
+        if (holder_.is_held_by_caller()) return true;
+        return holder_.try_claim_by_caller();
     }
 
     // Gives the cell up.  True when the calling thread held the cell, and
     // false with no change when it did not.
     [[nodiscard]] bool release() noexcept {
         if (!is_held_by_caller()) return false;
-        holder_.store_release(std::uintptr_t{0});
+        holder_.release_by_caller();
         return true;
     }
 
 private:
-    // The identity of the thread that holds the cell, or 0, which names no
-    // thread.
-    ::foundation::core::Atomic<std::uintptr_t> holder_{std::uintptr_t{0}};
+    // The thread that holds the cell, or no thread.
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity, ::foundation::core::ThreadClaim> holder_{};
 };
 
 }  // namespace foundation::effects

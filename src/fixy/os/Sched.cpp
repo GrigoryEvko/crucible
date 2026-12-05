@@ -75,7 +75,7 @@ namespace fixy::sched {
     if (!is_held_) {
         return ::foundation::core::Unit{};
     }
-    if (owner_ != ::foundation::effects::detail::producer_claim::calling_thread_identity()) {
+    if (owner_ != ::foundation::core::calling_thread_identity()) {
         return ::foundation::core::err(::foundation::os::Errno::eperm);
     }
     is_held_ = false;

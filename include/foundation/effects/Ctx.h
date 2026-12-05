@@ -24,6 +24,7 @@
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/FpMode.h>
 #include <foundation/effects/Effect.h>
@@ -32,8 +33,6 @@
 #include <foundation/reflect/Hash.h>
 
 #include <array>
-#include <atomic>
-#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -300,16 +299,16 @@ public:
 
     // The epoch of the FP scope of the mint, and the thread of the mint.
     [[nodiscard]] constexpr std::uint64_t fp_scope_epoch() const noexcept { return fp_scope_epoch_; }
-    [[nodiscard]] constexpr std::uintptr_t thread() const noexcept { return thread_; }
+    [[nodiscard]] constexpr ::foundation::core::ThreadIdentity thread() const noexcept { return thread_; }
 
 private:
-    constexpr KernelSource(std::uint64_t fp_scope_epoch, std::uintptr_t thread) noexcept
+    constexpr KernelSource(std::uint64_t fp_scope_epoch, ::foundation::core::ThreadIdentity thread) noexcept
         : fp_scope_epoch_{fp_scope_epoch}, thread_{thread} {}
 
     friend class ::foundation::effects::ExecCtx<KernelSource, ::foundation::effects::Row<>>;
 
     std::uint64_t fp_scope_epoch_ = 0;
-    std::uintptr_t thread_ = 0;
+    ::foundation::core::ThreadIdentity thread_ = ::foundation::core::ThreadIdentity::no_thread;
 };
 
 // The source of a context that holds a gate (the level of a gate): the
@@ -665,7 +664,7 @@ private:
     // A kernel source has no copy either, so the context builds it in place
     // from the epoch of a scope and a thread.  Only the mint of a kernel
     // context calls this constructor.
-    constexpr ExecCtx(std::uint64_t fp_scope_epoch, std::uintptr_t thread) noexcept
+    constexpr ExecCtx(std::uint64_t fp_scope_epoch, ::foundation::core::ThreadIdentity thread) noexcept
         requires IsKernelSource<Cap>
         : cap_{fp_scope_epoch, thread} {}
 
@@ -761,10 +760,13 @@ namespace detail::producer_claim {
 // the live claims of the brand, and how many it holds.  The record names the
 // brand by its stable id, and zero names no brand.  A record takes its brand
 // under the lock of the registry, and it keeps the brand for the life of the
-// process.  The type holds no key and builds no context.
+// process.  The type holds no key and builds no context.  The two words are
+// cells of the Atomic family (foundation/core/Atomic.h), so a model check of
+// the family reaches the registry.
 struct BrandRecord {
-    std::atomic<std::uint64_t> brand{0};
-    std::atomic<std::uintptr_t> holder{0};
+    ::foundation::core::Atomic<std::uint64_t> brand{std::uint64_t{0}};
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity> holder{
+        ::foundation::core::ThreadIdentity::no_thread};
     std::size_t claims = 0;
 };
 
@@ -780,7 +782,7 @@ inline constexpr std::size_t brand_capacity = 64;
 // records and the writes of one record, which take no other lock.  So no
 // order of the gates passes through it.
 struct BrandRegistry {
-    std::atomic_flag lock{};
+    ::foundation::core::Atomic<bool> lock{false};
     std::array<BrandRecord, brand_capacity> records{};
 };
 
@@ -799,17 +801,6 @@ CRUCIBLE_PROCESS_WIDE inline constinit BrandRegistry brand_registry{};
         throw std::meta::exception(u8"zero names no brand in the registry of producer claims", brand);
     }
     return key;
-}
-
-// The identity of the calling thread, the same in every shared library: the
-// address of the thread control block, which the thread pointer register
-// holds.  Each live thread has its own block, so two live threads never have
-// one identity, and one thread keeps its identity for its life.  The block
-// of a live thread is never at address zero, so zero names no thread.  Like
-// a std::thread::id, a value can name a new thread after the thread that
-// owned it ends, because the runtime can give its block to the new thread.
-[[nodiscard]] inline std::uintptr_t calling_thread_identity() noexcept {
-    return std::bit_cast<std::uintptr_t>(__builtin_thread_pointer());
 }
 
 }  // namespace detail::producer_claim
@@ -859,13 +850,13 @@ public:
         if (entered_record_ != nullptr) leave_brand_(*entered_record_);
     }
 
-    // The part that inlines is a relaxed load, a comparison and a branch.
-    // The claim and the failure report sit out of line and cold.  The body
-    // reads the thread identity and an atomic, so it is not constexpr.
+    // The part that inlines is a relaxed load, a comparison and a branch: the
+    // question of the claim cell if the calling thread holds the claim.  The
+    // claim and the failure report sit out of line and cold.  The body reads
+    // the thread identity and an atomic, so it is not constexpr.
     [[nodiscard]] CRUCIBLE_INLINE auto mint_producer_context() noexcept -> ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> {
-        const std::uintptr_t current_tid = detail::producer_claim::calling_thread_identity();
-        if (holder_now_() != current_tid) [[unlikely]]
-            claim_or_reject_(current_tid);
+        if (!holder_.is_held_by_caller()) [[unlikely]]
+            claim_or_reject_();
         return ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>>{ForegroundOwner::key()};
     }
 
@@ -879,10 +870,9 @@ public:
     // its fast path and never ends the process.  The part that inlines is the
     // one of mint_producer_context.
     [[nodiscard]] CRUCIBLE_INLINE bool try_claim() noexcept {
-        const std::uintptr_t current_tid = detail::producer_claim::calling_thread_identity();
-        if (holder_now_() == current_tid) [[likely]]
+        if (holder_.is_held_by_caller()) [[likely]]
             return true;
-        return claim_(current_tid) == ClaimOutcome::claimed;
+        return claim_() == ClaimOutcome::claimed;
     }
 
     // Gives up the claim of the calling thread.  The next request for a
@@ -891,26 +881,26 @@ public:
     //
     // The release leaves the record of the brand first, and then frees the
     // holder with a release store.  A claim reads the free holder with an
-    // acquire exchange, so each write of the last holder happens before each
+    // acquire swap, so each write of the last holder happens before each
     // access of the next holder, and the next holder finds the record free.
     // The release takes the lock of the registry, so it is cold.
     [[gnu::cold, gnu::noinline]] void release_claim() noexcept {
-        const std::uintptr_t holder = holder_now_();
-        if (holder == 0) return;
-        // Not a contract clause, for the reason of claim_or_reject_.
-        CRUCIBLE_FATAL_INVARIANT(holder == detail::producer_claim::calling_thread_identity());
+        if (!holder_.is_held_by_caller()) {
+            // Not a contract clause, for the reason of claim_or_reject_.
+            CRUCIBLE_FATAL_INVARIANT(holder_.load_acquire() == ::foundation::core::ThreadIdentity::no_thread);
+            return;
+        }
         BrandRecord* const record = entered_record_;
         entered_record_ = nullptr;
         if (record != nullptr) leave_brand_(*record);
-        free_holder_();
+        holder_.release_by_caller();
     }
 
     // True when no thread holds the claim yet, or the calling thread
     // holds it.  Two threads that both ask before either claims both read
     // true, and the loser of the claim then ends the process.
     [[nodiscard]] bool is_claimable_by_caller() const noexcept {
-        const std::uintptr_t holder = holder_now_();
-        return holder == 0 || holder == detail::producer_claim::calling_thread_identity();
+        return holder_.is_held_by_caller() || holder_.load_acquire() == ::foundation::core::ThreadIdentity::no_thread;
     }
 
     // True when no claim of this brand is live, or the calling thread
@@ -919,8 +909,9 @@ public:
     [[nodiscard]] static bool can_caller_use_brand() noexcept {
         const BrandRecord* const record = find_brand_record_();
         if (record == nullptr) return true;
-        const std::uintptr_t holder = record->holder.load(std::memory_order_acquire);
-        return holder == 0 || holder == detail::producer_claim::calling_thread_identity();
+        const ::foundation::core::ThreadIdentity holder = record->holder.load_acquire();
+        return holder == ::foundation::core::ThreadIdentity::no_thread
+            || holder == ::foundation::core::calling_thread_identity();
     }
 
 private:
@@ -957,18 +948,6 @@ private:
     // evaluates the initializer one time, so a refused brand gives one error.
     static constexpr std::uint64_t brand_key_ = detail::producer_claim::brand_key_of(^^Brand);
 
-    // The thread that holds the claim, or 0.  A relaxed load: each caller
-    // only compares it with its own identity, and a thread reads its own
-    // store in order.
-    [[nodiscard]] CRUCIBLE_INLINE std::uintptr_t holder_now_() const noexcept {
-        return holder_.load(std::memory_order_relaxed);
-    }
-
-    // Frees the holder with a release store, so each write of the thread that
-    // held the claim happens before each access of the next holder, whose
-    // exchange acquires.
-    CRUCIBLE_INLINE void free_holder_() noexcept { holder_.store(0, std::memory_order_release); }
-
     // The outcome of a claim of the calling thread: the thread holds the
     // claim, another thread holds it, or another thread holds a live claim of
     // another state of the brand.
@@ -980,30 +959,27 @@ private:
 
     // The claim of the calling thread, with no end of the process.  A failed
     // claim changes nothing.
-    [[gnu::cold, gnu::noinline]] ClaimOutcome claim_(std::uintptr_t current_tid) noexcept {
-        std::uintptr_t holder = holder_now_();
-        if (holder == current_tid) return ClaimOutcome::claimed;
-        if (holder != 0) return ClaimOutcome::held_by_other_thread;
-        // The exchange acquires the release store of release_claim, so the
+    [[gnu::cold, gnu::noinline]] ClaimOutcome claim_() noexcept {
+        if (holder_.is_held_by_caller()) return ClaimOutcome::claimed;
+        // The swap acquires the release store of release_claim, so the
         // writes of the thread that gave up the claim happen before each
-        // access of this thread.  A failed exchange leaves the id of the
-        // winner in `holder`, which is not the id of this thread.
-        if (!holder_.compare_exchange_strong(holder, current_tid, std::memory_order_acquire, std::memory_order_relaxed))
-            return ClaimOutcome::held_by_other_thread;
-        BrandRecord* const record = enter_brand_(current_tid);
+        // access of this thread.  A failed swap means that another thread
+        // holds the claim.
+        if (!holder_.try_claim_by_caller()) return ClaimOutcome::held_by_other_thread;
+        BrandRecord* const record = enter_brand_(::foundation::core::calling_thread_identity());
         if (record == nullptr) {
             // Another thread holds a live claim of this brand.  The claim is
             // undone first, so that its destructor removes no entry that it
             // did not make.
-            free_holder_();
+            holder_.release_by_caller();
             return ClaimOutcome::brand_held_by_other_thread;
         }
         entered_record_ = record;
         return ClaimOutcome::claimed;
     }
 
-    [[gnu::cold, gnu::noinline]] void claim_or_reject_(std::uintptr_t current_tid) noexcept {
-        const ClaimOutcome outcome = claim_(current_tid);
+    [[gnu::cold, gnu::noinline]] void claim_or_reject_() noexcept {
+        const ClaimOutcome outcome = claim_();
         // Not contract clauses.  The predicates are about a thread identity
         // this function just read, and a contract evaluates to nothing in a
         // target built with the semantic set to `ignore`.
@@ -1018,12 +994,16 @@ private:
     // destructor write a record, so the lock of the registry is never on the
     // path that runs for each op.  Null when another thread holds a live
     // claim of the brand.  Complexity: linear in brand_capacity.
-    [[gnu::cold, gnu::noinline]] static BrandRecord* enter_brand_(std::uintptr_t thread_identity) noexcept {
+    [[gnu::cold, gnu::noinline]] static BrandRecord*
+    enter_brand_(::foundation::core::ThreadIdentity thread_identity) noexcept {
         BrandRegistry& registry = detail::producer_claim::brand_registry;
         lock_registry_(registry);
         BrandRecord* record = nullptr;
+        // Each write of a record runs under the lock, and the lock acquires
+        // the release of the last holder of the lock, so the reads under the
+        // lock take acquire order as each read of a cell of each thread does.
         for (BrandRecord& candidate : registry.records) {
-            const std::uint64_t brand = candidate.brand.load(std::memory_order_relaxed);
+            const std::uint64_t brand = candidate.brand.load_acquire();
             if (brand == brand_key_ || brand == 0) {
                 record = &candidate;
                 break;
@@ -1035,11 +1015,10 @@ private:
             CRUCIBLE_FATAL_INVARIANT(record != nullptr);
             return nullptr;
         }
-        record->brand.store(brand_key_, std::memory_order_release);
-        const bool is_only_brand_thread =
-            record->claims == 0 || record->holder.load(std::memory_order_relaxed) == thread_identity;
+        record->brand.store_release(brand_key_);
+        const bool is_only_brand_thread = record->claims == 0 || record->holder.load_acquire() == thread_identity;
         if (is_only_brand_thread) {
-            record->holder.store(thread_identity, std::memory_order_release);
+            record->holder.store_release(thread_identity);
             ++record->claims;
         }
         unlock_registry_(registry);
@@ -1050,7 +1029,8 @@ private:
         BrandRegistry& registry = detail::producer_claim::brand_registry;
         lock_registry_(registry);
         const bool has_entry = record.claims != 0;
-        if (has_entry && --record.claims == 0) record.holder.store(0, std::memory_order_release);
+        if (has_entry && --record.claims == 0)
+            record.holder.store_release(::foundation::core::ThreadIdentity::no_thread);
         unlock_registry_(registry);
         CRUCIBLE_FATAL_INVARIANT(has_entry);
     }
@@ -1060,24 +1040,28 @@ private:
     // release store, and keeps it.  Complexity: linear in brand_capacity.
     [[nodiscard]] static const BrandRecord* find_brand_record_() noexcept {
         for (const BrandRecord& candidate : detail::producer_claim::brand_registry.records) {
-            const std::uint64_t brand = candidate.brand.load(std::memory_order_acquire);
+            const std::uint64_t brand = candidate.brand.load_acquire();
             if (brand == brand_key_) return &candidate;
             if (brand == 0) return nullptr;
         }
         return nullptr;
     }
 
+    // The lock takes the exchange of acq_rel order, the xchg of the flag that
+    // it was on x86-64, and the unlock is a release store.
     static void lock_registry_(BrandRegistry& registry) noexcept {
-        while (registry.lock.test_and_set(std::memory_order_acquire))
+        while (registry.lock.exchange_acq_rel(true))
             CRUCIBLE_SPIN_PAUSE;
     }
 
-    static void unlock_registry_(BrandRegistry& registry) noexcept { registry.lock.clear(std::memory_order_release); }
+    static void unlock_registry_(BrandRegistry& registry) noexcept { registry.lock.store_release(false); }
 
-    // The identity of the thread that holds the claim, or zero.  An atomic
-    // word is lock-free on every target of the tree, so the check on the
-    // dispatch path takes no hidden mutex.
-    std::atomic<std::uintptr_t> holder_{0};
+    // The thread that holds the claim, or no thread: the claim cell of the
+    // Atomic family (the claim of a thread of foundation/core/Atomic.h).  Its
+    // one relaxed read asks if the calling thread holds the claim, and no
+    // door takes an identity.  An atomic word is lock-free on every target of
+    // the tree, so the check on the dispatch path takes no hidden mutex.
+    ::foundation::core::Atomic<::foundation::core::ThreadIdentity, ::foundation::core::ThreadClaim> holder_{};
 
     // The record that the win of this claim entered, or null before a win.
     // The destructor leaves that record without a second scan of the
@@ -1115,7 +1099,7 @@ template <class Brand, ::foundation::core::FpMode Mode>
 [[nodiscard]] auto mint_kernel_context(::foundation::os::FpScope<Mode> const& scope) noexcept
     -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>> {
     return ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>{scope.epoch(),
-                                                              detail::producer_claim::calling_thread_identity()};
+                                                              ::foundation::core::calling_thread_identity()};
 }
 
 // A temporary scope ends at the end of the full expression of the mint, and
@@ -1140,7 +1124,7 @@ namespace host {
 // mode of the register itself.
 template <class Brand, ::foundation::core::FpMode Mode>
 void require_kernel_scope(KernelCtx<Brand, Mode> const& ctx) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(ctx.cap().thread() == detail::producer_claim::calling_thread_identity());
+    CRUCIBLE_FATAL_INVARIANT(ctx.cap().thread() == ::foundation::core::calling_thread_identity());
     CRUCIBLE_FATAL_INVARIANT(::foundation::os::is_innermost_fp_scope(ctx.cap().fp_scope_epoch()));
     CRUCIBLE_FATAL_INVARIANT(::foundation::os::FpControlWord::read().mode() == Mode);
 }

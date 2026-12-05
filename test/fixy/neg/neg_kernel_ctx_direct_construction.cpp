@@ -14,7 +14,9 @@ struct KernelBrand {};
 
 using Source = ::foundation::effects::ctx_cap::KernelSource<KernelBrand, ::foundation::core::kFpModeIeee>;
 
-[[maybe_unused]] void attempt() { [[maybe_unused]] Source const source{std::uint64_t{1}, std::uintptr_t{1}}; }
+[[maybe_unused]] void attempt() {
+    [[maybe_unused]] Source const source{std::uint64_t{1}, ::foundation::core::ThreadIdentity::no_thread};
+}
 
 }  // namespace
 
