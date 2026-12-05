@@ -35,8 +35,8 @@ struct Incomplete;
 static_assert(PublishOncePointee<Incomplete>);
 }  // namespace detail::publish_once_guard_probe
 
-static_assert(sizeof(PublishOnce<int>) == sizeof(std::atomic<int*>));
-static_assert(sizeof(PublishOnce<void>) == sizeof(std::atomic<void*>));
+static_assert(sizeof(PublishOnce<int>) == sizeof(int*) && alignof(PublishOnce<int>) == alignof(int*));
+static_assert(sizeof(PublishOnce<void>) == sizeof(void*) && alignof(PublishOnce<void>) == alignof(void*));
 
 // A slot of a brand holds one word.  It shares the transfer facts of the Ref
 // that it holds: two threads can observe a slot of a const target that two

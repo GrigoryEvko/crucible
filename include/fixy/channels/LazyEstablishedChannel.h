@@ -32,10 +32,10 @@
 #include <fixy/session/Stepping.h>
 
 #include <foundation/Pinned.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 
-#include <atomic>
 #include <concepts>
 #include <cstdint>
 #include <string_view>
@@ -77,7 +77,9 @@ class [[nodiscard]] LazyEstablishedChannel : public ::foundation::Pinned<LazyEst
                   "reference, so its address must not change after establish.");
 
     ::fixy::handle::PublishOnce<Resource> resource_;
-    std::atomic<bool> claimed_{false};
+    // A cell of the Atomic family (foundation/core/Atomic.h), so a model check
+    // of the family reaches the claim.
+    ::foundation::core::Atomic<bool> claimed_{false};
 
 public:
     using protocol = Proto;
@@ -109,15 +111,17 @@ public:
             LazyChannelRefusal> {
         Resource* const published = resource_.observe();
         if (published == nullptr) return ::foundation::core::err(LazyChannelRefusal::NotEstablished);
-        if (claimed_.exchange(true, std::memory_order_acq_rel)) {
+        if (claimed_.exchange_acq_rel(true)) {
             return ::foundation::core::err(LazyChannelRefusal::AlreadyClaimed);
         }
         return ::fixy::session::mint_session<Proto, ::fixy::session::DefaultAbandonmentPolicy, Ctx, Resource&>(
             ctx, *published, site);
     }
 
-    // This read carries no ordering.  Get the session through
-    // mint_established_session, never because this read is true.
+    // True after establish.  The read takes acquire order, but a true answer
+    // gives the caller no session and no claim: another observer can hold
+    // the session.  Get the session through mint_established_session, never
+    // because this read is true.
     [[nodiscard]] bool is_established() const noexcept { return resource_.is_published(); }
 
     // The name comes from display_string_of.  It is for matching at run

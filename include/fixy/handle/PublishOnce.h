@@ -19,7 +19,6 @@
 #include <foundation/diag/tags/Aborts.h>
 #include <foundation/os/Abort.h>
 
-#include <atomic>
 #include <type_traits>
 
 // The claims the carriers in this header make that no lattice grades.
@@ -65,7 +64,7 @@ namespace fixy::handle {
 // A publish takes a Ref (foundation/core/Ref.h), so T is a target of a
 // Ref or void.  A reference type, an array and a volatile type are no
 // target of a Ref, so the guard refuses them here, and not in the
-// overload set of publish or in std::atomic, where "forming pointer to
+// overload set of publish or in the cell, where "forming pointer to
 // reference type" names neither this header nor the mistake.
 template <typename T>
 concept PublishOncePointee = (!std::is_pointer_v<T>) && (std::is_void_v<T> || ::foundation::core::RefTarget<T>);
@@ -112,7 +111,10 @@ class CRUCIBLE_OWNER[[= ::foundation::transfer::refers{^^T}]][[= ::foundation::t
                                          "publishes the address of a pointer variable, not the handle — write "
                                          "PublishOnce<Foo>.  A reference type has no pointer to form.");
 
-    alignas(alignof(std::atomic<T*>)) std::atomic<T*> slot_{nullptr};
+    // A cell of the Atomic family (foundation/core/Atomic.h), so a model check
+    // of the family reaches the slot.  It has the size and the alignment of a
+    // pointer.
+    ::foundation::core::Atomic<T*> slot_{nullptr};
 
 public:
     using row_discipline = ::fixy::row_discipline::publish_once;
@@ -134,13 +136,12 @@ public:
         requires PublishesInto<Target, T>
     CRUCIBLE_INLINE void publish(::foundation::core::Ref<Target, Brand> object) noexcept {
         T* const ptr = __builtin_addressof(*object);
-        T* expected = nullptr;
-        // The failure order is relaxed because a failure only has to be
-        // detected, not synchronized with.  It means another publisher
-        // already claimed the slot, and the branch below ends the
-        // process.
-        const bool claimed =
-            slot_.compare_exchange_strong(expected, ptr, std::memory_order_release, std::memory_order_relaxed);
+        // The swap of the cell takes acq_rel order: its release half
+        // publishes the object, and a failure reads with acquire order.  A
+        // failure means that another publisher claimed the slot, and the
+        // branch below ends the process.  On x86-64 it is the same lock
+        // cmpxchg as a release swap.
+        const bool claimed = slot_.cas_acq_rel(nullptr, ptr).is_ok();
         if (!claimed) [[unlikely]] {
             publish_once_double_publish_abort_();
         }
@@ -149,17 +150,15 @@ public:
         // succeeded, and any further publish from any thread fails its
         // exchange and ends the process above this line, so no writer
         // remains.  The read is of this thread's own store.
-        CRUCIBLE_POST(0, slot_.load(std::memory_order_relaxed) == ptr);
+        CRUCIBLE_POST(0, slot_.load_acquire() == ptr);
     }
 
-    [[nodiscard]] CRUCIBLE_INLINE T* observe() const noexcept { return slot_.load(std::memory_order_acquire); }
+    [[nodiscard]] CRUCIBLE_INLINE T* observe() const noexcept { return slot_.load_acquire(); }
 
     // Any thread asks, and the publisher is a different thread, so the load
     // takes acquire order.  A caller that goes on to dereference reaches the
     // pointer through observe.
-    [[nodiscard]] CRUCIBLE_INLINE bool is_published() const noexcept {
-        return slot_.load(std::memory_order_acquire) != nullptr;
-    }
+    [[nodiscard]] CRUCIBLE_INLINE bool is_published() const noexcept { return slot_.load_acquire() != nullptr; }
 };
 
 // The targets of a BrandedPublishOnce: a target of a Ref, and the slot names
@@ -226,7 +225,8 @@ class CRUCIBLE_OWNER alignas(64) PublishSlot {
                                          "publishes the address of a pointer variable, not the handle — write "
                                          "PublishSlot<Foo>.  A reference type has no pointer to form.");
 
-    std::atomic<T*> slot_{nullptr};
+    // A cell of the Atomic family, as the slot of PublishOnce.
+    ::foundation::core::Atomic<T*> slot_{nullptr};
 
 public:
     using row_discipline = ::fixy::row_discipline::publish_slot;
@@ -249,18 +249,16 @@ public:
         requires PublishesInto<Target, T>
     CRUCIBLE_INLINE void publish(::foundation::core::Ref<Target, Brand> object) noexcept {
         T* const ptr = __builtin_addressof(*object);
-        slot_.store(ptr, std::memory_order_release);
+        slot_.store_release(ptr);
     }
 
-    [[nodiscard]] CRUCIBLE_INLINE T* observe() const noexcept { return slot_.load(std::memory_order_acquire); }
+    [[nodiscard]] CRUCIBLE_INLINE T* observe() const noexcept { return slot_.load_acquire(); }
 
-    [[nodiscard]] CRUCIBLE_INLINE T* consume() noexcept { return slot_.exchange(nullptr, std::memory_order_acq_rel); }
+    [[nodiscard]] CRUCIBLE_INLINE T* consume() noexcept { return slot_.exchange_acq_rel(nullptr); }
 
     // Any thread asks, and a publisher or a consumer on a different thread
     // changes the slot, so the load takes acquire order.
-    [[nodiscard]] CRUCIBLE_INLINE bool has_pending() const noexcept {
-        return slot_.load(std::memory_order_acquire) != nullptr;
-    }
+    [[nodiscard]] CRUCIBLE_INLINE bool has_pending() const noexcept { return slot_.load_acquire() != nullptr; }
 };
 
 }  // namespace fixy::handle
