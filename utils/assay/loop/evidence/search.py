@@ -6,23 +6,26 @@ Selection
     of the nightly target, or with is_release of the release target.
 
 Slices
-    A slice is one run of the program of a property test, with a seed and a
-    count of iterations.  It runs with no test launcher (assay.loop.teststep,
-    launched()).  The program gets the clean environment of a test and the
-    variables of the property ENVIRONMENT of the test.  It also gets the core
-    limit of the launcher.  The seed comes from the key, the evidence of the
-    key and the number of the slice.  Two slices of one key then search
-    different inputs.  The count of iterations fills SLICE_S CPU seconds at
-    the rate of the kept samples.  With no rate, it is the count of the
-    command of the test.
-      * A slice with the status 0 adds one sample: its CPU seconds, its wall
-        time, its seed and its count of iterations.
+    A slice is one run of the program of a property test, with the two flags
+    of the plan of fixy/check/Property.h: a seed and a scale.  Each property
+    of the program runs its stated count times the scale.  The slice runs
+    with no test launcher (assay.loop.teststep, launched()).  The program
+    gets the clean environment of a test and the variables of the property
+    ENVIRONMENT of the test.  It also gets the core limit of the launcher.
+    The seed comes from the key, the evidence of the key and the number of
+    the slice.  Two slices of one key then search different inputs.  The
+    scale fills SLICE_S CPU seconds at the rate of the kept samples.  With no
+    rate, it is the scale of the command of the test, and else 1, the cost of
+    a run of ctest.
+      * A slice with the status 0 and the plan line PLAN_LINE on its error
+        output adds one sample: its CPU seconds, its wall time, its seed and
+        its scale.
       * A slice with a different status keeps the failure of its key.  A
-        slice that runs for more time than its limit keeps it too.  The
-        failure holds the seed, the count, the status, the last line of the
-        error output and the command of the slice.  The property runner gives
-        the same inputs for the same seed and count
-        (test/fuzz/property/property_runner.h).
+        slice that runs for more time than its limit keeps it too.  So does a
+        slice with no plan line: its program did not read the flags, so its
+        run searched no new input.  The failure holds the seed, the scale,
+        the status, the last line of the error output and the command of the
+        slice.  The plan gives the same inputs for the same seed and scale.
     After each slice, the planner of assay.loop.affected gives the key of the
     test again.  A slice of a test with inputs that changed during the slice
     gets no evidence.
@@ -58,11 +61,13 @@ from assay.readers import ctest as ctest_reader
 SLICE_S = 30.0
 LIMIT_FACTOR = 10.0
 LIMIT_FLOOR_S = 300.0
-# The options of the property runner, and the count of iterations of a command that gives none.
+# The flags of the plan of a property test, the scale of a command that gives none, and the largest scale of a slice.
 SEED_OPTION = "--seed="
-ITERATIONS_OPTION = "--iters="
-DEFAULT_ITERATIONS = 1000
-LARGEST_ITERATIONS = 1 << 40
+SCALE_OPTION = "--scale="
+DEFAULT_SCALE = 1
+LARGEST_SCALE = 1 << 32
+# The start of the line that the plan writes to the error output when it reads a flag (fixy/check/Property.h).
+PLAN_LINE = "property: the plan --seed="
 # The property of the environment of a test, and the length of the line of the error output that a failure keeps.
 ENVIRONMENT = "ENVIRONMENT"
 ERROR_LINE_LIMIT = 300
@@ -98,10 +103,10 @@ class Searched:
 
 @dataclass(frozen=True, slots=True)
 class Slice:
-    """One run of a property test: its seed, its count of iterations and its command."""
+    """One run of a property test: its seed, its scale and its command."""
 
     seed: int
-    iterations: int
+    scale: int
     words: tuple[str, ...]
 
 
@@ -121,26 +126,26 @@ def program_words(test: ctest_reader.TestEntry) -> tuple[str, ...]:
     return tuple(test_launcher.launched(list(test.command)))
 
 
-def command_iterations(words: Sequence[str]) -> int:
-    """Return the count of iterations of the command of a test, or DEFAULT_ITERATIONS when it gives none."""
+def command_scale(words: Sequence[str]) -> int:
+    """Return the scale of the command of a test, or DEFAULT_SCALE when it gives none."""
     for word in words[1:]:
-        text = word.removeprefix(ITERATIONS_OPTION)
+        text = word.removeprefix(SCALE_OPTION)
         if text != word and text.isdigit() and int(text) > 0:
             return int(text)
-    return DEFAULT_ITERATIONS
+    return DEFAULT_SCALE
 
 
 def rate_of(record: evidence_store.Record | None) -> float | None:
-    """Return the iterations for each CPU second in the kept samples of a record, or None when no sample gives them."""
+    """Return the scale for each CPU second in the kept samples of a record, or None when no sample gives one."""
     if record is None:
         return None
-    iterations = cpu_s = 0.0
+    scale = cpu_s = 0.0
     for sample in record.samples:
-        counted = dict(sample.facts).get("iterations", "")
+        counted = dict(sample.facts).get("scale", "")
         if counted.isdigit() and sample.quantity > 0:
-            iterations += int(counted)
+            scale += int(counted)
             cpu_s += sample.quantity
-    return iterations / cpu_s if cpu_s > 0 and iterations > 0 else None
+    return scale / cpu_s if cpu_s > 0 and scale > 0 else None
 
 
 def seed_for(key: str, value: float, number: int) -> int:
@@ -151,13 +156,13 @@ def seed_for(key: str, value: float, number: int) -> int:
 def slice_of(searched: Searched, slice_s: float = SLICE_S) -> Slice:
     """Return the next slice of a selected test, and count it (the slices)."""
     words = program_words(searched.test)
-    iterations = command_iterations(words)
+    scale = command_scale(words)
     if searched.rate is not None:
-        iterations = max(1, min(LARGEST_ITERATIONS, int(searched.rate * slice_s)))
+        scale = max(1, min(LARGEST_SCALE, int(searched.rate * slice_s)))
     seed = seed_for(searched.key, searched.value, searched.number)
     searched.number += 1
-    kept = [word for word in words[1:] if not word.startswith((SEED_OPTION, ITERATIONS_OPTION))]
-    return Slice(seed, iterations, (words[0], *kept, f"{SEED_OPTION}{seed:#x}", f"{ITERATIONS_OPTION}{iterations}"))
+    kept = [word for word in words[1:] if not word.startswith((SEED_OPTION, SCALE_OPTION))]
+    return Slice(seed, scale, (words[0], *kept, f"{SEED_OPTION}{seed:#x}", f"{SCALE_OPTION}{scale}"))
 
 
 def run_slice(command: Slice, test: ctest_reader.TestEntry, cwd: str, slice_s: float) -> proc.Completed | None:
@@ -205,18 +210,24 @@ def record_slice(
     keys.forget()
     rule, name = targets.PROPERTY.rule, searched.test.name
     after, is_current = keys.key_after_run(searched.test)
-    facts = (("seed", f"{command.seed:#x}"), ("iterations", str(command.iterations)))
-    if completed is not None and completed.exit == 0:
+    facts = (("seed", f"{command.seed:#x}"), ("scale", str(command.scale)))
+    has_plan = completed is not None and PLAN_LINE in completed.err
+    if completed is not None and completed.exit == 0 and has_plan:
         if is_current:
             searched.key = after
             sample = evidence_store.Sample(evidence_store.now(), completed.cpu_s, completed.wall_s, facts)
             record = store.add(rule, name, after, sample)
             searched.value, searched.rate = record.value, rate_of(record) or searched.rate
         return False
-    status = "at its time limit" if completed is None else f"with the status {completed.exit}"
+    if completed is None:
+        reason = "stopped at its time limit"
+    elif completed.exit != 0:
+        reason = f"stopped with the status {completed.exit}"
+    else:
+        reason = "wrote no plan line, so it did not read the flags of fixy/check/Property.h"
     failure = evidence_store.Failure(
         evidence_store.now(),
-        f"the property test stopped {status} for the seed {command.seed:#x}",
+        f"the property test {reason} for the seed {command.seed:#x}",
         command.words,
         (
             *facts,

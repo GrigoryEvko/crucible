@@ -88,10 +88,11 @@ class Target:
 # entry gets 10 passes, and the release entry gets 50.  A failure at a key stays until the key changes.  Run `loop
 # evidence run repetition`, or repair the race of the failure that it keeps.
 STRESS = Target("stress-passes", Kind.REPETITION, Builds.REPEATED, "passes", 10.0, 50.0)
-# The CPU seconds of the search of each test with the label fuzz_property, at the key of the test.  The nightly entry
-# gets 60 s, and the release entry gets 600 s.  A failure at a key stays until the key changes.  Run `loop evidence run
-# search`, or repair the defect that the kept seed shows.
-PROPERTY = Target("property-search", Kind.SEARCH, Builds.FUZZ, "s", 60.0, 600.0, "fuzz_property")
+# The CPU seconds of the search of each test with the label property, at the key of the test.  The function
+# crucible_property_test of test/CMakeLists.txt gives the label to each test that reads the plan of
+# fixy/check/Property.h.  The nightly entry gets 60 s, and the release entry gets 600 s.  A failure at a key stays until
+# the key changes.  Run `loop evidence run search`, or repair the defect that the kept seed shows.
+PROPERTY = Target("property-search", Kind.SEARCH, Builds.FUZZ, "s", 60.0, 600.0, "property")
 # The runs that count of each bench target, at the key of its program and of the host.  The build of a configure
 # preset that builds the benches for a measurement gives the targets.  A run counts only on a quiet host and with a
 # small variation.  The nightly entry gets 3 runs, and the release entry gets 10.  A failure at a key stays until the

@@ -8,8 +8,8 @@ Items
                          the field `repeat`, when the program of the test is
                          an ELF file of the build tree (build_program() of
                          assay.loop.affected)
-      `property-search`  each test with the label fuzz_property in each
-                         build that builds the fuzzers
+      `property-search`  each test with the label property in each build
+                         that builds the fuzzers
       `bench-runs`       each bench target of the code model of each build
                          that builds the benches for a measurement
                          (assay.loop.bench, bench_targets())
