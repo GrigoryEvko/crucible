@@ -152,10 +152,10 @@
 #include <foundation/Platform.h>
 #include <foundation/contracts/Armed.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
 
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -231,12 +231,14 @@ class CrashCellCore : public ::foundation::Pinned<CrashCellCore> {
     static constexpr std::uint64_t count_mask = (std::uint64_t{1} << count_bits) - 1;
     static constexpr std::uint64_t fence_bit = std::uint64_t{1} << 63;
 
-    alignas(64) std::atomic<std::uint64_t> state_{alive_state};
+    // The cells of the Atomic family (foundation/core/Atomic.h), so a model
+    // check of the family reaches the report, the count and the two claims.
+    alignas(64)::foundation::core::Atomic<std::uint64_t> state_{alive_state};
     // Set when the one reporter of this cell is minted.
-    std::atomic<bool> has_reporter_{false};
-    alignas(64) std::atomic<std::uint64_t> sent_{0};
+    ::foundation::core::Atomic<bool> has_reporter_{false};
+    alignas(64)::foundation::core::Atomic<std::uint64_t> sent_{std::uint64_t{0}};
     // Set when the one writer of this cell is minted.
-    std::atomic<bool> has_writer_{false};
+    ::foundation::core::Atomic<bool> has_writer_{false};
 
     friend class CrashReporter;
     template <typename Sender, typename Receiver>
@@ -250,17 +252,16 @@ class CrashCellCore : public ::foundation::Pinned<CrashCellCore> {
     // Sets the fence and publishes the count that the fence read.  Returns
     // true when this report is the first.
     bool publish_(CrashCause cause) noexcept {
-        const std::uint64_t counted = sent_.fetch_or(fence_bit, std::memory_order_acq_rel) & count_mask;
+        const std::uint64_t counted = sent_.fetch_or_acq_rel(fence_bit) & count_mask;
         const std::uint64_t packed = (std::uint64_t{static_cast<std::uint8_t>(cause)} << count_bits) | counted;
-        std::uint64_t expected = alive_state;
-        return state_.compare_exchange_strong(expected, packed, std::memory_order_acq_rel, std::memory_order_acquire);
+        return state_.cas_acq_rel(alive_state, packed).is_ok();
     }
 
     // Counts one more finished message.  Returns false when a report set
     // the fence before this message, so the message is past the count that
     // the receiver reads.
     [[nodiscard]] bool count_one_sent_() noexcept {
-        const std::uint64_t before = sent_.fetch_add(1, std::memory_order_acq_rel);
+        const std::uint64_t before = sent_.fetch_add_acq_rel(1);
         CRUCIBLE_FATAL_INVARIANT((before & count_mask) != count_mask);
         return (before & fence_bit) == 0;
     }
@@ -275,14 +276,14 @@ public:
     // no constructor.
     constexpr ~CrashCellCore() noexcept {}
 
-    [[nodiscard]] bool has_crashed() const noexcept { return state_.load(std::memory_order_acquire) != alive_state; }
+    [[nodiscard]] bool has_crashed() const noexcept { return state_.load_acquire() != alive_state; }
 
     // The report, or no value while the endpoint is alive.  Only the
     // reporter and the crash of the endpoint write the state, their
     // preconditions keep the cause inside CrashCause, and the count is 56
     // bits wide, so the decode is total over what can be read.
     [[nodiscard]] std::optional<CrashWitness> witness() const noexcept {
-        const std::uint64_t state = state_.load(std::memory_order_acquire);
+        const std::uint64_t state = state_.load_acquire();
         if (state == alive_state) return std::nullopt;
         return CrashWitness{static_cast<CrashCause>(state >> count_bits),
                             static_cast<MessageCount>(state & count_mask)};
@@ -387,7 +388,7 @@ public:
 
 private:
     [[nodiscard]] static bool claim_(CrashCellCore& cell) noexcept {
-        return !cell.has_reporter_.exchange(true, std::memory_order_acq_rel);
+        return !cell.has_reporter_.exchange_acq_rel(true);
     }
 };
 
@@ -423,9 +424,7 @@ public:
     ~CrashWriter() = default;
 
 private:
-    [[nodiscard]] static bool claim_(CrashCellCore& cell) noexcept {
-        return !cell.has_writer_.exchange(true, std::memory_order_acq_rel);
-    }
+    [[nodiscard]] static bool claim_(CrashCellCore& cell) noexcept { return !cell.has_writer_.exchange_acq_rel(true); }
 };
 
 // Mints the one writer of a pair cell.  A second mint for the same cell
