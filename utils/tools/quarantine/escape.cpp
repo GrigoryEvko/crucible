@@ -255,8 +255,9 @@ struct EscapeNames {
 
 EscapeNames escape_names;
 
-// The answers of holds_borrow (ReachWalk).
+// The answers of holds_borrow and of holds_unstatic_borrow (ReachWalk).
 ReachAnswers borrow_classes;
+ReachAnswers unstatic_borrow_classes;
 
 bool carries_mark(tree type, tree name) {
     return carries_base_annotation(TYPE_ATTRIBUTES(type), name, escape_names.transfer);
@@ -383,8 +384,49 @@ bool is_standard_owner(tree type) {
     return !has_function_argument;
 }
 
-// True when TYPE holds a borrow, in the walk WALK of holds_borrow.
-bool reaches_borrow(tree type, ReachWalk& walk, int depth) {
+// Which borrows a walk of the borrow reads: each borrow, a pointer, a reference
+// and a borrow class (holds_borrow), or a borrow class of the base whose
+// template arguments name no StaticStorageBrand (holds_unstatic_borrow).  The
+// rule quarantine counts each pointer and reference of a static.
+enum class BorrowReach : std::uint8_t {
+    each,
+    unstatic,
+};
+
+// True when the class TYPE names StaticStorageBrand of foundation/core/Ref.h
+// as a template argument (the statics).
+bool names_static_brand(tree type) {
+    static tree const brand = get_identifier("StaticStorageBrand");
+    bool is_named = false;
+    visit_type_arguments(type, [&](tree argument) {
+        tree main = CLASS_TYPE_P(argument) ? TYPE_MAIN_VARIANT(argument) : NULL_TREE;
+        is_named = is_named || (main != NULL_TREE && TYPE_IDENTIFIER(main) == brand && is_of_base_namespace(main));
+    });
+    return is_named;
+}
+
+// The type arguments that a walk of the statics reads in the class TYPE: the
+// positions of its by_arguments mark, which the walk trusts in each class
+// because it also reads the bases and the members, the first argument of a
+// payload cell, and each argument of an owner on OwnerCore.
+OwnedPositions unstatic_owned_arguments(tree type) {
+    OwnedPositions owned = owned_positions(type);
+    if (!owned.is_stated && carries_mark(type, escape_names.payload_cell)) {
+        owned = OwnedPositions::first();
+    }
+    if (!owned.is_stated && is_owner_core_class(type)) {
+        owned = OwnedPositions::each();
+    }
+    return owned;
+}
+
+// True when TYPE holds a borrow that REACH reads, in the walk WALK.  A borrow
+// class ends the walk.  The walk of each borrow reads an owner of the base or of
+// the standard library through its type arguments only.  The walk of the
+// statics reads the owned arguments, the bases and the members.  A walk at the
+// bound of its stack fails closed.  Complexity: linear in the classes that the
+// type reaches (ReachWalk).
+bool reaches_borrow(tree type, ReachWalk& walk, int depth, BorrowReach reach) {
     if (type == NULL_TREE || type == error_mark_node) {
         return false;
     }
@@ -392,10 +434,11 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth) {
         return true;
     }
     if (TREE_CODE(type) == REFERENCE_TYPE || TREE_CODE(type) == POINTER_TYPE) {
-        return TREE_CODE(TREE_TYPE(type)) != FUNCTION_TYPE && TREE_CODE(TREE_TYPE(type)) != METHOD_TYPE;
+        return reach == BorrowReach::each && TREE_CODE(TREE_TYPE(type)) != FUNCTION_TYPE
+            && TREE_CODE(TREE_TYPE(type)) != METHOD_TYPE;
     }
     if (TREE_CODE(type) == ARRAY_TYPE) {
-        return reaches_borrow(TREE_TYPE(type), walk, depth + 1);
+        return reaches_borrow(TREE_TYPE(type), walk, depth + 1, reach);
     }
     type = TYPE_MAIN_VARIANT(type);
     if (!CLASS_TYPE_P(type)) {
@@ -407,41 +450,44 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth) {
     }
     // The pointers of a class of the base that states refers_static{}, such as
     // a StaticText, name static storage, so it holds no borrow.
-    if (names_static_storage(type)) {
+    if (reach == BorrowReach::each && names_static_storage(type)) {
         return walk.leave(type, false);
     }
-    bool const is_borrow = carries_mark(type, escape_names.refers) || carries_mark(type, escape_names.refers_unique)
-                        || carries_mark(type, escape_names.refers_deep);
-    bool is_held = is_borrow;
-    // The pointers of an owner of its storage in the base, such as an arena or
-    // a SegmentList, name its own blocks, so they hold no borrow.  Its elements
-    // can hold one, so the walk reads its type arguments, as for an owner of
-    // the standard library: a SegmentList of a View holds a borrow.
-    if (is_base_storage_owner(type)) {
-        visit_type_arguments(type,
-                             [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1); });
-        return walk.leave(type, is_held);
+    if (is_borrow_class(type)) {
+        return walk.leave(type, reach == BorrowReach::each || !names_static_brand(type));
     }
-    // An owner holds its pointers, and a value of each type argument that it
-    // owns, so the walk reads those arguments and no member.
-    OwnedPositions const owned = held_owner_arguments(type);
-    if (owned.is_stated) {
-        visit_owned_arguments(type, owned,
-                              [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1); });
-        return walk.leave(type, is_held);
-    }
-    if (!is_held && is_standard_owner(type)) {
-        visit_type_arguments(type,
-                             [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1); });
-        return walk.leave(type, is_held);
+    bool is_held = false;
+    auto const read = [&](tree argument) { is_held = is_held || reaches_borrow(argument, walk, depth + 1, reach); };
+    if (reach == BorrowReach::each) {
+        // The pointers of an owner of its storage in the base, such as an arena
+        // or a SegmentList, name its own blocks, so they hold no borrow.  Its
+        // elements can hold one, so the walk reads its type arguments, as for an
+        // owner of the standard library: a SegmentList of a View holds a borrow.
+        if (is_base_storage_owner(type)) {
+            visit_type_arguments(type, read);
+            return walk.leave(type, is_held);
+        }
+        // An owner holds its pointers, and a value of each type argument that it
+        // owns, so the walk reads those arguments and no member.
+        OwnedPositions const owned = held_owner_arguments(type);
+        if (owned.is_stated) {
+            visit_owned_arguments(type, owned, read);
+            return walk.leave(type, is_held);
+        }
+        if (is_standard_owner(type)) {
+            visit_type_arguments(type, read);
+            return walk.leave(type, is_held);
+        }
+    } else {
+        visit_owned_arguments(type, unstatic_owned_arguments(type), read);
     }
     tree binfo = TYPE_BINFO(type);
     for (unsigned index = 0; !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
-        is_held = reaches_borrow(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), walk, depth + 1);
+        is_held = reaches_borrow(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), walk, depth + 1, reach);
     }
     for (tree field = TYPE_FIELDS(type); !is_held && field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)) {
-            is_held = reaches_borrow(TREE_TYPE(field), walk, depth + 1);
+            is_held = reaches_borrow(TREE_TYPE(field), walk, depth + 1, reach);
         }
     }
     return walk.leave(type, is_held);
@@ -472,7 +518,7 @@ struct BorrowAnswer {
 // Complexity: linear in the classes that the type reaches (ReachWalk).
 BorrowAnswer borrow_answer(tree type) {
     ReachWalk walk(borrow_classes);
-    bool const holds = reaches_borrow(type, walk, 0);
+    bool const holds = reaches_borrow(type, walk, 0, BorrowReach::each);
     bool const is_open = !holds && walk.is_open();
     return BorrowAnswer{holds || (is_open && open_answer == OpenAnswer::each), !holds, is_open};
 }
@@ -646,9 +692,7 @@ bool reaches_own_part(tree whole, tree part, ReadClasses& read, int depth, PartP
         ++unread_parts;
         return false;
     }
-    bool const is_borrow = carries_mark(whole, escape_names.refers) || carries_mark(whole, escape_names.refers_unique)
-                        || carries_mark(whole, escape_names.refers_deep);
-    if (is_borrow || !read.insert(whole).second) {
+    if (is_borrow_class(whole) || !read.insert(whole).second) {
         return false;
     }
     // An owner holds a part through an argument that it holds in its own bytes,
@@ -2357,77 +2401,12 @@ void on_pre_genericize(void* gcc_data, void*) {
     }
 }
 
-// The answers of holds_unstatic_borrow (the statics, ReachWalk).
-ReachAnswers unstatic_borrow_classes;
-
-// True when the class TYPE names StaticStorageBrand of foundation/core/Ref.h
-// as a template argument (the statics).
-bool names_static_brand(tree type) {
-    static tree const brand = get_identifier("StaticStorageBrand");
-    bool is_named = false;
-    visit_type_arguments(type, [&](tree argument) {
-        tree main = CLASS_TYPE_P(argument) ? TYPE_MAIN_VARIANT(argument) : NULL_TREE;
-        is_named = is_named || (main != NULL_TREE && TYPE_IDENTIFIER(main) == brand && is_of_base_namespace(main));
-    });
-    return is_named;
-}
-
-// True when TYPE holds a borrow type of the base whose template arguments
-// name no StaticStorageBrand, in the walk WALK of holds_unstatic_borrow.
-bool reaches_unstatic_borrow(tree type, ReachWalk& walk, int depth) {
-    if (type == NULL_TREE || type == error_mark_node) {
-        return false;
-    }
-    if (depth > kTypeDepth) {
-        return true;
-    }
-    if (TREE_CODE(type) == ARRAY_TYPE) {
-        return reaches_unstatic_borrow(TREE_TYPE(type), walk, depth + 1);
-    }
-    type = TYPE_MAIN_VARIANT(type);
-    if (!CLASS_TYPE_P(type)) {
-        return false;
-    }
-    ReachWalk::Step const step = walk.enter(type);
-    if (step != ReachWalk::Step::read) {
-        return step == ReachWalk::Step::yes;
-    }
-    bool const is_borrow = carries_mark(type, escape_names.refers) || carries_mark(type, escape_names.refers_unique)
-                        || carries_mark(type, escape_names.refers_deep);
-    bool is_held = is_borrow && !names_static_brand(type);
-    // The walk also reads the bases and the members, so it reads the owned
-    // arguments of a class outside the base too: the mark only adds a reach.
-    OwnedPositions owned = owned_positions(type);
-    if (!owned.is_stated && carries_mark(type, escape_names.payload_cell)) {
-        owned = OwnedPositions::first();
-    }
-    if (!owned.is_stated && is_owner_core_class(type)) {
-        owned = OwnedPositions::each();
-    }
-    if (!is_borrow) {
-        visit_owned_arguments(type, owned, [&](tree argument) {
-            is_held = is_held || reaches_unstatic_borrow(argument, walk, depth + 1);
-        });
-    }
-    tree binfo = TYPE_BINFO(type);
-    for (unsigned index = 0; !is_borrow && !is_held && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo);
-         ++index) {
-        is_held = reaches_unstatic_borrow(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), walk, depth + 1);
-    }
-    for (tree field = TYPE_FIELDS(type); !is_borrow && !is_held && field != NULL_TREE; field = DECL_CHAIN(field)) {
-        if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field)) {
-            is_held = reaches_unstatic_borrow(TREE_TYPE(field), walk, depth + 1);
-        }
-    }
-    return walk.leave(type, is_held);
-}
-
 // True when TYPE holds a borrow type of the base whose template arguments
 // name no StaticStorageBrand (the statics).  Complexity: linear in the
 // classes that the type reaches (ReachWalk).
 bool holds_unstatic_borrow(tree type) {
     ReachWalk walk(unstatic_borrow_classes);
-    return reaches_unstatic_borrow(type, walk, 0);
+    return reaches_borrow(type, walk, 0, BorrowReach::unstatic);
 }
 
 // The callback of cp_walk_tree that finds an address of an object that has no
