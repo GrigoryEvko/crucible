@@ -12,8 +12,17 @@
 
 namespace eff = foundation::effects;
 
+namespace forge {
+// A stand-in for the plan of the test.  The compiler refuses the call, so no
+// fixture links, and the stand-in has no body.
+template <class T>
+T& lvalue() noexcept;
+}  // namespace forge
+
 int main() {
     fixy::TestRunnerCtx const ctx{eff::testing::test()};
-    fixy::check::property(ctx, 1, 10, [](fixy::check::Draw& draw) noexcept { static_cast<void>(draw.word()); });
+    fixy::check::property(ctx, forge::lvalue<fixy::check::PropertyPlan const>(), "a property",
+                          fixy::check::RunCount{10},
+                          [](fixy::check::Draw& draw) noexcept { static_cast<void>(draw.word()); });
     return 0;
 }

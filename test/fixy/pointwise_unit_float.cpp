@@ -6,15 +6,15 @@
 
 namespace test_pointwise {
 
-void test_the_float_cases(::fixy::TestRunnerCtx const& test) noexcept {
+void test_the_float_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     nan_rule_on_each_path<float>(test, "float");
     tile_classes<float>(test, "float");
     step_two_ends_the_run<float>(test, "float");
-    pointwise_agrees_with_walk<float, 2>(test, "float add", kSeed, Add{});
-    pointwise_agrees_with_walk<float, 2>(test, "float divide", kSeed + 2, Divide{});
-    pointwise_agrees_with_walk<float, 1>(test, "float negate", kSeed + 3, Negate{});
-    pointwise_agrees_with_walk<float, 1>(test, "float copy that keeps its bits", kSeed + 10, Copy{});
-    pointwise_agrees_with_walk<float, 2>(test, "float add on the scalar path", kSeed + 12, ScalarAdd{});
+    pointwise_agrees_with_walk<float, 2>(test, plan, "float add", Add{});
+    pointwise_agrees_with_walk<float, 2>(test, plan, "float divide", Divide{});
+    pointwise_agrees_with_walk<float, 1>(test, plan, "float negate", Negate{});
+    pointwise_agrees_with_walk<float, 1>(test, plan, "float copy that keeps its bits", Copy{});
+    pointwise_agrees_with_walk<float, 2>(test, plan, "float add on the scalar path", ScalarAdd{});
 }
 
 }  // namespace test_pointwise

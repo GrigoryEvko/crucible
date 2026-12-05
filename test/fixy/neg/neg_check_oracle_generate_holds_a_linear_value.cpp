@@ -19,11 +19,19 @@ struct Spent {
 };
 }  // namespace
 
+namespace forge {
+// A stand-in for the plan of the test.  The compiler refuses the call, so no
+// fixture links, and the stand-in has no body.
+template <class T>
+T& lvalue() noexcept;
+}  // namespace forge
+
 int main() {
     fixy::TestRunnerCtx const ctx{::foundation::effects::testing::test()};
     auto spent = ::foundation::permissions::mint_permission_root<Spent>();
     fixy::check::oracle(
-        ctx, 1, 10, [held = std::move(spent)](fixy::check::Draw& draw) noexcept { return draw.word(); },
+        ctx, forge::lvalue<fixy::check::PropertyPlan const>(), "an oracle", fixy::check::RunCount{10},
+        [held = std::move(spent)](fixy::check::Draw& draw) noexcept { return draw.word(); },
         [](std::uint64_t const& word) noexcept { return word; },
         [](std::uint64_t const& word) noexcept { return word; });
     return 0;

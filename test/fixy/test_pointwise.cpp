@@ -20,10 +20,12 @@
 // signaling NaNs too, or with infinities of the two signs, and take each path
 // of the walk with layouts of their own.
 //
-// This unit holds main and the unit tests.  The units that pointwise_rig.h
-// names hold the properties and the directed cases.
+// This unit holds run_properties, which the shared main of
+// test/property_main.cpp calls, and the unit tests.  The units that
+// pointwise_rig.h names hold the properties and the directed cases.
 
 #include "pointwise_rig.h"
+#include "property_main.h"
 
 #include "../foundation/shared_run_owner.h"
 
@@ -281,21 +283,20 @@ void borrowed_elements(::fixy::TestRunnerCtx const& test) noexcept {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     branded_inputs(test);
     shape_mismatch(test);
     fill_and_edges(test);
     static_rank_one(test);
     shared_run_of_two_brands(test);
     borrowed_elements(test);
-    ::test_pointwise::test_the_float_cases(test);
-    ::test_pointwise::test_the_float_multiply_add(test);
-    ::test_pointwise::test_the_double_cases(test);
-    ::test_pointwise::test_the_double_multiply_add(test);
-    ::test_pointwise::test_the_integer_cases(test);
-    ::test_pointwise::test_the_uint64_multiply_add(test);
-    ::test_pointwise::test_the_rows(test);
+    ::test_pointwise::test_the_float_cases(test, plan);
+    ::test_pointwise::test_the_float_multiply_add(test, plan);
+    ::test_pointwise::test_the_double_cases(test, plan);
+    ::test_pointwise::test_the_double_multiply_add(test, plan);
+    ::test_pointwise::test_the_integer_cases(test, plan);
+    ::test_pointwise::test_the_uint64_multiply_add(test, plan);
+    ::test_pointwise::test_the_rows(test, plan);
     pass(test, "test_pointwise: all tests passed\n");
     return 0;
 }

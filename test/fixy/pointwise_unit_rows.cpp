@@ -105,21 +105,20 @@ void test_the_row_tiles(::fixy::TestRunnerCtx const& test) noexcept {
 
 }  // namespace
 
-void test_the_rows(::fixy::TestRunnerCtx const& test) noexcept {
+void test_the_rows(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     test_the_row_tiles(test);
     // The walk of rows gives the bits of walk() for each op, on the layouts of
     // the draw: dense, transposed, broadcast and stepped views, in place and
     // shared.
     constexpr Walker rows = Walker::Rows;
-    pointwise_agrees_with_walk<float, 2, Add, rows>(test, "rows: float add", kSeed + 20, Add{});
-    pointwise_agrees_with_walk<float, 3, MultiplyAdd, rows>(test, "rows: float multiply-add", kSeed + 21,
-                                                            MultiplyAdd{});
-    pointwise_agrees_with_walk<float, 2, Divide, rows>(test, "rows: float divide", kSeed + 22, Divide{});
-    pointwise_agrees_with_walk<float, 1, Copy, rows>(test, "rows: float copy that keeps its bits", kSeed + 23, Copy{});
-    pointwise_agrees_with_walk<double, 2, Add, rows>(test, "rows: double add", kSeed + 24, Add{});
-    pointwise_agrees_with_walk<std::uint32_t, 2, Add, rows>(test, "rows: uint32 add", kSeed + 25, Add{});
-    pointwise_agrees_with_walk<std::int64_t, 1, Negate, rows>(test, "rows: int64 negate", kSeed + 26, Negate{});
-    pointwise_agrees_with_walk<std::uint16_t, 2, Add, rows>(test, "rows: uint16 add", kSeed + 27, Add{});
+    pointwise_agrees_with_walk<float, 2, Add, rows>(test, plan, "rows: float add", Add{});
+    pointwise_agrees_with_walk<float, 3, MultiplyAdd, rows>(test, plan, "rows: float multiply-add", MultiplyAdd{});
+    pointwise_agrees_with_walk<float, 2, Divide, rows>(test, plan, "rows: float divide", Divide{});
+    pointwise_agrees_with_walk<float, 1, Copy, rows>(test, plan, "rows: float copy that keeps its bits", Copy{});
+    pointwise_agrees_with_walk<double, 2, Add, rows>(test, plan, "rows: double add", Add{});
+    pointwise_agrees_with_walk<std::uint32_t, 2, Add, rows>(test, plan, "rows: uint32 add", Add{});
+    pointwise_agrees_with_walk<std::int64_t, 1, Negate, rows>(test, plan, "rows: int64 negate", Negate{});
+    pointwise_agrees_with_walk<std::uint16_t, 2, Add, rows>(test, plan, "rows: uint16 add", Add{});
 }
 
 }  // namespace test_pointwise

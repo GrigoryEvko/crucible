@@ -9,10 +9,10 @@
 
 namespace test_pointwise {
 
-void test_the_integer_cases(::fixy::TestRunnerCtx const& test) noexcept {
-    pointwise_agrees_with_walk<std::uint32_t, 2>(test, "uint32 add", kSeed + 6, Add{});
-    pointwise_agrees_with_walk<std::int64_t, 1>(test, "int64 negate", kSeed + 9, Negate{});
-    pointwise_agrees_with_walk<std::uint16_t, 2>(test, "uint16 add on the scalar path", kSeed + 8, Add{});
+void test_the_integer_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    pointwise_agrees_with_walk<std::uint32_t, 2>(test, plan, "uint32 add", Add{});
+    pointwise_agrees_with_walk<std::int64_t, 1>(test, plan, "int64 negate", Negate{});
+    pointwise_agrees_with_walk<std::uint16_t, 2>(test, plan, "uint16 add on the scalar path", Add{});
 }
 
 }  // namespace test_pointwise

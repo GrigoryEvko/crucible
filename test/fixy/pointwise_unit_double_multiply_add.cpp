@@ -6,8 +6,8 @@
 
 namespace test_pointwise {
 
-void test_the_double_multiply_add(::fixy::TestRunnerCtx const& test) noexcept {
-    pointwise_agrees_with_walk<double, 3>(test, "double multiply-add", kSeed + 5, MultiplyAdd{});
+void test_the_double_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    pointwise_agrees_with_walk<double, 3>(test, plan, "double multiply-add", MultiplyAdd{});
     lane_loop_mixes<double, 3>(test, "double multiply-add", MultiplyAdd{});
 }
 

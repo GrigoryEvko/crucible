@@ -9,6 +9,8 @@
 // position, so a walk that reads an element reads its offset.  A property
 // then compares the order of the visits, and not only the elements.
 
+#include "property_main.h"
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -26,6 +28,8 @@ using ::fixy::check::Draw;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 
 // The count of the elements of the run of the properties.
 constexpr std::size_t kRun = 512;
@@ -35,10 +39,8 @@ constexpr std::size_t kMaxCount = 256;
 // elements and of this stride spans fewer than kRun elements.
 constexpr std::size_t kMaxStride = 9;
 constexpr std::size_t kLanes = ::fixy::max_strided_rank;
-// The seed of each property.
-constexpr std::uint64_t kSeed = 0x5752494445445649u;
 // The count of the runs of each property.
-constexpr std::uint32_t kRuns = 600;
+constexpr std::uint64_t kRuns = 600;
 
 using Run = ::fixy::FixedArray<std::uint32_t, kRun>;
 using Lanes = ::fixy::FixedArray<std::size_t, kLanes>;
@@ -939,10 +941,10 @@ constexpr std::size_t kOutcomeFloor = 20;
 // view whose sequence is a run of consecutive offsets.  The other outcome
 // counts the dense views of two elements or more, which take the dense loop
 // of the walk.
-void door_and_walk_agree_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void door_and_walk_agree_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Run const run = make_run();
     Outcomes outcomes{};
-    property(test, kSeed, kRuns, [&run, &outcomes](Draw& draw) noexcept {
+    property(test, plan, "the door and the walk agree", RunCount{kRuns}, [&run, &outcomes](Draw& draw) noexcept {
         Layout layout = draw_shape(draw);
         layout.offset = draw.integer<std::size_t>(0, kRun + 64);
         bool const fits = count_of(layout) == 0 || layout.offset + span_of(layout) < kRun;
@@ -972,9 +974,9 @@ void door_and_walk_agree_with_model(::fixy::TestRunnerCtx const& test) noexcept 
 
 // A walk over two views of the same sizes visits the pairs of the model in
 // order, whatever their strides.
-void two_view_walk_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void two_view_walk_agrees_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Run const run = make_run();
-    property(test, kSeed + 1, kRuns, [&run](Draw& draw) noexcept {
+    property(test, plan, "a walk of two views agrees with the model", RunCount{kRuns}, [&run](Draw& draw) noexcept {
         Layout const first = draw_fitting_layout(draw);
         Layout second = first;
         for (std::size_t axis = 0; axis < second.rank; ++axis) {
@@ -999,9 +1001,9 @@ void two_view_walk_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept
 }
 
 // A permutation and a transpose reorder the axes of the model.
-void permute_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void permute_agrees_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Run const run = make_run();
-    property(test, kSeed + 2, kRuns, [&run](Draw& draw) noexcept {
+    property(test, plan, "permute agrees with the model", RunCount{kRuns}, [&run](Draw& draw) noexcept {
         Layout const layout = draw_fitting_layout(draw);
         SharedView const view = view_of(run, layout).expect("the layout fits");
         Lanes order{};
@@ -1041,10 +1043,10 @@ void permute_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
 
 // A slice and a select keep the positions of the model that they name, and
 // give no value exactly when the positions do not fit.
-void slice_and_select_agree_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void slice_and_select_agree_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Run const run = make_run();
     Outcomes outcomes{};
-    property(test, kSeed + 3, kRuns, [&run, &outcomes](Draw& draw) noexcept {
+    property(test, plan, "slice and select agree", RunCount{kRuns}, [&run, &outcomes](Draw& draw) noexcept {
         Layout const layout = draw_fitting_layout(draw);
         if (layout.rank == 0) return true;
         SharedView const view = view_of(run, layout).expect("the layout fits");
@@ -1096,10 +1098,10 @@ void slice_and_select_agree_with_model(::fixy::TestRunnerCtx const& test) noexce
 // A broadcast gives the model of the new sizes, with a stride of zero on each
 // new axis and on each axis of size one that grows, or no value when an axis
 // breaks the rule.
-void broadcast_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void broadcast_agrees_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Run const run = make_run();
     Outcomes outcomes{};
-    property(test, kSeed + 4, kRuns, [&run, &outcomes](Draw& draw) noexcept {
+    property(test, plan, "broadcast agrees", RunCount{kRuns}, [&run, &outcomes](Draw& draw) noexcept {
         Layout const layout = draw_fitting_layout(draw);
         SharedView const view = view_of(run, layout).expect("the layout fits");
         std::size_t const lead = draw.integer<std::size_t>(0, kLanes - layout.rank);
@@ -1182,10 +1184,10 @@ void broadcast_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
 // differs gives CountMismatch.  Half of the sources have the strides of the
 // row-major order times a base stride, with the strides of a group of axes
 // changed at random, so many reshapes merge or split a group.
-void reshape_agrees_with_oracle(::fixy::TestRunnerCtx const& test) noexcept {
+void reshape_agrees_with_oracle(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Run const run = make_run();
     Outcomes outcomes{};
-    property(test, kSeed + 5, kRuns * 2, [&run, &outcomes](Draw& draw) noexcept {
+    property(test, plan, "reshape agrees", RunCount{kRuns * 2}, [&run, &outcomes](Draw& draw) noexcept {
         Layout layout = draw_shape(draw);
         if (draw.boolean()) {
             std::size_t stride = draw.integer<std::size_t>(1, 2);
@@ -1279,9 +1281,9 @@ void reshape_agrees_with_oracle(::fixy::TestRunnerCtx const& test) noexcept {
 // at most one time, and it visits the sequence of the model.  The other
 // outcome counts the refusals of layouts with no overlap, which the
 // sufficient test refuses.
-void unique_door_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void unique_door_agrees_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     Outcomes outcomes{};
-    property(test, kSeed + 6, kRuns, [&outcomes](Draw& draw) noexcept {
+    property(test, plan, "the unique door agrees", RunCount{kRuns}, [&outcomes](Draw& draw) noexcept {
         Layout const layout = draw_fitting_layout(draw);
         Sequence const model = model_sequence(layout);
         bool const is_distinct = has_distinct_offsets(model);
@@ -1313,10 +1315,10 @@ void unique_door_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
 // strides of the whole, so the two walks visit the sequences of the two
 // models.  The split gives no value exactly when the offset is past the size.
 // The other outcome counts the splits with a part of no element.
-void split_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void split_agrees_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     constexpr std::size_t kRank = 3;
     Outcomes outcomes{};
-    property(test, kSeed + 7, kRuns, [&outcomes](Draw& draw) noexcept {
+    property(test, plan, "split agrees", RunCount{kRuns}, [&outcomes](Draw& draw) noexcept {
         Layout const layout = draw_fitting_layout_of_rank(draw, kRank);
         std::size_t const axis = draw.integer<std::size_t>(0, kRank - 1);
         std::size_t const size = lane(layout.sizes, axis);
@@ -1379,10 +1381,10 @@ struct DrawnCuts {
 // [cut(p), cut(p + 1)) of the axis, with each cut clamped between the cut
 // before it and the size of the axis, so the parts cover the axis with no gap
 // and no overlap, and each keeps the other axes and the strides.
-void split_by_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
+void split_by_agrees_with_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     constexpr std::size_t kRank = 3;
     std::size_t empty_parts = 0;
-    property(test, kSeed + 8, kRuns, [&empty_parts](Draw& draw) noexcept {
+    property(test, plan, "split_by agrees", RunCount{kRuns}, [&empty_parts](Draw& draw) noexcept {
         Layout const layout = draw_fitting_layout_of_rank(draw, kRank);
         std::size_t const axis = draw.integer<std::size_t>(0, kRank - 1);
         std::size_t const size = lane(layout.sizes, axis);
@@ -1435,8 +1437,7 @@ void split_by_agrees_with_model(::fixy::TestRunnerCtx const& test) noexcept {
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     matrix_and_transpose(test);
     walk_reads_of_each_mix(test);
     door_refusals(test);
@@ -1456,15 +1457,15 @@ int main() {
                 ::fixy::TextView{"a read through the end cursor of a loop over the indexes of a strided view"});
     expect_dies(test, step_past_the_end,
                 ::fixy::TextView{"a step past the end cursor of a loop over the indexes of a strided view"});
-    door_and_walk_agree_with_model(test);
-    two_view_walk_agrees_with_model(test);
-    permute_agrees_with_model(test);
-    slice_and_select_agree_with_model(test);
-    broadcast_agrees_with_model(test);
-    reshape_agrees_with_oracle(test);
-    unique_door_agrees_with_model(test);
-    split_agrees_with_model(test);
-    split_by_agrees_with_model(test);
+    door_and_walk_agree_with_model(test, plan);
+    two_view_walk_agrees_with_model(test, plan);
+    permute_agrees_with_model(test, plan);
+    slice_and_select_agree_with_model(test, plan);
+    broadcast_agrees_with_model(test, plan);
+    reshape_agrees_with_oracle(test, plan);
+    unique_door_agrees_with_model(test, plan);
+    split_agrees_with_model(test, plan);
+    split_by_agrees_with_model(test, plan);
     pass(test, "test_strided_view: all tests passed\n");
     return 0;
 }

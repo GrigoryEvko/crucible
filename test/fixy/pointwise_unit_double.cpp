@@ -6,12 +6,12 @@
 
 namespace test_pointwise {
 
-void test_the_double_cases(::fixy::TestRunnerCtx const& test) noexcept {
+void test_the_double_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
     nan_rule_on_each_path<double>(test, "double");
     tile_classes<double>(test, "double");
     step_two_ends_the_run<double>(test, "double");
-    pointwise_agrees_with_walk<double, 1>(test, "double negate that keeps its bits", kSeed + 11, KeptNegate{});
-    pointwise_agrees_with_walk<double, 2>(test, "double add", kSeed + 4, Add{});
+    pointwise_agrees_with_walk<double, 1>(test, plan, "double negate that keeps its bits", KeptNegate{});
+    pointwise_agrees_with_walk<double, 2>(test, plan, "double add", Add{});
 }
 
 }  // namespace test_pointwise

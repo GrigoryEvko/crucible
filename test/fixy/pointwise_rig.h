@@ -32,13 +32,15 @@ namespace test_pointwise {
 using ::fixy::check::Draw;
 using ::fixy::check::pass;
 using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 
 // The largest rank of a drawn shape.
 inline constexpr std::size_t kRank = 4;
 // The largest count of the elements of a drawn shape.
 inline constexpr std::size_t kMaxCount = 1536;
 // The count of the runs of each property.
-inline constexpr std::uint32_t kRuns = 300;
+inline constexpr std::uint64_t kRuns = 300;
 // The floor of each outcome of a property.
 inline constexpr std::size_t kOutcomeFloor = 20;
 
@@ -513,12 +515,13 @@ template <class E, Walker Under, class Op, std::size_t... Is>
         && same_bits(::fixy::View<E const>{written.run.view()}, ::fixy::View<E const>{written.expected.view()});
 }
 
-// The property of one element type and one op of Inputs inputs.
+// The property of one element type and one op of Inputs inputs.  The name of
+// the property gives its key.
 template <class E, std::size_t Inputs, class Op, Walker Under = Walker::Pointwise>
-void pointwise_agrees_with_walk(::fixy::TestRunnerCtx const& test, ::fixy::TextView name, std::uint64_t seed,
+void pointwise_agrees_with_walk(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan, ::fixy::TextView name,
                                 Op op) noexcept {
     Outcomes outcomes{};
-    property(test, seed, kRuns, [&outcomes, op](Draw& draw) noexcept {
+    property(test, plan, name, RunCount{kRuns}, [&outcomes, op](Draw& draw) noexcept {
         return agrees_with_walk<E, Under>(draw, op, outcomes, std::make_index_sequence<Inputs>{});
     });
     pass(test, "  {}: {} runs apart, {} in place, {} shared\n", name, outcomes.apart, outcomes.in_place,
@@ -770,26 +773,23 @@ void lane_loop_mixes(::fixy::TestRunnerCtx const& test, ::fixy::TextView name, O
 // Each function runs the directed cases and the properties of one unit.
 // main calls the functions one after the other.
 
-// The seed of each property.
-inline constexpr std::uint64_t kSeed = 0x504f494e54574953u;
-
 // pointwise_unit_float.cpp: the directed cases of floats, and the add, the
 // divide, the negate, the copy and the scalar add of floats.
-void test_the_float_cases(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_float_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_float_multiply_add.cpp: the multiply-add of floats.
-void test_the_float_multiply_add(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_float_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_double.cpp: the directed cases of doubles, the negate that
 // keeps its bits and the add of doubles.
-void test_the_double_cases(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_double_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_double_multiply_add.cpp: the multiply-add of doubles.
-void test_the_double_multiply_add(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_double_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_integer.cpp: the add of 4-byte integers, the negate of
 // 8-byte integers and the add of 2-byte integers on the scalar path.
-void test_the_integer_cases(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_integer_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_uint64_multiply_add.cpp: the multiply-add of 8-byte
 // unsigned integers.
-void test_the_uint64_multiply_add(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_uint64_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_rows.cpp: the walk of rows of each op.
-void test_the_rows(::fixy::TestRunnerCtx const& test) noexcept;
+void test_the_rows(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 
 }  // namespace test_pointwise

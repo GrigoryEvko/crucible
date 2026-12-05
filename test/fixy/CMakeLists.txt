@@ -6716,6 +6716,7 @@ fixy_test(test_core_element_code)
 # the shape, the walk and the scope, each against a naive model of the offsets
 # in row-major order, and the death of a cursor of the scope past its end.
 fixy_test(test_strided_view)
+crucible_property_test(test_strided_view)
 
 # The pointwise walk of foundation/core/Pointwise.h against walk() with the op
 # on scalars, bit for bit, for each loop of a view, the masked blocks, the
@@ -6725,12 +6726,17 @@ fixy_test(test_strided_view)
 fixy_test(test_pointwise test_pointwise.cpp pointwise_unit_float.cpp pointwise_unit_float_multiply_add.cpp
           pointwise_unit_double.cpp pointwise_unit_double_multiply_add.cpp pointwise_unit_integer.cpp
           pointwise_unit_uint64_multiply_add.cpp pointwise_unit_rows.cpp)
+crucible_property_test(test_pointwise)
 
 # The property tests of fixy/check/Property.h: a property that holds, the
-# determinism and the ranges of the draws, the shrink of a failure to its
-# least input, and an oracle that agrees and one that finds a difference.
-# Only a context that owns the Test capability runs a property or an oracle.
+# determinism and the ranges of the draws, the edge values of the float
+# draws, the list, enumerator and one_of draws, the shrink of a failure to
+# its least input, the replay of a run with more words than the record, the
+# flags of the plan, and an oracle that agrees and one that finds a
+# difference.  Only a context that owns the Test capability runs a property
+# or an oracle, or mints a plan.
 fixy_test(test_check_property)
+crucible_property_test(test_check_property)
 fixy_neg_compile_test(neg_check_property_without_test_context
   "no matching function for call to .property"
   "TestContext")
@@ -6748,6 +6754,14 @@ fixy_neg_compile_test(neg_check_property_body_holds_a_linear_value
 fixy_neg_compile_test(neg_check_oracle_generate_holds_a_linear_value
   "use of deleted function .void fixy::check::oracle\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# Only a test mints a plan, and a call that drops the plan does not compile.
+# The witness fixture of PropertyPlan holds its private constructor.
+fixy_neg_compile_test(neg_check_property_plan_without_test_context
+  "no matching function for call to .mint_property_plan"
+  "TestContext")
+fixy_neg_compile_test(neg_check_property_plan_dropped
+  "ignoring return value of .fixy::check::PropertyPlan fixy::check::mint_property_plan"
+  "nodiscard")
 
 # The argument door of fixy/os/Args.h, run with no argument and with three
 # arguments, one of them empty.

@@ -6090,6 +6090,22 @@ foreach(_assay_test readers.test_sarif readers.test_elf readers.test_objdump
     ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX}")
 endforeach()
 
+# A property test of fixy/check/Property.h, after the call that adds its
+# target and its test.  The test takes the shared main of property_main.cpp,
+# which mints the plan of the runs from the arguments of main, so the test
+# defines crucible::test::run_properties in place of main.  The label property
+# makes the test an item of `loop evidence run search`, which gives it the
+# flags --seed= and --scale= (utils/assay/loop/evidence/targets.py).
+function(crucible_property_test name)
+  if(ARGC GREATER 1)
+    message(FATAL_ERROR "crucible_property_test(${name}): one argument, the name of a test target, not ${ARGC}")
+  endif()
+  target_sources(${name} PRIVATE ${CMAKE_SOURCE_DIR}/test/property_main.cpp)
+  target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/test)
+  target_link_libraries(${name} PRIVATE fixy)
+  set_property(TEST ${name} APPEND PROPERTY LABELS property)
+endfunction()
+
 add_subdirectory(foundation)
 add_subdirectory(fixy)
 add_subdirectory(session_oracle)
