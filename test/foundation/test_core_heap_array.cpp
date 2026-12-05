@@ -398,7 +398,9 @@ void test_fresh_storage_ends_once() {
 
 // The property: an array of a random count and a random fill holds the fill
 // at each position, get agrees with the count, and a write through get
-// shows in the loop.  A plain count and a plain sum are the model.
+// shows in the loop.  A plain count and a plain sum are the model.  The
+// written value is fill + 1 modulo 2^32, so the model takes the old fill out
+// of the sum and the written value in, also for the largest fill.
 struct FilledArray {
     std::size_t count = 0;
     // The position of the write, below a count that is not zero.
@@ -413,8 +415,9 @@ struct FilledArray {
     if (array.size() != case_of.count) return false;
     std::uint64_t model_sum = static_cast<std::uint64_t>(case_of.fill) * case_of.count;
     if (case_of.count != 0) {
-        array.set(case_of.position, case_of.fill + 1);
-        model_sum += 1;
+        std::uint32_t const written = case_of.fill + 1;
+        array.set(case_of.position, written);
+        model_sum = model_sum - case_of.fill + written;
     }
     std::uint64_t sum = 0;
     for (std::uint32_t const element : array) {
@@ -431,6 +434,9 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPla
                  std::size_t const position = count == 0 ? 0 : draw.integer<std::size_t>(0, count - 1);
                  return agrees_with_the_sum(FilledArray{count, position, fill, 0});
              });
+    // The largest fill: the write wraps to 0, and a model that adds 1 to the
+    // sum gives a sum that is 2^32 too large.
+    CRUCIBLE_FATAL_INVARIANT(agrees_with_the_sum(FilledArray{3, 1, 0xFFFFFFFFu, 0}));
 }
 
 // An element whose address is its identity.  It keeps the address of its
