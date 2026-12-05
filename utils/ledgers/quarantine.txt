@@ -176,10 +176,9 @@ include/crucible/ | region | 1 | ABI: the front end gave the data pointer of the
 include/crucible/perf/detail/ | opted-out | 74 | ABI: libbpf gives its objects, maps, programs, links and names as raw pointers of C | the libbpf adapter of crucible/perf/detail/BpfLoader.h and the BPF object of BpfHub.h hold the objects, maps, programs, links and names of libbpf, which libbpf gives as raw pointers of C, and the print callback of libbpf, which takes a printf format with a va_list
 include/crucible/perf/detail/ | region | 2 | ABI: libbpf gives its objects, maps, programs, links and names as raw pointers of C | the libbpf adapter of crucible/perf/detail/BpfLoader.h and the BPF object of BpfHub.h hold the objects, maps, programs, links and names of libbpf, which libbpf gives as raw pointers of C, and the print callback of libbpf, which takes a printf format with a va_list
 include/crucible/perf/detail/ | region | 1 | ABI: libbpf opened the descriptor of the BPF map, and the map door maps it | libbpf gives the descriptor of a BPF map as a raw int, and map_foreign_region is the door that maps a descriptor that a C library opened
-include/fixy/ | base-std-entity | 195 | - | -
-include/fixy/ | base-std-object | 78 | - | -
+include/fixy/ | base-std-entity | 194 | - | -
+include/fixy/ | base-std-object | 76 | - | -
 include/fixy/ | replace-pending:<array> | 4 | - | -
-include/fixy/ | replace-pending:<atomic> | 1 | - | -
 include/fixy/ | replace-pending:<bit> | 2 | - | -
 include/fixy/ | replace-pending:<expected> | 2 | - | -
 include/fixy/ | replace-pending:<functional> | 1 | - | -
@@ -194,9 +193,8 @@ include/fixy/atoms/ | base-std-entity | 45 | - | -
 include/fixy/atoms/ | base-std-object | 10 | - | -
 include/fixy/atoms/ | replace-pending:<array> | 3 | - | -
 include/fixy/atoms/ | replace-pending:<tuple> | 16 | - | -
-include/fixy/channels/ | base-std-entity | 14 | - | -
-include/fixy/channels/ | base-std-object | 2 | - | -
-include/fixy/channels/ | replace-pending:<atomic> | 1 | - | -
+include/fixy/channels/ | base-std-entity | 13 | - | -
+include/fixy/channels/ | base-std-object | 1 | - | -
 include/fixy/channels/ | replace-pending:<optional> | 1 | - | -
 include/fixy/channels/ | replace-pending:<string_view> | 1 | - | -
 include/fixy/channels/ | replace-pending:<tuple> | 1 | - | -
@@ -205,12 +203,10 @@ include/fixy/collision/ | base-std-object | 35 | - | -
 include/fixy/collision/ | replace-pending:<array> | 1 | - | -
 include/fixy/collision/ | replace-pending:<string> | 1 | - | -
 include/fixy/collision/ | replace-pending:<string_view> | 1 | - | -
-include/fixy/concurrent/ | base-c-library-call | 4 | - | -
 include/fixy/concurrent/ | base-std-entity | 81 | - | -
-include/fixy/concurrent/ | base-std-object | 20 | - | -
-include/fixy/concurrent/ | replace-pending:<array> | 4 | - | -
+include/fixy/concurrent/ | base-std-object | 19 | - | -
+include/fixy/concurrent/ | replace-pending:<array> | 3 | - | -
 include/fixy/concurrent/ | replace-pending:<bit> | 2 | - | -
-include/fixy/concurrent/ | replace-pending:<cstring> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<limits> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<span> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<string> | 1 | - | -
@@ -222,10 +218,9 @@ include/fixy/fp/ | base-std-object | 4 | - | -
 include/fixy/fp/ | replace-pending:<array> | 1 | - | -
 include/fixy/fp/ | replace-pending:<bit> | 2 | - | -
 include/fixy/fp/ | replace-pending:<cmath> | 1 | - | -
-include/fixy/handle/ | base-std-entity | 6 | - | -
-include/fixy/handle/ | base-std-object | 4 | - | -
+include/fixy/handle/ | base-std-entity | 2 | - | -
+include/fixy/handle/ | base-std-object | 1 | - | -
 include/fixy/handle/ | replace-pending:<array> | 1 | - | -
-include/fixy/handle/ | replace-pending:<atomic> | 2 | - | -
 include/fixy/os/ | base-std-entity | 64 | - | -
 include/fixy/os/ | base-std-object | 31 | - | -
 include/fixy/os/ | replace-pending:<algorithm> | 1 | - | -
@@ -238,11 +233,10 @@ include/fixy/os/ | replace-pending:<string> | 1 | - | -
 include/fixy/os/ | replace-pending:<string_view> | 1 | - | -
 include/fixy/os/ | replace-pending:<vector> | 1 | - | -
 include/fixy/session/ | base-c-library-call | 51 | - | -
-include/fixy/session/ | base-std-entity | 341 | - | -
-include/fixy/session/ | base-std-object | 123 | - | -
+include/fixy/session/ | base-std-entity | 334 | - | -
+include/fixy/session/ | base-std-object | 119 | - | -
 include/fixy/session/ | replace-pending:<any> | 1 | - | -
 include/fixy/session/ | replace-pending:<array> | 3 | - | -
-include/fixy/session/ | replace-pending:<atomic> | 1 | - | -
 include/fixy/session/ | replace-pending:<bit> | 1 | - | -
 include/fixy/session/ | replace-pending:<cstdio> | 5 | - | -
 include/fixy/session/ | replace-pending:<cstdlib> | 6 | - | -
@@ -285,11 +279,10 @@ include/foundation/diag/ | replace-pending:<string> | 1 | - | -
 include/foundation/diag/ | replace-pending:<string_view> | 1 | - | -
 include/foundation/diag/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/diag/ | replace-pending:<vector> | 2 | - | -
-include/foundation/effects/ | base-std-entity | 56 | - | code that reads reflections has no other type: std::meta::template_arguments_of gives a std::vector of std::meta::info, and std::meta::substitute takes such a range. Row.h walks the arguments of a row in AtomSet::add_atoms_of (7 entities of one range-for) and builds a row with std::vector::push_back in AtomSet::row (the decision of 2026-11-29 on the row algebra)
-include/foundation/effects/ | base-std-object | 14 | - | -
+include/foundation/effects/ | base-std-entity | 43 | - | code that reads reflections has no other type: std::meta::template_arguments_of gives a std::vector of std::meta::info, and std::meta::substitute takes such a range. Row.h walks the arguments of a row in AtomSet::add_atoms_of (7 entities of one range-for) and builds a row with std::vector::push_back in AtomSet::row (the decision of 2026-11-29 on the row algebra)
+include/foundation/effects/ | base-std-object | 10 | - | -
 include/foundation/effects/ | replace-pending:<array> | 2 | - | -
-include/foundation/effects/ | replace-pending:<atomic> | 1 | - | -
-include/foundation/effects/ | replace-pending:<bit> | 2 | - | -
+include/foundation/effects/ | replace-pending:<bit> | 1 | - | -
 include/foundation/effects/ | replace-pending:<string_view> | 2 | - | -
 include/foundation/effects/ | replace-pending:<vector> | 3 | - | code that reads reflections has no other type: std::meta::template_arguments_of gives a std::vector of std::meta::info, and std::meta::substitute takes such a range. Row.h walks the arguments of a row in AtomSet::add_atoms_of (7 entities of one range-for) and builds a row with std::vector::push_back in AtomSet::row (the decision of 2026-11-29 on the row algebra)
 include/foundation/permissions/ | base-std-entity | 112 | - | -
@@ -312,9 +305,8 @@ src/fixy/os/ | replace-pending:<algorithm> | 1 | - | -
 src/fixy/os/ | replace-pending:<string> | 1 | - | -
 src/fixy/os/ | replace-pending:<string_view> | 1 | - | -
 src/fixy/os/ | replace-pending:<vector> | 1 | - | -
-src/foundation/ | base-std-entity | 10 | - | -
-src/foundation/ | base-std-object | 5 | - | -
-src/foundation/ | replace-pending:<atomic> | 1 | - | -
+src/foundation/ | base-std-entity | 7 | - | -
+src/foundation/ | base-std-object | 4 | - | -
 src/foundation/ | replace-pending:<csignal> | 1 | - | -
 src/foundation/os/ | base-std-entity | 28 | - | -
 src/perf/ | opted-out | 3 | ABI: libbpf attaches a program to the raw descriptor of a perf event | libbpf takes the raw descriptor of a perf event, and the link that it gives owns the descriptor and closes it
@@ -829,7 +821,6 @@ test/layer/checks/fixy/collision/ | std-object | 7 | - | -
 test/layer/checks/fixy/concurrent/ | c-array-object | 3 | - | -
 test/layer/checks/fixy/concurrent/ | raw-pointer-object | 2 | - | -
 test/layer/checks/fixy/fp/ | std-entity | 2 | - | -
-test/layer/checks/fixy/handle/ | std-entity | 2 | - | -
 test/layer/checks/fixy/os/ | c-array-object | 2 | - | -
 test/layer/checks/fixy/os/ | std-entity | 4 | - | -
 test/layer/checks/fixy/session/ | std-entity | 2 | - | -
@@ -872,7 +863,7 @@ test/session_oracle/ | raw-pointer-object | 6 | - | -
 test/session_oracle/ | std-entity | 25 | - | -
 test/session_oracle/ | std-object | 1382 | - | -
 test/shape/ | enum-cast | 2 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
-test/shape/ | opted-out | 358 | ORACLE: the raw form that the shape of each family probe is compared with | The kind pointer-pair of the plugin counts each order compare and each subtraction of two pointer operands, and these regions hold such pairs of their probe or oracle
+test/shape/ | opted-out | 371 | ORACLE: the raw form that the shape of each family probe is compared with | The kind pointer-pair of the plugin counts each order compare and each subtraction of two pointer operands, and these regions hold such pairs of their probe or oracle.  The raw sides of the four probes of the seq_cst swap, the seed of a count and the claim cell add 13
 test/shape/ | opted-out | 2 | PROBE: the probe measures the moves of the core state of an owner through registers | the probe owner_take_and_end declares its three-word owner in a namespace of the base, because the owner core takes only a class of the base as its Owner, and no owner of the base has a state of three words with a release of no call
 test/shape/ | region | 1 | ORACLE: the raw form that the shape of each family probe is compared with | -
 test/shape/ | region | 1 | PROBE: the probe measures the moves of the core state of an owner through registers | the probe owner_take_and_end declares its three-word owner in a namespace of the base, because the owner core takes only a class of the base as its Owner, and no owner of the base has a state of three words with a release of no call

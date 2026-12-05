@@ -176,7 +176,7 @@ that the axis does not apply to the row.
 | `mint_affine` | `include/fixy/Qtt.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_alloc_class_key` | `include/fixy/Bands.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_append_only` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 13 |
-| `mint_atomic_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 10 |
+| `mint_atomic_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 12 |
 | `mint_band(fixy::band_key_t<T0_0>, fixy::band_value_t<T0_0>)` | `include/fixy/Bands.h` | Y | Y | Y | Y | token | · | HS14: 21 |
 | `mint_band(fixy::band_value_t<T0_0>)` | `include/fixy/Bands.h` | Y | Y | Y | Y | token | · | HS14: 21 |
 | `mint_borrowed` | `include/fixy/OwnedRegion.h` | Y | Y | Y | Y | token | · | HS14: 6 |
