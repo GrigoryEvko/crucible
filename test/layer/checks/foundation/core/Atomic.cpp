@@ -195,7 +195,10 @@ inline constexpr TextView atomic_names{
     "atomic_word atomic_word_key load_acquire store_release exchange_acq_rel cas_acq_rel cas_weak_acq_rel "
     "fetch_add_acq_rel fetch_sub_acq_rel fetch_or_acq_rel fetch_and_acq_rel fetch_xor_acq_rel fetch_max_acq_rel "
     "fetch_min_acq_rel fetch_add_relaxed fetch_sub_relaxed fetch_max_relaxed fetch_min_relaxed load_owned add read "
-    "value_type observed brand_type word_type empty_word to_word from_word is_empty_word_of_niche"};
+    "value_type observed brand_type word_type empty_word to_word from_word is_empty_word_of_niche cas_seq_cst CasLost "
+    "ThreadClaim Seed ThreadIdentity calling_thread_identity load_seed value reload cas_weak_relaxed "
+    "is_held_by_caller "
+    "try_claim_by_caller release_by_caller load_relaxed"};
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<int>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<std::uint64_t>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<Pair>);
@@ -206,6 +209,10 @@ CRUCIBLE_CLOSED_SURFACE(atomic_names, CasRefusal<int>);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Tally);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Counter);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<std::uint64_t, Counter>);
+CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<std::uint64_t, Counter>::Seed);
+CRUCIBLE_CLOSED_SURFACE(atomic_names, Atomic<ThreadIdentity, ThreadClaim>);
+CRUCIBLE_CLOSED_SURFACE(atomic_names, CasLost);
+CRUCIBLE_CLOSED_SURFACE(atomic_names, ThreadClaim);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, CacheLine<int>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, CacheLine<Atomic<std::uint64_t>>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(atomic_names, CacheLine<Tally>, DereferenceProtocol);
@@ -238,8 +245,8 @@ template <class Cell>
 concept Swaps = requires(Cell& cell) { cell.cas_acq_rel(typename Cell::value_type{}, typename Cell::value_type{}); };
 
 // A count adds with relaxed order and reads with acquire order.  It has no
-// store and no compare-and-swap, so no thread publishes data through it.  No
-// other cell adds with relaxed order.
+// store and no step with release order, so no thread publishes data through
+// it.  No other cell adds with relaxed order.
 template <class A>
 concept AddsRelaxed = requires(A& cell) {
     cell.fetch_add_relaxed(typename A::value_type{});
@@ -257,6 +264,70 @@ static_assert(sizeof(Atomic<std::uint64_t, Counter>) == 8 && alignof(Atomic<std:
 static_assert(sizeof(Atomic<std::uint8_t, Counter>) == 1);
 static_assert(!std::is_copy_constructible_v<Atomic<std::uint64_t, Counter>>
               && !std::is_move_constructible_v<Atomic<std::uint64_t, Counter>>);
+
+// The seed of a count.  It reads its count when it is built, from an lvalue,
+// so it holds no value that the count did not give, and it does not copy and
+// does not move.  The swap of relaxed order is a door of the seed, and no
+// cell has it.
+template <class Count>
+concept Seeds = requires(Count&& count) { static_cast<Count&&>(count).load_seed(); };
+template <class Cell>
+concept SwapsRelaxed =
+    requires(Cell& cell) { cell.cas_weak_relaxed(typename Cell::value_type{}, typename Cell::value_type{}); };
+using Seed = Atomic<std::uint64_t, Counter>::Seed;
+static_assert(std::is_constructible_v<Seed, Atomic<std::uint64_t, Counter>&>
+              && !std::is_constructible_v<Seed, Atomic<std::uint64_t, Counter>&&>
+              && !std::is_convertible_v<Atomic<std::uint64_t, Counter>&, Seed>);
+static_assert(Seeds<Atomic<std::uint64_t, Counter>&> && !Seeds<Atomic<std::uint64_t, Counter>>);
+static_assert(!Seeds<Atomic<std::uint64_t, Counter> const&> && !Seeds<Atomic<std::uint64_t>&>);
+static_assert(std::is_same_v<decltype(std::declval<Atomic<std::uint64_t, Counter>&>().load_seed()), Seed>);
+static_assert(!std::is_default_constructible_v<Seed> && !std::is_copy_constructible_v<Seed>
+              && !std::is_move_constructible_v<Seed>);
+static_assert(!std::is_constructible_v<Seed, Atomic<std::uint64_t, Counter>&, std::uint64_t>);
+static_assert(!std::is_copy_assignable_v<Seed> && !std::is_move_assignable_v<Seed>);
+static_assert(!SwapsRelaxed<Atomic<std::uint64_t, Counter>> && !SwapsRelaxed<Atomic<std::uint64_t>>);
+static_assert(std::is_same_v<decltype(std::declval<Seed&>().cas_weak_relaxed(1)), bool>);
+static_assert(std::is_same_v<decltype(std::declval<Seed const&>().value()), std::uint64_t>);
+
+// The swap of the sequentially consistent order takes each value of the cell
+// of each thread, and its failure holds no value.  The cells of one writer and
+// the count have no such swap.
+template <class Cell>
+concept SwapsSeqCst =
+    requires(Cell& cell) { cell.cas_seq_cst(typename Cell::value_type{}, typename Cell::value_type{}); };
+static_assert(SwapsSeqCst<Atomic<std::int64_t>> && SwapsSeqCst<Atomic<Phase>> && SwapsSeqCst<Atomic<Pair>>);
+static_assert(!SwapsSeqCst<Atomic<std::uint64_t, Counter>>);
+static_assert(std::is_same_v<decltype(std::declval<Atomic<std::int64_t>&>().cas_seq_cst(0, 1)), Result<Unit, CasLost>>);
+static_assert(ErrorValue<CasLost> && std::is_empty_v<CasLost>);
+
+// The claim of a thread.  The cell holds the identity of one word, and it
+// does not move.  No door takes an identity, so no thread stores the
+// identity of another one, and no door reads the holder with relaxed order.
+using ClaimCell = Atomic<ThreadIdentity, ThreadClaim>;
+template <class Cell>
+concept LoadsRelaxed = requires(Cell const& cell) { cell.load_relaxed(); };
+template <class Cell>
+concept StoresIdentity = requires(Cell& cell) { cell.store_release(ThreadIdentity::no_thread); };
+template <class Cell>
+concept ClaimsFor = requires(Cell& cell) { cell.try_claim_by_caller(ThreadIdentity::no_thread); };
+static_assert(sizeof(ClaimCell) == sizeof(std::uintptr_t) && alignof(ClaimCell) == alignof(std::uintptr_t));
+static_assert(std::is_nothrow_default_constructible_v<ClaimCell>);
+static_assert(!std::is_copy_constructible_v<ClaimCell> && !std::is_move_constructible_v<ClaimCell>);
+static_assert(!LoadsRelaxed<ClaimCell> && !StoresIdentity<ClaimCell> && !ClaimsFor<ClaimCell>);
+static_assert(LoadsAcquire<ClaimCell> && !Swaps<ClaimCell> && !SwapsSeqCst<ClaimCell>);
+static_assert(std::is_same_v<decltype(std::declval<ClaimCell const&>().is_held_by_caller()), bool>);
+static_assert(std::is_same_v<decltype(std::declval<ClaimCell&>().try_claim_by_caller()), bool>);
+static_assert(std::is_same_v<std::underlying_type_t<ThreadIdentity>, std::uintptr_t>);
+static_assert(static_cast<std::uintptr_t>(ThreadIdentity::no_thread) == 0);
+
+// The codec of the claim cell works in a constant evaluation, so a constinit
+// claim cell needs no dynamic initialization.
+[[nodiscard]] consteval bool claim_cell_builds_in_a_constant_evaluation() noexcept {
+    ClaimCell const claim{};
+    static_cast<void>(claim);
+    return true;
+}
+static_assert(claim_cell_builds_in_a_constant_evaluation());
 
 // The checks of the cell of one writer.  A fresh brand stays in the scope
 // that made it, so the aliases of the writers and of the cells are in the

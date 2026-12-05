@@ -1333,6 +1333,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::CacheLine, "a layout wrapper: it aligns its cell and makes no claim about the cell"},
     {^^::foundation::core::Tally, kDescriptor},
     {^^::foundation::core::Counter, "the writer of a count, a tag in the type of a cell: it holds nothing"},
+    {^^::foundation::core::ThreadClaim, "the writer of a claim cell, a tag in the type of a cell: it holds nothing"},
+    {^^::foundation::core::CasLost, "the error of a swap whose failure reads with relaxed order: it holds nothing"},
     {^^::foundation::core::View,
      "a borrow of a run of elements: it owns nothing and makes no claim about what the elements hold"},
     {^^::foundation::core::ViewCursor,

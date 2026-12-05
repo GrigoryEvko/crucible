@@ -4908,6 +4908,30 @@ foundation_neg_compile_test(neg_core_sole_writer_other_role
 foundation_neg_compile_test(neg_core_atomic_load_owned_shared
   ".class foundation::core::Atomic<long unsigned int>. has no member named .load_owned."
   "has no member named .load_owned.")
+# The swap of the sequentially consistent order reads with relaxed order on
+# failure, so its error holds no value.
+foundation_neg_compile_test(neg_core_atomic_cas_seq_cst_failure_value
+  ".struct foundation::core::CasLost. has no member named .observed."
+  "has no member named .observed.")
+# A seed reads its count when it is built, from a count with a name, and the
+# swap of relaxed order is a door of the seed alone.
+foundation_neg_compile_test(neg_core_atomic_count_seed_without_load_seed
+  "no matching function for call to .foundation::core::Atomic<long unsigned int, foundation::core::Counter>::Seed::Seed\\(<brace-enclosed initializer list>\\)."
+  "candidate expects 1 argument, 2 provided")
+foundation_neg_compile_test(neg_core_atomic_count_seed_of_temporary
+  "use of deleted function"
+  "a seed refers to its count, and a temporary count ends at the end of the full expression")
+foundation_neg_compile_test(neg_core_atomic_count_seed_swap_of_another_count
+  ".class foundation::core::Atomic<long unsigned int, foundation::core::Counter>. has no member named .cas_weak_relaxed."
+  "has no member named .cas_weak_relaxed.")
+# A claim cell gives no holder with relaxed order, and it has no store that
+# takes an identity.
+foundation_neg_compile_test(neg_core_atomic_claim_relaxed_holder
+  "use of deleted function"
+  "a claim cell gives no holder with relaxed order")
+foundation_neg_compile_test(neg_core_atomic_claim_store_of_an_identity
+  ".class foundation::core::Atomic<foundation::core::ThreadIdentity, foundation::core::ThreadClaim>. has no member named .store_release."
+  "has no member named .store_release.")
 foundation_neg_compile_test(neg_core_sole_writer_default_brand
   "the brand is the identity of one writer.  DefaultBrand would give each writer of the role one type"
   "static assertion failed")
@@ -4915,7 +4939,7 @@ foundation_neg_compile_test(neg_core_sole_writer_exchange
   ".class foundation::core::Atomic<long unsigned int, foundation::core::SoleWriter<.*HeadRole, .*> >. has no member named .exchange_acq_rel."
   "has no member named .exchange_acq_rel.")
 foundation_neg_compile_test(neg_core_atomic_writer_not_sole_writer
-  "the writer is void, for a cell that each thread can write, Counter, for a count that each thread adds to, SoleWriter<Role, Brand>, for a cell of one writer, or SoleWriterProof<Owner, Role>, for the cell of an owner"
+  "the writer is void, for a cell that each thread can write, Counter, for a count that each thread adds to, ThreadClaim, for the claim of a thread, SoleWriter<Role, Brand>, for a cell of one writer, or SoleWriterProof<Owner, Role>, for the cell of an owner"
   "static assertion failed")
 # Only a count adds with relaxed order.  A count holds an integer that is
 # not bool, and it has no store, so no thread publishes data through it.

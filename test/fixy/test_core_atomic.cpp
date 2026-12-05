@@ -1,10 +1,11 @@
 // Tests of foundation/core/Atomic.h: Atomic, the word of a value, the cell of
-// one writer, CacheLine and Tally, alone and under contention.  The tsan preset runs
-// the same binary, so each order that the names claim is checked by
-// ThreadSanitizer too.  The test is a fixy test, because foundation starts
-// no thread: the fork of fixy/concurrent/PermissionFork.h starts the four
-// threads.  Each test under contention asserts an invariant of the values,
-// and no test reads a clock.
+// one writer, the swap of the sequentially consistent order, the seed of a
+// count, the claim of a thread, CacheLine and Tally, alone and under
+// contention.  The tsan preset runs the same binary, so each order that the
+// names claim is checked by ThreadSanitizer too.  The test is a fixy test,
+// because foundation starts no thread: the fork of
+// fixy/concurrent/PermissionFork.h starts the four threads.  Each test under
+// contention asserts an invariant of the values, and no test reads a clock.
 
 #include <foundation/core/Atomic.h>
 
@@ -14,6 +15,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/AtomicCells.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
@@ -147,6 +149,8 @@ using ::foundation::core::CacheLine;
 using ::foundation::core::Counter;
 using ::foundation::core::mint_sole_writer;
 using ::foundation::core::Tally;
+using ::foundation::core::ThreadClaim;
+using ::foundation::core::ThreadIdentity;
 using ::foundation::core::to;
 
 // The roles of the writers of the tests.
@@ -1226,6 +1230,127 @@ void test_sole_writer_comes_back_through_a_join() {
     ::foundation::linear::drop(std::move(writer));
 }
 
+// The compare-and-swap of the sequentially consistent order stores when the
+// cell holds the expected value, and its failure holds no value.
+void test_cas_seq_cst_single_thread() {
+    static_assert(std::is_same_v<decltype(std::declval<Atomic<std::uint64_t>&>().cas_seq_cst(0, 1)),
+                                 ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasLost>>,
+                  "the failure of a swap of relaxed failure order gives no value");
+    Atomic<std::int64_t> top{5};
+    CRUCIBLE_FATAL_INVARIANT(top.cas_seq_cst(5, 6).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(top.load_acquire() == 6);
+    CRUCIBLE_FATAL_INVARIANT(top.cas_seq_cst(5, 7).is_err());
+    CRUCIBLE_FATAL_INVARIANT(top.load_acquire() == 6);
+
+    Atomic<Phase> phase{Phase::idle};
+    CRUCIBLE_FATAL_INVARIANT(phase.cas_seq_cst(Phase::idle, Phase::busy).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(phase.cas_seq_cst(Phase::idle, Phase::done).is_err());
+    CRUCIBLE_FATAL_INVARIANT(phase.load_acquire() == Phase::busy);
+}
+
+// Four workers take each step of one counter with the swap of the
+// sequentially consistent order, and no step is lost or taken twice.
+void test_cas_seq_cst_under_contention() {
+    CacheLine<Atomic<std::uint64_t>> counter{std::uint64_t{0}};
+    run_on_four_threads([&counter] {
+        for (std::uint64_t step = 0; step < steps_per_worker; ++step) {
+            for (;;) {
+                std::uint64_t const seen = counter->load_acquire();
+                if (counter->cas_seq_cst(seen, seen + 1).is_ok()) break;
+            }
+        }
+    });
+    CRUCIBLE_FATAL_INVARIANT(counter->load_acquire() == 4 * steps_per_worker);
+}
+
+// The seed of a count: its value, a swap that stores, a failure that reads the
+// count into the seed, and a reload.
+void test_count_seed_single_thread() {
+    Atomic<std::uint64_t, Counter> count{std::uint64_t{7}};
+    auto seed = count.load_seed();
+    CRUCIBLE_FATAL_INVARIANT(seed.value() == 7);
+    while (!seed.cas_weak_relaxed(seed.value() + 1)) {}
+    CRUCIBLE_FATAL_INVARIANT(count.load_acquire() == 8);
+    // The seed holds 7 and the count holds 8, so the swap fails, and the
+    // failure reads 8 into the seed.
+    CRUCIBLE_FATAL_INVARIANT(!seed.cas_weak_relaxed(20));
+    CRUCIBLE_FATAL_INVARIANT(seed.value() == 8 && count.load_acquire() == 8);
+    static_cast<void>(count.fetch_add_relaxed(4));
+    seed.reload();
+    CRUCIBLE_FATAL_INVARIANT(seed.value() == 12);
+
+    Atomic<std::uint8_t, Counter> small{std::uint8_t{255}};
+    auto small_seed = small.load_seed();
+    while (!small_seed.cas_weak_relaxed(::foundation::core::wrapping_narrow<std::uint8_t>(small_seed.value() + 1))) {}
+    CRUCIBLE_FATAL_INVARIANT(small.load_acquire() == 0);
+}
+
+// Four workers claim tickets of one count with the loop of a seed, as the
+// producers of a ring of many producers do.  Each ticket goes to one worker:
+// the sum of the claimed tickets is the sum of each ticket below the count.
+void test_count_seed_claims_each_ticket_once() {
+    CacheLine<Atomic<std::uint64_t, Counter>> head{};
+    CacheLine<Tally> ticket_sum{};
+    run_on_four_threads([&head, &ticket_sum] {
+        for (std::uint64_t step = 0; step < steps_per_worker; ++step) {
+            auto seed = head->load_seed();
+            while (!seed.cas_weak_relaxed(seed.value() + 1)) {}
+            ticket_sum->add(seed.value());
+        }
+    });
+    std::uint64_t const tickets = 4 * steps_per_worker;
+    CRUCIBLE_FATAL_INVARIANT(head->load_acquire() == tickets);
+    CRUCIBLE_FATAL_INVARIANT(ticket_sum->read() == tickets * (tickets - 1) / 2);
+}
+
+// The claim of a thread on one thread: a claim, a second claim that the
+// holder refuses, and a release.
+void test_claim_single_thread() {
+    Atomic<ThreadIdentity, ThreadClaim> claim{};
+    CRUCIBLE_FATAL_INVARIANT(!claim.is_held_by_caller() && claim.load_acquire() == ThreadIdentity::no_thread);
+    CRUCIBLE_FATAL_INVARIANT(claim.try_claim_by_caller());
+    CRUCIBLE_FATAL_INVARIANT(claim.is_held_by_caller());
+    CRUCIBLE_FATAL_INVARIANT(claim.load_acquire() == ::foundation::core::calling_thread_identity());
+    CRUCIBLE_FATAL_INVARIANT(!claim.try_claim_by_caller());
+    claim.release_by_caller();
+    CRUCIBLE_FATAL_INVARIANT(!claim.is_held_by_caller() && claim.load_acquire() == ThreadIdentity::no_thread);
+    CRUCIBLE_FATAL_INVARIANT(::foundation::core::calling_thread_identity() != ThreadIdentity::no_thread);
+}
+
+// A release by a thread that does not hold the claim ends the process.
+void test_claim_release_of_a_free_claim_aborts() {
+    Atomic<ThreadIdentity, ThreadClaim> claim{};
+    ::fixy::check::expect_dies(
+        ::fixy::TestRunnerCtx{::foundation::effects::testing::test()}, [&claim] noexcept { claim.release_by_caller(); },
+        ::fixy::TextView{"foundation: fatal: Atomic<ThreadIdentity, ThreadClaim>: a thread released a claim that "
+                         "it does not hold"});
+    CRUCIBLE_FATAL_INVARIANT(claim.load_acquire() == ThreadIdentity::no_thread);
+}
+
+// Four threads take turns to hold one claim.  A holder adds one to a plain
+// count, so ThreadSanitizer reports a race on the count if the claim does not
+// acquire the release of the last holder.  A thread that does not hold the
+// claim never reads that it holds it.
+void test_claim_under_contention() {
+    constexpr std::uint64_t claims_per_worker = 2000;
+    CacheLine<Atomic<ThreadIdentity, ThreadClaim>> claim{};
+    CacheLine<Tally> wrong_reads{};
+    std::uint64_t claims = 0;
+    probe_on_four_threads([&] {
+        for (std::uint64_t turn = 0; turn < claims_per_worker; ++turn) {
+            while (!claim->try_claim_by_caller()) {
+                if (claim->is_held_by_caller()) wrong_reads->add(1);
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            if (!claim->is_held_by_caller()) wrong_reads->add(1);
+            ++claims;
+            claim->release_by_caller();
+        }
+    });
+    CRUCIBLE_FATAL_INVARIANT(wrong_reads->read() == 0 && claims == 4 * claims_per_worker);
+    CRUCIBLE_FATAL_INVARIANT(claim->load_acquire() == ThreadIdentity::no_thread);
+}
+
 }  // namespace
 
 int main() {
@@ -1263,5 +1388,12 @@ int main() {
     test_sole_writer_release_publishes_to_acquire();
     test_sole_writer_moves_through_a_join();
     test_sole_writer_comes_back_through_a_join();
+    test_cas_seq_cst_single_thread();
+    test_cas_seq_cst_under_contention();
+    test_count_seed_single_thread();
+    test_count_seed_claims_each_ticket_once();
+    test_claim_single_thread();
+    test_claim_release_of_a_free_claim_aborts();
+    test_claim_under_contention();
     return 0;
 }

@@ -199,6 +199,27 @@ struct NetError8 final {
 
 [[gnu::used]] std::uint64_t tally_read(fixy::Tally const& tally) noexcept { return tally.read(); }
 
+[[gnu::used]] bool atomic_cas_seq_cst(fixy::Atomic<std::int64_t>& cell, std::int64_t expected,
+                                      std::int64_t desired) noexcept {
+    return cell.cas_seq_cst(expected, desired).is_ok();
+}
+
+// One claim of a ticket of a count, as a producer of a ring of many producers
+// takes its ticket.
+[[gnu::used]] std::uint64_t count_seed_claim(fixy::Atomic<std::uint64_t, fixy::Counter>& count) noexcept {
+    auto seed = count.load_seed();
+    while (!seed.cas_weak_relaxed(seed.value() + 1)) {}
+    return seed.value();
+}
+
+[[gnu::used]] bool claim_is_held(fixy::Atomic<fixy::ThreadIdentity, fixy::ThreadClaim> const& claim) noexcept {
+    return claim.is_held_by_caller();
+}
+
+[[gnu::used]] bool claim_try(fixy::Atomic<fixy::ThreadIdentity, fixy::ThreadClaim>& claim) noexcept {
+    return claim.try_claim_by_caller();
+}
+
 // The bump of a WideMonotonic holds no compare: its type bounds the start and
 // the step, so the bump cannot wrap the count.
 [[gnu::used]] void wide_monotonic_bump(fixy::WideMonotonic<1>& counter) noexcept { counter.bump(); }
@@ -2040,6 +2061,27 @@ struct RawColumn final {
 
 [[gnu::used]] std::uint64_t tally_read_raw(std::atomic<std::uint64_t> const& counter) noexcept {
     return counter.load(std::memory_order_relaxed);
+}
+
+[[gnu::used]] bool atomic_cas_seq_cst_raw(std::atomic<std::int64_t>& cell, std::int64_t expected,
+                                          std::int64_t desired) noexcept {
+    return cell.compare_exchange_strong(expected, desired, std::memory_order_seq_cst, std::memory_order_relaxed);
+}
+
+[[gnu::used]] std::uint64_t count_seed_claim_raw(std::atomic<std::uint64_t>& count) noexcept {
+    std::uint64_t seen = count.load(std::memory_order_relaxed);
+    while (!count.compare_exchange_weak(seen, seen + 1, std::memory_order_relaxed, std::memory_order_relaxed)) {}
+    return seen;
+}
+
+[[gnu::used]] bool claim_is_held_raw(std::atomic<std::uintptr_t> const& holder) noexcept {
+    return holder.load(std::memory_order_relaxed) == std::bit_cast<std::uintptr_t>(__builtin_thread_pointer());
+}
+
+[[gnu::used]] bool claim_try_raw(std::atomic<std::uintptr_t>& holder) noexcept {
+    std::uintptr_t free = 0;
+    return holder.compare_exchange_strong(free, std::bit_cast<std::uintptr_t>(__builtin_thread_pointer()),
+                                          std::memory_order_acquire, std::memory_order_relaxed);
 }
 
 // The count that a WideMonotonic replaces is a plain 64-bit integer that the

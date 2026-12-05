@@ -23,12 +23,15 @@
 //   fetch_xor_acq_rel(b)           flips the bits b, for an unsigned integer
 //   fetch_max_acq_rel(v)           stores v if v is larger, for an integer
 //   fetch_min_acq_rel(v)           stores v if v is smaller, for an integer
+//   cas_seq_cst(e, d)              stores d if the cell holds e, strong, with
+//                                  seq_cst order, and its failure gives no value
 //
 // The type has no operator and no conversion, so no operation takes the
-// sequentially consistent order without a name that says so.  Only three
-// cells take the relaxed order: the writer of a cell of one writer and the
-// owner of the cell of an owner read with it, and each thread adds to a count
-// with it (below).
+// sequentially consistent order without a name that says so.  Only four
+// cells take the relaxed order, each for a read that carries no data: the
+// writer of a cell of one writer and the owner of the cell of an owner read
+// their own value with it, each thread steps a count with it, and a claim
+// cell asks with it if the calling thread holds the claim (below).
 //
 // A value of a class type is admitted when it has one bit pattern for each
 // value.  The cell holds it as the unsigned integer of its size, and the
@@ -132,14 +135,62 @@
 //     fetch_sub_relaxed(d)       subtracts d, with relaxed order
 //     fetch_max_relaxed(v)       stores v if v is larger, with relaxed order
 //     fetch_min_relaxed(v)       stores v if v is smaller, with relaxed order
+//     load_seed()                the seed of a loop of compare-and-swap steps
 //
 //   Each change is one atomic read-modify-write, so no addition is lost.  A
 //   read takes the acquire order, as a read of each other cell does, because
 //   a relaxed read is only for a value of the own thread.  On x86-64 a relaxed
 //   and an acq_rel addition are the same locked instruction, and an acquire
 //   load is a plain mov.  On aarch64 a relaxed addition has no barrier.  The
-//   cell has no store and no compare-and-swap, so no thread can publish data
-//   through it.
+//   cell has no store and no step with release order, so no thread can
+//   publish data through it.
+//
+// Seed of a count
+//   A count of tickets, such as the head of a ring of many producers, takes
+//   each ticket with a loop of compare-and-swap steps.  load_seed() reads the
+//   count with relaxed order and gives a Seed of the count, which belongs to
+//   the one count that made it:
+//
+//     seed.value()               the value that the seed read
+//     seed.reload()              reads the count again, with relaxed order
+//     seed.cas_weak_relaxed(d)   stores d if the count holds the value of the
+//                                seed, weak, with relaxed order.  A failure
+//                                reads the count into the seed
+//
+//   The seed gives its value, and the reason is the type of the count.  A
+//   count has no store and no step with release order, so no write of the
+//   count publishes data, and an acquire read of it synchronizes with
+//   nothing.  A relaxed read of a count then misses no edge that the type
+//   permits, and the value of a seed carries no data in each order.  A
+//   protocol that publishes data through a word takes a cell of another
+//   writer, whose reads take acquire order.  The compare-and-swap is a door
+//   of the seed and not of the count, so a seed steps only the count that
+//   made it.  The seed refers to its count, so it lives in one scope: it
+//   does not copy and does not move, and a temporary count makes no seed.
+//
+// Claim of a thread
+//   Atomic<ThreadIdentity, ThreadClaim> is the cell of a claim that one thread holds
+//   at a time.  The cell reads the identity of the calling thread itself
+//   (calling_thread_identity), so no door takes an identity, and each thread
+//   stores only its own:
+//
+//     is_held_by_caller()        true when the calling thread holds the
+//                                claim, with relaxed order
+//     try_claim_by_caller()      claims the free cell for the calling thread,
+//                                with acquire order, and gives false when a
+//                                thread holds the claim
+//     release_by_caller()        frees the claim of the calling thread, with
+//                                release order
+//     load_acquire()             the holder, with acquire order
+//
+//   The one relaxed read compares the holder with the identity of the
+//   calling thread.  Only the calling thread stores its identity, and a
+//   thread reads its own stores in order, so a read that gives that
+//   identity reads the last store of the calling thread, and a read that
+//   gives a different identity tells that the calling thread does not hold
+//   the claim.  No door gives the holder with relaxed order.  A claim
+//   acquires the release of the last holder, so each write of the last
+//   holder happens before each access of the next one.
 //
 // CacheLine<T> aligns a cell to 64 bytes and pads it to a multiple of 64
 // bytes, so the type states that no other data shares its cache line.
@@ -335,11 +386,40 @@ struct CasRefusal final {
     T observed;
 };
 
+// The error of a compare-and-swap that stored nothing and reads with relaxed
+// order on failure (Atomic::cas_seq_cst).  It holds no value: a relaxed read
+// of a cell that publishes data is not a read for a value.
+struct CasLost final {};
+
 template <AtomicValue T, class Writer = void>
 class Atomic;
 
 // The writer of a count that each thread adds to with no order (the count).
+// A count has no store and no step with release order, so no write of it
+// publishes data, and an acquire read of it synchronizes with nothing.  So a
+// relaxed read of a count misses no edge that the type permits, and the seed
+// of a count gives its value (the seed of a count).
 struct Counter final {};
+
+// The writer of a claim cell: each thread that claims the cell stores only
+// its own identity (the claim of a thread).
+struct ThreadClaim final {};
+
+// The identity of a thread: the address of its thread control block, which
+// the thread pointer register holds.  Each live thread has its own block, so
+// two live threads never have one identity, and one thread keeps its identity
+// for its life.  The block of a live thread is never at address zero, so
+// no_thread names no thread.  As a std::thread::id, a value can name a new
+// thread after the thread that owned it ends, because the runtime can give its
+// block to the new thread.  The identity is the same in each shared library.
+enum class ThreadIdentity : std::uintptr_t {
+    no_thread = 0,
+};
+
+// The identity of the calling thread: one read of the thread pointer.
+[[nodiscard]] CRUCIBLE_INLINE ThreadIdentity calling_thread_identity() noexcept {
+    return static_cast<ThreadIdentity>(__builtin_bit_cast(std::uintptr_t, __builtin_thread_pointer()));
+}
 
 // A cell of this family, of each writer: an Atomic of the base, not const,
 // and not a class that holds one.  Each write to such a cell is one atomic
@@ -502,6 +582,21 @@ public:
             return Unit{};
         }
         return err(CasRefusal<T>{Codec::from_storage_(observed)});
+    }
+
+    // A compare-and-swap whose failure gives no value: true when it stored.
+    template <CasStrength Strength, WordOrder Success, WordOrder Failure>
+    [[nodiscard]] bool cas_blind(T expected, T desired) noexcept {
+        storage_type observed = Codec::to_storage_(expected);
+        return compare_exchange_word<Strength, Success, Failure>(word_, observed, Codec::to_storage_(desired));
+    }
+
+    // A compare-and-swap of an integer, which is its own word.  A failure
+    // writes the value that it read into expected.
+    template <CasStrength Strength, WordOrder Success, WordOrder Failure>
+        requires std::same_as<storage_type, T>
+    [[nodiscard]] bool cas_seen(T& expected, T desired) noexcept {
+        return compare_exchange_word<Strength, Success, Failure>(word_, expected, desired);
     }
 
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic operation
@@ -685,8 +780,9 @@ private:
 };
 
 // The writer of a cell: void for a cell that each thread can write, Counter
-// for a count that each thread adds to, a SoleWriter for a cell of one
-// writer, or a SoleWriterProof for the cell of an owner.  Each step of a cell
+// for a count that each thread adds to, ThreadClaim for the claim of a thread, a
+// SoleWriter for a cell of one writer, or a SoleWriterProof for the cell of
+// an owner.  Each step of a cell
 // is atomic, so two threads read and write one cell at the same time.  A
 // value that one thread stores, another loads, so the cell is a cell of its
 // payload: it holds each transfer property when T is Sendable
@@ -695,8 +791,8 @@ template <AtomicValue T, class Writer>
 class[[= ::foundation::transfer::payload_cell{}]] Atomic : ::foundation::Pinned<Atomic<T, Writer>> {
     static_assert(std::is_void_v<Writer>,
                   "Atomic<T, Writer>: the writer is void, for a cell that each thread can write, Counter, for a "
-                  "count that each thread adds to, SoleWriter<Role, Brand>, for a cell of one writer, or "
-                  "SoleWriterProof<Owner, Role>, for the cell of an owner.");
+                  "count that each thread adds to, ThreadClaim, for the claim of a thread, SoleWriter<Role, "
+                  "Brand>, for a cell of one writer, or SoleWriterProof<Owner, Role>, for the cell of an owner.");
 
     detail::AtomicWordCell<T, detail::atomic_codec<T>> cell_{};
 
@@ -728,6 +824,21 @@ public:
     // exclusive load and store, with no loop of its own.
     [[nodiscard]] Result<Unit, CasRefusal<T>> cas_weak_acq_rel(T expected, T desired) noexcept {
         return cell_.template cas_acq_rel<detail::CasStrength::weak>(expected, desired);
+    }
+
+    // A strong compare-and-swap with the sequentially consistent order on
+    // success and the relaxed order on failure: the claim of the top of the
+    // Chase-Lev deque (Le, Pop, Cohen and Zappa Nardelli, PPoPP 2013).  The
+    // seq_cst steps of the cells and fence_seq_cst make one total order, and
+    // the two threads that race for one item read that order.  A failure only
+    // gives up, and it reads with relaxed order, so its error holds no value.
+    // On x86-64 it is the same lock cmpxchg as cas_acq_rel.
+    [[nodiscard]] Result<Unit, CasLost> cas_seq_cst(T expected, T desired) noexcept {
+        if (cell_.template cas_blind<detail::CasStrength::strong, detail::WordOrder::seq_cst,
+                                     detail::WordOrder::relaxed>(expected, desired)) {
+            return Unit{};
+        }
+        return err(CasLost{});
     }
 
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic
@@ -920,11 +1031,66 @@ class[[= ::foundation::transfer::payload_cell{}]] Atomic<T, Counter> : ::foundat
 public:
     using value_type = T;
 
+    // The seed of a loop of compare-and-swap steps on one count (the seed of
+    // a count).  It reads its count when it is built, so it holds a value that
+    // its count gave, and the swap is a door of the seed, so a seed steps only
+    // its own count.  The seed refers to its count, so it does not copy and
+    // does not move, a temporary count makes no seed, and it lives in the
+    // scope of its loop.
+    class [[nodiscard]] Seed final {
+        Atomic& count_;
+        T value_;
+
+    public:
+        // The seed of count: one read of the count with relaxed order.
+        explicit Seed(Atomic& count) noexcept : count_{count}, value_{count.cell_.load_relaxed()} {}
+
+        Seed(Seed const&) = delete("a seed belongs to one loop of one count, so a copy steps nothing new");
+        Seed& operator=(Seed const&) = delete("a seed belongs to one loop of one count");
+        ~Seed() = default;
+
+        // The value that the seed read.  A count publishes no data, so the
+        // value carries none (the seed of a count).
+        [[nodiscard]] constexpr T value() const noexcept { return value_; }
+
+        // Reads the count again, with relaxed order.
+        void reload() noexcept { value_ = count_.cell_.load_relaxed(); }
+
+        // A weak compare-and-swap with relaxed order: it stores desired and
+        // gives true when the count holds the value of the seed.  It can fail
+        // when the count holds that value, so a caller runs it in a loop.  A
+        // failure reads the count into the seed.  The swap reads and writes a
+        // local, so the compiler keeps the value in a register, as for a local
+        // of a raw swap.
+        [[nodiscard]] bool cas_weak_relaxed(T desired) noexcept {
+            T observed = value_;
+            bool const is_stored = count_.cell_.template cas_seen<detail::CasStrength::weak, detail::WordOrder::relaxed,
+                                                                  detail::WordOrder::relaxed>(observed, desired);
+            value_ = observed;
+            return is_stored;
+        }
+
+    private:
+        // A seed lives in the scope of its loop.  A new-expression gives it
+        // storage that no scope ends, and its count can end first.
+        static void* operator new(std::size_t) = delete("a seed lives in the scope of its loop");
+        static void* operator new[](std::size_t) = delete("a seed lives in the scope of its loop");
+        static void operator delete(void*) = delete("a seed lives in the scope of its loop");
+        static void operator delete[](void*) = delete("a seed lives in the scope of its loop");
+    };
+
     constexpr Atomic() noexcept = default;
 
     explicit constexpr Atomic(T initial) noexcept : cell_{initial} {}
 
     [[nodiscard]] T load_acquire() const noexcept { return cell_.load_acquire(); }
+
+    // The seed of a loop of compare-and-swap steps on this count, with
+    // relaxed order (the seed of a count).  The seed refers to the count, so
+    // a temporary count makes no seed.
+    [[nodiscard]] Seed load_seed() & noexcept { return Seed{*this}; }
+    Seed load_seed() && = delete("a seed refers to its count, and a temporary count ends at the end of the full "
+                                 "expression");
 
     // Unsigned arithmetic wraps, and signed arithmetic of an atomic
     // operation wraps too.
@@ -945,6 +1111,63 @@ public:
     [[nodiscard]] T fetch_min_relaxed(T value) noexcept {
         return cell_.template fetch_extreme<detail::WordOrder::relaxed, detail::AtomicExtreme::min>(value);
     }
+};
+
+// The cell of a claim that one thread holds at a time (the claim of a
+// thread).  The cell hands its holder to each reader, so it is a cell of its
+// payload (foundation/Transfer.h).
+template <AtomicValue T>
+class[[= ::foundation::transfer::payload_cell{}]]
+    Atomic<T, ThreadClaim> : ::foundation::Pinned<Atomic<T, ThreadClaim>> {
+    static_assert(std::same_as<T, ThreadIdentity>,
+                  "Atomic<T, ThreadClaim>: a claim cell holds the identity of the thread that holds the claim, so T "
+                  "is ThreadIdentity.");
+
+    detail::AtomicWordCell<ThreadIdentity, detail::atomic_codec<ThreadIdentity>> cell_{ThreadIdentity::no_thread};
+
+    [[noreturn]] CRUCIBLE_COLD static void report_release_of_foreign_claim_() noexcept {
+        fatal("Atomic<ThreadIdentity, ThreadClaim>: a thread released a claim that it does not hold.  Only the holder "
+              "of a claim frees it.");
+    }
+
+public:
+    using value_type = ThreadIdentity;
+
+    // A free cell: no thread holds the claim.
+    constexpr Atomic() noexcept = default;
+
+    // True when the calling thread holds the claim, with relaxed order.  Only
+    // the calling thread stores its own identity, so the compare reads its
+    // own last store, and a different identity tells that it holds no claim
+    // (the claim of a thread).
+    [[nodiscard]] bool is_held_by_caller() const noexcept { return cell_.load_relaxed() == calling_thread_identity(); }
+
+    // Claims the free cell for the calling thread, with acquire order on
+    // success, so each write of the last holder happens before each access of
+    // the calling thread.  False when a thread holds the claim, and then the
+    // cell does not change.  A failure reads with relaxed order and gives no
+    // holder.
+    [[nodiscard]] bool try_claim_by_caller() noexcept {
+        return cell_
+            .template cas_blind<detail::CasStrength::strong, detail::WordOrder::acquire, detail::WordOrder::relaxed>(
+                ThreadIdentity::no_thread, calling_thread_identity());
+    }
+
+    // Frees the claim of the calling thread, with release order.  A thread
+    // that does not hold the claim ends the process, in each build.
+    void release_by_caller() noexcept {
+        if (!is_held_by_caller()) [[unlikely]] {
+            report_release_of_foreign_claim_();
+        }
+        cell_.store_release(ThreadIdentity::no_thread);
+    }
+
+    // The holder, or none, with acquire order.
+    [[nodiscard]] ThreadIdentity load_acquire() const noexcept { return cell_.load_acquire(); }
+
+    ThreadIdentity load_relaxed() const noexcept = delete(
+        "a claim cell gives no holder with relaxed order: a relaxed read of a value of another thread is no read "
+        "for a value.  Ask is_held_by_caller(), or read the holder with load_acquire()");
 };
 
 // A cell alone on its cache lines.  The platform floor of

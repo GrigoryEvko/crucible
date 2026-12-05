@@ -244,6 +244,8 @@ using ::foundation::core::AtomicValue;
 using ::foundation::core::atomic_word_key;
 using ::foundation::core::AtomicWordProtocol;
 using ::foundation::core::CacheLine;
+using ::foundation::core::calling_thread_identity;
+using ::foundation::core::CasLost;
 using ::foundation::core::CasRefusal;
 using ::foundation::core::Counter;
 using ::foundation::core::fence_seq_cst;
@@ -251,6 +253,8 @@ using ::foundation::core::mint_sole_writer;
 using ::foundation::core::share_atomic_cells;
 using ::foundation::core::SoleWriter;
 using ::foundation::core::Tally;
+using ::foundation::core::ThreadClaim;
+using ::foundation::core::ThreadIdentity;
 
 // The scans of a run are the terminals any_of and all_of of a walk:
 // fixy::all_of and fixy::any_of are the combinators of the refinement

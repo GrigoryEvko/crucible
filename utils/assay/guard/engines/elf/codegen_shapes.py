@@ -516,6 +516,18 @@ PROBES: tuple[Probe, ...] = (
     Probe("tally_add", "Tally::add is the lock add of a relaxed std::atomic counter"),
     Probe("tally_read", "Tally::read is the load of a relaxed std::atomic counter"),
     Probe(
+        "atomic_cas_seq_cst",
+        "cas_seq_cst is the lock cmpxchg of the strong swap of std::atomic with seq_cst order and relaxed failure",
+    ),
+    Probe(
+        "count_seed_claim",
+        "a seed of a count and its swap of relaxed order are the relaxed load and the weak swap loop of std::atomic",
+    ),
+    Probe(
+        "claim_is_held", "is_held_by_caller is the relaxed load of the holder and its compare with the thread pointer"
+    ),
+    Probe("claim_try", "try_claim_by_caller is the lock cmpxchg of the free holder to the thread pointer"),
+    Probe(
         "wide_monotonic_bump",
         "the bump of a WideMonotonic is the add of one to a plain 64-bit integer, with no compare",
     ),
