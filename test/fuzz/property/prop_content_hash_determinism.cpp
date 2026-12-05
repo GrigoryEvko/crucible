@@ -19,21 +19,20 @@
 // future work.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
     // The most ops of a batch.
     static constexpr unsigned MAX = 16;
 
-    return run(
-        "compute_content_hash determinism", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "compute_content_hash determinism", RunCount{1000},
+        [](Draw& draw) noexcept {
             // Generate 1..16 TraceEntries with random schema_hash.
             // input_metas/output_metas left null (num_inputs=0).
             // The schema hash of each op.  An op does not copy, so the batch
@@ -43,10 +42,9 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 uint8_t count;
             };
             OpsBatch b{};
-            b.count = static_cast<uint8_t>(rng.next_below(MAX) + 1);
+            b.count = draw.integer<std::uint8_t>(1, MAX);
             for (uint8_t i = 0; i < b.count; ++i) {
-                b.schemas.set(::fixy::Index<MAX>::check(i).expect("the count is at most MAX"),
-                              SchemaHash{rng.next64()});
+                b.schemas.set(::fixy::Index<MAX>::check(i).expect("the count is at most MAX"), SchemaHash{draw.word()});
             }
             return b;
         },
@@ -73,4 +71,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

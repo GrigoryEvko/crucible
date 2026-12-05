@@ -34,7 +34,7 @@
 //                 every byte transits the accumulate path and the final
 //                 `len mod 32` bytes land in memory_ for digest's tail);
 //   * Random    — split into uniform-random chunk sizes drawn from a
-//                 spec-seeded local Rng (broad boundary coverage).
+//                 Draw of the spec seed (broad boundary coverage).
 //
 // ZeroHash admission is tied across paths too: if the one-shot raw hash
 // is 0, digest() must return unexpected(ZeroHash); otherwise digest()
@@ -49,7 +49,8 @@
 // branches: seed==0 vs seed!=0 v1..v4 derivation).
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/cntp/Integrity.h>
 #include <fixy/Core.h>
@@ -61,7 +62,7 @@
 namespace {
 
 namespace ci = crucible::cntp;
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 
 inline constexpr std::uint32_t kMaxLen = 256;  // ≥ 8 full stripes + tail
 
@@ -81,19 +82,19 @@ struct Spec {
     ::fixy::FixedArray<std::uint8_t, 7> pad{};
 };
 
-[[nodiscard]] std::uint32_t gen_len(Rng& rng, LenMode mode) noexcept {
+[[nodiscard]] std::uint32_t gen_len(Draw& draw, LenMode mode) noexcept {
     switch (mode) {
         case LenMode::Small:
-            return rng.next_below(32u);  // [0, 31]
+            return draw.integer<std::uint32_t>(0, 31);
         case LenMode::Boundary:
-            return 32u * rng.next_below((kMaxLen / 32u) + 1u);  // {0,32,...,256}
+            return 32u * draw.integer<std::uint32_t>(0, kMaxLen / 32u);  // {0,32,...,256}
         case LenMode::TailHeavy: {
-            const std::uint32_t full = rng.next_below(8u);  // [0, 7] stripes
-            const std::uint32_t tail = 1u + rng.next_below(31u);  // [1, 31]
+            const std::uint32_t full = draw.integer<std::uint32_t>(0, 7);  // [0, 7] stripes
+            const std::uint32_t tail = draw.integer<std::uint32_t>(1, 31);
             return 32u * full + tail;
         }
         case LenMode::Random:
-            return rng.next_below(kMaxLen + 1u);  // [0, 256]
+            return draw.integer<std::uint32_t>(0, kMaxLen);
         default:
             ::fixy::unreachable();
     }
@@ -129,24 +130,22 @@ template <typename ChunkFn>
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
 
-    const Config cfg = parse_args(arguments, 2000000);
-
-    return run(
-        "integrity_xxhash", cfg,
+    holds_on_each(
+        test, plan, "integrity_xxhash", RunCount{1000},
         // ── Generator ──
-        [](Rng& rng) noexcept -> Spec {
+        [](Draw& draw) noexcept -> Spec {
             Spec spec{};
-            spec.mode = rng.pick<LenMode>();
-            spec.len = gen_len(rng, spec.mode);
+            spec.mode = draw.enumerator<LenMode>();
+            spec.len = gen_len(draw, spec.mode);
             for (auto index : spec.bytes.indices()) {
                 if (index.raw() >= spec.len) break;
-                spec.bytes.set(index, static_cast<std::byte>(rng.next32() & 0xFFu));
+                spec.bytes.set(index, std::byte{draw.integer<std::uint8_t>(0, 0xFF)});
             }
-            spec.hash_seed = (rng.next_below(2u) == 0u) ? 0u : rng.next64();
-            spec.chunk_seed = rng.next64();
+            spec.hash_seed = draw.boolean() ? draw.word() : 0u;
+            spec.chunk_seed = draw.word();
             return spec;
         },
         // ── Property ──
@@ -174,9 +173,9 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             if (!bytewise_ok) return false;
 
             // Strategy 3 — Random: uniform-random chunk sizes from a
-            // spec-seeded local Rng (deterministic + reproducible).
+            // Draw of the spec seed (deterministic + reproducible).
             const bool random_ok = streamed_matches(spec, expected_raw, [&](ci::XxHash64State& st) noexcept -> bool {
-                Rng chunk_rng{spec.chunk_seed, 0};
+                Draw chunk_draw{spec.chunk_seed, 0};
                 std::uint32_t offset = 0;
                 // Bounded draws guarantee termination even under an
                 // (astronomically unlikely) run of zero-size chunks;
@@ -187,7 +186,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 constexpr std::uint32_t kMaxDraws = 4u * kMaxLen;
                 while (offset < spec.len && draws < kMaxDraws) {
                     const std::uint32_t remaining = spec.len - offset;
-                    const std::uint32_t take = chunk_rng.next_below(remaining + 1u);
+                    const std::uint32_t take = chunk_draw.integer<std::uint32_t>(0, remaining);
                     if (!st.update(bytes.window(offset, take).expect("the chunk is part of the prefix")).is_ok()) {
                         return false;
                     }
@@ -203,4 +202,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             });
             return random_ok;
         });
+    return 0;
 }

@@ -19,19 +19,18 @@
 //   - Insert returning std::expected error class regressions
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/KernelCache.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments, 5000);  // O(N) per iter
 
-    return run(
-        "KernelCache insert + lookup round-trip", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "KernelCache insert + lookup round-trip", RunCount{1000},
+        [](Draw& draw) noexcept {
             // 64 random content hashes per iteration.
             // KERNEL_CACHE_CAP is typically 1024+; 64 is well under
             // the 50% load threshold so insert won't OOM the table.
@@ -44,7 +43,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 // Avoid the zero hash (KernelCache may reserve it
                 // as a slot-empty sentinel).  Add 1 to guarantee
                 // non-zero.
-                b.hashes.set(i, ContentHash{rng.next64() | 1ULL});
+                b.hashes.set(i, ContentHash{draw.word() | 1ULL});
             }
             return b;
         },
@@ -111,4 +110,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

@@ -58,7 +58,7 @@
 //
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
@@ -87,21 +87,21 @@ inline constexpr uint8_t kGuardPerturbSites = 7;
 // would produce different hashes for two Guards intended to be equal,
 // which is the exact class P3 enforces.  We intentionally drive the
 // pad bytes so the fuzzer sees those inputs.
-[[nodiscard]] Guard random_guard(crucible::fuzz::prop::Rng& rng) noexcept {
+[[nodiscard]] Guard random_guard(crucible::fuzz::prop::Draw& draw) noexcept {
     Guard g{};
-    g.kind = rng.pick<Guard::Kind>();
+    g.kind = draw.enumerator<Guard::Kind>();
     for (auto const index : g.pad.indices())
-        g.pad.set(index, static_cast<uint8_t>(rng.next32() & 0xFFu));
+        g.pad.set(index, draw.integer<std::uint8_t>(0, 0xFF));
     // op_index: exercise both valid indices and the none() sentinel.
-    // Bias toward typical op indices (0..4095) with a 10% escape
+    // Bias toward typical op indices (0..4095) with a 1 in 16 escape
     // for none().
-    if ((rng.next32() & 0xFu) == 0u) {
+    if (draw.integer<std::uint8_t>(0, 15) == 0) {
         g.op_index = OpIndex::none();
     } else {
-        g.op_index = OpIndex{rng.next_below(4096u)};
+        g.op_index = OpIndex{draw.integer<std::uint32_t>(0, 4095)};
     }
-    g.arg_index = static_cast<uint16_t>(rng.next_below(0x10000u));
-    g.dim_index = static_cast<uint16_t>(rng.next_below(0x10000u));
+    g.arg_index = draw.integer<std::uint16_t>(0, 0xFFFF);
+    g.dim_index = draw.integer<std::uint16_t>(0, 0xFFFF);
     return g;
 }
 
@@ -110,7 +110,7 @@ inline constexpr uint8_t kGuardPerturbSites = 7;
 // Each helper returns a Guard that differs from `base` in exactly
 // One field.  Indices map 1:1 to kGuardPerturbSites sites below.
 //
-// kind takes the next enumerator (next_enumerator of property_runner.h),
+// kind takes the next enumerator (next_enumerator of random_input.h),
 // so it names an enumerator and differs.  Integer fields use XOR-with-1 which always
 // changes the value (low bit flip) and never moves out of the type's
 // representable range.  OpIndex is perturbed through .raw() since
@@ -167,17 +167,16 @@ struct Payload {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "hash of a Guard invariants", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "hash of a Guard invariants", RunCount{1000},
+        [](Draw& draw) noexcept {
             Payload p{};
-            p.base = random_guard(rng);
-            p.site = static_cast<uint8_t>(rng.next_below(kGuardPerturbSites));
+            p.base = random_guard(draw);
+            p.site = draw.integer<std::uint8_t>(0, kGuardPerturbSites - 1);
             switch (p.site) {
                 case 0:
                     p.perturbed = perturb_kind(p.base);
@@ -248,4 +247,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

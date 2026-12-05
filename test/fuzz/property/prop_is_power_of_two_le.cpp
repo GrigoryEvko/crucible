@@ -40,7 +40,8 @@
 // direction, so a vacuous oracle cannot satisfy the whole suite.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <fixy/Core.h>
 #include <foundation/contracts/Decide.h>
@@ -50,7 +51,7 @@
 
 namespace {
 
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 
 enum class Mode : uint8_t {
     PowerInBound = 0,
@@ -79,8 +80,8 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] int run_pow(const crucible::fuzz::prop::Config& cfg, ::fixy::TextView const name) {
-    using crucible::fuzz::prop::run;
+void run_pow(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan, ::fixy::TextView const name) {
+    using crucible::fuzz::prop::holds_on_each;
     using ::foundation::decide::is_power_of_two_le;
     using U = std::make_unsigned_t<T>;
     // For unsigned T the top bit (k == width-1) is a valid positive
@@ -89,40 +90,41 @@ template <typename T>
     constexpr uint32_t width = sizeof(T) * 8u;
     constexpr uint32_t max_pow = std::is_signed_v<T> ? (width - 2u) : (width - 1u);
 
-    return run(
-        name, cfg,
+    holds_on_each(
+        test, plan, name, crucible::fuzz::prop::RunCount{1000},
         // ── Generator ──
-        [](Rng& rng) noexcept -> PowSpec<T> {
+        [](Draw& draw) noexcept -> PowSpec<T> {
             PowSpec<T> spec{};
-            spec.mode = rng.pick<Mode>();
+            spec.mode = draw.enumerator<Mode>();
             switch (spec.mode) {
                 case Mode::PowerInBound: {
-                    const uint32_t k = rng.next_below(max_pow + 1u);  // [0, max_pow]
+                    const uint32_t k = draw.integer<std::uint32_t>(0, max_pow);
                     spec.x = static_cast<T>(static_cast<U>(1) << k);
                     spec.bound = ::fixy::max_of<T>;  // x <= bound always
                     break;
                 }
                 case Mode::PowerOverBound: {
-                    const uint32_t k = rng.next_below(max_pow + 1u);
+                    const uint32_t k = draw.integer<std::uint32_t>(0, max_pow);
                     spec.x = static_cast<T>(static_cast<U>(1) << k);
                     // bound in [0, x) → strictly below x → x > bound.
-                    spec.bound = static_cast<T>(rng.next_below(static_cast<uint32_t>(spec.x)));
+                    spec.bound = draw.integer<T>(0, static_cast<T>(spec.x - 1));
                     break;
                 }
                 case Mode::NonPower: {
                     // Bias toward non-powers: OR two random values so
                     // multiple bits are usually set; oracle is truth.
-                    spec.x = static_cast<T>(rng.next32() | rng.next32());
+                    spec.x = static_cast<T>(crucible::fuzz::prop::random_word32(draw)
+                                            | crucible::fuzz::prop::random_word32(draw));
                     spec.bound = ::fixy::max_of<T>;
                     break;
                 }
                 case Mode::Random: {
-                    spec.x = static_cast<T>(rng.next32());  // full range incl 0 / negatives
-                    spec.bound = static_cast<T>(rng.next32());
+                    spec.x = draw.integer<T>(::fixy::min_of<T>, ::fixy::max_of<T>);  // incl 0 / negatives
+                    spec.bound = draw.integer<T>(::fixy::min_of<T>, ::fixy::max_of<T>);
                     break;
                 }
                 default:
-                    ::fixy::unreachable();  // pick returns an enumerator of Mode
+                    ::fixy::unreachable();  // the draw gives an enumerator of Mode
             }
             return spec;
         },
@@ -151,13 +153,10 @@ template <typename T>
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
-    using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments, 2000000);
-
-    // Both instantiations run the full iteration budget; the signed
-    // one exercises the x<=0 guard and negative-bound branch.
-    const int r_u = run_pow<uint32_t>(cfg, "is_power_of_two_le<u32>");
-    const int r_i = run_pow<int32_t>(cfg, "is_power_of_two_le<i32>");
-    return (r_u != 0) ? r_u : r_i;
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
+    // Both instantiations run the full count; the signed one exercises the
+    // x<=0 guard and negative-bound branch.
+    run_pow<uint32_t>(test, plan, "is_power_of_two_le<u32>");
+    run_pow<int32_t>(test, plan, "is_power_of_two_le<i32>");
+    return 0;
 }

@@ -4,20 +4,23 @@ The `test/fuzz/` tree has two types of stress test.
 
 ## `property/` — property tests
 
-Each property test runs N iterations with a Philox-derived random stream.
-A failure prints the iteration and the seed, so you can run it again.
+Each property test runs its properties on the Draw of
+`fixy/check/Property.h`.  A failure shrinks to a small input, and the report
+gives the name of the property, the run, the shrunk input, and the flags
+that give the run again.
 
 ```sh
-cmake --preset default -DCRUCIBLE_FUZZ=ON
-cmake --build --preset default
-ctest --preset default -L fuzz_property
+cmake --preset bench-fuzz
+cmake --build build-bench-fuzz
+ctest --test-dir build-bench-fuzz -L fuzz_property
 ```
 
-To run more iterations, or to run a failure again with its seed:
+The flag `--scale=K` runs each property K times its stated count, and the
+flag `--seed=S` gives each property a new stream.  `loop evidence run search`
+gives the two flags to each test with the label `property`:
 
 ```sh
-./build/test/fuzz/prop_recipe_pool_intern --iters=100000 --seed=0xDEADBEEF
-./build/test/fuzz/prop_hash_determinism --seed=0xC0FFEE --iters=1
+./build-bench-fuzz/test/fuzz/prop_recipe_pool_intern --scale=100 --seed=0xDEADBEEF
 ```
 
 ## `boundary/` — boundary harnesses

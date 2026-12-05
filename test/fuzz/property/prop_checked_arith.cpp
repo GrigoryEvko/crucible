@@ -33,7 +33,8 @@
 //                           divisor other than 0
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <foundation/core/Arithmetic.h>
 
@@ -44,7 +45,7 @@ namespace {
 
 namespace core = ::foundation::core;
 using core::Option;
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 
 __extension__ using w_s = __int128;
 __extension__ using w_u = unsigned __int128;
@@ -80,8 +81,8 @@ struct Spec {
 };
 
 template <typename T>
-[[nodiscard]] T gen_value(Rng& rng) noexcept {
-    switch (rng.next_below(8u)) {
+[[nodiscard]] T gen_value(Draw& draw) noexcept {
+    switch (draw.integer<std::uint32_t>(0, 7)) {
         case 0:
             return T{0};
         case 1:
@@ -93,21 +94,22 @@ template <typename T>
         case 4:
             return static_cast<T>(~T{0});  // -1 signed / max unsigned
         default:
-            return static_cast<T>(rng.next64());
+            return draw.integer<T>(core::min_of<T>, core::max_of<T>);
     }
 }
 
 template <typename T>
-[[nodiscard]] int run_checked(::fixy::TextView const name, crucible::fuzz::prop::Config cfg) {
+void run_checked(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan,
+                 ::fixy::TextView const name) {
     constexpr int bits = core::bits_of<T>;
-    return crucible::fuzz::prop::run(
-        name, cfg,
-        [](Rng& rng) noexcept -> Spec<T> {
+    crucible::fuzz::prop::holds_on_each(
+        test, plan, name, crucible::fuzz::prop::RunCount{1000},
+        [](Draw& draw) noexcept -> Spec<T> {
             Spec<T> spec{};
-            spec.a = gen_value<T>(rng);
-            spec.b = gen_value<T>(rng);
+            spec.a = gen_value<T>(draw);
+            spec.b = gen_value<T>(draw);
             // shift ∈ [-2, bits+1] — covers negative, valid, and >= bits.
-            spec.shift = static_cast<int>(rng.next_below(static_cast<std::uint32_t>(bits) + 4u)) - 2;
+            spec.shift = draw.integer<int>(-2, bits + 1);
             return spec;
         },
         [](const Spec<T>& spec) noexcept -> bool {
@@ -224,19 +226,14 @@ template <typename T>
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
-    using namespace crucible::fuzz::prop;
-
-    const Config cfg = parse_args(arguments, 2000000);
-
-    int rc = 0;
-    rc |= run_checked<std::int8_t>("checked_i8", cfg);
-    rc |= run_checked<std::int16_t>("checked_i16", cfg);
-    rc |= run_checked<std::int32_t>("checked_i32", cfg);
-    rc |= run_checked<std::int64_t>("checked_i64", cfg);
-    rc |= run_checked<std::uint8_t>("checked_u8", cfg);
-    rc |= run_checked<std::uint16_t>("checked_u16", cfg);
-    rc |= run_checked<std::uint32_t>("checked_u32", cfg);
-    rc |= run_checked<std::uint64_t>("checked_u64", cfg);
-    return rc;
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
+    run_checked<std::int8_t>(test, plan, "checked_i8");
+    run_checked<std::int16_t>(test, plan, "checked_i16");
+    run_checked<std::int32_t>(test, plan, "checked_i32");
+    run_checked<std::int64_t>(test, plan, "checked_i64");
+    run_checked<std::uint8_t>(test, plan, "checked_u8");
+    run_checked<std::uint16_t>(test, plan, "checked_u16");
+    run_checked<std::uint32_t>(test, plan, "checked_u32");
+    run_checked<std::uint64_t>(test, plan, "checked_u64");
+    return 0;
 }

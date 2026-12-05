@@ -30,7 +30,8 @@
 // densely against small thresholds.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/topology/Ptp.h>
 
@@ -39,7 +40,7 @@
 namespace {
 
 namespace ct = crucible::topology;
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 
 inline constexpr std::uint64_t kU64Max = ::fixy::max_of<std::uint64_t>;
 
@@ -59,8 +60,8 @@ struct Spec {
     std::uint64_t max_offset = 1;
 };
 
-[[nodiscard]] std::int64_t gen_offset(Rng& rng) noexcept {
-    switch (rng.next_below(7u)) {
+[[nodiscard]] std::int64_t gen_offset(Draw& draw) noexcept {
+    switch (draw.integer<std::uint32_t>(0, 6)) {
         case 0:
             return ::fixy::min_of<std::int64_t>;  // INT64_MIN abs edge
         case 1:
@@ -72,25 +73,25 @@ struct Spec {
         case 4:
             return 1;
         case 5:
-            return static_cast<std::int64_t>(rng.next_below(4000u)) - 2000;  // [-2000,1999]
+            return draw.integer<std::int64_t>(-2000, 1999);
         default:
-            return static_cast<std::int64_t>(rng.next64());
+            return draw.integer<std::int64_t>(::fixy::min_of<std::int64_t>, ::fixy::max_of<std::int64_t>);
     }
 }
 
 // Positive bound (≥ 1); biased small so the offset/skew boundaries fire.
-[[nodiscard]] std::uint64_t gen_bound(Rng& rng) noexcept {
-    switch (rng.next_below(5u)) {
+[[nodiscard]] std::uint64_t gen_bound(Draw& draw) noexcept {
+    switch (draw.integer<std::uint32_t>(0, 4)) {
         case 0:
             return 1u;
         case 1:
-            return 1u + rng.next_below(2000u);
+            return draw.integer<std::uint64_t>(1, 2000);
         case 2:
             return kU64Max;
         case 3:
-            return kU64Max - rng.next_below(4u);
+            return kU64Max - draw.integer<std::uint64_t>(0, 3);
         default:
-            return rng.next64() | 1u;  // nonzero
+            return draw.word() | 1u;  // nonzero
     }
 }
 
@@ -118,23 +119,22 @@ struct Spec {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
 
-    const Config cfg = parse_args(arguments, 2000000);
-
-    return run(
-        "ptp_degradation", cfg,
-        [](Rng& rng) noexcept -> Spec {
+    holds_on_each(
+        test, plan, "ptp_degradation", RunCount{1000},
+        [](Draw& draw) noexcept -> Spec {
+            // A field of a daemon state is 0 in about one draw of four.
             return Spec{
-                .ptp4l = static_cast<std::uint8_t>(rng.next_below(4u) == 0u ? 0u : 1u),
-                .phc2sys = static_cast<std::uint8_t>(rng.next_below(4u) == 0u ? 0u : 1u),
-                .grandmaster = static_cast<std::uint8_t>(rng.next_below(4u) == 0u ? 0u : 1u),
-                .servo = static_cast<std::uint8_t>(rng.next_below(7u)),
-                .offset = gen_offset(rng),
-                .skew_bound = gen_bound(rng),
-                .max_skew = gen_bound(rng),
-                .max_offset = gen_bound(rng),
+                .ptp4l = static_cast<std::uint8_t>(draw.integer<std::uint8_t>(0, 3) == 0 ? 0u : 1u),
+                .phc2sys = static_cast<std::uint8_t>(draw.integer<std::uint8_t>(0, 3) == 0 ? 0u : 1u),
+                .grandmaster = static_cast<std::uint8_t>(draw.integer<std::uint8_t>(0, 3) == 0 ? 0u : 1u),
+                .servo = draw.integer<std::uint8_t>(0, 6),
+                .offset = gen_offset(draw),
+                .skew_bound = gen_bound(draw),
+                .max_skew = gen_bound(draw),
+                .max_offset = gen_bound(draw),
             };
         },
         [](const Spec& s) noexcept -> bool {
@@ -153,4 +153,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             };
             return ct::ptp_degradation_reason(report) == oracle(s);
         });
+    return 0;
 }

@@ -25,13 +25,14 @@
 // ─── How it works ───────────────────────────────────────────────────
 //
 // Each iteration draws 8 × (4 × u32 counter, 2 × u32 key) octuples
-// from the Philox-derived Rng, runs both the SIMD batch and the
+// from the Draw of the property, runs both the SIMD batch and the
 // scalar oracle once per lane, and asserts every word matches.
-// Failure prints the failing lane + the inputs that triggered it,
-// reproducible exactly via --seed=N --iters=M.
+// Failure prints the failing lane + the inputs that triggered it, and the
+// shrunk input with the flags that give the run again.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/PhiloxSimd.h>
 #include <fixy/Core.h>
@@ -54,16 +55,14 @@ template <std::size_t Word, class Blocks>
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::detail;
     using namespace crucible::fuzz::prop;
 
-    const Config cfg = parse_args(arguments);
-
-    return run(
-        "Philox SIMD bit-equivalence", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "Philox SIMD bit-equivalence", RunCount{1000},
+        [](Draw& draw) noexcept {
             // 8 octuples of (counter, key) = 8 × (4 + 2) = 48 u32 values.
             struct Inputs {
                 ::fixy::FixedArray<::fixy::Philox4x32::Counter, 8> counters{};
@@ -71,11 +70,11 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             };
             Inputs inputs{};
             for (const ::fixy::Index<8> i : ::fixy::IndexRange<8>{}) {
-                inputs.counters.update(i, [&rng](::fixy::Philox4x32::Counter& counter) noexcept {
-                    counter = {rng.next32(), rng.next32(), rng.next32(), rng.next32()};
-                });
-                inputs.keys.update(
-                    i, [&rng](::fixy::Philox4x32::Key& key) noexcept { key = {rng.next32(), rng.next32()}; });
+                ::fixy::Philox4x32::Counter const counter{random_word32(draw), random_word32(draw), random_word32(draw),
+                                                          random_word32(draw)};
+                ::fixy::Philox4x32::Key const key{random_word32(draw), random_word32(draw)};
+                inputs.counters.set(i, counter);
+                inputs.keys.set(i, key);
             }
             return inputs;
         },
@@ -123,4 +122,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

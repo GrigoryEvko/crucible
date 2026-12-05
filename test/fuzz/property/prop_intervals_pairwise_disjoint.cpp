@@ -18,7 +18,8 @@
 // intervals, because the answer must not depend on the order.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <fixy/Core.h>
 #include <foundation/contracts/Decide.h>
@@ -27,14 +28,13 @@
 
 namespace {
 
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 using Interval = ::foundation::decide::Interval<std::uint64_t>;
 
 // The largest count of intervals in one set.
 constexpr std::uint32_t kMaxIntervals = 8;
 
-// The seed of the stream, and the count of the sets that one run checks.
-constexpr std::uint64_t kSeed = 0xC001C0DE000C000CULL;
+// The count of the sets that one run of ctest checks.
 constexpr std::uint64_t kCases = 10000;
 
 using Intervals = ::fixy::FixedList<Interval, kMaxIntervals>;
@@ -83,32 +83,28 @@ struct IntervalSet {
 
 }  // namespace
 
-// The run reads no argument of the command line.  Its seed and its count of
-// cases are fixed, so each run checks the same sets.
-int crucible::fuzz::prop::run_property(::fixy::os::Args const /*arguments*/) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
     using ::foundation::decide::intervals_pairwise_disjoint;
 
-    const Config cfg{.seed = kSeed, .iterations = kCases, .verbose = false};
-
-    return run(
-        "intervals_pairwise_disjoint", cfg,
+    holds_on_each(
+        test, plan, "intervals_pairwise_disjoint", RunCount{kCases},
         // ── Generator: intervals end to end, or intervals with free ends ──
-        [](Rng& rng) noexcept -> IntervalSet {
+        [](Draw& draw) noexcept -> IntervalSet {
             IntervalSet set{};
-            const std::uint32_t count = rng.next_below(kMaxIntervals + 1u);
-            set.is_disjoint_by_construction = rng.next_below(2) == 1u;
-            const bool is_reversed = rng.next_below(2) == 1u;
+            const std::uint32_t count = draw.integer<std::uint32_t>(0, kMaxIntervals);
+            set.is_disjoint_by_construction = draw.boolean();
+            const bool is_reversed = draw.boolean();
             std::uint64_t cursor = 0;
             for (std::uint32_t index = 0; index < count; ++index) {
                 Interval interval{};
                 if (set.is_disjoint_by_construction) {
-                    interval.lo = cursor + rng.next_below(4);
-                    interval.hi = interval.lo + rng.next_below(8);
+                    interval.lo = cursor + draw.integer<std::uint64_t>(0, 3);
+                    interval.hi = interval.lo + draw.integer<std::uint64_t>(0, 7);
                     cursor = interval.hi;
                 } else {
-                    interval.lo = rng.next_below(128);
-                    interval.hi = rng.next_below(128);
+                    interval.lo = draw.integer<std::uint64_t>(0, 127);
+                    interval.hi = draw.integer<std::uint64_t>(0, 127);
                 }
                 static_cast<void>(set.intervals.append(interval).expect("a set holds at most kMaxIntervals intervals"));
             }
@@ -121,4 +117,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const /*arguments*/) {
             if (answer != are_disjoint_by_sweep(set.intervals.view())) return false;
             return !set.is_disjoint_by_construction || answer;
         });
+    return 0;
 }

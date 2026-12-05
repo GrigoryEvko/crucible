@@ -45,7 +45,7 @@
 // 100K iterations ≈ 400M ring ops exercised end-to-end.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 #include "../../trace_rig.h"
 
@@ -98,22 +98,23 @@ struct MirrorSlot {
 // subsequent reads via the accessor APIs remain well-defined — the
 // ring itself doesn't dispatch on these, but avoiding garbage makes
 // any future read-side invariant check meaningful.
-void fill_random_entry(crucible::fuzz::prop::Rng& rng, TraceRing::Entry& e) noexcept {
-    e.schema_hash = SchemaHash{rng.next64()};
-    e.shape_hash = ShapeHash{rng.next64()};
-    e.num_inputs = static_cast<uint16_t>(rng.next32() & 0xFFFFu);
-    e.num_outputs = static_cast<uint16_t>(rng.next32() & 0xFFFFu);
-    e.num_scalar_args = static_cast<uint8_t>(rng.next32() & 0xFFu);
-    e.set_data_slots(crucible::DataSlots::from_bits(static_cast<uint8_t>(rng.next32() & 0x1Fu))
+void fill_random_entry(crucible::fuzz::prop::Draw& draw, TraceRing::Entry& e) noexcept {
+    e.schema_hash = SchemaHash{draw.word()};
+    e.shape_hash = ShapeHash{draw.word()};
+    e.num_inputs = draw.integer<std::uint16_t>(0, 0xFFFF);
+    e.num_outputs = draw.integer<std::uint16_t>(0, 0xFFFF);
+    e.num_scalar_args = draw.integer<std::uint8_t>(0, 0xFF);
+    e.set_data_slots(crucible::DataSlots::from_bits(draw.integer<std::uint8_t>(0, 0x1F))
                          .expect("five bits name only the inline slots"));
     // The flags of the front end, then the tags of the five slots, which
     // write the tag of slot 4 into the flags.  Each bit of the two bytes is
     // random.
-    e.op_flags = crucible::OpFlags::from_caller_byte(static_cast<uint8_t>(rng.next32() & 0x3Fu))
+    e.op_flags = crucible::OpFlags::from_caller_byte(draw.integer<std::uint8_t>(0, 0x3F))
                      .expect("the six low bits hold no tag of a scalar slot");
-    e.set_packed_scalar_types(static_cast<uint16_t>(rng.next32() & 0x3FFu));
+    e.set_packed_scalar_types(draw.integer<std::uint16_t>(0, 0x3FF));
     for (auto const position : e.scalar_values.indices())
-        e.scalar_values.set(position, static_cast<int64_t>(rng.next64()));
+        e.scalar_values.set(position,
+                            draw.integer<std::int64_t>(::fixy::min_of<std::int64_t>, ::fixy::max_of<std::int64_t>));
 }
 
 // Compare two Entries byte-by-byte.  Entry has no padding (8+8+2+2+1+1
@@ -132,7 +133,7 @@ struct Schedule {
     ::fixy::FixedArray<uint16_t, K_PHASES> count{};
     // Precomputed random payloads for *every* potential append
     // across all phases.  Generated up-front so that generate() is
-    // a pure function of the Rng state (no state held between the
+    // a pure function of the words of the Draw (no state held between the
     // generator and the property).
     Mirror payload{};
 };
@@ -152,8 +153,9 @@ void slot_at(const Mirror&&, Rest&&...) =
 namespace {
 
 // The stress and the property loop over the ring, in the frame of the Box of
-// the ring (run_property below).
-int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config const& cfg) {
+// the ring (run_properties below).
+int run_on_ring(crucible::test::OpenRing& ring, ::fixy::TestRunnerCtx const& test,
+                ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
 
@@ -246,24 +248,26 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
 
     // ── Randomised property loop ───────────────────────────────────
 
-    return run(
-        "TraceRing SPSC append/drain round-trip", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "TraceRing SPSC append/drain round-trip", RunCount{1000},
+        [](Draw& draw) noexcept {
             Schedule s{};
             for (const ::fixy::Index<K_PHASES> p : ::fixy::IndexRange<K_PHASES>{}) {
-                s.is_append.set(p, (rng.next32() & 1u) != 0u);
-                s.count.set(p, static_cast<uint16_t>(rng.next_below(MAX_OPS_PER_PHASE + 1)));
+                s.is_append.set(p, draw.boolean());
+                s.count.set(p, draw.integer<std::uint16_t>(0, MAX_OPS_PER_PHASE));
             }
             for (auto const position : s.payload.indices()) {
-                s.payload.update(position, [&rng](MirrorSlot& slot) noexcept {
-                    fill_random_entry(rng, slot.entry);
-                    // MetaIndex: occasionally use the none() sentinel,
-                    // otherwise a random valid index.
-                    slot.meta_start = (rng.next32() & 0xFu) == 0u ? MetaIndex{} : MetaIndex{rng.next32() & 0x00FFFFFFu};
-                    slot.scope_hash = ScopeHash{rng.next64()};
-                    slot.callsite_hash = CallsiteHash{rng.next64()};
-                    slot.depth = OpDepth{static_cast<uint16_t>(rng.next32() & 0xFFFFu)};
-                });
+                MirrorSlot slot{};
+                fill_random_entry(draw, slot.entry);
+                // MetaIndex: occasionally use the none() sentinel,
+                // otherwise a random valid index.
+                slot.meta_start = draw.integer<std::uint8_t>(0, 15) == 0
+                                    ? MetaIndex{}
+                                    : MetaIndex{draw.integer<std::uint32_t>(0, 0x00FFFFFF)};
+                slot.scope_hash = ScopeHash{draw.word()};
+                slot.callsite_hash = CallsiteHash{draw.word()};
+                slot.depth = OpDepth{draw.integer<std::uint16_t>(0, 0xFFFF)};
+                s.payload.set(position, slot);
             }
             return s;
         },
@@ -380,14 +384,13 @@ int run_on_ring(crucible::test::OpenRing& ring, crucible::fuzz::prop::Config con
 
             return true;
         });
+    return 0;
 }
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
-    // Each iteration runs up to ~4K ring ops + O(N) mirror bookkeeping
-    // — cap to keep 100K iters tractable in CI.
-    const Config cfg = parse_args(arguments, 100000);
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
+    // Each run runs up to ~4K ring ops + O(N) mirror bookkeeping.
 
     // Hoist the 5.25 MB ring out of the per-iteration allocation path.
     // reset() restores all three cursors (head, tail, cached_tail_)
@@ -397,7 +400,9 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
     // call (OpenRing of test/trace_rig.h).
     ::fixy::Box<crucible::test::OpenRing> boxed =
         ::fixy::mint_box<crucible::test::OpenRing>(::foundation::effects::testing::test().alloc);
-    [[maybe_unused]] auto [result, held] = ::fixy::with_mut(
-        std::move(boxed), [&cfg](crucible::test::OpenRing& ring) noexcept { return run_on_ring(ring, cfg); });
+    [[maybe_unused]] auto [result, held] =
+        ::fixy::with_mut(std::move(boxed), [&test, &plan](crucible::test::OpenRing& ring) noexcept {
+            return run_on_ring(ring, test, plan);
+        });
     return result;
 }

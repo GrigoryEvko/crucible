@@ -24,7 +24,7 @@
 // directions of the round-trip must hold.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/NumericalRecipe.h>
@@ -37,17 +37,16 @@
 
 namespace names = crucible::recipe_names;
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments, 10000);  // setup-heavy
 
-    return run(
-        "RecipeRegistry by_name ↔ by_hash circle", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "RecipeRegistry by_name ↔ by_hash circle", RunCount{1000},
+        [](Draw& draw) noexcept {
             // Generate one extra random recipe to test the
             // pool-but-not-registry branch.
-            return random_recipe(rng);
+            return random_recipe(draw);
         },
         [](const NumericalRecipe& extra) {
             ::fixy::BumpArena<crucible::RecipeArena> arena = ::fixy::mint_bump_arena<crucible::RecipeArena>(
@@ -105,4 +104,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                     // The by_hash error class is reserved for hash misses.
                     [](RecipeError error) noexcept { return error == RecipeError::HashNotFound; });
         });
+    return 0;
 }

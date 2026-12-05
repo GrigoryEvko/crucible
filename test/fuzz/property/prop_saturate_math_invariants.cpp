@@ -57,7 +57,8 @@
 // types too.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/Arithmetic.h>
@@ -142,9 +143,9 @@ template <typename T>
 // signed and unsigned T via static branching on signedness.
 
 template <typename T>
-[[nodiscard]] T random_operand(crucible::fuzz::prop::Rng& rng) noexcept {
-    const uint32_t bucket = rng.next_below(100);
-    const uint64_t bits = rng.next64();
+[[nodiscard]] T random_operand(crucible::fuzz::prop::Draw& draw) noexcept {
+    const uint32_t bucket = draw.integer<std::uint32_t>(0, 99);
+    const uint64_t bits = draw.word();
 
     if (bucket < 40) {
         // Small: fits in 16 bits.
@@ -296,27 +297,27 @@ struct Input {
     int32_t i32_a, i32_b;
 };
 
-[[nodiscard]] Input generate(crucible::fuzz::prop::Rng& rng) noexcept {
+[[nodiscard]] Input generate(crucible::fuzz::prop::Draw& draw) noexcept {
     Input in{};
-    in.u64_a = random_operand<uint64_t>(rng);
-    in.u64_b = random_operand<uint64_t>(rng);
-    in.i64_a = random_operand<int64_t>(rng);
-    in.i64_b = random_operand<int64_t>(rng);
-    in.u32_a = random_operand<uint32_t>(rng);
-    in.u32_b = random_operand<uint32_t>(rng);
-    in.i32_a = random_operand<int32_t>(rng);
-    in.i32_b = random_operand<int32_t>(rng);
+    in.u64_a = random_operand<uint64_t>(draw);
+    in.u64_b = random_operand<uint64_t>(draw);
+    in.i64_a = random_operand<int64_t>(draw);
+    in.i64_b = random_operand<int64_t>(draw);
+    in.u32_a = random_operand<uint32_t>(draw);
+    in.u32_b = random_operand<uint32_t>(draw);
+    in.i32_a = random_operand<int32_t>(draw);
+    in.i32_b = random_operand<int32_t>(draw);
     return in;
 }
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "saturate math invariants (u64/i64/u32/i32)", cfg, [](Rng& rng) { return generate(rng); },
+    holds_on_each(
+        test, plan, "saturate math invariants (u64/i64/u32/i32)", RunCount{1000},
+        [](Draw& draw) noexcept { return generate(draw); },
         [](const Input& in) {
             // The run-time read defeats constexpr folding of the
             // constexpr saturating forms.  Each iteration's (a, b)
@@ -330,4 +331,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             if (!check_sat_props<int32_t>(read_at_run_time(in).i32_a, read_at_run_time(in).i32_b)) return false;
             return true;
         });
+    return 0;
 }

@@ -19,7 +19,7 @@
 // Per iteration the recipe set is randomized.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/NumericalRecipe.h>
@@ -36,19 +36,17 @@ using Recipes = ::fixy::FixedArray<crucible::NumericalRecipe, kRecipes>;
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments, 5000);  // O(M²) inner
 
-    return run(
-        "RecipePool intern iff semantic equal", cfg,
-        [](Rng& rng) {
-            Recipes const recipes =
-                ::fixy::build_fixed_array<crucible::NumericalRecipe, Recipes::size()>([&rng](auto run) noexcept {
-                    for (auto& r : run)
-                        r = random_recipe(rng);
-                });
+    holds_on_each(
+        test, plan, "RecipePool intern iff semantic equal", RunCount{1000},
+        [](Draw& draw) noexcept {
+            Recipes recipes{};
+            for (::fixy::Index<kRecipes> const position : recipes.indices()) {
+                recipes.set(position, random_recipe(draw));
+            }
             return recipes;
         },
         [](const Recipes& recipes) {
@@ -92,4 +90,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

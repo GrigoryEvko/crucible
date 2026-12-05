@@ -53,7 +53,8 @@
 // this is the regression net the spot-test lacked, not a bug report.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/observe/HdrHistogram.h>
 
@@ -61,31 +62,33 @@
 
 namespace {
 
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 
 // Log-uniform sample in [0, max_value]: pick a magnitude (bit width)
 // uniformly, then a uniform value within it.  This hits every HDR
 // magnitude bucket densely rather than concentrating mass at the top
-// few bits the way a flat next64()%(max+1) would.
-[[nodiscard]] std::uint64_t log_uniform_below_or_eq(Rng& rng, std::uint64_t max_value) noexcept {
-    const std::uint32_t kind = rng.next_below(8u);
+// few bits the way a flat draw over [0, max] would.
+[[nodiscard]] std::uint64_t log_uniform_below_or_eq(Draw& draw, std::uint64_t max_value) noexcept {
+    const std::uint32_t kind = draw.integer<std::uint32_t>(0, 7);
     if (kind == 0u) return 0u;
     if (kind == 1u) return 1u;
     if (kind == 2u) return max_value;
-    const std::uint32_t bits = rng.next_below(64u);
-    const std::uint64_t raw = bits == 0u ? 0u : (rng.next64() >> (64u - bits));
+    const std::uint32_t bits = draw.integer<std::uint32_t>(0, 63);
+    const std::uint64_t raw = bits == 0u ? 0u : draw.integer<std::uint64_t>(0, (std::uint64_t{1} << bits) - 1u);
     return raw > max_value ? (raw % (max_value + 1u)) : raw;
 }
 
 // Run A — pure layout-arithmetic invariants for one HdrHistogram shape.
 template <typename Hist>
-[[nodiscard]] int run_layout(::fixy::TextView const name, crucible::fuzz::prop::Config cfg) {
+void run_layout(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan,
+                ::fixy::TextView const name) {
     using Layout = typename Hist::layout_type;
     constexpr std::uint64_t kMax = Hist::max_trackable_value;
     constexpr std::size_t kSlots = Hist::bucket_slots;
 
-    return crucible::fuzz::prop::run(
-        name, cfg, [](Rng& rng) noexcept -> std::uint64_t { return log_uniform_below_or_eq(rng, kMax); },
+    crucible::fuzz::prop::holds_on_each(
+        test, plan, name, crucible::fuzz::prop::RunCount{1000},
+        [](Draw& draw) noexcept -> std::uint64_t { return log_uniform_below_or_eq(draw, kMax); },
         [](const std::uint64_t& value) noexcept -> bool {
             const std::size_t idx = Layout::counts_index(value);
             // MemSafe: record() does counts_[idx].fetch_add with no guard.
@@ -123,38 +126,32 @@ struct BatchSpec {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
     namespace obs = crucible::observe;
-
-    const Config cfg = parse_args(arguments, 2000000);
 
     // ── Run A: layout arithmetic across four distinct shapes ──
     // Distinct (Significant, MaxValue) pairs exercise different
     // sub_bucket_count / magnitude / bucket_count so the bucketing math
     // is validated beyond the single <2, 1'000'000> the test uses.
-    int rc = 0;
-    rc |= run_layout<obs::HdrHistogram<1, 1000>>("hdr_layout_s1_1e3", cfg);
-    rc |= run_layout<obs::HdrHistogram<2, 1000000>>("hdr_layout_s2_1e6", cfg);
-    rc |= run_layout<obs::HdrHistogram<3, 3600000000000ull>>("hdr_layout_s3_3p6e12", cfg);
-    rc |= run_layout<obs::HdrHistogram<5, 100000>>("hdr_layout_s5_1e5", cfg);
+    run_layout<obs::HdrHistogram<1, 1000>>(test, plan, "hdr_layout_s1_1e3");
+    run_layout<obs::HdrHistogram<2, 1000000>>(test, plan, "hdr_layout_s2_1e6");
+    run_layout<obs::HdrHistogram<3, 3600000000000ull>>(test, plan, "hdr_layout_s3_3p6e12");
+    run_layout<obs::HdrHistogram<5, 100000>>(test, plan, "hdr_layout_s5_1e5");
 
     // ── Run B: percentile monotonicity + exact p100 on one layout ──
     using Hist = obs::HdrHistogram<2, 1000000>;
     using Layout = Hist::layout_type;
     constexpr std::uint64_t kMax = Hist::max_trackable_value;
 
-    // Keep histogram-construction-per-iteration affordable on deep runs.
-    const Config batch_cfg = parse_args(arguments, 100000);
-
-    rc |= run(
-        "hdr_percentile_monotonic", batch_cfg,
-        [](Rng& rng) noexcept -> BatchSpec {
+    holds_on_each(
+        test, plan, "hdr_percentile_monotonic", RunCount{1000},
+        [](Draw& draw) noexcept -> BatchSpec {
             BatchSpec spec{};
-            spec.count = 1u + rng.next_below(static_cast<std::uint32_t>(kMaxBatch - 1));
+            spec.count = draw.integer<std::uint32_t>(1, static_cast<std::uint32_t>(kMaxBatch - 1));
             for (std::uint32_t i = 0; i < spec.count; ++i) {
                 spec.values.set(::fixy::Index<kMaxBatch>::check(i).expect("a position of a batch is below kMaxBatch"),
-                                log_uniform_below_or_eq(rng, kMax));
+                                log_uniform_below_or_eq(draw, kMax));
             }
             return spec;
         },
@@ -184,5 +181,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             return true;
         });
 
-    return rc;
+    return 0;
 }

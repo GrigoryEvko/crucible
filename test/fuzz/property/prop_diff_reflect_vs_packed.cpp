@@ -24,7 +24,7 @@
 //     equality" — bug somewhere.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
@@ -51,14 +51,13 @@ uint64_t feedback_signature_packed(::fixy::View<const crucible::FeedbackEdge> ed
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "feedback_signature reflect-vs-packed agreement", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "feedback_signature reflect-vs-packed agreement", RunCount{1000},
+        [](Draw& draw) noexcept {
             // Generate two random edge spans (1..16 edges each).
             // Distinctness is the metric we cross-check.
             struct Pair {
@@ -68,12 +67,14 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 uint8_t b_count;
             };
             Pair p{};
-            p.a_count = static_cast<uint8_t>(rng.next_below(16) + 1);
-            p.b_count = static_cast<uint8_t>(rng.next_below(16) + 1);
+            p.a_count = draw.integer<std::uint8_t>(1, 16);
+            p.b_count = draw.integer<std::uint8_t>(1, 16);
             for (uint8_t i = 0; i < p.a_count; ++i)
-                p.a_edges.set(::fixy::Index<16>::check(i).expect("the count is at most 16"), random_feedback_edge(rng));
+                p.a_edges.set(::fixy::Index<16>::check(i).expect("the count is at most 16"),
+                              random_feedback_edge(draw));
             for (uint8_t i = 0; i < p.b_count; ++i)
-                p.b_edges.set(::fixy::Index<16>::check(i).expect("the count is at most 16"), random_feedback_edge(rng));
+                p.b_edges.set(::fixy::Index<16>::check(i).expect("the count is at most 16"),
+                              random_feedback_edge(draw));
             return p;
         },
         [](const auto& p) {
@@ -107,4 +108,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

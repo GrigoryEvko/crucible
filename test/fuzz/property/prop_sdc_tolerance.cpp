@@ -50,7 +50,8 @@
 // two wrapper-level cases lack.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/observe/SdcDetect.h>
 #include <fixy/Core.h>
@@ -62,7 +63,7 @@ namespace {
 
 namespace det = crucible::observe::detail;
 using crucible::observe::SdcComparisonStrategy;
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 
 __extension__ using wide_u = unsigned __int128;
 __extension__ using wide_s = __int128;
@@ -82,8 +83,8 @@ struct FloatSpec {
 };
 
 template <typename T>
-[[nodiscard]] T gen_int(Rng& rng) noexcept {
-    switch (rng.next_below(8u)) {
+[[nodiscard]] T gen_int(Draw& draw) noexcept {
+    switch (draw.integer<std::uint32_t>(0, 7)) {
         case 0:
             return T{0};
         case 1:
@@ -95,12 +96,12 @@ template <typename T>
         case 4:
             return static_cast<T>(~T{0});  // all-ones: -1 signed / max unsigned
         default:
-            return static_cast<T>(rng.next64());
+            return draw.integer<T>(::fixy::min_of<T>, ::fixy::max_of<T>);
     }
 }
 
-[[nodiscard]] std::uint64_t gen_tolerance(Rng& rng) noexcept {
-    switch (rng.next_below(6u)) {
+[[nodiscard]] std::uint64_t gen_tolerance(Draw& draw) noexcept {
+    switch (draw.integer<std::uint32_t>(0, 5)) {
         case 0:
             return 0u;
         case 1:
@@ -108,10 +109,10 @@ template <typename T>
         case 2:
             return ::fixy::max_of<std::uint64_t>;
         case 3:
-            return rng.next_below(16u);
+            return draw.integer<std::uint64_t>(0, 15);
         default: {
-            const std::uint32_t bits = rng.next_below(64u);
-            return bits == 0u ? 0u : (rng.next64() >> (64u - bits));
+            const std::uint32_t bits = draw.integer<std::uint32_t>(0, 63);
+            return bits == 0u ? 0u : draw.integer<std::uint64_t>(0, (std::uint64_t{1} << bits) - 1u);
         }
     }
 }
@@ -132,44 +133,26 @@ template <typename T>
     }
 }
 
+// The float draw gives its 16 edge values and the finite values.  One draw
+// in six takes a raw bit pattern in place, so NaNs of each payload and sign
+// come up too.
 template <typename T>
-[[nodiscard]] T gen_float(Rng& rng) noexcept {
-    switch (rng.next_below(12u)) {
-        case 0:
-            return T{0};
-        case 1:
-            return -T{0};
-        case 2:
-            return T{1};
-        case 3:
-            return T{-1};
-        case 4:
-            return ::fixy::infinity_of<T>;
-        case 5:
-            return -::fixy::infinity_of<T>;
-        case 6:
-            return ::fixy::quiet_nan_of<T>;
-        case 7:
-            return ::fixy::max_of<T>;
-        case 8:
-            return ::fixy::min_of<T>;  // the lowest finite value
-        case 9:
-            return ::fixy::min_subnormal_of<T>;
-        default:
-            if constexpr (sizeof(T) == 4) {
-                return ::fixy::decode<T>(rng.next32()).expect("each pattern of 32 bits is a value of a float");
-            } else {
-                return ::fixy::decode<T>(rng.next64()).expect("each pattern of 64 bits is a value of a double");
-            }
+[[nodiscard]] T gen_float(Draw& draw) noexcept {
+    if (draw.integer<std::uint8_t>(0, 5) != 5) return draw.floating<T>();
+    if constexpr (sizeof(T) == 4) {
+        return ::fixy::decode<T>(crucible::fuzz::prop::random_word32(draw))
+            .expect("each pattern of 32 bits is a value of a float");
+    } else {
+        return ::fixy::decode<T>(draw.word()).expect("each pattern of 64 bits is a value of a double");
     }
 }
 
 template <typename T>
-[[nodiscard]] int run_int(::fixy::TextView const name, crucible::fuzz::prop::Config cfg) {
-    return crucible::fuzz::prop::run(
-        name, cfg,
-        [](Rng& rng) noexcept -> IntSpec<T> {
-            return IntSpec<T>{gen_int<T>(rng), gen_int<T>(rng), gen_tolerance(rng)};
+void run_int(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan, ::fixy::TextView const name) {
+    crucible::fuzz::prop::holds_on_each(
+        test, plan, name, crucible::fuzz::prop::RunCount{1000},
+        [](Draw& draw) noexcept -> IntSpec<T> {
+            return IntSpec<T>{gen_int<T>(draw), gen_int<T>(draw), gen_tolerance(draw)};
         },
         [](const IntSpec<T>& spec) noexcept -> bool {
             const bool got = det::tolerance_equal<T>(spec.a, spec.b, spec.tolerance);
@@ -190,11 +173,12 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] int run_float(::fixy::TextView const name, crucible::fuzz::prop::Config cfg) {
-    return crucible::fuzz::prop::run(
-        name, cfg,
-        [](Rng& rng) noexcept -> FloatSpec<T> {
-            return FloatSpec<T>{gen_float<T>(rng), gen_float<T>(rng), gen_tolerance(rng)};
+void run_float(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan,
+               ::fixy::TextView const name) {
+    crucible::fuzz::prop::holds_on_each(
+        test, plan, name, crucible::fuzz::prop::RunCount{1000},
+        [](Draw& draw) noexcept -> FloatSpec<T> {
+            return FloatSpec<T>{gen_float<T>(draw), gen_float<T>(draw), gen_tolerance(draw)};
         },
         [](const FloatSpec<T>& spec) noexcept -> bool {
             const T a = spec.a;
@@ -227,21 +211,16 @@ template <typename T>
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
-    using namespace crucible::fuzz::prop;
-
-    const Config cfg = parse_args(arguments, 2000000);
-
-    int rc = 0;
-    rc |= run_int<std::int8_t>("sdc_tol_i8", cfg);
-    rc |= run_int<std::int16_t>("sdc_tol_i16", cfg);
-    rc |= run_int<std::int32_t>("sdc_tol_i32", cfg);
-    rc |= run_int<std::int64_t>("sdc_tol_i64", cfg);
-    rc |= run_int<std::uint8_t>("sdc_tol_u8", cfg);
-    rc |= run_int<std::uint16_t>("sdc_tol_u16", cfg);
-    rc |= run_int<std::uint32_t>("sdc_tol_u32", cfg);
-    rc |= run_int<std::uint64_t>("sdc_tol_u64", cfg);
-    rc |= run_float<float>("sdc_tol_f32", cfg);
-    rc |= run_float<double>("sdc_tol_f64", cfg);
-    return rc;
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
+    run_int<std::int8_t>(test, plan, "sdc_tol_i8");
+    run_int<std::int16_t>(test, plan, "sdc_tol_i16");
+    run_int<std::int32_t>(test, plan, "sdc_tol_i32");
+    run_int<std::int64_t>(test, plan, "sdc_tol_i64");
+    run_int<std::uint8_t>(test, plan, "sdc_tol_u8");
+    run_int<std::uint16_t>(test, plan, "sdc_tol_u16");
+    run_int<std::uint32_t>(test, plan, "sdc_tol_u32");
+    run_int<std::uint64_t>(test, plan, "sdc_tol_u64");
+    run_float<float>(test, plan, "sdc_tol_f32");
+    run_float<double>(test, plan, "sdc_tol_f64");
+    return 0;
 }

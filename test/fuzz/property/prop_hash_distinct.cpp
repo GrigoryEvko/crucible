@@ -22,20 +22,19 @@
 // Negligible; test treats any collision as a real bug.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/NumericalRecipe.h>
 #include <fixy/Core.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "compute_recipe_hash field-disambiguation", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "compute_recipe_hash field-disambiguation", RunCount{1000},
+        [](Draw& draw) noexcept {
             // Generate (base, perturbed) pair where perturbed differs
             // from base in exactly one of 8 fields.  Field choice is
             // random per iteration so all 8 fields get coverage.
@@ -45,9 +44,9 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 uint8_t field_idx;
             };
             Pair p{};
-            p.a = random_recipe(rng);
+            p.a = random_recipe(draw);
             p.b = p.a;
-            p.field_idx = static_cast<uint8_t>(rng.next_below(8));
+            p.field_idx = draw.integer<std::uint8_t>(0, 7);
             switch (p.field_idx) {
                 case 0:
                     p.b.accum_dtype = next_enumerator(p.a.accum_dtype);
@@ -82,4 +81,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             // Distinct semantic fields → distinct hashes.
             return compute_recipe_hash(p.a) != compute_recipe_hash(p.b);
         });
+    return 0;
 }

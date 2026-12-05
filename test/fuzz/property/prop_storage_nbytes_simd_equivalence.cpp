@@ -34,7 +34,8 @@
 // triggering input + both return values for trivial reproduction.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/StorageNbytes.h>
 #include <crucible/TensorMeta.h>
@@ -42,24 +43,22 @@
 
 #include <cstdint>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::detail;
     using namespace crucible::fuzz::prop;
 
-    const Config cfg = parse_args(arguments);
-
-    return run(
-        "StorageNbytes SIMD bit-equivalence", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "StorageNbytes SIMD bit-equivalence", RunCount{1000},
+        [](Draw& draw) noexcept {
             TensorMeta meta{};
             // ndim in [0, 8] — covers scalar (ndim=0), single-dim,
             // and full 8-dim cases.
-            const auto ndim = static_cast<uint8_t>(rng.next_below(9));
+            const auto ndim = draw.integer<std::uint8_t>(0, 8);
 
             // dtype: pick one of the common scalar types.
             // Match the ordinals that exist in Types.h.
-            const uint32_t dtype_idx = rng.next_below(8);
+            const uint32_t dtype_idx = draw.integer<std::uint32_t>(0, 7);
             switch (dtype_idx) {
                 case 0:
                     meta.dtype = ScalarType::Byte;
@@ -97,10 +96,10 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             for (uint8_t d = 0; d < ndim; ++d) {
                 const TensorDimArray::LaneIndex lane =
                     TensorDimArray::LaneIndex::check(d).expect("the rank is at most 8");
-                const uint64_t s = rng.next64() & ((uint64_t{1} << 40) - 1);
+                const uint64_t s = draw.integer<std::uint64_t>(0, (uint64_t{1} << 40) - 1);
                 sizes.set(lane, tensor_dim(static_cast<int64_t>(s)));
 
-                const uint64_t st = rng.next64() & ((uint64_t{1} << 41) - 1);
+                const uint64_t st = draw.integer<std::uint64_t>(0, (uint64_t{1} << 41) - 1);
                 strides.set(lane, tensor_dim(static_cast<int64_t>(st) - (int64_t{1} << 40)));
             }
             meta.set_shape(
@@ -145,4 +144,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

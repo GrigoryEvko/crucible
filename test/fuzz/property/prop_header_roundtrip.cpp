@@ -21,7 +21,7 @@
 // would need an arena-backed generator (future work).
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
@@ -30,15 +30,14 @@
 #include <cstddef>
 #include <cstdint>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::detail_ser;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "Serialize header write/read round-trip", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "Serialize header write/read round-trip", RunCount{1000},
+        [](Draw& draw) noexcept {
             struct Triple {
                 TraceNodeKind kind;
                 MerkleHash mh;
@@ -54,10 +53,10 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 TraceNodeKind::LOOP,
                 TraceNodeKind::TERMINAL,
             };
-            t.kind = kKinds.at(::fixy::Index<kKinds.size()>::check(rng.next_below(4))
+            t.kind = kKinds.at(::fixy::Index<kKinds.size()>::check(draw.integer<std::size_t>(0, 3))
                                    .expect("a draw below 4 is an index of the four kinds"));
-            t.mh = MerkleHash{rng.next64()};
-            t.ch = ContentHash{rng.next64()};
+            t.mh = MerkleHash{draw.word()};
+            t.ch = ContentHash{draw.word()};
             return t;
         },
         [](const auto& t) {
@@ -87,4 +86,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

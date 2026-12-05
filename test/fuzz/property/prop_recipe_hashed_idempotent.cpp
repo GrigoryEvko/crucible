@@ -21,18 +21,18 @@
 //     successive calls
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/NumericalRecipe.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "compute_recipe_hash idempotence under hashed()", cfg, [](Rng& rng) { return random_recipe(rng); },
+    holds_on_each(
+        test, plan, "compute_recipe_hash idempotence under hashed()", RunCount{1000},
+        [](Draw& draw) noexcept { return random_recipe(draw); },
         [](const NumericalRecipe& r) {
             // Property 1: hash(fresh) == hash(after hashed()).
             //   The fresh recipe has hash=0; after hashed(), hash is
@@ -55,4 +55,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

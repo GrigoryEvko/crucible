@@ -15,19 +15,19 @@
 // many iterations covers the input space.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
 #include <crucible/NumericalRecipe.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "compute_recipe_hash determinism", cfg, [](Rng& rng) { return random_recipe(rng); },
+    holds_on_each(
+        test, plan, "compute_recipe_hash determinism", RunCount{1000},
+        [](Draw& draw) noexcept { return random_recipe(draw); },
         [](const NumericalRecipe& r) {
             const auto h0 = compute_recipe_hash(r);
             for (int k = 0; k < 8; ++k) {
@@ -35,4 +35,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

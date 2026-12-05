@@ -32,7 +32,8 @@
 // dependency), so it fuzzes in isolation like compute_memory_plan.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/TraceGraph.h>
 #include <fixy/Core.h>
@@ -159,7 +160,7 @@ void copy_prefix(::fixy::FixedArray<T, N>& copy, ::fixy::View<const T> source) n
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
     using crucible::Edge;
     using crucible::OpIndex;
@@ -168,22 +169,24 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
     using crucible::TraceScratch;
     using crucible::build_trace_graph;
 
-    const Config cfg = parse_args(arguments, 20000);  // O(V·E) per iter
-
-    return run(
-        "trace_graph_csr", cfg,
+    holds_on_each(
+        test, plan, "trace_graph_csr", RunCount{1000},
         // ── Generator: random edge set over [0, num_ops) ──
-        [](Rng& rng) noexcept -> GraphSpec {
+        [](Draw& draw) noexcept -> GraphSpec {
             GraphSpec spec{};
-            spec.num_ops = 1u + rng.next_below(kMaxOps);  // [1, kMaxOps]
-            spec.num_edges = rng.next_below(kMaxEdges + 1u);  // [0, kMaxEdges]
+            spec.num_ops = draw.integer<std::uint32_t>(1, kMaxOps);
+            spec.num_edges = draw.integer<std::uint32_t>(0, kMaxEdges);
             for (uint32_t e = 0; e < spec.num_edges; ++e) {
+                const uint32_t src = draw.integer<std::uint32_t>(0, spec.num_ops - 1);
+                const uint32_t dst = draw.integer<std::uint32_t>(0, spec.num_ops - 1);
+                const uint8_t src_port = draw.integer<std::uint8_t>(0, 63);
+                const uint8_t dst_port = draw.integer<std::uint8_t>(0, 63);
                 spec.edges.update(::fixy::Index<kMaxEdges>::check(e).expect("a position of a spec is below kMaxEdges"),
-                                  [&rng, num_ops = spec.num_ops](EdgeSpec& edge_spec) noexcept {
-                                      edge_spec.src = rng.next_below(num_ops);
-                                      edge_spec.dst = rng.next_below(num_ops);
-                                      edge_spec.src_port = static_cast<uint8_t>(rng.next_below(64));
-                                      edge_spec.dst_port = static_cast<uint8_t>(rng.next_below(64));
+                                  [src, dst, src_port, dst_port](EdgeSpec& edge_spec) noexcept {
+                                      edge_spec.src = src;
+                                      edge_spec.dst = dst;
+                                      edge_spec.src_port = src_port;
+                                      edge_spec.dst_port = dst_port;
                                   });
             }
             return spec;
@@ -198,7 +201,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             const ::fixy::View<const Edge> in_run =
                 in_edges.view().window(0, num_edges).expect("a spec holds at most kMaxEdges edges");
 
-            auto test = ::foundation::effects::testing::test();
+            auto const builder = ::foundation::effects::testing::test();
             // The first build copies its CSR arrays here before its epoch
             // ends, so the rebuild in a second epoch compares with them.
             ::fixy::FixedArray<uint32_t, kMaxOps + 1> fwd_copy{};
@@ -209,7 +212,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             const bool is_first_build_correct =
                 scratch.arena.with_epoch([&](TraceScratch::Epoch& epoch) noexcept -> bool {
                     TraceGraph const& graph =
-                        *build_trace_graph(test.alloc, epoch, TraceGraphShape{.num_ops = num_ops}, in_run);
+                        *build_trace_graph(builder.alloc, epoch, TraceGraphShape{.num_ops = num_ops}, in_run);
 
                     // (A) Offset shape — forward and reverse.
                     const ::fixy::View<const uint32_t> fwd = graph.fwd_offsets.view();
@@ -274,7 +277,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             const ::fixy::FixedArray<Edge, kMaxEdges>& rev_edges = rev_edges_copy;
             return scratch.arena.with_epoch([&](TraceScratch::Epoch& epoch) noexcept -> bool {
                 TraceGraph const& graph2 =
-                    *build_trace_graph(test.alloc, epoch, TraceGraphShape{.num_ops = num_ops}, in_run2);
+                    *build_trace_graph(builder.alloc, epoch, TraceGraphShape{.num_ops = num_ops}, in_run2);
                 for (uint32_t v = 0; v <= num_ops; ++v) {
                     if (offset_at(graph2.fwd_offsets.view(), v) != offset_at(fwd.view(), v)) return false;
                     if (offset_at(graph2.rev_offsets.view(), v) != offset_at(rev.view(), v)) return false;
@@ -286,4 +289,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 return true;
             });
         });
+    return 0;
 }

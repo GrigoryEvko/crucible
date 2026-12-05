@@ -25,20 +25,20 @@
 //   - Endianness assumption bugs in the 32×32→64 multiply
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/Philox.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "Philox determinism + decorrelation", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "Philox determinism + decorrelation", RunCount{1000},
+        [](Draw& draw) noexcept {
             struct Pair {
                 uint64_t offset_a;
                 uint64_t key_a;
@@ -46,10 +46,10 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 uint64_t key_b;
             };
             Pair p{};
-            p.offset_a = rng.next64();
-            p.key_a = rng.next64();
-            p.offset_b = rng.next64();
-            p.key_b = rng.next64();
+            p.offset_a = draw.word();
+            p.key_a = draw.word();
+            p.offset_b = draw.word();
+            p.key_b = draw.word();
             return p;
         },
         [](const auto& p) {
@@ -76,4 +76,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

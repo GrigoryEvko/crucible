@@ -1,4 +1,4 @@
-// Every boundary harness, driven by Philox-generated inputs.
+// Every boundary harness, driven by the inputs of a property.
 //
 // The coverage-guided runs in test/fuzz/boundary need afl-fuzz.  This test calls
 // the same harness functions from ctest, so each harness also runs on every
@@ -12,7 +12,8 @@
 // count of the harnesses, and a walk of the list calls the harness at one
 // position.
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include "../boundary/edit_buffer.h"
 #include "../boundary/entry.h"
@@ -80,37 +81,38 @@ struct Input {
 
 // The seed at a random position of the seeds of which, or no bytes for a
 // harness with no seed.
-[[nodiscard]] boundary::EditBuffer picked_seed(HarnessIndex which, crucible::fuzz::prop::Rng& rng) noexcept {
+[[nodiscard]] boundary::EditBuffer picked_seed(HarnessIndex which, crucible::fuzz::prop::Draw& draw) noexcept {
     boundary::SeedList const seeds = seeds_of(which);
     if (seeds.size() == 0) return boundary::EditBuffer{::fixy::View<std::byte const>{}, kEditRoom};
-    std::size_t const position = rng.next_below(static_cast<std::uint32_t>(seeds.size()));
+    std::size_t const position = draw.integer<std::size_t>(0, seeds.size() - 1);
     ::fixy::View<std::byte const> const seed{seeds.get(position).expect("a position below the count")->view()};
     return boundary::EditBuffer{seed, kEditRoom};
 }
 
 // Up to eight edits: flip a bit, write an edge byte, insert or delete a
 // byte, or cut the tail.
-Input edited_seed(crucible::fuzz::prop::Rng& rng) noexcept {
+Input edited_seed(crucible::fuzz::prop::Draw& draw) noexcept {
     HarnessIndex const harness =
-        HarnessIndex::check(rng.next_below(static_cast<std::uint32_t>(kHarnessCount))).expect("a harness of the list");
-    Input input{harness, picked_seed(harness, rng)};
+        HarnessIndex::check(draw.integer<std::size_t>(0, kHarnessCount - 1)).expect("a harness of the list");
+    Input input{harness, picked_seed(harness, draw)};
 
-    const std::uint32_t edits = rng.next_below(9);
+    const std::uint32_t edits = draw.integer<std::uint32_t>(0, 8);
     for (std::uint32_t e = 0; e < edits; ++e) {
         boundary::EditBuffer& bytes = input.bytes;
-        const ::fixy::ByteCount at{
-            bytes.is_empty() ? 0 : std::size_t{rng.next_below(static_cast<std::uint32_t>(bytes.size()))}};
-        switch (rng.next_below(5)) {
+        const ::fixy::ByteCount at{bytes.is_empty() ? 0 : draw.integer<std::size_t>(0, bytes.size() - 1)};
+        switch (draw.integer<std::uint32_t>(0, 4)) {
             case 0:
-                if (!bytes.is_empty()) bytes.xor_at(at, static_cast<std::byte>(1U << rng.next_below(8)));
+                if (!bytes.is_empty())
+                    bytes.xor_at(at, static_cast<std::byte>(1U << draw.integer<std::uint32_t>(0, 7)));
                 break;
             case 1:
                 if (!bytes.is_empty()) {
-                    bytes.set_at(at, *kEdges.view().get(rng.next_below(8)).expect("an edge of the table"));
+                    bytes.set_at(at,
+                                 *kEdges.view().get(draw.integer<std::size_t>(0, 7)).expect("an edge of the table"));
                 }
                 break;
             case 2: {
-                ::fixy::FixedArray<std::byte, 1> const inserted{static_cast<std::byte>(rng.next32())};
+                ::fixy::FixedArray<std::byte, 1> const inserted{std::byte{draw.integer<std::uint8_t>(0, 0xFF)}};
                 bytes.insert_at(at, inserted.view());
                 break;
             }
@@ -127,12 +129,13 @@ Input edited_seed(crucible::fuzz::prop::Rng& rng) noexcept {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz;
-    const prop::Config cfg = prop::parse_args(arguments);
     const auto run_one = [](const Input& input) noexcept {
         run_harness(input.harness, input.bytes.view());
         return true;
     };
-    return prop::run("every boundary harness on edited seeds", cfg, edited_seed, run_one);
+    prop::holds_on_each(test, plan, "every boundary harness on edited seeds", prop::RunCount{1000}, edited_seed,
+                        run_one);
+    return 0;
 }

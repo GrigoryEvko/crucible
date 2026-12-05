@@ -79,7 +79,8 @@
 // wall time while still exercising the probe logic at realistic scale.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/CallSiteTable.h>
 #include <crucible/Types.h>
@@ -104,11 +105,13 @@ constexpr uint32_t kMaxIdentChars = 24;
 
 using Ident = ::fixy::FixedText<kMaxIdentChars>;
 
-[[nodiscard]] Ident random_ident(crucible::fuzz::prop::Rng& rng, uint32_t min_len, uint32_t max_len) noexcept {
-    const uint32_t len = min_len + rng.next_below(max_len - min_len + 1);
+// A name of a length in the range, of the characters of the alphabet.
+[[nodiscard]] Ident random_ident(crucible::fuzz::prop::Draw& draw, ::fixy::Bounds<std::uint32_t> length) noexcept {
+    const uint32_t len = draw.integer<std::uint32_t>(length.lo(), length.hi());
     Ident s{};
     for (uint32_t i = 0; i < len; ++i) {
-        s.append(kAlphabet.window(rng.next_below(kAlphabetLen), 1).expect("a draw below the count is in the alphabet"))
+        s.append(kAlphabet.window(draw.integer<std::size_t>(0, kAlphabetLen - 1), 1)
+                     .expect("a draw below the count is in the alphabet"))
             .expect("a name holds at most kMaxIdentChars characters");
     }
     return s;
@@ -151,17 +154,14 @@ void record_at(Batch const&&, unsigned) =
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    // Each iteration does O(N) inserts + O(N²) append-order scan at
-    // N=48; cap at 5k iters to keep the sanitizer-instrumented runtime
-    // reasonable under ctest's budget.
-    const Config cfg = parse_args(arguments, 5000);
+    // Each run does O(N) inserts + O(N²) append-order scan at N=48.
 
-    return run(
-        "CallSiteTable dedup + round-trip", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "CallSiteTable dedup + round-trip", RunCount{1000},
+        [](Draw& draw) noexcept {
             constexpr unsigned N = kRecords;
             Batch b{};
             b.count = 0;
@@ -171,7 +171,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 // sentinel.  Also force UINT64_MAX rejection so we
                 // never collide with CallsiteHash::sentinel(), which
                 // is reserved for end-of-region markers elsewhere.
-                uint64_t h = rng.next64();
+                uint64_t h = draw.word();
                 if (h == 0) h = 1;
                 if (h == UINT64_MAX) h = UINT64_MAX - 1;
 
@@ -188,9 +188,9 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 b.recs.set(::fixy::Index<kRecords>::check(b.count).expect("a position of a batch is below kRecords"),
                            Record{
                                .hash_raw = h,
-                               .filename = random_ident(rng, 4, 24),
-                               .funcname = random_ident(rng, 4, 16),
-                               .lineno = static_cast<int32_t>(rng.next_below(100000)),
+                               .filename = random_ident(draw, ::fixy::bounds<4U, 24U>()),
+                               .funcname = random_ident(draw, ::fixy::bounds<4U, 16U>()),
+                               .lineno = draw.integer<std::int32_t>(0, 99999),
                            });
                 ++b.count;
             }
@@ -274,4 +274,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

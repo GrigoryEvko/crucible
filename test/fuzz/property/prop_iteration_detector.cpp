@@ -36,7 +36,8 @@
 // from non-repeating input.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <crucible/IterationDetector.h>
 #include <crucible/Types.h>
@@ -94,23 +95,21 @@ void feed(const StreamSpec& spec, Stream<bool>& out) noexcept {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
 
-    Config cfg = parse_args(arguments);
-
-    return run(
-        "iteration_detector", cfg,
+    holds_on_each(
+        test, plan, "iteration_detector", RunCount{1000},
         // ── Generator: one of three stream shapes ──
-        [](Rng& rng) noexcept -> StreamSpec {
+        [](Draw& draw) noexcept -> StreamSpec {
             StreamSpec spec{};
-            spec.mode = rng.pick<Mode>();
+            spec.mode = draw.enumerator<Mode>();
             switch (spec.mode) {
                 case Mode::Distinct: {
                     // Strictly increasing, all-distinct, non-zero — no
                     // K-window ever recurs.
-                    spec.len = kK + rng.next_below(kMaxLen - kK);
-                    const uint64_t base = 1u + rng.next_below(1000u);
+                    spec.len = draw.integer<std::uint32_t>(kK, kMaxLen - 1);
+                    const uint64_t base = draw.integer<std::uint64_t>(1, 1000);
                     for (uint32_t i = 0; i < spec.len; ++i)
                         write_at_position(spec.hashes, i, base + i);
                     break;
@@ -118,22 +117,22 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 case Mode::Periodic: {
                     // Period P in [K, K+8], distinct within a period so the
                     // signature (first K) recurs only at period starts.
-                    const uint32_t period = kK + rng.next_below(9u);
-                    const uint32_t reps = 4u + rng.next_below(4u);  // [4,7]
-                    const uint64_t base = 1u + rng.next_below(1000u);
+                    const uint32_t period = draw.integer<std::uint32_t>(kK, kK + 8);
+                    const uint32_t reps = draw.integer<std::uint32_t>(4, 7);
+                    const uint64_t base = draw.integer<std::uint64_t>(1, 1000);
                     spec.len = period * reps;  // <= 13*7=91
                     for (uint32_t i = 0; i < spec.len; ++i)
                         write_at_position(spec.hashes, i, base + (i % period));
                     break;
                 }
                 case Mode::Random: {
-                    spec.len = rng.next_below(kMaxLen + 1u);  // [0, kMaxLen]
+                    spec.len = draw.integer<std::uint32_t>(0, kMaxLen);
                     for (uint32_t i = 0; i < spec.len; ++i)
-                        write_at_position(spec.hashes, i, rng.next64());
+                        write_at_position(spec.hashes, i, draw.word());
                     break;
                 }
                 default:
-                    ::fixy::unreachable();  // pick returns an enumerator of Mode
+                    ::fixy::unreachable();  // the draw gives an enumerator of Mode
             }
             return spec;
         },
@@ -183,4 +182,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             }
             return true;
         });
+    return 0;
 }

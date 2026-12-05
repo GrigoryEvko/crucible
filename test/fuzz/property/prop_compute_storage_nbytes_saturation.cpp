@@ -27,7 +27,7 @@
 //   - Arch-specific signed-vs-unsigned overflow inconsistency
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
@@ -35,14 +35,13 @@
 
 #include <cstdint>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
 
-    return run(
-        "compute_storage_nbytes saturation under stress", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "compute_storage_nbytes saturation under stress", RunCount{1000},
+        [](Draw& draw) noexcept {
             // Mix of normal-scale and overflow-inducing TensorMetas.
             // 50% normal: small sizes (1..1024), small strides
             // 30% medium: sizes 2^16..2^32, strides similar
@@ -51,33 +50,30 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             // PRODUCT of up to 8 max dims still overflows int64 — so the
             // saturation path is exercised without feeding impossible
             // (non-representable) per-dim extents.
-            const auto ndim = static_cast<uint8_t>(rng.next_below(9));  // [0, 8]
-            const uint32_t bucket = rng.next_below(100);
+            const auto ndim = draw.integer<std::uint8_t>(0, 8);
+            const uint32_t bucket = draw.integer<std::uint32_t>(0, 99);
             ::fixy::FixedArray<TensorDim, kMaxTensorNDim> sizes = zero_tensor_dims();
             ::fixy::FixedArray<TensorDim, kMaxTensorNDim> strides = zero_tensor_dims();
             for (uint8_t d = 0; d < ndim; ++d) {
                 const TensorDimArray::LaneIndex lane =
                     TensorDimArray::LaneIndex::check(d).expect("the rank is at most 8");
                 if (bucket < 50) {
-                    sizes.set(lane, tensor_dim(static_cast<int64_t>(rng.next_below(1024) + 1)));
-                    strides.set(lane, tensor_dim(static_cast<int64_t>(rng.next_below(1024) + 1)));
+                    sizes.set(lane, tensor_dim(draw.integer<std::int64_t>(1, 1024)));
+                    strides.set(lane, tensor_dim(draw.integer<std::int64_t>(1, 1024)));
                 } else if (bucket < 80) {
-                    sizes.set(lane, tensor_dim(static_cast<int64_t>(rng.next32())));
-                    strides.set(lane, tensor_dim(static_cast<int64_t>(rng.next32())));
+                    sizes.set(lane, tensor_dim(draw.integer<std::int64_t>(0, ::fixy::max_of<std::uint32_t>)));
+                    strides.set(lane, tensor_dim(draw.integer<std::int64_t>(0, ::fixy::max_of<std::uint32_t>)));
                 } else {
                     // Pathological: dims at the top of the valid range.
-                    const int64_t ceil_dim =
-                        static_cast<int64_t>(rng.next64() % (static_cast<uint64_t>(kMaxTensorDimExtent) + 1));
-                    sizes.set(lane, tensor_dim(ceil_dim));
-                    strides.set(lane, tensor_dim(static_cast<int64_t>(
-                                          rng.next64() % (static_cast<uint64_t>(kMaxTensorDimExtent) + 1))));
+                    sizes.set(lane, tensor_dim(draw.integer<std::int64_t>(0, kMaxTensorDimExtent)));
+                    strides.set(lane, tensor_dim(draw.integer<std::int64_t>(0, kMaxTensorDimExtent)));
                 }
             }
             TensorMeta m{};
             m.set_shape(mint_tensor_shape(TensorSizes{sizes.view().window(0, ndim).expect("the rank is at most 8")},
                                           TensorStrides{strides.view().window(0, ndim).expect("the rank is at most 8")})
                             .expect("two counts of one rank make a shape"));
-            m.dtype = random_scalar_type(rng);
+            m.dtype = random_scalar_type(draw);
             return m;
         },
         [](const TensorMeta& m) {
@@ -114,4 +110,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             (void)r1;
             return true;
         });
+    return 0;
 }

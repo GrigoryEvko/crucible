@@ -25,22 +25,21 @@
 // the (ops, recipe_a, recipe_b) cross-product space.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <crucible/MerkleDag.h>
 #include <crucible/NumericalRecipe.h>
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    const Config cfg = parse_args(arguments);
     // The most ops of a triple.
     static constexpr unsigned MAX = 8;
 
-    return run(
-        "compute_content_hash recipe disambiguation", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "compute_content_hash recipe disambiguation", RunCount{1000},
+        [](Draw& draw) noexcept {
             // The schema hash of each op.  An op does not copy, so the triple
             // holds the hashes, and the property builds the ops.
             struct Triple {
@@ -50,18 +49,21 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
                 NumericalRecipe recipe_b;
             };
             Triple t{};
-            t.count = static_cast<uint8_t>(rng.next_below(MAX) + 1);
+            t.count = draw.integer<std::uint8_t>(1, MAX);
             for (uint8_t i = 0; i < t.count; ++i) {
-                t.schemas.set(::fixy::Index<MAX>::check(i).expect("the count is at most MAX"),
-                              SchemaHash{rng.next64()});
+                t.schemas.set(::fixy::Index<MAX>::check(i).expect("the count is at most MAX"), SchemaHash{draw.word()});
             }
-            t.recipe_a = hashed(random_recipe(rng));
-            // Generate recipe_b until it semantically differs from
-            // recipe_a (with random inputs, this almost always passes
-            // on the first try; the loop is defensive).
-            do {
-                t.recipe_b = hashed(random_recipe(rng));
-            } while (t.recipe_b.hash == t.recipe_a.hash);
+            t.recipe_a = hashed(random_recipe(draw));
+            // A second recipe that differs from recipe_a.  When the draw
+            // gives the same recipe, as each replay past the end of the
+            // words of a shrink does, the next reduction algorithm makes
+            // it differ.  A loop that draws again would never end there.
+            t.recipe_b = hashed(random_recipe(draw));
+            if (t.recipe_b.hash == t.recipe_a.hash) {
+                NumericalRecipe changed = t.recipe_b;
+                changed.reduction_algo = next_enumerator(changed.reduction_algo);
+                t.recipe_b = hashed(changed);
+            }
             return t;
         },
         [](const auto& t) {
@@ -90,4 +92,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             if (h_b == h_none) return false;
             return true;
         });
+    return 0;
 }

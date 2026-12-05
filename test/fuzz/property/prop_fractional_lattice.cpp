@@ -43,7 +43,8 @@
 // so the boundary that broke is exercised heavily, not just sampled.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include <fixy/Core.h>
 #include <foundation/algebra/lattices/FractionalLattice.h>
@@ -54,7 +55,7 @@ namespace {
 
 using ::foundation::algebra::lattices::Rational;
 using ::foundation::algebra::lattices::FractionalLattice;
-using crucible::fuzz::prop::Rng;
+using crucible::fuzz::prop::Draw;
 using W = Rational::wide_signed;  // __int128
 
 inline constexpr std::int64_t kMax = Rational::MAX_SAFE_MAGNITUDE;  // 2^31
@@ -74,30 +75,30 @@ struct PairSpec {
 };
 
 // One share of the carrier: den in [1, 2^31], num in [0, den].
-[[nodiscard]] Rational gen_random(Rng& rng) noexcept {
-    const std::int64_t den = 1 + static_cast<std::int64_t>(rng.next_below(static_cast<uint32_t>(kMax)));  // [1, 2^31]
-    const std::int64_t num = static_cast<std::int64_t>(rng.next_below(static_cast<uint32_t>(den) + 1u));  // [0, den]
+[[nodiscard]] Rational gen_random(Draw& draw) noexcept {
+    const std::int64_t den = draw.integer<std::int64_t>(1, kMax);
+    const std::int64_t num = draw.integer<std::int64_t>(0, den);
     return Rational{num, den};
 }
-[[nodiscard]] std::int64_t boundary_value(Rng& rng) noexcept {
+[[nodiscard]] std::int64_t boundary_value(Draw& draw) noexcept {
     constexpr ::fixy::FixedArray<std::int64_t, 5> corners{0, 1, std::int64_t{1} << 30, kMax - 1, kMax};
-    return corners.at(
-        ::fixy::Index<corners.size()>::check(rng.next_below(5u)).expect("a draw below 5 is an index of the corners"));
+    return corners.at(::fixy::Index<corners.size()>::check(draw.integer<std::size_t>(0, 4))
+                          .expect("a draw below 5 is an index of the corners"));
 }
-[[nodiscard]] Rational gen_boundary(Rng& rng) noexcept {
-    std::int64_t num = boundary_value(rng);
-    std::int64_t den = boundary_value(rng);
+[[nodiscard]] Rational gen_boundary(Draw& draw) noexcept {
+    std::int64_t num = boundary_value(draw);
+    std::int64_t den = boundary_value(draw);
     if (den == 0) den = 1;  // denominator must be positive + well-formed
     if (num > den) return Rational{den, num};
     return Rational{num, den};
 }
-[[nodiscard]] Rational gen_small(Rng& rng) noexcept {
-    const std::int64_t den = 1 + static_cast<std::int64_t>(rng.next_below(64u));
-    return Rational{static_cast<std::int64_t>(rng.next_below(static_cast<uint32_t>(den) + 1u)), den};
+[[nodiscard]] Rational gen_small(Draw& draw) noexcept {
+    const std::int64_t den = draw.integer<std::int64_t>(1, 64);
+    return Rational{draw.integer<std::int64_t>(0, den), den};
 }
-[[nodiscard]] Rational gen_dyadic(Rng& rng) noexcept {
-    const std::int64_t den = std::int64_t{1} << rng.next_below(32u);  // [1, 2^31]
-    const std::int64_t num = static_cast<std::int64_t>(rng.next_below(static_cast<uint32_t>(den) + 1u));
+[[nodiscard]] Rational gen_dyadic(Draw& draw) noexcept {
+    const std::int64_t den = std::int64_t{1} << draw.integer<std::uint32_t>(0, 31);  // [1, 2^31]
+    const std::int64_t num = draw.integer<std::int64_t>(0, den);
     return Rational{num, den};
 }
 
@@ -126,33 +127,31 @@ struct PairSpec {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
 
-    const Config cfg = parse_args(arguments, 2000000);
-
-    return run(
-        "fractional_lattice", cfg,
+    holds_on_each(
+        test, plan, "fractional_lattice", RunCount{1000},
         // ── Generator ──
-        [](Rng& rng) noexcept -> PairSpec {
+        [](Draw& draw) noexcept -> PairSpec {
             PairSpec spec{};
-            spec.mode = rng.pick<Mode>();
+            spec.mode = draw.enumerator<Mode>();
             switch (spec.mode) {
                 case Mode::Random:
-                    spec.a = gen_random(rng);
-                    spec.b = gen_random(rng);
+                    spec.a = gen_random(draw);
+                    spec.b = gen_random(draw);
                     break;
                 case Mode::Boundary:
-                    spec.a = gen_boundary(rng);
-                    spec.b = gen_boundary(rng);
+                    spec.a = gen_boundary(draw);
+                    spec.b = gen_boundary(draw);
                     break;
                 case Mode::Small:
-                    spec.a = gen_small(rng);
-                    spec.b = gen_small(rng);
+                    spec.a = gen_small(draw);
+                    spec.b = gen_small(draw);
                     break;
                 case Mode::Dyadic:
-                    spec.a = gen_dyadic(rng);
-                    spec.b = gen_dyadic(rng);
+                    spec.a = gen_dyadic(draw);
+                    spec.b = gen_dyadic(draw);
                     break;
                 default:
                     ::fixy::unreachable();
@@ -200,4 +199,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }

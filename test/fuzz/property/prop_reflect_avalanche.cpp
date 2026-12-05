@@ -23,7 +23,7 @@
 // Max ≤ 56 (similarly anomalous).
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
 #include "random_input.h"
 
 #include <fixy/Core.h>
@@ -49,29 +49,27 @@ struct PerturbedPair {
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
     using namespace crucible::fuzz::prop;
-    Config cfg = parse_args(arguments);
-    if (cfg.iterations < 10000) cfg.iterations = 10000;
 
-    // Aggregate stats across iterations.  static so the property
-    // closure (per-iteration check) can update them.
-    static int64_t total_flips = 0;
-    static int min_flips = 65;
-    static int max_flips = -1;
-    static int64_t samples = 0;
+    // Aggregate stats across runs, which the check of each run updates.
+    // The statistics need at least 10000 samples.
+    int64_t total_flips = 0;
+    int min_flips = 65;
+    int max_flips = -1;
+    int64_t samples = 0;
 
-    int rc = run(
-        "hash avalanche statistics", cfg,
-        [](Rng& rng) {
+    holds_on_each(
+        test, plan, "hash avalanche statistics", RunCount{10000},
+        [](Draw& draw) noexcept {
             PerturbedPair p{};
-            p.base.a = rng.next64();
-            p.base.b = rng.next64();
-            p.base.c = rng.next64();
-            p.base.d = rng.next64();
+            p.base.a = draw.word();
+            p.base.b = draw.word();
+            p.base.c = draw.word();
+            p.base.d = draw.word();
             p.perturbed = p.base;
-            p.bit_idx = static_cast<uint8_t>(rng.next_below(256));
+            p.bit_idx = draw.integer<std::uint8_t>(0, 255);
             // The field of the bit: a, b, c or d, for a bit below 256.
             const auto field_of = [&p](unsigned const word) noexcept -> uint64_t& {
                 switch (word) {
@@ -88,7 +86,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             field_of(p.bit_idx / 64u) ^= (uint64_t{1} << static_cast<unsigned>(p.bit_idx % 64));
             return p;
         },
-        [](const PerturbedPair& p) {
+        [&total_flips, &min_flips, &max_flips, &samples](const PerturbedPair& p) {
             const uint64_t h_base = ::fixy::hash(p.base).raw();
             const uint64_t h_pert = ::fixy::hash(p.perturbed).raw();
             const uint64_t diff = h_base ^ h_pert;
@@ -103,32 +101,30 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             return popcount > 0;
         });
 
-    if (rc == 0) {
-        const double mean = static_cast<double>(total_flips) / static_cast<double>(samples);
-        ::fixy::report(::fixy::Sink::Err,
-                       "[prop] avalanche stats over {} samples: "
-                       "mean={}, min={}, max={}\n",
-                       samples, mean, min_flips, max_flips);
+    const double mean = static_cast<double>(total_flips) / static_cast<double>(samples);
+    ::fixy::report(::fixy::Sink::Err,
+                   "[prop] avalanche stats over {} samples: "
+                   "mean={}, min={}, max={}\n",
+                   samples, mean, min_flips, max_flips);
 
-        // Aggregate property: after enough samples, mean should be
-        // within ±2 of the ideal 32.0 (1.4σ from CLT noise floor
-        // at 10K samples).  min/max gates catch outliers that the
-        // per-iteration check might miss.
-        if (mean < 30.0 || mean > 34.0) {
-            ::fixy::report(::fixy::Sink::Err,
-                           "FAIL: mean flip-count {} outside [30, 34]; "
-                           "hash avalanche degraded.\n",
-                           mean);
-            return 1;
-        }
-        if (min_flips < 8) {
-            ::fixy::report(::fixy::Sink::Err, "FAIL: minimum flip-count {} < 8; stuck-bit anomaly.\n", min_flips);
-            return 1;
-        }
-        if (max_flips > 56) {
-            ::fixy::report(::fixy::Sink::Err, "FAIL: maximum flip-count {} > 56; over-amplification.\n", max_flips);
-            return 1;
-        }
+    // Aggregate property: after enough samples, mean should be
+    // within ±2 of the ideal 32.0 (1.4σ from CLT noise floor
+    // at 10K samples).  min/max gates catch outliers that the
+    // per-iteration check might miss.
+    if (mean < 30.0 || mean > 34.0) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "FAIL: mean flip-count {} outside [30, 34]; "
+                       "hash avalanche degraded.\n",
+                       mean);
+        return 1;
     }
-    return rc;
+    if (min_flips < 8) {
+        ::fixy::report(::fixy::Sink::Err, "FAIL: minimum flip-count {} < 8; stuck-bit anomaly.\n", min_flips);
+        return 1;
+    }
+    if (max_flips > 56) {
+        ::fixy::report(::fixy::Sink::Err, "FAIL: maximum flip-count {} > 56; over-amplification.\n", max_flips);
+        return 1;
+    }
+    return 0;
 }

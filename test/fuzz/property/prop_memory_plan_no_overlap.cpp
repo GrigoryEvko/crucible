@@ -49,7 +49,8 @@
 // construct-and-call-without-start() shape is sound.
 // ═══════════════════════════════════════════════════════════════════
 
-#include "property_runner.h"
+#include "property_main.h"
+#include "random_input.h"
 
 #include "../../plan_rig.h"
 
@@ -133,30 +134,30 @@ void spec_at(SlotSet const&&, Rest&&...) =
 
 }  // namespace
 
-int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible::fuzz::prop;
     using crucible::TensorSlot;
     using crucible::OpIndex;
     using crucible::PoolAllocator;
     using crucible::live_intervals_disjoint_at;
 
-    Config cfg = parse_args(arguments);
-
-    return run(
-        "memory_plan_no_overlap", cfg,
+    holds_on_each(
+        test, plan, "memory_plan_no_overlap", RunCount{1000},
         // ── Generator: random slot set with bounded interleaving ──
-        [](Rng& rng) noexcept -> SlotSet {
+        [](Draw& draw) noexcept -> SlotSet {
             SlotSet set{};
-            set.count = 1u + rng.next_below(kMaxSlots);  // [1, kMaxSlots]
+            set.count = draw.integer<std::uint32_t>(1, kMaxSlots);
             for (uint32_t i = 0; i < set.count; ++i) {
-                const uint32_t a = rng.next_below(kMaxOp);
-                const uint32_t b = rng.next_below(kMaxOp);
+                const uint32_t a = draw.integer<std::uint32_t>(0, kMaxOp - 1);
+                const uint32_t b = draw.integer<std::uint32_t>(0, kMaxOp - 1);
+                const uint64_t nbytes = draw.integer<std::uint64_t>(1, kMaxSlotBytes);
+                const bool is_external = draw.integer<std::uint8_t>(0, 3) == 0;
                 set.specs.update(::fixy::Index<kMaxSlots>::check(i).expect("a position of a set is below kMaxSlots"),
-                                 [&rng, a, b](SlotSpec& spec) noexcept {
+                                 [a, b, nbytes, is_external](SlotSpec& spec) noexcept {
                                      spec.birth = a < b ? a : b;
                                      spec.death = a < b ? b : a;
-                                     spec.nbytes = 1ull + rng.next_below(static_cast<uint32_t>(kMaxSlotBytes));
-                                     spec.is_external = (rng.next_below(4) == 0);
+                                     spec.nbytes = nbytes;
+                                     spec.is_external = is_external;
                                  });
             }
             return set;
@@ -175,11 +176,11 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             const ::fixy::View<TensorSlot const> given_slots1 =
                 slots1.window(0, num_slots).expect("a set holds at most kMaxSlots slots");
 
-            auto test = ::foundation::effects::testing::test();
+            auto const planner = ::foundation::effects::testing::test();
             // The planner plans a copy of the slots of the set, and the plan
             // holds the planned copy (test/plan_rig.h).
             const crucible::DagRef<crucible::MemoryPlan> plan_storage1 =
-                crucible::test::plan_in_arena(test.alloc, slot_arena, given_slots1)
+                crucible::test::plan_in_arena(planner.alloc, slot_arena, given_slots1)
                     .expect("the slots of a set are below 2^20 bytes");
             const crucible::MemoryPlan& plan1 = *plan_storage1;
             const ::fixy::View<TensorSlot const> set_slots1 = plan1.slots.view();
@@ -223,7 +224,7 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
             const ::fixy::View<TensorSlot const> given_slots2 =
                 slots2.window(0, num_slots).expect("a set holds at most kMaxSlots slots");
             const crucible::DagRef<crucible::MemoryPlan> plan_storage2 =
-                crucible::test::plan_in_arena(test.alloc, slot_arena, given_slots2)
+                crucible::test::plan_in_arena(planner.alloc, slot_arena, given_slots2)
                     .expect("the slots of a set are below 2^20 bytes");
             const crucible::MemoryPlan& plan2 = *plan_storage2;
             const ::fixy::View<TensorSlot const> set_slots2 = plan2.slots.view();
@@ -235,4 +236,5 @@ int crucible::fuzz::prop::run_property(::fixy::os::Args const arguments) {
 
             return true;
         });
+    return 0;
 }
