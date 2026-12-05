@@ -1,17 +1,24 @@
 // Tests of the packed words of foundation/core/PackedWord.h: each operation
 // at run time, each refusal, and a property test against the shift and the
-// mask of a hand-written word.
+// mask of a hand-written word.  The property runs on fixy/check/Property.h,
+// which shrinks a failure to a small input.
 
 #include <foundation/core/PackedWord.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::BitField;
 using ::foundation::core::PackedWord;
 
@@ -79,40 +86,45 @@ void test_refusals() {
 
 // The property: a random word, refused or not as the hand-written mask says,
 // gives the fields that the hand-written shifts give, and a random value into
-// a random field gives the word of the hand-written mask and or.  The stream
-// has a fixed seed.
-void test_against_the_hand_written_word() {
-    ::crucible::test::PhiloxStream stream{0x9ACCu};
-    for (int step = 0; step < 4096; ++step) {
-        auto const raw = static_cast<std::uint16_t>(stream.below(0x10000u));
-        bool is_parsed = false;
-        for (Kinds const word : Kinds::from_bits(raw)) {
-            is_parsed = true;
-            CRUCIBLE_FATAL_INVARIANT(word.get<Tags>() == (raw & 0x3FFu) && word.get<Data>() == ((raw >> 10) & 0x1Fu));
-            auto const byte = static_cast<std::uint8_t>(stream.below(0x100u));
-            CRUCIBLE_FATAL_INVARIANT(word.with_fitting<Tags>(byte).bits()
-                                     == static_cast<std::uint16_t>((raw & ~0x3FFu) | byte));
-            auto const wide = static_cast<std::uint32_t>(stream.below(0x100000u));
-            CRUCIBLE_FATAL_INVARIANT(word.with_low_bits<Data>(wide).bits()
-                                     == static_cast<std::uint16_t>((raw & ~0x7C00u) | ((wide & 0x1Fu) << 10)));
-            auto const tags = static_cast<std::uint16_t>(stream.below(0x800u));
-            bool is_tagged = false;
-            for (Kinds const tagged : word.with<Tags>(tags)) {
-                is_tagged = true;
-                CRUCIBLE_FATAL_INVARIANT(tagged.bits() == static_cast<std::uint16_t>((raw & ~0x3FFu) | tags));
-            }
-            CRUCIBLE_FATAL_INVARIANT(is_tagged == (tags < 0x400u));
-            auto const data = static_cast<std::uint8_t>(stream.below(0x40u));
-            bool is_marked = false;
-            for (Kinds const marked : word.with<Data>(data)) {
-                is_marked = true;
-                auto const expected = static_cast<std::uint16_t>((raw & ~0x7C00u) | (std::uint32_t{data} << 10));
-                CRUCIBLE_FATAL_INVARIANT(marked.bits() == expected);
-            }
-            CRUCIBLE_FATAL_INVARIANT(is_marked == (data < 0x20u));
-        }
-        CRUCIBLE_FATAL_INVARIANT(is_parsed == ((raw & 0x8000u) == 0));
-    }
+// a random field gives the word of the hand-written mask and or.  A run draws
+// each value first, so a failure shrinks each of them.
+void test_against_the_hand_written_word(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a PackedWord agrees with the shifts and the masks of a hand-written word", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 std::uint16_t const raw = draw.integer<std::uint16_t>(0, 0xFFFF);
+                 std::uint8_t const byte = draw.integer<std::uint8_t>(0, 0xFF);
+                 std::uint32_t const wide = draw.integer<std::uint32_t>(0, 0xFFFFF);
+                 std::uint16_t const tags = draw.integer<std::uint16_t>(0, 0x7FF);
+                 std::uint8_t const data = draw.integer<std::uint8_t>(0, 0x3F);
+                 bool is_agreed = true;
+                 bool is_parsed = false;
+                 for (Kinds const word : Kinds::from_bits(raw)) {
+                     is_parsed = true;
+                     is_agreed =
+                         is_agreed && word.get<Tags>() == (raw & 0x3FFu) && word.get<Data>() == ((raw >> 10) & 0x1Fu);
+                     is_agreed =
+                         is_agreed
+                         && word.with_fitting<Tags>(byte).bits() == static_cast<std::uint16_t>((raw & ~0x3FFu) | byte);
+                     is_agreed = is_agreed
+                              && word.with_low_bits<Data>(wide).bits()
+                                     == static_cast<std::uint16_t>((raw & ~0x7C00u) | ((wide & 0x1Fu) << 10));
+                     bool is_tagged = false;
+                     for (Kinds const tagged : word.with<Tags>(tags)) {
+                         is_tagged = true;
+                         is_agreed = is_agreed && tagged.bits() == static_cast<std::uint16_t>((raw & ~0x3FFu) | tags);
+                     }
+                     is_agreed = is_agreed && is_tagged == (tags < 0x400u);
+                     bool is_marked = false;
+                     for (Kinds const marked : word.with<Data>(data)) {
+                         is_marked = true;
+                         auto const expected =
+                             static_cast<std::uint16_t>((raw & ~0x7C00u) | (std::uint32_t{data} << 10));
+                         is_agreed = is_agreed && marked.bits() == expected;
+                     }
+                     is_agreed = is_agreed && is_marked == (data < 0x20u);
+                 }
+                 return is_agreed && is_parsed == ((raw & 0x8000u) == 0);
+             });
 }
 
 // Each word of 16 bits: from_bits gives a packed word exactly when bit 15 is
@@ -140,12 +152,12 @@ void test_each_word_of_sixteen_bits() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_operations();
     test_fitting_writes();
     test_low_bit_writes();
     test_refusals();
-    test_against_the_hand_written_word();
+    test_against_the_hand_written_word(test, plan);
     test_each_word_of_sixteen_bits();
     return 0;
 }

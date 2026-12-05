@@ -2,7 +2,7 @@
 
 // The elements and the oracle of the tests of a SegmentList and of a LiveList.
 // The oracle holds the values that the reads of a list or of a prefix must
-// give, and require_agreement compares each read with it.
+// give, and has_agreement compares each read with it.
 
 #include <fixy/check/Check.h>
 #include <foundation/core/Array.h>
@@ -47,6 +47,18 @@ template <class T>
     }
 }
 
+// The slots of segment 0 of a list of T: the least power of two of slots
+// that holds at least 256 bytes.  The elements of the tests give 256, 32, 4
+// and 1 slots.
+template <class T>
+inline constexpr std::size_t first_slots_of = [] {
+    std::size_t slots = 1;
+    while (slots * sizeof(T) < 256) {
+        slots *= 2;
+    }
+    return slots;
+}();
+
 inline constexpr std::size_t oracle_slots = 1024;
 
 // The values that a list must hold: a FixedArray and a count.
@@ -65,54 +77,53 @@ struct Oracle final {
     }
 };
 
-// Each read of a list or of a prefix gives the first elements of the oracle in
-// order, and no element past them: get, the loop, the walk with each kind of
-// terminal, and the walk of the segments.  Complexity: O(count).
-template <class Test, class Reads>
-void require_first_elements(Test const& test, Reads const& reads, Oracle const& oracle, std::size_t count) {
+// True when each read of a list or of a prefix gives the first elements of
+// the oracle in order, and no element past them: get, the loop, the walk with
+// each kind of terminal, and the walk of the segments.  The count is at most
+// the count of the oracle.  Complexity: O(count).
+template <class Reads>
+[[nodiscard]] bool has_first_elements(Reads const& reads, Oracle const& oracle, std::size_t count) noexcept {
     using T = std::remove_const_t<typename Reads::element_type>;
-    CRUCIBLE_TEST_ASSERT(test, reads.size() == count);
+    if (reads.size() != count) return false;
     for (std::size_t position = 0; position != count; ++position) {
         T const& element = *reads.get(position).expect("the position is below the count");
-        CRUCIBLE_TEST_ASSERT(test, holds(element, oracle.at(position)));
+        if (!holds(element, oracle.at(position))) return false;
     }
     for (std::size_t past = 0; past != 3; ++past) {
-        CRUCIBLE_TEST_ASSERT(test, reads.get(count + past).is_none());
-        CRUCIBLE_TEST_ASSERT(test, reads.get(~past).is_none());
+        if (reads.get(count + past).is_some() || reads.get(~past).is_some()) return false;
     }
     std::size_t position = 0;
     for (T const& element : reads) {
-        CRUCIBLE_TEST_ASSERT(test, holds(element, oracle.at(position)));
+        if (position == count || !holds(element, oracle.at(position))) return false;
         ++position;
     }
-    CRUCIBLE_TEST_ASSERT(test, position == count);
+    if (position != count) return false;
     std::size_t const folded =
         reads.walk().fold(std::size_t{0}, [&oracle, count](std::size_t at, T const& element) noexcept {
             return at < count && holds(element, oracle.at(at)) ? at + 1 : count + 1;
         });
-    CRUCIBLE_TEST_ASSERT(test, folded == count && reads.walk().size() == count);
+    if (folded != count || reads.walk().size() != count) return false;
     // Each run starts where the run before it ended, and no run is empty.
     std::size_t walked = 0;
     for (::foundation::core::View<T const> run : reads.segments()) {
-        CRUCIBLE_TEST_ASSERT(test, run.size() != 0);
+        if (run.size() == 0) return false;
         for (T const& element : run) {
-            CRUCIBLE_TEST_ASSERT(test, holds(element, oracle.at(walked)));
+            if (walked == count || !holds(element, oracle.at(walked))) return false;
             ++walked;
         }
     }
-    CRUCIBLE_TEST_ASSERT(test, walked == count);
+    if (walked != count) return false;
     if (count == 0) {
-        CRUCIBLE_TEST_ASSERT(test, reads.last().is_none());
-    } else {
-        T const& last = *reads.last().expect("the reads give an element");
-        CRUCIBLE_TEST_ASSERT(test, holds(last, oracle.at(count - 1)));
+        return reads.last().is_none();
     }
+    T const& last = *reads.last().expect("the reads give an element");
+    return holds(last, oracle.at(count - 1));
 }
 
-// Each read gives all the elements of the oracle.
-template <class Test, class Reads>
-void require_agreement(Test const& test, Reads const& reads, Oracle const& oracle) {
-    require_first_elements(test, reads, oracle, oracle.count);
+// True when each read gives all the elements of the oracle.
+template <class Reads>
+[[nodiscard]] bool has_agreement(Reads const& reads, Oracle const& oracle) noexcept {
+    return has_first_elements(reads, oracle, oracle.count);
 }
 
 // True when a count is one before, at, or one after the end of a segment, for

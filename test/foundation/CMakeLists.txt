@@ -3725,6 +3725,7 @@ foundation_neg_compile_test(neg_scope_permission_key_outside_door
 foundation_test(test_alloc_root)
 target_link_libraries(test_alloc_root PRIVATE fixy)
 foundation_test(test_core_ref)
+crucible_property_test(test_core_ref)
 # The holder of foundation/core/Immortal.h: a fill and a read through a Ref,
 # no destructor of the payload at the end of the holder, and the two
 # refusals in a child process through the Check family of fixy.
@@ -5788,6 +5789,7 @@ target_link_libraries(test_core_keyed PRIVATE fixy)
 # the element of its low bits, a move leaves the source empty, and a bad
 # count ends the process.
 foundation_test(test_core_masked_array)
+crucible_property_test(test_core_masked_array)
 
 # Each owner of heap storage of the base meets the hazards of a move: a
 # self-move, a move from a child that the old value owns, a moved-from
@@ -5810,6 +5812,7 @@ foundation_neg_compile_test(neg_core_owner_state_mark_no_release
 # gives Full, which holds the value of a linear element.  Each element ends one
 # time, and the model of a FixedArray and a count agrees with each step.
 foundation_test(test_core_list)
+crucible_property_test(test_core_list)
 
 # An IndexOrder holds each key of N positions one time, in the order of its
 # first insert, and the count of its list is the count of its set bits.
@@ -5879,6 +5882,7 @@ foundation_neg_compile_test(neg_core_grow_text_view_across_append
 # pinned element in place, drains a linear element to its consumer, and lets
 # two threads read it through the typed thread door.
 foundation_test(test_core_segment_list)
+crucible_property_test(test_core_segment_list)
 
 # An append takes the allocation capability, a list does not copy, and append
 # refuses an element whose address is its identity.
@@ -5969,6 +5973,7 @@ foundation_neg_compile_test(neg_core_sealed_of_linear_list
 # its appends, and one writer appends while three readers compare each prefix
 # with the oracle.
 foundation_test(test_core_live_list)
+crucible_property_test(test_core_live_list)
 
 # An append takes the proof of the one writer, and a proof of another owner names
 # another writer.  The list does not move.  test/fixy has the fixtures of the
@@ -6057,6 +6062,7 @@ foundation_neg_compile_test(neg_core_heap_bit_set_mint_raw_count
 # its last field and a value past the width of a field, and agrees with the
 # shift and the mask of a hand-written word.
 foundation_test(test_core_packed_word)
+crucible_property_test(test_core_packed_word)
 
 # A layout of a PackedWord fits its word and names each tag one time, and get
 # and with take only a tag of the layout.
@@ -6102,6 +6108,7 @@ foundation_neg_compile_test(neg_core_generation_live_bit_cast
 # values in the order of the slots, and agrees with a model of the slots under
 # random inserts, removes and reads.
 foundation_test(test_core_slot_map)
+crucible_property_test(test_core_slot_map)
 
 # A SlotMap takes the key of its own domain and no number, does not copy, and
 # its mint takes the allocation capability, a value that moves with no throw
@@ -6196,6 +6203,7 @@ foundation_neg_compile_test(neg_core_slot_map_build_into_temporary_map
 # FixedArray and a count.  The target wraps the allocator of the C library,
 # as test_core_hole does, so the test counts each allocation of the door.
 foundation_test(test_core_small_list)
+crucible_property_test(test_core_small_list)
 target_link_options(test_core_small_list PRIVATE -Wl,--wrap=malloc,--wrap=aligned_alloc,--wrap=calloc,--wrap=free)
 
 # A SmallList takes the allocation capability at an append, does not copy,

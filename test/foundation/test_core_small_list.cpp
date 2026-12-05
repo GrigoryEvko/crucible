@@ -2,7 +2,8 @@
 // inline slots with no allocation, the spill to the heap and its doublings,
 // Full at the maximum, take_last and clear, the frame doors, the moves, the
 // lend count, and a property test against a model of a FixedArray and a
-// count.
+// count.  The property runs on fixy/check/Property.h, which shrinks a failure
+// to a short sequence of steps.
 //
 // The target links with the linker option --wrap for malloc, aligned_alloc,
 // calloc and free (test/foundation/CMakeLists.txt).  Each call of the
@@ -17,12 +18,14 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/List.h>
 #include <foundation/effects/Effect.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -69,7 +72,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
+using ::foundation::core::FixedList;
 using ::foundation::core::Index;
 using ::foundation::core::mint_small_list;
 using ::foundation::core::Quantity;
@@ -322,63 +330,88 @@ void test_lent_list_refuses_changes(::fixy::TestRunnerCtx const& test) {
 
 // ── The property test ──────────────────────────────────────────────────────
 
+// One step of the property of a SmallList: an append of the value when the
+// choice is below 10, a take when it is below 15, and else a clear when the
+// gate is 0.
+struct SmallStep {
+    std::uint64_t value = 0;
+    std::uint32_t choice = 0;
+    std::uint32_t gate = 0;
+};
+
+// The most steps of one run, and the count of the runs: about 8192 steps, at
+// 128 steps in a run on average.  A run of about 128 steps fills the list to
+// its maximum.
+inline constexpr std::size_t kMaxSmallSteps = 256;
+inline constexpr std::uint64_t kSmallRuns = 64;
+
 // The property: random appends, takes and clears keep the list equal to a
 // model of a FixedArray and a count, across the inline slots and the heap, an
 // append gives Full exactly at the maximum, and the allocations agree with
 // the growths of the model: one at the spill, and one at each doubling after
-// it.  A clear keeps the storage, so the capacity of the model only grows.
-void test_list_agrees_with_the_model() {
-    constexpr std::size_t maximum = 40;
-    constexpr std::size_t inline_count = 3;
-    ::crucible::test::PhiloxStream stream{0x5A110003u};
-    std::size_t const takes_before = allocator_takes;
-    std::size_t expected_takes = 0;
-    {
-        SmallList<std::uint64_t, inline_count> list = mint_small_list<std::uint64_t, inline_count>(Maximum{maximum});
-        FixedArray<std::uint64_t, maximum> model{};
-        std::size_t count = 0;
-        std::size_t capacity = inline_count;
-        for (int step = 0; step < 8192; ++step) {
-            std::uint64_t const choice = stream.below(16);
-            if (choice < 10) {
-                std::uint64_t const value = stream.next_wide();
-                bool const is_appended = list.append(allocation(), value).is_ok();
-                CRUCIBLE_FATAL_INVARIANT(is_appended == (count < maximum));
-                if (is_appended) {
-                    if (count == capacity) {
-                        capacity = capacity * 2 < maximum ? capacity * 2 : maximum;
-                        ++expected_takes;
-                    }
-                    model.set(Index<maximum>::check(count).expect("the count is below the maximum"), value);
-                    ++count;
-                }
-            } else if (choice < 15) {
-                auto taken = list.take_last();
-                CRUCIBLE_FATAL_INVARIANT(taken.is_some() == (count != 0));
-                if (count != 0) {
-                    --count;
-                    std::uint64_t const expected = model.at(Index<maximum>::check(count).expect("below"));
-                    CRUCIBLE_FATAL_INVARIANT(std::move(taken).expect("the list holds an element") == expected);
-                }
-            } else if (stream.below(4) == 0) {
-                list.clear();
-                count = 0;
-            }
-            View<std::uint64_t const> const expected = model.view().window(0, count).expect("the count fits");
-            CRUCIBLE_FATAL_INVARIANT(list.size() == count);
-            CRUCIBLE_FATAL_INVARIANT(list.with_view([&expected](View<std::uint64_t const> run) noexcept {
-                return ::foundation::core::equal(run, expected);
-            }));
-            CRUCIBLE_FATAL_INVARIANT(allocator_takes - takes_before == expected_takes);
-        }
-    }
-    CRUCIBLE_FATAL_INVARIANT(expected_takes != 0);
+// it.  A clear keeps the storage, so the capacity of the model only grows.  A
+// run draws its steps first, so a failure shrinks to a short sequence, and at
+// least one run spills to the heap.
+void test_list_agrees_with_the_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    std::uint64_t spilled_runs = 0;
+    property(test, plan, "a SmallList agrees with its model and allocates at each growth of the model",
+             RunCount{kSmallRuns}, [&spilled_runs](Draw& draw) noexcept {
+                 constexpr std::size_t maximum = 40;
+                 constexpr std::size_t inline_count = 3;
+                 FixedList<SmallStep, kMaxSmallSteps> const steps = draw.list<kMaxSmallSteps>([](Draw& inner) noexcept {
+                     std::uint64_t const value = inner.word();
+                     std::uint32_t const choice = inner.integer<std::uint32_t>(0, 15);
+                     std::uint32_t const gate = inner.integer<std::uint32_t>(0, 3);
+                     return SmallStep{.value = value, .choice = choice, .gate = gate};
+                 });
+                 std::size_t const takes_before = allocator_takes;
+                 std::size_t expected_takes = 0;
+                 SmallList<std::uint64_t, inline_count> list =
+                     mint_small_list<std::uint64_t, inline_count>(Maximum{maximum});
+                 FixedArray<std::uint64_t, maximum> model{};
+                 std::size_t count = 0;
+                 std::size_t capacity = inline_count;
+                 for (SmallStep const& step : steps) {
+                     if (step.choice < 10) {
+                         bool const is_appended = list.append(allocation(), step.value).is_ok();
+                         if (is_appended != (count < maximum)) return false;
+                         if (is_appended) {
+                             if (count == capacity) {
+                                 capacity = capacity * 2 < maximum ? capacity * 2 : maximum;
+                                 ++expected_takes;
+                             }
+                             model.set(Index<maximum>::check(count).expect("the count is below the maximum"),
+                                       step.value);
+                             ++count;
+                         }
+                     } else if (step.choice < 15) {
+                         auto taken = list.take_last();
+                         if (taken.is_some() != (count != 0)) return false;
+                         if (count != 0) {
+                             --count;
+                             std::uint64_t const expected = model.at(Index<maximum>::check(count).expect("below"));
+                             if (std::move(taken).expect("the list holds an element") != expected) return false;
+                         }
+                     } else if (step.gate == 0) {
+                         list.clear();
+                         count = 0;
+                     }
+                     View<std::uint64_t const> const expected = model.view().window(0, count).expect("the count fits");
+                     bool const is_same =
+                         list.size() == count && list.with_view([&expected](View<std::uint64_t const> run) noexcept {
+                             return ::foundation::core::equal(run, expected);
+                         });
+                     if (!is_same || allocator_takes - takes_before != expected_takes) return false;
+                 }
+                 if (expected_takes != 0) ++spilled_runs;
+                 return true;
+             });
+    CRUCIBLE_FATAL_INVARIANT(spilled_runs != 0);
 }
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_inline_appends_allocate_nothing();
     test_inline_moves();
     test_heap_moves();
@@ -387,6 +420,6 @@ int main() {
     test_full_at_the_maximum();
     test_full_below_the_inline_slots();
     test_lent_list_refuses_changes(test);
-    test_list_agrees_with_the_model();
+    test_list_agrees_with_the_model(test, plan);
     return 0;
 }

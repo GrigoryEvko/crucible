@@ -2,7 +2,8 @@
 // the refusal of a stale or a forged key, the stack of the free slots, the
 // retirement of a slot at its last generation, the walk in the order of
 // the slots, the end of each value, and a property test against a model of
-// the slots.
+// the slots.  The property runs on fixy/check/Property.h, which shrinks a
+// failure to a short sequence of steps.
 
 #include <foundation/core/SlotMap.h>
 
@@ -10,14 +11,16 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/List.h>
 #include <foundation/effects/Effect.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <fixy/os/Process.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +29,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::FixedList;
 using ::foundation::core::Index;
@@ -667,6 +674,43 @@ struct SlotModel {
     bool is_retired = false;
 };
 
+// One step of the property of a SlotMap.  The choice picks the operation:
+// an insert below 5, a remove below 8, a read below 10, and else a run of
+// cycles.  A cycle inserts the value at the top of the stack of the free
+// slots and removes it with its key, so a slot of a narrow generation
+// retires in a short run.  The source picks the probe of a remove or a read:
+// the forged word for 0, the recent key at the probe position for 8 or more,
+// and else the key of the last insert.  An insert keeps its key at the kept
+// position of the recent keys.
+struct SlotStep {
+    std::uint64_t value = 0;
+    std::uint64_t forged = 0;
+    std::uint64_t cycles = 0;
+    std::uint32_t choice = 0;
+    std::uint32_t source = 0;
+    std::uint32_t probe_position = 0;
+    std::uint32_t kept_position = 0;
+};
+
+// The step of each value of its fields.  A forged word has an index of at
+// most 127 and a generation of at most 511, so it names a slot of the map in
+// about half of the draws.
+[[nodiscard]] SlotStep draw_slot_step(Draw& draw) noexcept {
+    SlotStep step{};
+    step.choice = draw.integer<std::uint32_t>(0, 10);
+    step.source = draw.integer<std::uint32_t>(0, 15);
+    step.forged = draw.word() & 0x000001FF0000007Full;
+    step.probe_position = draw.integer<std::uint32_t>(0, 63);
+    step.value = draw.word();
+    step.kept_position = draw.integer<std::uint32_t>(0, 63);
+    step.cycles = draw.integer<std::uint64_t>(1, 64);
+    return step;
+}
+
+// The most steps of one run.  A run of 64 steps on average holds about six
+// runs of cycles, so a slot of a narrow generation retires in many runs.
+inline constexpr std::size_t kMaxSlotSteps = 128;
+
 // The property: random inserts, removes and reads, with live keys, stale keys
 // and forged words, against a model of the slots that knows nothing of the
 // stack of the free slots.  Each key that insert gives has a generation above
@@ -678,133 +722,166 @@ struct SlotModel {
 // of the last insert, or a recent key, so the stack reuses its top slot often
 // and the slots of a narrow generation retire.  A probe with a key of the map
 // reads and removes with that key, which can be stale.  A probe with only a
-// word reads and removes with the key that admit gave.  The result is the
-// count of the retired slots.
+// word reads and removes with the key that admit gave.  A run draws its
+// steps first, so a failure shrinks to a short sequence.  The result is the
+// count of the retired slots of all the runs.
 template <class Generation, std::uint32_t Capacity>
-[[nodiscard]] std::size_t expect_property(std::uint64_t seed, int steps) {
-    ::crucible::test::PhiloxStream stream{seed};
-    auto map = mint_slot_map<std::uint64_t, HandleTag, Generation>(
-        kAlloc, ::foundation::core::Quantity<unit::Element, std::uint32_t>{Capacity});
-    using Key = typename decltype(map)::key_type;
-    using Word = typename Key::word_type;
-    using ::foundation::core::Option;
-    FixedArray<SlotModel, Capacity> model{};
-    // The words of some recent keys, and at the start some forged words.  A
-    // position with the word of a key holds that key too.
-    FixedArray<std::uint64_t, 64> recent{};
-    FixedArray<Option<Key>, 64> recent_keys{};
-    for (Index<64> const position : recent.indices()) {
-        std::uint64_t const word = stream.next_wide();
-        recent.set(position, word);
-    }
-    std::size_t live = 0;
-    std::size_t retired = 0;
-    std::uint64_t const largest = std::uint64_t{::foundation::core::max_of<Generation>} - 2;
-    auto const model_holds = [&model](std::uint64_t word) noexcept {
-        auto slot = Index<Capacity>::check(static_cast<std::uint32_t>(word));
-        if (slot.is_none()) return false;
-        SlotModel const& entry = model.at(std::move(slot).expect("the index is below the capacity"));
-        return entry.is_live && entry.generation == word >> 32;
-    };
-    std::uint64_t last_inserted = 0;
-    Option<Key> last_key{};
-    for (int step = 0; step < steps; ++step) {
-        std::uint64_t const choice = stream.below(10);
-        std::uint64_t const source = stream.below(16);
-        std::uint64_t probe_word = last_inserted;
-        Option<Key> typed = last_key;
-        if (source == 0) {
-            probe_word = stream.next_wide() & 0x000001FF0000007Full;
-            typed = Option<Key>{};
-        } else if (source >= 8) {
-            Index<64> const position = Index<64>::check(stream.below(64)).expect("below 64");
-            probe_word = recent.at(position);
-            typed = recent_keys.at(position);
+[[nodiscard]] std::uint64_t expect_property(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan,
+                                            ::foundation::core::TextView name, RunCount runs) {
+    std::uint64_t retired_slots = 0;
+    property(test, plan, name, runs, [&retired_slots](Draw& draw) noexcept {
+        // The words of some recent keys, and at the start some forged words.
+        // A position with the word of a key holds that key too.
+        FixedArray<std::uint64_t, 64> recent{};
+        for (Index<64> const position : recent.indices()) {
+            std::uint64_t const word = draw.word();
+            recent.set(position, word);
         }
-        bool const is_held = model_holds(probe_word);
-        Option<Key> const admitted = map.admit(Word{probe_word});
-        CRUCIBLE_FATAL_INVARIANT(admitted.is_some() == is_held);
-        Option<Key> const probe = typed.is_some() ? typed : admitted;
-        if (choice < 5) {
-            std::uint64_t const value = stream.next_wide();
-            auto inserted = map.insert(value);
-            CRUCIBLE_FATAL_INVARIANT(inserted.is_err() == (live + retired == Capacity));
-            if (inserted.is_ok()) {
-                Key const key = std::move(inserted).expect("the insert gave a key");
+        FixedList<SlotStep, kMaxSlotSteps> const steps =
+            draw.list<kMaxSlotSteps>([](Draw& inner) noexcept { return draw_slot_step(inner); });
+        auto map = mint_slot_map<std::uint64_t, HandleTag, Generation>(
+            kAlloc, ::foundation::core::Quantity<unit::Element, std::uint32_t>{Capacity});
+        using Key = typename decltype(map)::key_type;
+        using Word = typename Key::word_type;
+        using ::foundation::core::Option;
+        FixedArray<SlotModel, Capacity> model{};
+        FixedArray<Option<Key>, 64> recent_keys{};
+        std::size_t live = 0;
+        std::size_t retired = 0;
+        std::uint64_t const largest = std::uint64_t{::foundation::core::max_of<Generation>} - 2;
+        auto const model_holds = [&model](std::uint64_t word) noexcept {
+            auto slot = Index<Capacity>::check(::foundation::core::wrapping_narrow<std::uint32_t>(word));
+            if (slot.is_none()) return false;
+            SlotModel const& entry = model.at(std::move(slot).expect("the index is below the capacity"));
+            return entry.is_live && entry.generation == word >> 32;
+        };
+        std::uint64_t last_inserted = 0;
+        Option<Key> last_key{};
+        // Inserts the value of the step.  False when the map and the model
+        // disagree.
+        auto const insert_step = [&map, &model, &live, &retired, &recent, &recent_keys, &last_inserted,
+                                  &last_key](SlotStep const& step) noexcept {
+            auto inserted = map.insert(step.value);
+            if (inserted.is_err() != (live + retired == Capacity)) return false;
+            if (inserted.is_err()) return true;
+            Key const key = std::move(inserted).expect("the insert gave a key");
+            std::uint64_t const value = step.value;
+            bool const is_fresh =
                 model.update(Index<Capacity>::check(index_of(key)).expect("an index below the capacity"),
                              [key, value](SlotModel& entry) noexcept {
-                                 CRUCIBLE_FATAL_INVARIANT(!entry.is_live && !entry.is_retired);
-                                 CRUCIBLE_FATAL_INVARIANT(generation_of(key) > entry.generation
-                                                          && (generation_of(key) & 1u) == 1u);
+                                 bool const is_new = !entry.is_live && !entry.is_retired
+                                                  && generation_of(key) > entry.generation
+                                                  && (generation_of(key) & 1u) == 1u;
                                  entry = SlotModel{generation_of(key), value, true, false};
+                                 return is_new;
                              });
-                ++live;
-                Index<64> const position = Index<64>::check(stream.below(64)).expect("below 64");
-                recent.set(position, key.word().raw());
-                recent_keys.set(position, Option<Key>::some(key));
-                last_inserted = key.word().raw();
-                last_key = Option<Key>::some(key);
+            ++live;
+            Index<64> const position = Index<64>::check(step.kept_position).expect("below 64");
+            recent.set(position, key.word().raw());
+            recent_keys.set(position, Option<Key>::some(key));
+            last_inserted = key.word().raw();
+            last_key = Option<Key>::some(key);
+            return is_fresh;
+        };
+        // Removes with the key.  The model holds the key exactly when the
+        // remove must give a value.  False when the map and the model
+        // disagree.
+        auto const remove_key = [&map, &model, &model_holds, &live, &retired, largest](Key const key) noexcept {
+            bool const is_held = model_holds(key.word().raw());
+            auto removed = map.remove(key);
+            if (removed.is_some() != is_held) return false;
+            if (!is_held) return true;
+            return model.update(Index<Capacity>::check(index_of(key)).expect("an index below the capacity"),
+                                [&removed, &live, &retired, largest](SlotModel& entry) noexcept {
+                                    bool const is_same = std::move(removed).expect("the key is live") == entry.value;
+                                    entry.is_live = false;
+                                    --live;
+                                    if (entry.generation == largest) {
+                                        entry.is_retired = true;
+                                        ++retired;
+                                    }
+                                    return is_same;
+                                });
+        };
+        for (SlotStep const& step : steps) {
+            std::uint64_t probe_word = last_inserted;
+            Option<Key> typed = last_key;
+            if (step.source == 0) {
+                probe_word = step.forged;
+                typed = Option<Key>{};
+            } else if (step.source >= 8) {
+                Index<64> const position = Index<64>::check(step.probe_position).expect("below 64");
+                probe_word = recent.at(position);
+                typed = recent_keys.at(position);
             }
-        } else if (choice < 8) {
-            for (Key const key : probe) {
-                auto removed = map.remove(key);
-                CRUCIBLE_FATAL_INVARIANT(removed.is_some() == is_held);
-                if (is_held) {
-                    model.update(Index<Capacity>::check(index_of(key)).expect("an index below the capacity"),
-                                 [&removed, &live, &retired, largest](SlotModel& entry) noexcept {
-                                     CRUCIBLE_FATAL_INVARIANT(std::move(removed).expect("the key is live")
-                                                              == entry.value);
-                                     entry.is_live = false;
-                                     --live;
-                                     if (entry.generation == largest) {
-                                         entry.is_retired = true;
-                                         ++retired;
-                                     }
-                                 });
+            bool const is_held = model_holds(probe_word);
+            Option<Key> const admitted = map.admit(Word{probe_word});
+            if (admitted.is_some() != is_held) return false;
+            Option<Key> probe = typed.is_some() ? typed : admitted;
+            bool is_agreed = true;
+            if (step.choice < 5) {
+                is_agreed = insert_step(step);
+            } else if (step.choice < 8) {
+                is_agreed = std::move(probe).match([&remove_key](Key const key) noexcept { return remove_key(key); },
+                                                   [] noexcept { return true; });
+            } else if (step.choice < 10) {
+                is_agreed = std::move(probe).match(
+                    [&map, &model, is_held](Key const key) noexcept {
+                        auto found = map.get(key);
+                        if (found.is_some() != is_held) return false;
+                        if (!is_held) return true;
+                        std::uint64_t const held = *std::move(found).expect("the key is live");
+                        return held == model.at(Index<Capacity>::check(index_of(key)).expect("below")).value;
+                    },
+                    [] noexcept { return true; });
+            } else {
+                for (std::uint64_t cycle = 0; cycle != step.cycles && is_agreed && live + retired != Capacity;
+                     ++cycle) {
+                    is_agreed = insert_step(step)
+                             && Option<Key>{last_key}.match(
+                                 [&remove_key](Key const key) noexcept { return remove_key(key); },
+                                 [] noexcept { return false; });
                 }
             }
-        } else {
-            for (Key const key : probe) {
-                auto found = map.get(key);
-                CRUCIBLE_FATAL_INVARIANT(found.is_some() == is_held);
-                if (is_held) {
-                    std::uint64_t const held = *std::move(found).expect("the key is live");
-                    CRUCIBLE_FATAL_INVARIANT(held
-                                             == model.at(Index<Capacity>::check(index_of(key)).expect("below")).value);
+            if (!is_agreed || map.size() != live || map.is_empty() != (live == 0)) return false;
+            FixedList<Key, Capacity> keys{};
+            map.for_each_key([&keys](Key const key) noexcept {
+                static_cast<void>(keys.append(key).expect("the map holds at most Capacity values"));
+            });
+            FixedList<Key, Capacity> const& walked = keys;
+            if (walked.size() != live) return false;
+            std::uint32_t at = 0;
+            for (Key const key : walked) {
+                while (!model.at(Index<Capacity>::check(at).expect("below the capacity")).is_live) {
+                    ++at;
                 }
-            }
-        }
-        CRUCIBLE_FATAL_INVARIANT(map.size() == live && map.is_empty() == (live == 0));
-        FixedList<Key, Capacity> walked;
-        map.for_each_key([&walked](Key const key) noexcept {
-            static_cast<void>(walked.append(key).expect("the map holds at most Capacity values"));
-        });
-        CRUCIBLE_FATAL_INVARIANT(walked.size() == live);
-        std::uint32_t at = 0;
-        for (Key const key : std::as_const(walked)) {
-            while (!model.at(Index<Capacity>::check(at).expect("below the capacity")).is_live) {
+                std::uint64_t const expected = model.at(Index<Capacity>::check(at).expect("below the capacity")).value;
+                if (index_of(key) != at || !model_holds(key.word().raw())) return false;
+                if (*map.get(key).expect("the key is live") != expected) return false;
                 ++at;
             }
-            std::uint64_t const expected = model.at(Index<Capacity>::check(at).expect("below the capacity")).value;
-            CRUCIBLE_FATAL_INVARIANT(index_of(key) == at && model_holds(key.word().raw()));
-            CRUCIBLE_FATAL_INVARIANT(*map.get(key).expect("the key is live") == expected);
-            ++at;
         }
-    }
-    return retired;
+        retired_slots += retired;
+        return true;
+    });
+    return retired_slots;
 }
 
-void test_map_agrees_with_the_model() {
-    std::size_t const narrow_few = expect_property<std::uint8_t, 8>(0x51A70001u, 40000);
-    std::size_t const narrow_many = expect_property<std::uint8_t, 64>(0x51A70064u, 20000);
-    std::size_t const wide = expect_property<std::uint32_t, 16>(0x51A73216u, 8192);
+// The runs of each map: about 32768, 16384 and 8192 steps.  The two maps of
+// a narrow generation retire slots, and the map of a wide one retires none.
+void test_map_agrees_with_the_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    std::uint64_t const narrow_few = expect_property<std::uint8_t, 8>(
+        test, plan, "a SlotMap of 8 slots and 8-bit generations agrees with its model", RunCount{512});
+    std::uint64_t const narrow_many = expect_property<std::uint8_t, 64>(
+        test, plan, "a SlotMap of 64 slots and 8-bit generations agrees with its model", RunCount{256});
+    std::uint64_t const wide = expect_property<std::uint32_t, 16>(
+        test, plan, "a SlotMap of 16 slots and 32-bit generations agrees with its model", RunCount{128});
     CRUCIBLE_FATAL_INVARIANT(narrow_few != 0 && narrow_many != 0 && wide == 0);
 }
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_insert_get_remove();
     test_full_map();
     test_linear_values();
@@ -825,6 +902,6 @@ int main() {
     test_stale_key_of_ended_slots();
     test_keys_after_each_change_of_their_slots();
     test_refusals(test);
-    test_map_agrees_with_the_model();
+    test_map_agrees_with_the_model(test, plan);
     return 0;
 }

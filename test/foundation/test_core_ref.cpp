@@ -1,12 +1,15 @@
 // Tests of foundation/core/Ref.h: to, Ref, same_object, address_of, prefetch
-// and Option<Ref<T, Brand>>.
+// and Option<Ref<T, Brand>>.  The model of the slots runs as a property of
+// fixy/check/Property.h, which shrinks a failure to a small input.
 
 #include <foundation/core/Ref.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +17,10 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Address;
 using ::foundation::core::address_of;
 using ::foundation::core::AddressKey;
@@ -332,23 +339,21 @@ struct Slots {
 // The property: Refs to random slots reach the slot that a plain index
 // selects, and same_object agrees with the equality of the indices.  The
 // second Ref reaches its slot through a const view of the slot.
-void test_agrees_with_plain_model() {
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     Slots slots{};
-    ::crucible::test::PhiloxStream stream{0x5EEDB0C5000000C3u};
-    for (int trial = 0; trial < 512; ++trial) {
-        std::uint64_t const first_index = stream.below(4);
-        std::uint64_t const second_index = stream.below(4);
+    property(test, plan, "a Ref reaches the slot of its index", RunCount{512}, [&slots](Draw& draw) noexcept {
+        std::uint64_t const first_index = draw.integer<std::uint64_t>(0, 3);
+        std::uint64_t const second_index = draw.integer<std::uint64_t>(0, 3);
         auto const first = to(slot_object(slots, first_index));
         std::uint64_t const& second_slot = slot_object(slots, second_index);
         auto const second = to(second_slot);
-        CRUCIBLE_FATAL_INVARIANT(*first == first_index * 3);
-        CRUCIBLE_FATAL_INVARIANT(same_object(first, second) == (first_index == second_index));
-    }
+        return *first == first_index * 3 && same_object(first, second) == (first_index == second_index);
+    });
 }
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_reach_the_object();
     test_fresh_brand();
     test_const_conversion();
@@ -360,6 +365,6 @@ int main() {
     test_address_key();
     test_prefetch();
     test_prefetch_byte();
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     return 0;
 }

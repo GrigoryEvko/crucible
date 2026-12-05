@@ -2,13 +2,16 @@
 // edge against an oracle, the runs of the segments, a Ref that lives across
 // many appends and across a move, the windows of a walk, pinned and linear
 // elements, the end of each element, the drain, two threads that read one list,
-// and the deaths of a cursor, of a walk and of element code in an append.
+// and the deaths of a cursor, of a walk and of element code in an append.  The
+// appends against the oracle and the windows of a walk run as properties of
+// fixy/check/Property.h, which shrink a failure to a small input.
 
 #include <foundation/core/SegmentList.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
@@ -19,7 +22,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 #include "segment_oracle.h"
 
 #include <cstddef>
@@ -38,12 +41,17 @@ namespace {
 
 using ::crucible::test::element_of;
 using ::crucible::test::Event;
+using ::crucible::test::first_slots_of;
+using ::crucible::test::has_agreement;
 using ::crucible::test::holds;
 using ::crucible::test::is_near_segment_edge;
 using ::crucible::test::Oracle;
 using ::crucible::test::oracle_slots;
 using ::crucible::test::Page;
-using ::crucible::test::require_agreement;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Alloc;
 using ::foundation::core::Box;
 using ::foundation::core::ElementCount;
@@ -66,24 +74,27 @@ template <class List>
 // The step of a sum, for a fold over the elements of a walk.
 constexpr auto kAdd = [](std::uint64_t acc, std::uint64_t const& value) noexcept { return acc + value; };
 
+// The count of the runs of each property of the appends.  Each run fills a
+// list to the count of the oracle.
+inline constexpr std::uint64_t kFillRuns = 4;
+
 // The property: after each append near a segment edge, each read of the list
 // agrees with the oracle.  The last count is past the sixth segment of the
 // largest element and past the second one of the smallest.
 template <class T>
-void test_agrees_with_the_oracle(std::size_t first_slots, std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    SegmentList<T> list;
-    Oracle oracle{};
-    require_agreement(kTest, list, oracle);
-    while (oracle.count != oracle_slots) {
-        std::uint64_t const value = stream.next_wide();
-        list.append(kAlloc, element_of<T>(value));
-        oracle.append(value);
-        if (is_near_segment_edge(oracle.count, first_slots)) {
-            require_agreement(kTest, list, oracle);
+void test_agrees_with_the_oracle(PropertyPlan const& plan, TextView name) {
+    property(kTest, plan, name, RunCount{kFillRuns}, [](Draw& draw) noexcept {
+        SegmentList<T> list{};
+        Oracle oracle{};
+        if (!has_agreement(list, oracle)) return false;
+        while (oracle.count != oracle_slots) {
+            std::uint64_t const value = draw.word();
+            list.append(kAlloc, element_of<T>(value));
+            oracle.append(value);
+            if (is_near_segment_edge(oracle.count, first_slots_of<T>) && !has_agreement(list, oracle)) return false;
         }
-    }
-    require_agreement(kTest, list, oracle);
+        return has_agreement(list, oracle);
+    });
 }
 
 // The run of the segment at position holds size elements.
@@ -169,36 +180,36 @@ void test_moves() {
     CRUCIBLE_TEST_ASSERT(kTest, target.size() == 1 && *target.last().expect("the list holds one element") == 9);
 }
 
-// Each window of a walk gives the elements that the oracle has there, for
-// random windows over several segments: a skip, a limit, and the two in each
-// order.
-void test_windows_of_a_walk(std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    SegmentList<std::uint64_t> list;
+// The property: each window of a walk gives the elements that the model has
+// there, for random windows over several segments: a skip, a limit, and the
+// two in each order.  Element i of the list is 7 * i.
+void test_windows_of_a_walk(PropertyPlan const& plan) {
+    SegmentList<std::uint64_t> list{};
     for (std::uint64_t value = 0; value != 500; ++value) {
         list.append(kAlloc, value * 7);
     }
-    for (int turn = 0; turn != 400; ++turn) {
-        std::uint64_t const skipped = stream.below(540);
-        std::uint64_t const limited = stream.below(540);
-        std::uint64_t const left = skipped < 500 ? 500 - skipped : 0;
-        std::uint64_t const count = limited < left ? limited : left;
-        std::uint64_t expected = skipped;
-        std::uint64_t seen = 0;
-        for (std::uint64_t const& element : list.walk().skip(ElementCount{skipped}).limit(ElementCount{limited})) {
-            CRUCIBLE_TEST_ASSERT(kTest, element == expected * 7);
-            ++expected;
-            ++seen;
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, seen == count);
-        std::uint64_t const total =
-            list.walk().skip(ElementCount{skipped}).limit(ElementCount{limited}).fold(std::uint64_t{0}, kAdd);
-        CRUCIBLE_TEST_ASSERT(kTest, total == 7 * count * (2 * skipped + count - (count == 0 ? 0 : 1)) / 2);
-        std::uint64_t const kept = limited < 500 ? limited : 500;
-        std::uint64_t const rest = skipped < kept ? kept - skipped : 0;
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             list.walk().limit(ElementCount{limited}).skip(ElementCount{skipped}).size() == rest);
-    }
+    property(kTest, plan, "each window of a walk of a SegmentList gives the elements of its model", RunCount{400},
+             [&list](Draw& draw) noexcept {
+                 std::uint64_t const skipped = draw.integer<std::uint64_t>(0, 539);
+                 std::uint64_t const limited = draw.integer<std::uint64_t>(0, 539);
+                 std::uint64_t const left = skipped < 500 ? 500 - skipped : 0;
+                 std::uint64_t const count = limited < left ? limited : left;
+                 std::uint64_t expected = skipped;
+                 std::uint64_t seen = 0;
+                 for (std::uint64_t const& element :
+                      list.walk().skip(ElementCount{skipped}).limit(ElementCount{limited})) {
+                     if (element != expected * 7) return false;
+                     ++expected;
+                     ++seen;
+                 }
+                 if (seen != count) return false;
+                 std::uint64_t const total =
+                     list.walk().skip(ElementCount{skipped}).limit(ElementCount{limited}).fold(std::uint64_t{0}, kAdd);
+                 if (total != 7 * count * (2 * skipped + count - (count == 0 ? 0 : 1)) / 2) return false;
+                 std::uint64_t const kept = limited < 500 ? limited : 500;
+                 std::uint64_t const rest = skipped < kept ? kept - skipped : 0;
+                 return list.walk().limit(ElementCount{limited}).skip(ElementCount{skipped}).size() == rest;
+             });
 }
 
 // The terminals that stop and the pairs of two walks read across the edges of
@@ -706,16 +717,16 @@ void test_element_code_in_an_append_dies() {
 
 }  // namespace
 
-int main() {
-    test_agrees_with_the_oracle<unsigned char>(256, 0x5EA1);
-    test_agrees_with_the_oracle<std::uint64_t>(32, 0x5EA2);
-    test_agrees_with_the_oracle<Event>(4, 0x5EA3);
-    test_agrees_with_the_oracle<Page>(1, 0x5EA4);
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
+    test_agrees_with_the_oracle<unsigned char>(plan, "the reads of a SegmentList of bytes agree with the oracle");
+    test_agrees_with_the_oracle<std::uint64_t>(plan, "the reads of a SegmentList of words agree with the oracle");
+    test_agrees_with_the_oracle<Event>(plan, "the reads of a SegmentList of events agree with the oracle");
+    test_agrees_with_the_oracle<Page>(plan, "the reads of a SegmentList of pages agree with the oracle");
     test_segment_sizes();
     test_borrows_live_across_appends_and_a_move();
     test_a_ref_of_an_owner_lives_across_appends();
     test_moves();
-    test_windows_of_a_walk(0x5EA5);
+    test_windows_of_a_walk(plan);
     test_terminals_and_pairs();
     test_cursors_compare_the_elements_after_them();
     test_a_walk_keeps_the_count_of_its_start();

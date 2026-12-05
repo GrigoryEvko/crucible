@@ -1,19 +1,22 @@
 // Tests of the FixedList of the Region family: append, take_last, clear, get,
 // the value doors insert, set, exchange, update, remove and drain, the copy and
 // the move, the end of each element, and the Full of a linear element.  Each
-// property compares a list with a model: a FixedArray and a count.
+// property compares a list with a model: a FixedArray and a count.  The
+// properties run on fixy/check/Property.h, which shrinks a failure to a short
+// sequence of steps.
 
 #include <foundation/core/List.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +32,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::FixedArray;
 using ::foundation::core::FixedList;
 using ::foundation::core::Index;
@@ -193,91 +200,136 @@ void test_full_gives_a_linear_value_back() {
     std::move(list).expect_empty("the test took each token out of the list");
 }
 
+// One step of the property of appends and takes: a take when the door is 0,
+// in one step of three, and else an append of the value.
+struct AppendStep {
+    std::uint64_t value = 0;
+    std::uint64_t door = 0;
+};
+
+// The most steps of one run, and the count of the runs: about 4096 steps, at
+// 32 steps in a run on average.
+inline constexpr std::size_t kMaxAppendSteps = 64;
+inline constexpr std::uint64_t kAppendRuns = 128;
+
 // The property: for random appends and takes, the list holds the elements of
 // the model, in order, and refuses an append exactly when the model is full.
-void test_list_agrees_with_the_model() {
-    constexpr std::size_t capacity = 16;
-    ::crucible::test::PhiloxStream stream{0x0F1E2D3C4B5A6978u};
-    FixedList<std::uint64_t, capacity> list;
-    FixedArray<std::uint64_t, capacity> model{};
-    std::size_t count = 0;
-    for (int step = 0; step < 4096; ++step) {
-        if (stream.below(3) != 0) {
-            std::uint64_t const value = stream.next_wide();
-            bool const is_appended = list.append(value).is_ok();
-            CRUCIBLE_FATAL_INVARIANT(is_appended == (count < capacity));
-            if (is_appended) {
-                model.set(Index<capacity>::check(count).expect("the count is below the capacity"), value);
-                ++count;
+// A run draws its steps first, so a failure shrinks to a short sequence.
+void test_list_agrees_with_the_model(PropertyPlan const& plan) {
+    property(
+        kTest, plan, "a FixedList agrees with its model under appends and takes", RunCount{kAppendRuns},
+        [](Draw& draw) noexcept {
+            constexpr std::size_t capacity = 16;
+            FixedList<AppendStep, kMaxAppendSteps> const steps = draw.list<kMaxAppendSteps>([](Draw& inner) noexcept {
+                std::uint64_t const value = inner.word();
+                std::uint64_t const door = inner.integer<std::uint64_t>(0, 2);
+                return AppendStep{.value = value, .door = door};
+            });
+            FixedList<std::uint64_t, capacity> list{};
+            FixedArray<std::uint64_t, capacity> model{};
+            std::size_t count = 0;
+            for (AppendStep const& step : steps) {
+                if (step.door != 0) {
+                    bool const is_appended = list.append(step.value).is_ok();
+                    if (is_appended != (count < capacity)) return false;
+                    if (is_appended) {
+                        model.set(Index<capacity>::check(count).expect("the count is below the capacity"), step.value);
+                        ++count;
+                    }
+                } else {
+                    bool const is_taken = list.take_last().is_some();
+                    if (is_taken != (count != 0)) return false;
+                    if (is_taken) {
+                        --count;
+                    }
+                }
+                View<std::uint64_t const> const expected = model.view().window(0, count).expect("the count fits");
+                if (list.size() != count || !::foundation::core::equal(list.view(), expected)) return false;
             }
-        } else {
-            bool const is_taken = list.take_last().is_some();
-            CRUCIBLE_TEST_ASSERT(kTest, is_taken == (count != 0));
-            if (is_taken) {
-                --count;
-            }
-        }
-        View<std::uint64_t const> const expected = model.view().window(0, count).expect("the count fits");
-        CRUCIBLE_TEST_ASSERT(kTest, list.size() == count);
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(list.view(), expected));
-    }
+            return true;
+        });
 }
+
+// One step of a property of the value doors: a value, a raw position that
+// the step reads modulo the count of the positions, and the door.
+struct DoorStep {
+    std::uint64_t value = 0;
+    std::uint32_t position = 0;
+    std::uint32_t door = 0;
+};
+
+// The most steps of one run, and the count of the runs: about 8192 steps, at
+// 64 steps in a run on average.
+inline constexpr std::size_t kMaxDoorSteps = 128;
+inline constexpr std::uint64_t kDoorRuns = 128;
 
 // The property of the value doors: for random inserts, removes, sets,
 // exchanges and updates, the list holds the elements of the model, in order,
-// and a full list refuses an insert.
-void test_value_doors_agree_with_the_model() {
-    constexpr std::size_t capacity = 8;
-    using Slot = Index<capacity>;
-    ::crucible::test::PhiloxStream stream{0x1F2E3D4C5B6A7988u};
-    FixedList<std::uint64_t, capacity> list;
-    FixedArray<std::uint64_t, capacity> model{};
-    std::size_t count = 0;
-    auto const slot_of = [](std::size_t position) noexcept {
-        return Slot::check(position).expect("the position is below the capacity");
-    };
-    for (int step = 0; step < 8192; ++step) {
-        std::uint64_t const value = stream.next_wide();
-        if (stream.below(2) == 0) {
-            if (count == capacity) {
-                CRUCIBLE_FATAL_INVARIANT(list.insert(slot_of(0), value).is_err());
-                continue;
-            }
-            std::size_t const position = stream.below(static_cast<std::uint32_t>(count + 1));
-            list.insert(slot_of(position), value).expect("the list has room");
-            for (std::size_t later = count; later != position; --later)
-                model.set(slot_of(later), model.at(slot_of(later - 1)));
-            model.set(slot_of(position), value);
-            ++count;
-        } else if (count != 0) {
-            Slot const slot = slot_of(stream.below(static_cast<std::uint32_t>(count)));
-            switch (stream.below(4)) {
-                case 0:
-                    list.set(slot, value);
-                    model.set(slot, value);
-                    break;
-                case 1:
-                    CRUCIBLE_FATAL_INVARIANT(list.exchange(slot, value) == model.exchange(slot, value));
-                    break;
-                case 2: {
-                    auto const add = [value](std::uint64_t& element) noexcept {
-                        element += value;
-                        return element;
-                    };
-                    CRUCIBLE_FATAL_INVARIANT(list.update(slot, add) == model.update(slot, add));
-                    break;
-                }
-                default:
-                    CRUCIBLE_FATAL_INVARIANT(list.remove(slot).expect("the list holds the element") == model.at(slot));
-                    --count;
-                    for (std::size_t later = slot.raw(); later != count; ++later)
-                        model.set(slot_of(later), model.at(slot_of(later + 1)));
-                    break;
-            }
-        }
-        View<std::uint64_t const> const expected = model.view().window(0, count).expect("the count fits");
-        CRUCIBLE_FATAL_INVARIANT(list.size() == count && ::foundation::core::equal(list.view(), expected));
-    }
+// and a full list refuses an insert.  A door below 4 is an insert, and the
+// doors 4 to 7 are a set, an exchange, an update and a remove.
+void test_value_doors_agree_with_the_model(PropertyPlan const& plan) {
+    property(kTest, plan, "the value doors of a FixedList agree with its model", RunCount{kDoorRuns},
+             [](Draw& draw) noexcept {
+                 constexpr std::size_t capacity = 8;
+                 using Slot = Index<capacity>;
+                 FixedList<DoorStep, kMaxDoorSteps> const steps = draw.list<kMaxDoorSteps>([](Draw& inner) noexcept {
+                     std::uint64_t const value = inner.word();
+                     std::uint32_t const position = inner.integer<std::uint32_t>(0, capacity);
+                     std::uint32_t const door = inner.integer<std::uint32_t>(0, 7);
+                     return DoorStep{.value = value, .position = position, .door = door};
+                 });
+                 FixedList<std::uint64_t, capacity> list{};
+                 FixedArray<std::uint64_t, capacity> model{};
+                 std::size_t count = 0;
+                 auto const slot_of = [](std::size_t position) noexcept {
+                     return Slot::check(position).expect("the position is below the capacity");
+                 };
+                 for (DoorStep const& step : steps) {
+                     std::uint64_t const value = step.value;
+                     if (step.door < 4) {
+                         if (count == capacity) {
+                             if (list.insert(slot_of(0), value).is_ok()) return false;
+                             continue;
+                         }
+                         std::size_t const position = step.position % (count + 1);
+                         list.insert(slot_of(position), value).expect("the list has room");
+                         for (std::size_t later = count; later != position; --later)
+                             model.set(slot_of(later), model.at(slot_of(later - 1)));
+                         model.set(slot_of(position), value);
+                         ++count;
+                     } else if (count != 0) {
+                         Slot const slot = slot_of(step.position % count);
+                         switch (step.door) {
+                             case 4:
+                                 list.set(slot, value);
+                                 model.set(slot, value);
+                                 break;
+                             case 5:
+                                 if (list.exchange(slot, value) != model.exchange(slot, value)) return false;
+                                 break;
+                             case 6: {
+                                 auto const add = [value](std::uint64_t& element) noexcept {
+                                     element += value;
+                                     return element;
+                                 };
+                                 if (list.update(slot, add) != model.update(slot, add)) return false;
+                                 break;
+                             }
+                             default: {
+                                 std::uint64_t const removed = list.remove(slot).expect("the list holds the element");
+                                 if (removed != model.at(slot)) return false;
+                                 --count;
+                                 for (std::size_t later = slot.raw(); later != count; ++later)
+                                     model.set(slot_of(later), model.at(slot_of(later + 1)));
+                                 break;
+                             }
+                         }
+                     }
+                     View<std::uint64_t const> const expected = model.view().window(0, count).expect("the count fits");
+                     if (list.size() != count || !::foundation::core::equal(list.view(), expected)) return false;
+                 }
+                 return true;
+             });
 }
 
 // The value doors end each element one time, also an element with no
@@ -637,67 +689,75 @@ struct ConstWordElements final {
 // starts in its slot.  A list has no check of the count for such an element.
 // For random inserts, sets, exchanges, removes and takes, the list holds the
 // elements of the model, in order, and the object of each Box ends one time,
-// which the sanitizer checks.
+// which the sanitizer checks.  A door below 2 is an insert, and the doors 2
+// to 5 are a set, an exchange, a remove and a take.  Each run ends with a
+// move of the list and a clear.
 template <class Elements>
-void test_value_doors_of_an_element_that_runs_no_code() {
+void test_value_doors_of_an_element_that_runs_no_code(PropertyPlan const& plan, ::foundation::core::TextView name) {
     using Element = typename Elements::Element;
     static_assert(!::foundation::core::MoveRunsCode<Element> && !::foundation::core::EndRunsCode<Element>);
     static_assert(!std::is_nothrow_move_assignable_v<Element> || !::foundation::core::AssignRunsCode<Element>);
     static_assert(!std::is_trivially_move_assignable_v<Element>);
-    constexpr std::size_t capacity = 8;
-    using Slot = Index<capacity>;
-    ::crucible::test::PhiloxStream stream{0x2F3E4D5C6B7A8998u};
-    FixedList<Element, capacity> list;
-    FixedArray<std::uint64_t, capacity> model{};
-    std::size_t count = 0;
-    auto const slot_of = [](std::size_t position) noexcept {
-        return Slot::check(position).expect("the position is below the capacity");
-    };
-    for (int step = 0; step < 4096; ++step) {
-        std::uint64_t const value = stream.next_wide();
-        std::uint64_t const door = stream.below(6);
-        if (door < 2) {
-            if (count == capacity) {
-                CRUCIBLE_FATAL_INVARIANT(list.insert(slot_of(0), Elements::make(value)).is_err());
-                continue;
+    property(kTest, plan, name, RunCount{kDoorRuns / 2}, [](Draw& draw) noexcept {
+        constexpr std::size_t capacity = 8;
+        using Slot = Index<capacity>;
+        FixedList<DoorStep, kMaxDoorSteps> const steps = draw.list<kMaxDoorSteps>([](Draw& inner) noexcept {
+            std::uint64_t const value = inner.word();
+            std::uint32_t const position = inner.integer<std::uint32_t>(0, capacity);
+            std::uint32_t const door = inner.integer<std::uint32_t>(0, 5);
+            return DoorStep{.value = value, .position = position, .door = door};
+        });
+        FixedList<Element, capacity> list{};
+        FixedArray<std::uint64_t, capacity> model{};
+        std::size_t count = 0;
+        auto const slot_of = [](std::size_t position) noexcept {
+            return Slot::check(position).expect("the position is below the capacity");
+        };
+        for (DoorStep const& step : steps) {
+            std::uint64_t const value = step.value;
+            if (step.door < 2) {
+                if (count == capacity) {
+                    if (list.insert(slot_of(0), Elements::make(value)).is_ok()) return false;
+                    continue;
+                }
+                std::size_t const position = step.position % (count + 1);
+                list.insert(slot_of(position), Elements::make(value)).expect("the list has room");
+                for (std::size_t later = count; later != position; --later)
+                    model.set(slot_of(later), model.at(slot_of(later - 1)));
+                model.set(slot_of(position), value);
+                ++count;
+            } else if (count != 0) {
+                Slot const slot = slot_of(step.position % count);
+                if (step.door == 2) {
+                    list.set(slot, Elements::make(value));
+                    model.set(slot, value);
+                } else if (step.door == 3) {
+                    Element const held = list.exchange(slot, Elements::make(value));
+                    if (Elements::read(held) != model.exchange(slot, value)) return false;
+                } else if (step.door == 4) {
+                    Element const taken = list.remove(slot).expect("the list holds the element");
+                    if (Elements::read(taken) != model.at(slot)) return false;
+                    --count;
+                    for (std::size_t later = slot.raw(); later != count; ++later)
+                        model.set(slot_of(later), model.at(slot_of(later + 1)));
+                } else {
+                    Element const taken = list.take_last().expect("the list holds an element");
+                    --count;
+                    if (Elements::read(taken) != model.at(slot_of(count))) return false;
+                }
             }
-            std::size_t const position = stream.below(static_cast<std::uint32_t>(count + 1));
-            list.insert(slot_of(position), Elements::make(value)).expect("the list has room");
-            for (std::size_t later = count; later != position; --later)
-                model.set(slot_of(later), model.at(slot_of(later - 1)));
-            model.set(slot_of(position), value);
-            ++count;
-        } else if (count != 0) {
-            Slot const slot = slot_of(stream.below(static_cast<std::uint32_t>(count)));
-            if (door == 2) {
-                list.set(slot, Elements::make(value));
-                model.set(slot, value);
-            } else if (door == 3) {
-                Element const held = list.exchange(slot, Elements::make(value));
-                CRUCIBLE_FATAL_INVARIANT(Elements::read(held) == model.exchange(slot, value));
-            } else if (door == 4) {
-                Element const taken = list.remove(slot).expect("the list holds the element");
-                CRUCIBLE_FATAL_INVARIANT(Elements::read(taken) == model.at(slot));
-                --count;
-                for (std::size_t later = slot.raw(); later != count; ++later)
-                    model.set(slot_of(later), model.at(slot_of(later + 1)));
-            } else {
-                Element const taken = list.take_last().expect("the list holds an element");
-                --count;
-                CRUCIBLE_FATAL_INVARIANT(Elements::read(taken) == model.at(slot_of(count)));
+            if (list.size() != count) return false;
+            std::size_t position = 0;
+            for (Element const& element : list) {
+                if (Elements::read(element) != model.at(slot_of(position))) return false;
+                ++position;
             }
         }
-        CRUCIBLE_FATAL_INVARIANT(list.size() == count);
-        std::size_t position = 0;
-        for (Element const& element : list) {
-            CRUCIBLE_FATAL_INVARIANT(Elements::read(element) == model.at(slot_of(position)));
-            ++position;
-        }
-    }
-    FixedList<Element, capacity> moved{std::move(list)};
-    CRUCIBLE_TEST_ASSERT(kTest, moved.size() == count);
-    moved.clear();
-    CRUCIBLE_TEST_ASSERT(kTest, moved.size() == 0);
+        FixedList<Element, capacity> moved{std::move(list)};
+        if (moved.size() != count) return false;
+        moved.clear();
+        return moved.size() == 0;
+    });
 }
 
 constinit FixedList<int, 4> updated_list{};
@@ -988,7 +1048,7 @@ void test_view_of_a_static_list_is_constant() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_append_until_full();
     test_take_last_and_clear();
     test_clear_ends_the_borrows_of_the_list();
@@ -996,8 +1056,8 @@ int main() {
     test_expect_empty();
     test_each_element_ends_once();
     test_full_gives_a_linear_value_back();
-    test_list_agrees_with_the_model();
-    test_value_doors_agree_with_the_model();
+    test_list_agrees_with_the_model(plan);
+    test_value_doors_agree_with_the_model(plan);
     test_value_doors_end_each_element_once();
     test_value_doors_of_a_linear_list();
     test_a_destructor_finds_a_whole_list<true>();
@@ -1005,9 +1065,12 @@ int main() {
     test_a_destructor_that_changes_the_list_ends_the_process();
     test_an_append_from_a_destructor_ends_the_process();
     test_an_assignment_that_changes_the_list_ends_the_process();
-    test_value_doors_of_an_element_that_runs_no_code<StampElements>();
-    test_value_doors_of_an_element_that_runs_no_code<BoxElements>();
-    test_value_doors_of_an_element_that_runs_no_code<ConstWordElements>();
+    test_value_doors_of_an_element_that_runs_no_code<StampElements>(
+        plan, "the value doors of a FixedList of a sealed element agree with its model");
+    test_value_doors_of_an_element_that_runs_no_code<BoxElements>(
+        plan, "the value doors of a FixedList of a Box agree with its model");
+    test_value_doors_of_an_element_that_runs_no_code<ConstWordElements>(
+        plan, "the value doors of a FixedList of an element with no assignment agree with its model");
     test_a_body_of_update_that_ends_the_element_ends_the_process();
     test_an_index_past_the_count_ends_the_process();
     test_iteration_verbs_of_a_list();

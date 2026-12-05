@@ -3,13 +3,15 @@
 // View that live across the appends, pinned elements and elements that own
 // storage, element code in an append, and one writer beside three readers that
 // compare each prefix with the oracle at each segment edge.  ThreadSanitizer
-// runs the same binary.
+// runs the same binary.  The appends against the oracle run as properties of
+// fixy/check/Property.h, which shrink a failure to a small input.
 
 #include <foundation/core/LiveList.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
@@ -21,7 +23,7 @@
 #include <foundation/core/SegmentList.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 #include "segment_oracle.h"
 
 #include <cstddef>
@@ -40,13 +42,18 @@ namespace {
 
 using ::crucible::test::element_of;
 using ::crucible::test::Event;
+using ::crucible::test::first_slots_of;
+using ::crucible::test::has_agreement;
+using ::crucible::test::has_first_elements;
 using ::crucible::test::holds;
 using ::crucible::test::is_near_segment_edge;
 using ::crucible::test::Oracle;
 using ::crucible::test::oracle_slots;
 using ::crucible::test::Page;
-using ::crucible::test::require_agreement;
-using ::crucible::test::require_first_elements;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::Alloc;
 using ::foundation::core::Atomic;
 using ::foundation::core::Box;
@@ -108,43 +115,50 @@ template <class T>
     return batch;
 }
 
+// The count of the runs of each property of the appends.  Each run fills a
+// list to the count of the oracle.
+inline constexpr std::uint64_t kFillRuns = 4;
+
 // The property: after each append near a segment edge, each read of the prefix
-// agrees with the oracle.  The stream selects the append, so each of the three
-// meets each edge for some element.
+// agrees with the oracle.  The draw selects the append, so each of the three
+// meets each edge for some element.  A form 0 is an append, a form 1 an
+// append_with, and a form 2 an append_each of up to kBatch elements.
 template <class T>
-void test_agrees_with_the_oracle(std::size_t first_slots, std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    Live<T> list;
-    Oracle oracle{};
-    require_agreement(kTest, list.prefix(), oracle);
-    while (oracle.count != oracle_slots) {
-        std::uint64_t const value = stream.next_wide();
-        std::uint64_t const form = stream.below(3);
-        std::size_t const before = oracle.count;
-        if (form == 0) {
-            ListWriter::append(list, element_of<T>(value));
-            oracle.append(value);
-        } else if (form == 1) {
-            ListWriter::append_with(list, [value, before](std::size_t position) noexcept {
-                CRUCIBLE_TEST_ASSERT(kTest, position == before);
-                return element_of<T>(value);
-            });
-            oracle.append(value);
-        } else {
-            std::size_t const room = oracle_slots - before;
-            std::size_t const drawn = stream.below(kBatch + 1);
-            std::size_t const count = drawn < room ? drawn : room;
-            FixedArray<T, kBatch> const batch = batch_of<T>(value);
-            ListWriter::append_each(list, batch.view().window(0, count).expect("the count is at most the batch"));
-            for (std::size_t offset = 0; offset != count; ++offset) {
-                oracle.append(value + offset);
+void test_agrees_with_the_oracle(PropertyPlan const& plan, TextView name) {
+    property(kTest, plan, name, RunCount{kFillRuns}, [](Draw& draw) noexcept {
+        Live<T> list{};
+        Oracle oracle{};
+        if (!has_agreement(list.prefix(), oracle)) return false;
+        while (oracle.count != oracle_slots) {
+            std::uint64_t const value = draw.word();
+            std::uint64_t const form = draw.integer<std::uint64_t>(0, 2);
+            std::size_t const before = oracle.count;
+            if (form == 0) {
+                ListWriter::append(list, element_of<T>(value));
+                oracle.append(value);
+            } else if (form == 1) {
+                bool is_at_the_end = false;
+                ListWriter::append_with(list, [value, before, &is_at_the_end](std::size_t position) noexcept {
+                    is_at_the_end = position == before;
+                    return element_of<T>(value);
+                });
+                if (!is_at_the_end) return false;
+                oracle.append(value);
+            } else {
+                std::size_t const room = oracle_slots - before;
+                std::size_t const drawn = draw.integer<std::size_t>(0, kBatch);
+                std::size_t const count = drawn < room ? drawn : room;
+                FixedArray<T, kBatch> const batch = batch_of<T>(value);
+                ListWriter::append_each(list, batch.view().window(0, count).expect("the count is at most the batch"));
+                for (std::size_t offset = 0; offset != count; ++offset) {
+                    oracle.append(value + offset);
+                }
             }
+            bool const is_checked = form == 2 || is_near_segment_edge(oracle.count, first_slots_of<T>);
+            if (is_checked && !has_agreement(list.prefix(), oracle)) return false;
         }
-        if (form == 2 || is_near_segment_edge(oracle.count, first_slots)) {
-            require_agreement(kTest, list.prefix(), oracle);
-        }
-    }
-    require_agreement(kTest, list.prefix(), oracle);
+        return has_agreement(list.prefix(), oracle);
+    });
 }
 
 // A prefix keeps the count of its start across the appends of each form, and a
@@ -161,13 +175,13 @@ void test_a_prefix_keeps_its_count() {
     for (std::uint64_t value = 5; value != 300; ++value) {
         ListWriter::append(list, element_of<Event>(value));
         oracle.append(value);
-        require_first_elements(kTest, early, oracle, 5);
+        CRUCIBLE_TEST_ASSERT(kTest, has_first_elements(early, oracle, 5));
     }
-    require_first_elements(kTest, copied, oracle, 5);
-    require_agreement(kTest, list.prefix(), oracle);
+    CRUCIBLE_TEST_ASSERT(kTest, has_first_elements(copied, oracle, 5));
+    CRUCIBLE_TEST_ASSERT(kTest, has_agreement(list.prefix(), oracle));
     SegmentPrefix<Event const> latest = copied;
     latest = list.prefix();
-    require_agreement(kTest, latest, oracle);
+    CRUCIBLE_TEST_ASSERT(kTest, has_agreement(latest, oracle));
 }
 
 // A Ref of an element, a View of a segment and a walk stay correct across 1000
@@ -452,11 +466,11 @@ static_assert(sizeof(Box<std::uint64_t>) == 8);
 
 }  // namespace
 
-int main() {
-    test_agrees_with_the_oracle<unsigned char>(256, 0x11F1);
-    test_agrees_with_the_oracle<std::uint64_t>(32, 0x11F2);
-    test_agrees_with_the_oracle<Event>(4, 0x11F3);
-    test_agrees_with_the_oracle<Page>(1, 0x11F4);
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
+    test_agrees_with_the_oracle<unsigned char>(plan, "the prefixes of a LiveList of bytes agree with the oracle");
+    test_agrees_with_the_oracle<std::uint64_t>(plan, "the prefixes of a LiveList of words agree with the oracle");
+    test_agrees_with_the_oracle<Event>(plan, "the prefixes of a LiveList of events agree with the oracle");
+    test_agrees_with_the_oracle<Page>(plan, "the prefixes of a LiveList of pages agree with the oracle");
     test_a_prefix_keeps_its_count();
     test_borrows_live_across_appends();
     test_pinned_elements();

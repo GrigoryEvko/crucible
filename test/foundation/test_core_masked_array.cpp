@@ -1,17 +1,21 @@
-// Tests of foundation/core/Array.h: MaskedArray and mint_masked_array.
+// Tests of foundation/core/Array.h: MaskedArray and mint_masked_array.  The
+// model of the masked reads and writes runs as a property of
+// fixy/check/Property.h, which shrinks a failure to a small input.
 
 #include <foundation/core/Array.h>
 
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +24,11 @@
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using ::foundation::core::FixedList;
 using ::foundation::core::MaskedArray;
 using ::foundation::core::mint_masked_array;
 
@@ -280,32 +289,54 @@ void test_bad_counts_abort(::fixy::TestRunnerCtx const& test) {
     }
 }
 
+// One write of the property of a MaskedArray: a key and a value.
+struct MaskedWrite {
+    std::uint64_t key = 0;
+    std::uint64_t value = 0;
+};
+
+// The most writes and the most reads of one run, and the count of the runs:
+// about 8192 writes and 8192 reads, at 32 of each in a run on average.
+inline constexpr std::size_t kMaxMaskedSteps = 64;
+inline constexpr std::uint64_t kMaskedRuns = 256;
+
 // The property: for a random power-of-two count and random keys, a write at
 // a key reads back at each key with the same low bits.  A plain array that the
-// test indexes with key % count is the model.
-void test_agrees_with_plain_model() {
-    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::crucible::test::PhiloxStream stream{0x5EEDA77A00000002u};
-    for (int trial = 0; trial < 128; ++trial) {
-        std::size_t const count = std::size_t{1} << stream.below(12);
-        MaskedArray<std::uint64_t> array = mint_masked_array<std::uint64_t>(alloc, count);
-        ::foundation::core::HeapArray<std::uint64_t> model =
-            ::foundation::core::mint_heap_array(alloc, count, std::uint64_t{0});
-        model = ::foundation::core::with_mut(std::move(model), [&array, &stream, count](auto cells) noexcept {
-            for (int step = 0; step < 64; ++step) {
-                std::uint64_t const key = stream.next_wide();
-                std::uint64_t const value = stream.next_wide();
-                array.set_masked(key, value);
-                auto cell = cells.get_mut(key % count).expect("a key modulo the count is below the count");
-                *cell = value;
-            }
-        });
-        for (int step = 0; step < 64; ++step) {
-            std::uint64_t const key = stream.next_wide();
-            CRUCIBLE_FATAL_INVARIANT(array.at_masked(key)
-                                     == *model.get(key % count).expect("a key modulo the count is below the count"));
-        }
-    }
+// test indexes with key % count is the model.  A run draws its writes and its
+// reads before the frame of the model opens, so a failure shrinks to a short
+// sequence.
+void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a MaskedArray agrees with a plain array at each key modulo the count", RunCount{kMaskedRuns},
+             [](Draw& draw) noexcept {
+                 std::size_t const count = std::size_t{1} << draw.integer<std::size_t>(0, 11);
+                 FixedList<MaskedWrite, kMaxMaskedSteps> const writes =
+                     draw.list<kMaxMaskedSteps>([](Draw& inner) noexcept {
+                         std::uint64_t const key = inner.word();
+                         std::uint64_t const value = inner.word();
+                         return MaskedWrite{.key = key, .value = value};
+                     });
+                 FixedList<std::uint64_t, kMaxMaskedSteps> const reads =
+                     draw.list<kMaxMaskedSteps>([](Draw& inner) noexcept { return inner.word(); });
+                 ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+                 MaskedArray<std::uint64_t> array = mint_masked_array<std::uint64_t>(alloc, count);
+                 ::foundation::core::HeapArray<std::uint64_t> model =
+                     ::foundation::core::mint_heap_array(alloc, count, std::uint64_t{0});
+                 model = ::foundation::core::with_mut(std::move(model), [&array, &writes, count](auto cells) noexcept {
+                     for (MaskedWrite const& write : writes) {
+                         array.set_masked(write.key, write.value);
+                         auto cell =
+                             cells.get_mut(write.key % count).expect("a key modulo the count is below the count");
+                         *cell = write.value;
+                     }
+                 });
+                 bool is_agreed = true;
+                 for (std::uint64_t const key : reads) {
+                     is_agreed = is_agreed
+                              && array.at_masked(key)
+                                     == *model.get(key % count).expect("a key modulo the count is below the count");
+                 }
+                 return is_agreed;
+             });
 }
 
 // The value doors: set_masked puts a value at the masked key, exchange_masked
@@ -424,8 +455,7 @@ void test_value_door_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test)
 
 }  // namespace
 
-int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_value_doors();
     test_value_door_of_an_empty_array_aborts(test);
     test_exchange_runs_no_assignment();
@@ -438,6 +468,6 @@ int main() {
     test_pinned_slots();
     test_move_and_destruction_counts();
     test_bad_counts_abort(test);
-    test_agrees_with_plain_model();
+    test_agrees_with_plain_model(test, plan);
     return 0;
 }
