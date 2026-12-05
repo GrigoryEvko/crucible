@@ -45,7 +45,14 @@
 # gives of a char pointer that a cast through void makes from a local (25).  A
 # character target names the bytes of each object at a byte borrow that a call
 # carries on and at a cast to a char pointer.  The parameter of the door is a
-# quarantine line.
+# quarantine line.  The unit erased gives back the address of a local as a
+# pointer to void that a door gives (20): a pointer to const void can name each
+# object.  A pointer to void with no const names a local with no const (27),
+# and so does an erased address (32).  A door that gives the address of its
+# parameter by value gives a borrow of the parameter (40).  A const member of a
+# class with a mutable member can give a pointer to void with no const to that
+# member with no cast, so such a pointer names a local of the class that the
+# member lends as const (52).  The pointers are quarantine lines.
 # The unit getters gives back the raw reference of a getter of the base, which
 # lends a part of its object, past the end of that object: value() of a local
 # Tagged (24) and of a Tagged parameter by value (27), and at() of a local
@@ -187,3 +194,24 @@ finding getters view-escape escaped-borrow src/getters.cpp:31:34 | borrow of the
 error getters src/getters.cpp:24 | this function gives back a borrow of the local wrapped, and that object ends with the frame of the function
 error getters src/getters.cpp:27 | this function gives back a borrow of the parameter wrapped, and that object ends with the frame of the function
 error getters src/getters.cpp:31 | this function gives back a borrow of the local pair, and that object ends with the frame of the function
+
+compile erased src/erased.cpp
+flag erased -freflection
+exit erased fail
+finding erased view-escape escaped-borrow src/erased.cpp:20:28 | borrow of the local local
+finding erased view-escape escaped-borrow src/erased.cpp:27:37 | borrow of the local local
+finding erased view-escape escaped-borrow src/erased.cpp:32:41 | borrow of the local local
+finding erased view-escape escaped-borrow src/erased.cpp:40:68 | borrow of the parameter config
+finding erased view-escape escaped-borrow src/erased.cpp:52:32 | borrow of the local local
+finding erased quarantine raw-pointer-object src/erased.cpp:16:13 | address_of
+finding erased quarantine raw-pointer-object src/erased.cpp:18:13 | address_of_a_local
+finding erased quarantine raw-pointer-object src/erased.cpp:23:7 | writable_address_of
+finding erased quarantine raw-pointer-object src/erased.cpp:25:7 | writable_address_of_a_local
+finding erased quarantine raw-pointer-object src/erased.cpp:40:13 | address_of_parameter
+finding erased quarantine raw-pointer-object src/erased.cpp:47:25 | cache_address
+finding erased quarantine raw-pointer-object src/erased.cpp:50:7 | cache_of_a_local
+error erased src/erased.cpp:20 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error erased src/erased.cpp:27 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error erased src/erased.cpp:32 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error erased src/erased.cpp:40 | this function gives back a borrow of the parameter config, and that object ends with the frame of the function
+error erased src/erased.cpp:52 | this function gives back a borrow of the local local, and that object ends with the frame of the function

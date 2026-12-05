@@ -17,8 +17,18 @@
 //
 // Targets
 //     The targets of a result are the types that its pointers name, also in the
-//     fields and in the arguments of an owner.  A pointer to void, to a character
-//     or to std::byte can name each object.  A block of std::uint8_t or std::byte
+//     fields and in the arguments of an owner, in each type argument of an owner of
+//     its storage, and in the statement of a refers mark.  A pointer to void, to a
+//     character or to std::byte can name each object.  A pointer of a class of the
+//     base that states its storage (states_its_storage) names that storage, so a
+//     target of one byte there is a typed target.  A pointer to void of such a
+//     class, and of a class of the base that states names_data_bytes{}
+//     (states_data_bytes), names no object of the program, so it is a typed target
+//     void for escape.cpp and an erased target for the ids.  The targets of
+//     escape.cpp read the same walk (borrow_targets): the type of each target,
+//     whether a target names each object or each object that the code can write,
+//     and whether a target of one byte can name the bytes of each object.  A block
+//     of std::uint8_t or std::byte
 //     can hold an object of each type, so it is on the route of a target that no
 //     part of the argument names.  A pointer to a pointer names objects of the
 //     pointer type, so the contents of an object hold each pointer in it and each
@@ -90,12 +100,18 @@
 //     begin_route_reading().  The argument route-check of plugin.cpp walks each
 //     kept answer again at each use, and gives an error at a difference.
 //
-//     A collection can free a tree.  The tree of each fact is a part of the class
-//     of the key of its answer: a field, the target of a pointer, a type argument
-//     or a main variant, through complete classes, which no change reaches.  A use
-//     of an answer gives a live class of the key, so the collections kept each
-//     tree that this class reaches.  A collection frees the class of a key only
-//     when no tree names it, and then no use gives that key again.
+//     A collection can free a tree.  The tree of each fact and each typed target
+//     of an answer is a part of the class of the key of its answer: a field, the
+//     target of a pointer, a type argument, a type that a mark states or a main
+//     variant, through complete classes, which no change reaches.  A use of an
+//     answer gives a live class of the key, so the collections kept each tree that
+//     this class reaches.  A collection frees the class of a key only when no tree
+//     names it, and then no use gives that key again.
+//
+//     Each table is a std::unordered_map, whose nodes do not move when the table
+//     grows, so a reference to an answer stays valid while other answers come.  The
+//     answer of a key changes only when a fact that it read changes, and no fact
+//     changes inside a reading.
 
 #include "plugin.h"
 
@@ -208,6 +224,12 @@ bool has_id(const TypeSet& set, unsigned id) { return std::binary_search(set.beg
 bool is_same_answer(bool one, bool other) { return one == other; }
 
 bool is_same_answer(const TypeSet& one, const TypeSet& other) { return one == other; }
+
+bool is_same_answer(const TargetSet& one, const TargetSet& other) {
+    return one.ids == other.ids && one.typed == other.typed && one.names_each == other.names_each
+        && one.names_each_writable == other.names_each_writable && one.names_raw_bytes == other.names_raw_bytes
+        && one.names_characters == other.names_characters;
+}
 
 bool is_same_answer(const BorrowRoute& one, const BorrowRoute& other) {
     return one.reach == other.reach && one.is_erased == other.is_erased && one.route == other.route
@@ -343,7 +365,7 @@ private:
     unsigned checked_reading_ = 0;
 };
 
-RouteAnswers<TypeSet> target_answers{"targets"};
+RouteAnswers<TargetSet> target_answers{"targets"};
 RouteAnswers<TypeSet> owned_content_answers{"owned contents"};
 RouteAnswers<TypeSet> content_answers{"contents"};
 RouteAnswers<TypeSet> behind_answers{"types behind"};
@@ -351,8 +373,11 @@ RouteAnswers<TypeSet> own_behind_answers{"types behind itself"};
 RouteAnswers<TypeSet> part_answers{"ended parts"};
 RouteAnswers<TypeSet> cell_answers{"ended cells"};
 RouteAnswers<TypeSet> inline_answers{"inline types"};
-RouteAnswers<TypeSet> held_answers{"held types"};
-RouteAnswers<TypeSet> owned_held_answers{"held types with no target of a borrow"};
+// One table for each reading of the runs outside and of the parts of a borrow.
+RouteAnswers<TypeSet> held_answers[] = {
+    RouteAnswers<TypeSet>{"held types"}, RouteAnswers<TypeSet>{"held types with no part of a borrow"},
+    RouteAnswers<TypeSet>{"held types with no run outside"},
+    RouteAnswers<TypeSet>{"held types with no run outside and no part of a borrow"}};
 RouteAnswers<std::vector<OwnerClass>> owner_answers{"owners"};
 RouteAnswers<BorrowRoute> route_answers{"borrow route"};
 RouteAnswers<bool> keeps_answers{"keeps its blocks"};
@@ -465,23 +490,120 @@ tree without_array(tree type) {
     return type;
 }
 
-// Adds the targets of TYPE to SET.
-void add_targets(tree type, TypeSet& set, Visits& visits) {
-    if (is_indirect_type(type)) {
-        tree target = element_class(TREE_TYPE(type));
-        if (target != NULL_TREE) {
-            add_id(set, is_erased_type(target) ? kErasedType : TYPE_UID(target));
+// Adds the type TARGET to the typed targets of SET, in the order of TYPE_UID.
+void add_typed(TargetSet& set, tree target) {
+    auto const before = [](tree one, unsigned id) { return TYPE_UID(one) < id; };
+    unsigned const id = TYPE_UID(target);
+    auto const place = std::lower_bound(set.typed.begin(), set.typed.end(), id, before);
+    if (place == set.typed.end() || TYPE_UID(*place) != id) {
+        set.typed.insert(place, target);
+    }
+}
+
+// How a pointer reads a target of void or of one byte: as each object, as the
+// storage of the class that holds the pointer and that states its storage
+// (states_its_storage), or as the data bytes of the class that holds the pointer
+// and that states names_data_bytes{} (states_data_bytes).
+enum class ByteTarget : std::uint8_t {
+    each_object,
+    own_storage,
+    data_bytes,
+};
+
+// Adds the target of a pointer to SET.  POINTEE is the type of the object of the
+// pointer with its qualifiers.  A pointer to const void names each object.  A
+// pointer to void with no const names each object that the code can write
+// (names_each_writable), because no cast of the tree gives such a pointer from a
+// const object, and an erased address takes no const object.  A pointer to void
+// of a class that states its storage or its data bytes names no object of the
+// program, so it is a typed target void, as a View of void would be.  A pointer
+// to a type of one byte names the bytes of each object, and an erased target to
+// each reader of the ids, but a pointer of a class that states its storage names
+// that storage.
+void add_target(tree pointee, TargetSet& set, ByteTarget bytes) {
+    tree const target = element_class(pointee);
+    if (target == NULL_TREE) {
+        return;
+    }
+    if (VOID_TYPE_P(target)) {
+        add_id(set.ids, kErasedType);
+        if (bytes != ByteTarget::each_object) {
+            add_typed(set, target);
+        } else if (TYPE_READONLY(pointee)) {
+            set.names_each = true;
+        } else {
+            set.names_each_writable = true;
         }
         return;
     }
-    type = readable_class(element_class(type), &set);
-    if (type == NULL_TREE || !visits.enter(type) || names_static_storage(type)) {
+    if (!is_one_byte_type(target) || bytes == ByteTarget::own_storage) {
+        add_id(set.ids, TYPE_UID(target));
+        add_typed(set, target);
+        return;
+    }
+    add_id(set.ids, kErasedType);
+    add_typed(set, target);
+    if (is_raw_byte(target)) {
+        set.names_raw_bytes = true;
+    } else {
+        set.names_characters = true;
+    }
+}
+
+// Adds the targets of TYPE to SET: the target of a pointer, the target that the
+// statement of a refers mark names, the targets of the arguments of an owner of
+// the base and of the standard library, of each type argument of an owner of its
+// storage, and of each field of each other class.  A class that a wide reading
+// cannot read and a part behind the bound of the walk name each object, as a
+// pointer to void does (fail closed).  Complexity: linear in the classes and the
+// fields that the walk reads, one time for each class and each reading of bytes.
+void add_targets(tree type, TargetSet& set, Visits& visits, int depth, ByteTarget bytes) {
+    if (depth > kTypeDepth) {
+        add_id(set.ids, kErasedType);
+        set.names_each = true;
+        return;
+    }
+    if (is_indirect_type(type)) {
+        add_target(TREE_TYPE(type), set, bytes);
+        return;
+    }
+    tree const object = element_class(type);
+    if (is_wide_reading && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object) && !COMPLETE_TYPE_P(object)) {
+        set.names_each = true;
+    }
+    type = readable_class(object, &set.ids);
+    if (type == NULL_TREE || !visits.enter(type, bytes == ByteTarget::own_storage) || names_static_storage(type)) {
         return;
     }
     if (is_number_borrow_class(type)) {
-        add_number_resource(type, set, true);
+        add_number_resource(type, set.ids, true);
+        tree const resource = number_resource(type);
+        if (resource != NULL_TREE) {
+            add_typed(set, resource);
+        }
     }
-    auto add = [&](tree argument) { add_targets(argument, set, visits); };
+    // The statement of a refers mark names a target too, but only for the readers
+    // of the typed targets: the ids hold the targets that a pointer names, so a
+    // borrow class whose pointers name nothing stays the kind number-borrow.
+    tree const stated = is_borrow_class(type) ? borrow_target(type) : NULL_TREE;
+    if (stated != NULL_TREE) {
+        TargetSet named;
+        add_target(stated, named, bytes);
+        for (tree each : named.typed) {
+            add_typed(set, each);
+        }
+        set.names_each = set.names_each || named.names_each;
+        set.names_each_writable = set.names_each_writable || named.names_each_writable;
+        set.names_raw_bytes = set.names_raw_bytes || named.names_raw_bytes;
+        set.names_characters = set.names_characters || named.names_characters;
+    }
+    auto add = [&](tree argument) { add_targets(argument, set, visits, depth + 1, ByteTarget::each_object); };
+    // The pointers of an owner of its storage name its own blocks, and its
+    // elements can hold a borrow, as a SegmentList of Views does.
+    if (is_storage_owner(type)) {
+        visit_type_arguments(type, add);
+        return;
+    }
     if (visit_owner_arguments(type, add)) {
         return;
     }
@@ -492,7 +614,17 @@ void add_targets(tree type, TypeSet& set, Visits& visits) {
         visit_type_arguments(type, add);
         return;
     }
-    visit_fields(type, [&](tree field) { add_targets(without_array(TREE_TYPE(field)), set, visits); });
+    ByteTarget const member_bytes = states_its_storage(type) ? ByteTarget::own_storage : ByteTarget::each_object;
+    // The statement names_data_bytes speaks for a member that is a pointer, and for
+    // no array of pointers and no member class, as the walk of an erased object of
+    // foundation/core/Frame.h reads it.
+    bool const states_data = member_bytes == ByteTarget::each_object && states_data_bytes(type);
+    visit_fields(type, [&](tree field) {
+        tree const field_type = TREE_TYPE(field);
+        bool const is_data_pointer = states_data && TREE_CODE(field_type) == POINTER_TYPE;
+        ByteTarget const field_bytes = is_data_pointer ? ByteTarget::data_bytes : member_bytes;
+        add_targets(without_array(field_type), set, visits, depth + 1, field_bytes);
+    });
 }
 
 // A borrow class with no target names no object, so the rule cannot end its
@@ -510,15 +642,15 @@ void add_number_borrow(tree type) {
 // The targets of TYPE.  A closed answer is the same in each reading, so its
 // finding of the kind number-borrow goes to the unit through check_or_wait, also
 // when the reading that asks first waits or is wide (the numbers).
-const TypeSet& targets_of(tree type) {
+const TargetSet& targets_of(tree type) {
     return target_answers.get(TYPE_UID(type), [type] {
-        TypeSet set;
+        TargetSet set;
         Visits visits;
         unsigned const unread = unread_parts;
-        add_targets(type, set, visits);
+        add_targets(type, set, visits, 0, ByteTarget::each_object);
         tree const object = element_class(type);
         // A walk again gives no finding: the first walk of the answer gave it.
-        if (unread_parts == unread && !is_check_walk && set.empty() && object != NULL_TREE && CLASS_TYPE_P(object)
+        if (unread_parts == unread && !is_check_walk && set.ids.empty() && object != NULL_TREE && CLASS_TYPE_P(object)
             && is_borrow_class(object)) {
             check_or_wait(CheckSubject{object, NULL_TREE}, [object] { add_number_borrow(object); });
         }
@@ -923,17 +1055,14 @@ void add_inline(tree type, TypeSet& set, Visits& visits) {
     });
 }
 
-// Whether a walk of the held types reads the type arguments of a borrow class.  A
-// borrow class names its target and owns no object of it.
-enum class BorrowArguments : std::uint8_t {
-    read,
-    skip,
-};
-
 // Adds each type that a value of TYPE can hold to SET: its parts by value and its
-// type arguments, at each depth.  With BorrowArguments::skip, the walk reads no
-// type argument of a borrow class.
-void add_held(tree type, TypeSet& set, BorrowArguments borrows) {
+// type arguments, at each depth.  With RUNS read, an owner whose run lives outside
+// it (outside_run_core) holds no part through its type arguments or its core,
+// which name the elements of the run.  With BORROWS stop, a borrow class holds no
+// part, because it names its target and holds none of it.  The walk keeps its
+// own stack, so it needs no bound.  Complexity: linear in the classes and the
+// fields that it reaches, one time for each class.
+void add_held(tree type, TypeSet& set, OutsideRuns runs, PartsOfBorrow borrows) {
     std::vector<tree> pending{type};
     auto add = [&](tree held) {
         held = element_class(held);
@@ -945,15 +1074,22 @@ void add_held(tree type, TypeSet& set, BorrowArguments borrows) {
     while (!pending.empty()) {
         tree held = pending.back();
         pending.pop_back();
-        if (!CLASS_TYPE_P(held) || (borrows == BorrowArguments::skip && is_borrow_class(held))) {
+        if (!CLASS_TYPE_P(held) || (borrows == PartsOfBorrow::stop && is_borrow_class(held))) {
             continue;
         }
-        visit_type_arguments(held, add);
+        tree const core = runs == OutsideRuns::read ? outside_run_core(held) : NULL_TREE;
+        if (core == NULL_TREE) {
+            visit_type_arguments(held, add);
+        }
         // An incomplete class holds nothing here, so a move into it ends the owner.
         // It is an unread part, so the answer stays open until the class is
         // complete (the answers), and a later reading reads its members.
         if (readable_class(held) != NULL_TREE) {
-            visit_fields(held, [&](tree field) { add(TREE_TYPE(field)); });
+            visit_fields(held, [&](tree field) {
+                if (core == NULL_TREE || TYPE_MAIN_VARIANT(TREE_TYPE(field)) != core) {
+                    add(TREE_TYPE(field));
+                }
+            });
         }
     }
 }
@@ -986,7 +1122,7 @@ bool reaches_any(const TypeSet& targets, const TypeSet& contents) {
 
 BorrowRoute make_route(tree result, tree held) {
     BorrowRoute answer;
-    const TypeSet& targets = targets_of(result);
+    const TypeSet& targets = targets_of(result).ids;
     if (targets.empty()) {
         return answer;
     }
@@ -1035,6 +1171,8 @@ BorrowRoute make_route(tree result, tree held) {
 
 // True for std::uint8_t and std::byte, whose runs hold objects and no text.
 bool is_raw_byte(tree type) { return type == unsigned_char_type_node || is_byte_enumeration(type); }
+
+bool is_one_byte_type(tree type) { return type != NULL_TREE && !VOID_TYPE_P(type) && is_erased_type(type); }
 
 void begin_route_reading(bool is_wide) {
     is_wide_reading = is_wide;
@@ -1100,11 +1238,13 @@ const BorrowRoute& borrow_route(tree result, tree held) {
     return route_answers.get(pair_key(result, held), [result, held] { return make_route(result, held); });
 }
 
-const TypeSet& types_named_by(tree type) {
-    static const TypeSet none;
-    type = type != NULL_TREE ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+const TargetSet& borrow_targets(tree type) {
+    static const TargetSet none;
+    type = type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
     return type != NULL_TREE ? targets_of(type) : none;
 }
+
+const TypeSet& types_named_by(tree type) { return borrow_targets(type).ids; }
 
 bool can_name_one_object(const TypeSet& named, const TypeSet& lent) {
     bool const is_erased = has_id(named, kErasedType) || has_id(lent, kErasedType);
@@ -1157,21 +1297,16 @@ const TypeSet& inline_types(tree type) {
     });
 }
 
-// Each class that a value of the class TYPE is or can hold.
-static const TypeSet& held_types(tree type) {
-    return held_answers.get(TYPE_UID(type), [type] {
+const TypeSet& held_types(tree type, OutsideRuns runs, PartsOfBorrow borrows) {
+    static const TypeSet none;
+    type = element_class(type);
+    if (type == NULL_TREE) {
+        return none;
+    }
+    std::size_t const reading = static_cast<std::size_t>(runs) * 2 + static_cast<std::size_t>(borrows);
+    return held_answers[reading].get(TYPE_UID(type), [type, runs, borrows] {
         TypeSet set{static_cast<unsigned>(TYPE_UID(type))};
-        add_held(type, set, BorrowArguments::read);
-        return set;
-    });
-}
-
-// Each class that a value of the class TYPE is or can own, with no target of a
-// borrow class.
-static const TypeSet& owned_held_types(tree type) {
-    return owned_held_answers.get(TYPE_UID(type), [type] {
-        TypeSet set{static_cast<unsigned>(TYPE_UID(type))};
-        add_held(type, set, BorrowArguments::skip);
+        add_held(type, set, runs, borrows);
         return set;
     });
 }
@@ -1180,19 +1315,24 @@ bool can_hold_object(tree type, tree held) {
     type = element_class(type);
     held = element_class(held);
     return type != NULL_TREE && held != NULL_TREE
-        && (type == held || (CLASS_TYPE_P(type) && has_id(held_types(type), TYPE_UID(held))));
+        && (type == held
+            || (CLASS_TYPE_P(type)
+                && has_id(held_types(type, OutsideRuns::ignore, PartsOfBorrow::enter), TYPE_UID(held))));
 }
 
 bool can_own_object(tree type, tree held) {
     type = element_class(type);
     held = element_class(held);
     return type != NULL_TREE && held != NULL_TREE
-        && (type == held || (CLASS_TYPE_P(type) && has_id(owned_held_types(type), TYPE_UID(held))));
+        && (type == held
+            || (CLASS_TYPE_P(type)
+                && has_id(held_types(type, OutsideRuns::ignore, PartsOfBorrow::stop), TYPE_UID(held))));
 }
 
 bool can_hold_owner(tree type, const TypeSet& owners) {
     type = element_class(type);
-    return type != NULL_TREE && CLASS_TYPE_P(type) && have_common_type(owners, held_types(type));
+    return type != NULL_TREE && CLASS_TYPE_P(type)
+        && have_common_type(owners, held_types(type, OutsideRuns::ignore, PartsOfBorrow::enter));
 }
 
 bool can_hold_each_owner(tree type, const TypeSet& owners) {
@@ -1200,7 +1340,7 @@ bool can_hold_each_owner(tree type, const TypeSet& owners) {
     if (type == NULL_TREE || !CLASS_TYPE_P(type)) {
         return owners.empty();
     }
-    const TypeSet& held = held_types(type);
+    const TypeSet& held = held_types(type, OutsideRuns::ignore, PartsOfBorrow::enter);
     return std::all_of(owners.begin(), owners.end(), [&](unsigned id) { return has_id(held, id); });
 }
 

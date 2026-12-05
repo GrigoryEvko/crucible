@@ -1,0 +1,94 @@
+// No return names a local through a pointer to void that cannot name it.  A
+// RunAddress states names_data_bytes{}, so the address that take() gives from a
+// local Option names a run of data, and no part of the Option.  The pointer to
+// void of an owner state names the block of its owner, so a state that a door
+// gives from a local state names no local.  An object of an empty class holds
+// no byte, so a pointer to const void names no local tag.  A pointer to void
+// with no const names no const local.  A Ref of a class that holds an erased
+// address names the target of a Ref parameter, and no part of the parameter.  A
+// temporary at a parameter by value is an object of the callee, so a pointer to
+// const void that the door gives names no such temporary.
+#include <foundation/core/CallRef.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DataAddress.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+fc::Option<fc::RunAddress> take_from_a_local_option() noexcept {
+    fc::Option<fc::RunAddress> local{fc::none};
+    return local.take();
+}
+
+using HeldState = fc::detail::owner::HoleState<8, 8>;
+
+HeldState refill(HeldState& state) noexcept;
+
+HeldState refill_a_local_state() noexcept {
+    HeldState local{};
+    return refill(local);
+}
+
+struct Tag {};
+
+void const* address_beside(Tag& tag) noexcept;
+
+void const* address_beside_a_local_tag() noexcept {
+    Tag local{};
+    return address_beside(local);
+}
+
+struct Counter {
+    int count = 0;
+};
+
+void* address_in(Counter const& counter) noexcept;
+
+void* address_in_a_const_local() noexcept {
+    Counter const local{};
+    return address_in(local);
+}
+
+struct Callbacks {
+    fc::CallRef<void() noexcept> call;
+};
+
+fc::Ref<Callbacks> pass_on(fc::Ref<Callbacks> ref) noexcept {
+    Callbacks& object = *ref;
+    return fc::erase_brand(fc::to(object));
+}
+
+struct Config {
+    int value = 0;
+    ~Config();
+};
+
+void const* address_beside_config(Config config) noexcept;
+
+void const* address_beside_a_temporary_config() noexcept { return address_beside_config(Config{}); }
+
+// A pointer to void names no object of a borrow class: the reference that a
+// temporary Ref gives names the target of the Ref, and not the Ref, also when
+// the class of the target holds an erased address.  A pointer to void with no
+// const names no local that a const member lends.
+struct CallbacksHandle {
+    fc::Option<fc::Ref<Callbacks>> callbacks_;
+
+    [[nodiscard]] Callbacks& held() const noexcept {
+        return *fc::Option<fc::Ref<Callbacks>>{callbacks_}.expect("a moved handle");
+    }
+};
+
+struct Allocation {
+    long size = 0;
+    [[nodiscard]] void* get() const noexcept;
+};
+
+void* data_of_a_local_allocation() noexcept {
+    Allocation local{};
+    return local.get();
+}
+
+}  // namespace planted

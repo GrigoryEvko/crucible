@@ -4341,8 +4341,8 @@ foundation_neg_compile_test(neg_core_erased_address_in_thread_local_after_frame
 # the static at the class ErasedAddress.  So the last regex also takes that
 # line of the planted store.
 foundation_neg_compile_test(neg_core_erased_address_in_static_reaches_walked_map
-  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_table"
-  "(neg_core_erased_address_in_static_reaches_walked_map\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .table. in .\\{anonymous\\}::kept_table\\.foundation::core::ErasedAddress::address_.)")
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: main\\(\\)::kept_table"
+  "(neg_core_erased_address_in_static_reaches_walked_map\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .table. in .main\\(\\)::kept_table\\.foundation::core::ErasedAddress::address_.)")
 # The last regex also takes the line of -Wdangling-pointer of an optimized
 # build for the planted store, as in the fixture of the walked map.
 foundation_neg_compile_test(neg_core_erased_address_in_static_refills_its_box
@@ -7642,7 +7642,7 @@ foundation_neg_compile_test(neg_core_ref_names_a_loan_key
   "static assertion failed: a Ref of a LoanKey would keep a borrow of the key past the frame that lent"
   "neg_core_ref_names_a_loan_key\\.cpp")
 foundation_neg_compile_test(neg_core_keyed_erased_address_in_static_opens_second_frame
-  "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_reach"
+  "an object of static or thread storage duration holds a borrow that names no object of static storage: main\\(\\)::kept_reach"
   "neg_core_keyed_erased_address_in_static_opens_second_frame.cpp:[0-9]+:[0-9]+: error")
 # Box, View, ViewMut and RefMut refuse a LoanKey of each brand as their
 # element, so no body keeps a borrow of a key past the frame that lent it.

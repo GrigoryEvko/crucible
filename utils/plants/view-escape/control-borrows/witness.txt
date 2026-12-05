@@ -25,7 +25,21 @@
 # local, and a text that a door gives of a char pointer of a static text names no
 # local (36): a text names characters, and only a byte borrow that a call carries
 # on names the bytes of each object.  The parameter of the door and the static
-# text are quarantine lines.
+# text are quarantine lines.  In the unit targets an array of pointers that a door
+# fills from a local pointer owns its own slots, so it names no local pointer (18).
+# A cursor of Slots that a member of a local counter gives names Slots, and not the
+# int of the counter that a Slot can borrow (41).  The pointer is a quarantine line.
+# In the unit erased no pointer to void names a local that it cannot name: the
+# RunAddress that take() gives from a local Option names a run of data (22), the
+# state that a door gives from a local owner state names the block of its owner
+# (31), a pointer to const void names no local tag of an empty class (40), a
+# pointer to void with no const names no const local (51), a Ref of a class that
+# holds an erased address names no part of a Ref parameter (60), and a pointer to
+# const void names no temporary at a parameter by value (70).  A target that names
+# each object names no object of a borrow class: the reference that a temporary
+# Ref gives names the target of the Ref, also when the class of the target holds
+# an erased address (80).  A pointer to void with no const names no local that a
+# const member lends (91).  The pointers are quarantine lines.
 
 compile borrows src/borrows.cpp
 flag borrows -freflection
@@ -50,3 +64,18 @@ flag texts -freflection
 exit texts pass
 finding texts quarantine raw-pointer-object src/texts.cpp:19:34 | first
 finding texts quarantine c-array-object src/texts.cpp:35:27 | kWord
+compile targets src/targets.cpp
+flag targets -freflection
+exit targets pass
+finding targets quarantine raw-pointer-object src/targets.cpp:17:10 | slot
+compile erased src/erased.cpp
+flag erased -freflection
+exit erased pass
+finding erased quarantine raw-pointer-object src/erased.cpp:36:13 | address_beside
+finding erased quarantine raw-pointer-object src/erased.cpp:38:13 | address_beside_a_local_tag
+finding erased quarantine raw-pointer-object src/erased.cpp:47:7 | address_in
+finding erased quarantine raw-pointer-object src/erased.cpp:49:7 | address_in_a_const_local
+finding erased quarantine raw-pointer-object src/erased.cpp:68:13 | address_beside_config
+finding erased quarantine raw-pointer-object src/erased.cpp:70:13 | address_beside_a_temporary_config
+finding erased quarantine raw-pointer-object src/erased.cpp:86:25 | get
+finding erased quarantine raw-pointer-object src/erased.cpp:89:7 | data_of_a_local_allocation

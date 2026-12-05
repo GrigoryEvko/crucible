@@ -1,0 +1,55 @@
+// A door gives the address of its argument as a pointer to void, which can name
+// each object, so the return of that address of a local names the local.  A
+// pointer to void with no const names each object that the code can write, so
+// it names a local with no const, and so does an erased address.  A door that
+// gives the address of its parameter by value gives a borrow of that parameter.
+#include <foundation/core/CallRef.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Counter {
+    int count = 0;
+};
+
+void const* address_of(Counter const& counter) noexcept;
+
+void const* address_of_a_local() noexcept {
+    Counter const local{};
+    return address_of(local);
+}
+
+void* writable_address_of(Counter& counter) noexcept;
+
+void* writable_address_of_a_local() noexcept {
+    Counter local{};
+    return writable_address_of(local);
+}
+
+fc::ErasedAddress erased_address_of_a_local() noexcept {
+    Counter local{};
+    return fc::mint_erased_address(local);
+}
+
+struct Config {
+    int value = 0;
+    ~Config();
+};
+
+void const* address_of_parameter(Config config) noexcept { return &config; }
+
+// A const member of a class with a mutable member can give a pointer to void
+// with no const to that member with no cast, so such a pointer names a local of
+// the class that the member lends as const.
+struct Cached {
+    mutable long cache = 0;
+    [[nodiscard]] void* cache_address() const noexcept;
+};
+
+void* cache_of_a_local() noexcept {
+    Cached local{};
+    return local.cache_address();
+}
+
+}  // namespace planted

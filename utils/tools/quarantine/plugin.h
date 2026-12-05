@@ -2203,6 +2203,15 @@ void report_view_escape(const Finding& finding);
 // names_static_storage() is true for a class of the base that states
 // refers_static{}: each pointer that it holds names static storage, so it holds
 // no borrow and names no object of the program (the static texts).
+// outside_run_core() gives the base OwnerCore of an owner of the base whose core
+// releases nothing at its end, or null (the runs outside).  states_its_storage()
+// is true for a class of the base that states that it owns the storage of its
+// pointer members: owns_its_storage{}, or the member type owner_state_mark of a
+// state of an OwnerCore (the byte reading).  states_data_bytes() is true for a
+// class of the base that states names_data_bytes{} of foundation/core/Frame.h
+// and has no public member function that can give an object back, the class
+// whose statement the walk of an erased object trusts: its pointers to void name
+// data bytes and no object of the program.
 bool holds_borrow(tree type);
 OwnedPositions held_owner_arguments(tree type);
 bool is_borrow_class(tree type);
@@ -2213,6 +2222,9 @@ bool names_static_storage(tree type);
 bool is_storage_owner(tree type);
 bool is_block_keeper(tree type);
 bool is_outside_owner(tree type);
+tree outside_run_core(tree type);
+bool states_its_storage(tree type);
+bool states_data_bytes(tree type);
 void set_wide_borrows(bool is_wide);
 
 // route.cpp: the family borrow route, how a borrow of one type reaches an object
@@ -2242,6 +2254,40 @@ struct BorrowRoute {
 // True for std::uint8_t and std::byte, whose runs hold objects and no text: a
 // run of such bytes can hold an object of each type (the targets).
 bool is_raw_byte(tree type);
+// True for std::uint8_t, std::byte and a character type: a pointer to such a
+// type can name the bytes of each object (the targets).
+bool is_one_byte_type(tree type);
+
+// The targets of a borrow of a type (the targets of route.cpp).  IDS is the set
+// of types_named_by().  TYPED holds each type of a target in the order of its
+// TYPE_UID, also a type of one byte.  NAMES_EACH tells that a target names each
+// object: a pointer to const void, a class that a wide reading cannot read, or a
+// part behind the bound of the walk.  NAMES_EACH_WRITABLE tells that a target
+// names each object that the code can write: a pointer to void with no const, as
+// an erased address holds.  A pointer to void of a class that states its storage
+// or its data bytes is a typed target void.  NAMES_RAW_BYTES and
+// NAMES_CHARACTERS tell that a target of one byte can name the bytes of each
+// object, when no class that states its storage holds the pointer.
+struct TargetSet {
+    TypeSet ids;
+    std::vector<tree> typed;
+    bool names_each = false;
+    bool names_each_writable = false;
+    bool names_raw_bytes = false;
+    bool names_characters = false;
+};
+
+// How a walk of the held types reads an owner whose run lives outside it (the
+// runs outside of escape.cpp), and a borrow class: a list of values that hold a
+// Ref holds the Ref, and not its target.
+enum class OutsideRuns : std::uint8_t {
+    ignore,
+    read,
+};
+enum class PartsOfBorrow : std::uint8_t {
+    enter,
+    stop,
+};
 
 // An owner, the types behind its pointers, and the types behind the pointers that no
 // owner inside it has.  For an owner that keeps each block until its own end: the parts
@@ -2275,8 +2321,10 @@ tree element_class(tree type);
 bool is_indirect_type(tree type);
 const BorrowRoute& borrow_route(tree result, tree held);
 // The targets of TYPE (route.cpp): each type that its pointers name, also in its
-// fields and in the arguments of an owner.  The set holds ~0U for a target that can
-// name each object.
+// fields, in the arguments of an owner and in the statement of a refers mark.  The
+// set holds ~0U for a target that can name each object.  A reference to an answer
+// lives until the next begin_route_reading().
+const TargetSet& borrow_targets(tree type);
 const TypeSet& types_named_by(tree type);
 // True when a borrow of the types NAMED and a borrow of the types LENT can name one
 // object.  A set that holds ~0U meets each set that is not empty.
@@ -2289,6 +2337,11 @@ const TypeSet& ended_cells(tree type);
 // value, and the element type of each array, at each depth.  An element of one
 // byte gives ~0U.  A move changes the address of each of them.
 const TypeSet& inline_types(tree type);
+// Each type that a value of TYPE is or can hold: TYPE itself, a part by value and
+// a type argument, at each depth, under the reading RUNS and BORROWS.  An
+// incomplete class holds nothing, and it leaves the answer open.  A reference to
+// an answer lives until the next begin_route_reading().
+const TypeSet& held_types(tree type, OutsideRuns runs, PartsOfBorrow borrows);
 // True when a value of TYPE can hold an object of HELD: TYPE itself, a part by
 // value or a type argument, at each depth.
 bool can_hold_object(tree type, tree held);

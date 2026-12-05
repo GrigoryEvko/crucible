@@ -25,8 +25,6 @@ struct Reach {
     Holder& holder;
 };
 
-fc::ErasedAddress kept_reach{};
-
 template <class Target, class Source>
 [[gnu::noipa]] void copy_parts(Target target, Source const& source) noexcept {
     fc::copy(std::move(target), source).expect("one count");
@@ -38,7 +36,7 @@ int main() {
     auto holder = fc::mint_keyed(fc::fixed_array_owner<int, 64>);
     using ReachOf = Reach<decltype(holder)>;
     ReachOf reach{holder};
-    kept_reach = fc::mint_erased_address(reach);
+    static fc::ErasedAddress kept_reach = fc::mint_erased_address(reach);
     holder.with_mut([](auto outer) noexcept {
         ReachOf& reached = kept_reach.restore<ReachOf>();
         auto outer_part = fc::take_window<63>(std::move(outer), 0).expect("the window fits");

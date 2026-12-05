@@ -34,15 +34,13 @@ struct Table : Counted {
     void refill() noexcept { map = fc::mint_member_slot_map<int, HandleTag, MapTag>(kAlloc, Capacity{4}); }
 };
 
-fc::ErasedAddress kept_table{};
-
 }  // namespace
 
 int main() {
     Table table{Capacity{4}};
     static_cast<void>(table.map.insert(5).expect("a free slot"));
     int total = 0;
-    kept_table = fc::mint_erased_address(table);
+    static fc::ErasedAddress kept_table = fc::mint_erased_address(table);
     table.map.for_each_value([](int& value) noexcept {
         kept_table.restore<Table>().refill();
         value += 1;

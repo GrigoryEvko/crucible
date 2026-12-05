@@ -1,0 +1,44 @@
+// No return names a local through a target that only the walk of an owner or of
+// a type argument gave.  An array of pointers that a door fills from a local
+// pointer owns its own slots, so it names no local pointer.  A cursor of Slots
+// that a member of a local counter gives names Slots, and not the int of the
+// counter that a Slot can borrow.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+fc::HeapArray<int*> gather(int* const& slot) noexcept;
+
+fc::HeapArray<int*> gather_a_local_pointer() noexcept {
+    int* slot = nullptr;
+    return gather(slot);
+}
+
+struct Slot {
+    fc::Option<fc::Ref<int const>> target{};
+};
+
+template <class T>
+class Walker {
+public:
+    explicit Walker(fc::View<T const> run) noexcept : run_{run} {}
+
+private:
+    fc::View<T const> run_;
+};
+
+struct Counter {
+    int count = 0;
+    [[nodiscard]] Walker<Slot> walk(fc::View<Slot const> run) const noexcept;
+};
+
+Walker<Slot> walk_from_a_local_counter(fc::View<Slot const> run) noexcept {
+    Counter const local{};
+    return local.walk(run);
+}
+
+}  // namespace planted

@@ -3,7 +3,9 @@
 // Box takes its state out and runs the destructor, and the destructor gives
 // the Box a new element, which nothing releases.  An erased address is a
 // borrow of its object, so the rule view-escape refuses the static object
-// that holds it.
+// that holds it.  The static object is a static local of kept_box(), and the
+// rule refuses it at its declaration, so a store through the reference that
+// kept_box() gives opens no route.
 
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Ref.h>
@@ -17,7 +19,10 @@ namespace {
     return ::foundation::effects::testing::test().alloc;
 }
 
-fc::ErasedAddress kept_box{};
+[[nodiscard]] fc::ErasedAddress& kept_box() noexcept {
+    static fc::ErasedAddress kept{};
+    return kept;
+}
 
 struct Element {
     bool is_armed = false;
@@ -25,7 +30,7 @@ struct Element {
     Element(Element const&) = delete("one element");
     Element& operator=(Element const&) = delete("one element");
     ~Element() {
-        if (is_armed) kept_box.restore<fc::Box<Element>>() = fc::mint_box<Element>(allocation(), false);
+        if (is_armed) kept_box().restore<fc::Box<Element>>() = fc::mint_box<Element>(allocation(), false);
     }
 };
 
@@ -34,7 +39,7 @@ struct Element {
 int main() {
     {
         fc::Box<Element> box = fc::mint_box<Element>(allocation(), true);
-        kept_box = fc::mint_erased_address(box);
+        kept_box() = fc::mint_erased_address(box);
     }
     return 0;
 }
