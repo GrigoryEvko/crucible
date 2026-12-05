@@ -73,8 +73,9 @@
 //                 binary search from zero
 //     swap        swaps two adjacent words when the first is larger
 //   The lower pass tries zero first.  A replay past the end of the sequence
-//   draws the word zero, and a failed replay that draws fewer words than the
-//   sequence holds cuts the rest.  When the failed run drew more than
+//   draws the word zero for kMaxWords more words, and then the words of
+//   Philox, so a body that draws until a value changes ends.  A failed
+//   replay that draws fewer words than the sequence holds cuts the rest.  When the failed run drew more than
 //   kMaxWords words, each replay takes the words past kMaxWords from
 //   Philox, so the replay is the failed run.  Such a sequence removes no
 //   block until a replay draws no word past the record.  A candidate is the
@@ -849,7 +850,11 @@ inline std::uint64_t ChoiceWords::word_at_(std::size_t position) const noexcept 
         }
         return stored_(source);
     }
-    if (tail_ == Tail::zero) {
+    // The zeros past the record end after kMaxWords words.  A body that draws
+    // until a value changes, such as a draw of a second key that must differ
+    // from the first, then gets the words of Philox and ends, as its fresh
+    // run did.
+    if (tail_ == Tail::zero && source - count_ < kMaxWords) {
         return 0;
     }
     return Draw::word_of_block_(Draw::philox_block_(key_, run_, position / 2), position);

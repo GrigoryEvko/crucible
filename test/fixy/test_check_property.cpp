@@ -420,6 +420,29 @@ void capped_failure_replays(Test const& test) {
     pass(test, "  capped_failure_replays: PASSED\n");
 }
 
+// A body that draws a second digit until it differs from the first, and
+// fails when the first digit is 0.  Each replay of the shrink that reads past
+// the end of the words draws zeros, so the second draw would equal the first
+// forever.  The zeros end after kMaxWords words, and the shrink ends with
+// the first digit 0.
+void draw_until_a_change_ends(Test const& test) {
+    expect_dies(
+        test,
+        [&test] noexcept {
+            property(test, fixed_plan(test), "a second digit that differs from a first digit of 0", RunCount{500},
+                     [](Draw& draw) noexcept {
+                         std::uint8_t const first = draw.integer<std::uint8_t>(0, 9);
+                         std::uint8_t second = draw.integer<std::uint8_t>(0, 9);
+                         while (second == first) {
+                             second = draw.integer<std::uint8_t>(0, 9);
+                         }
+                         return first != 0;
+                     });
+        },
+        ::fixy::TextView{"property: the shrunk input: 0 "});
+    pass(test, "  draw_until_a_change_ends: PASSED\n");
+}
+
 // The model counts the bits of a word one at a time.
 [[nodiscard]] int count_bits_one_at_a_time(std::uint64_t word) noexcept {
     int count = 0;
@@ -471,6 +494,7 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     other_draws_shrink(test);
     long_failure_replays(test);
     capped_failure_replays(test);
+    draw_until_a_change_ends(test);
     oracle_agrees(test, plan);
     oracle_finds_the_difference(test);
     pass(test, "test_check_property: PASSED\n");
