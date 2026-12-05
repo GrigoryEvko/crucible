@@ -2,7 +2,8 @@
 // last() and contains() of a View, the doors swap_at and copy_within of a
 // ViewMut, and swap() of two FixedArrays.  Each property compares a verb with
 // a read or a write at the proven indexes of an array, which is the model,
-// for inputs of a stream with a fixed seed.
+// on the inputs of a property of fixy/check/Property.h.  A property that
+// fails shrinks to a small input.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
@@ -10,9 +11,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/effects/Effect.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +25,10 @@ namespace {
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::copy_within;
 using ::foundation::core::CopySource;
 using ::foundation::core::CopyTarget;
@@ -42,23 +48,36 @@ constexpr std::size_t run_size = 48;
 
 using Run = FixedArray<std::uint32_t, run_size>;
 
-// The count of the trials of each property.
-constexpr int trial_count = 2048;
+// The count of the runs of each property.
+constexpr std::uint64_t trial_count = 2048;
 
 // The element of the model at a position below the size of the run.
 [[nodiscard]] std::uint32_t element_at(Run const& run, std::size_t position) {
     return run.at(Index<run_size>::check(position).expect("the position is below the size of the run"));
 }
 
-// Fills the run with words of the stream.  The words are below value_bound,
-// so a run holds some values more than one time, and a drawn value is an
-// element of the run in some trials and no element in the others.
+// Fills the run with drawn values.  The values are below value_bound, so a
+// run holds some values more than one time, and a drawn value is an element
+// of the run in some runs and no element in the others.
 constexpr std::uint32_t value_bound = 16;
 
-void fill_with_stream(Run& run, ::crucible::test::PhiloxStream& stream) {
+void fill_with_draws(Run& run, Draw& draw) noexcept {
     for (Index<run_size> const index : run.indices()) {
-        run.set(index, static_cast<std::uint32_t>(stream.below(value_bound)));
+        run.set(index, draw.integer<std::uint32_t>(0, value_bound - 1));
     }
+}
+
+// A window of the run: an offset, and a count that is zero in about one draw
+// of empty_odds.  So the property reads the empty window many times.
+struct DrawnWindow {
+    std::size_t offset = 0;
+    std::size_t count = 0;
+};
+
+[[nodiscard]] DrawnWindow draw_window(Draw& draw, std::uint32_t empty_odds) noexcept {
+    std::size_t const offset = draw.integer<std::size_t>(0, run_size);
+    bool const is_empty = draw.integer<std::uint32_t>(0, empty_odds - 1U) == 0;
+    return DrawnWindow{offset, is_empty ? 0 : draw.integer<std::size_t>(0, run_size - offset)};
 }
 
 void test_is_empty_of_a_view() {
@@ -74,18 +93,13 @@ void test_is_empty_of_a_view() {
 }
 
 // The property: is_empty() of each window of a run agrees with its count.
-void test_is_empty_agrees_with_the_count() {
-    ::crucible::test::PhiloxStream stream{0x15E3B7700000E001u};
+void test_is_empty_agrees_with_the_count(PropertyPlan const& plan) {
     Run const run{};
-    for (int trial = 0; trial < trial_count; ++trial) {
-        std::size_t const offset = stream.below(run_size + 1);
-        // One trial of four takes the empty window, so the property reads the
-        // two answers many times.
-        std::size_t const count = stream.below(4) == 0 ? 0 : stream.below(run_size - offset + 1);
-        View<std::uint32_t const> const window = run.view().window(offset, count).expect("the window fits");
-        CRUCIBLE_TEST_ASSERT(kTest, window.is_empty() == (count == 0));
-        CRUCIBLE_TEST_ASSERT(kTest, window.is_empty() == (window.size() == 0));
-    }
+    property(kTest, plan, "is_empty agrees with the count", RunCount{trial_count}, [&run](Draw& draw) noexcept {
+        DrawnWindow const drawn = draw_window(draw, 4);
+        View<std::uint32_t const> const window = run.view().window(drawn.offset, drawn.count).expect("the window fits");
+        return window.is_empty() == (drawn.count == 0) && window.is_empty() == (window.size() == 0);
+    });
 }
 
 void test_first_and_last_of_a_view() {
@@ -115,29 +129,24 @@ void test_first_and_last_of_a_view() {
 // The property: first() and last() of each window of a run give the elements
 // of the model at the first and at the last position of the window, as
 // get() gives them, and no value for an empty window.
-void test_first_and_last_agree_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0xF1257A570000E002u};
-    Run run;
-    for (int trial = 0; trial < trial_count; ++trial) {
-        fill_with_stream(run, stream);
-        std::size_t const offset = stream.below(run_size + 1);
-        std::size_t const count = stream.below(4) == 0 ? 0 : stream.below(run_size - offset + 1);
-        View<std::uint32_t const> const window = run.view().window(offset, count).expect("the window fits");
-        if (count == 0) {
-            CRUCIBLE_TEST_ASSERT(kTest, window.first().is_none() && window.last().is_none());
-            continue;
+void test_first_and_last_agree_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "first and last agree with the index model", RunCount{trial_count}, [](Draw& draw) noexcept {
+        Run run{};
+        fill_with_draws(run, draw);
+        DrawnWindow const drawn = draw_window(draw, 4);
+        View<std::uint32_t const> const window = run.view().window(drawn.offset, drawn.count).expect("the window fits");
+        if (drawn.count == 0) {
+            return window.first().is_none() && window.last().is_none();
         }
-        std::size_t const last_position = offset + count - 1;
+        std::size_t const last_position = drawn.offset + drawn.count - 1;
         auto const first = window.first().expect("a window with an element has a first one");
         auto const last = window.last().expect("a window with an element has a last one");
-        CRUCIBLE_TEST_ASSERT(kTest, *first == element_at(run, offset));
-        CRUCIBLE_TEST_ASSERT(kTest, *last == element_at(run, last_position));
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::offset_of(run.view(), *first).expect("an element") == offset);
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             ::foundation::core::offset_of(run.view(), *last).expect("an element") == last_position);
-        CRUCIBLE_TEST_ASSERT(kTest, *window.get(0).expect("the first position") == *first);
-        CRUCIBLE_TEST_ASSERT(kTest, *window.get(count - 1).expect("the last position") == *last);
-    }
+        return *first == element_at(run, drawn.offset) && *last == element_at(run, last_position)
+            && ::foundation::core::offset_of(run.view(), *first).expect("an element") == drawn.offset
+            && ::foundation::core::offset_of(run.view(), *last).expect("an element") == last_position
+            && *window.get(0).expect("the first position") == *first
+            && *window.get(drawn.count - 1).expect("the last position") == *last;
+    });
 }
 
 // A class of two parts that takes equal from its parts.
@@ -183,31 +192,33 @@ void test_contains_of_a_view() {
 
 // The property: contains() of each window of a run is true when the model
 // holds the value at a position of the window, and it agrees with find().
-void test_contains_agrees_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0xC0274A1250000E03u};
-    Run run;
-    int found_count = 0;
-    for (int trial = 0; trial < trial_count; ++trial) {
-        fill_with_stream(run, stream);
-        std::size_t const offset = stream.below(run_size + 1);
-        std::size_t const count = stream.below(8) == 0 ? 0 : stream.below(run_size - offset + 1);
-        // One value of eight is at or above the bound of the elements, so no
-        // run holds it.
-        std::uint32_t const value = static_cast<std::uint32_t>(stream.below(value_bound + value_bound / 8));
-        View<std::uint32_t const> const window = run.view().window(offset, count).expect("the window fits");
+void test_contains_agrees_with_the_index_model(PropertyPlan const& plan) {
+    std::uint64_t found_count = 0;
+    std::uint64_t run_count = 0;
+    property(kTest, plan, "contains agrees with the index model", RunCount{trial_count},
+             [&found_count, &run_count](Draw& draw) noexcept {
+                 Run run{};
+                 fill_with_draws(run, draw);
+                 DrawnWindow const drawn = draw_window(draw, 8);
+                 // One value of eight is at or above the bound of the elements,
+                 // so no run holds it.
+                 std::uint32_t const value = draw.integer<std::uint32_t>(0, value_bound + value_bound / 8 - 1);
+                 View<std::uint32_t const> const window =
+                     run.view().window(drawn.offset, drawn.count).expect("the window fits");
 
-        bool is_in_model = false;
-        for (std::size_t position = offset; position < offset + count; ++position) {
-            if (element_at(run, position) == value) {
-                is_in_model = true;
-            }
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, window.contains(value) == is_in_model);
-        CRUCIBLE_TEST_ASSERT(kTest, window.contains(value) == ::foundation::core::find(window, value).is_some());
-        found_count += is_in_model ? 1 : 0;
-    }
-    // The stream gives the two answers many times.
-    CRUCIBLE_TEST_ASSERT(kTest, found_count > trial_count / 8 && found_count < trial_count - trial_count / 8);
+                 bool is_in_model = false;
+                 for (std::size_t position = drawn.offset; position < drawn.offset + drawn.count; ++position) {
+                     if (element_at(run, position) == value) {
+                         is_in_model = true;
+                     }
+                 }
+                 found_count += is_in_model ? 1U : 0U;
+                 ++run_count;
+                 return window.contains(value) == is_in_model
+                     && window.contains(value) == ::foundation::core::find(window, value).is_some();
+             });
+    // The draws give the two answers many times.
+    CRUCIBLE_TEST_ASSERT(kTest, found_count > run_count / 8 && found_count < run_count - run_count / 8);
 }
 
 // An element that only moves.  Its move assignment refuses a move of an
@@ -316,70 +327,93 @@ void test_swap_of_a_dynamic_run() {
     CRUCIBLE_TEST_ASSERT(kTest, tokens.at(index<0>()).label == 20 && tokens.at(index<1>()).label == 10);
 }
 
-// The count of the writes of one trial of a property.
-constexpr int steps_in_a_trial = 24;
+// The count of the writes of one run of a property.
+constexpr std::size_t steps_in_a_trial = 24;
+
+// The numbers of the writes of one run, drawn before the frame opens: a
+// frame door refuses a body that holds the Draw.  Each write takes up to
+// three numbers.
+using StepNumbers = FixedArray<std::size_t, 3 * steps_in_a_trial>;
+
+// The number at position of the numbers of the writes of one run.
+[[nodiscard]] std::size_t number_at(StepNumbers const& numbers, std::size_t position) noexcept {
+    return numbers.at(Index<3 * steps_in_a_trial>::check(position).expect("a position below the count of numbers"));
+}
+
+// The numbers of the writes of one run, each from 0 to highest.
+[[nodiscard]] StepNumbers draw_step_numbers(Draw& draw, std::size_t highest) noexcept {
+    StepNumbers numbers{};
+    for (Index<3 * steps_in_a_trial> const position : numbers.indices()) {
+        numbers.set(position, draw.integer<std::size_t>(0, highest));
+    }
+    return numbers;
+}
 
 // The property: after some swaps at proven indexes, the run of a frame of a
 // fixed extent holds the elements of the model, which exchanges the same two
 // elements with at() and set().
-void test_swap_of_a_fixed_run_agrees_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0x5A4BF1ED0000E004u};
-    for (int trial = 0; trial < trial_count / 8; ++trial) {
-        Run model;
-        fill_with_stream(model, stream);
-        auto subject =
-            ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint32_t, run_size>, model);
-        subject.with_mut([&model, &stream](auto run) noexcept {
-            for (int step = 0; step < steps_in_a_trial; ++step) {
-                Index<run_size> const first = Index<run_size>::check(stream.below(run_size)).expect("below the size");
-                Index<run_size> const second = Index<run_size>::check(stream.below(run_size)).expect("below the size");
-                swap_at(run, first, second);
-                std::uint32_t const held = model.at(first);
-                model.set(first, model.at(second));
-                model.set(second, held);
-            }
-        });
-        bool const is_modelled =
-            subject.with_view([&model](auto run) noexcept { return ::foundation::core::equal(run, model.view()); });
-        CRUCIBLE_TEST_ASSERT(kTest, is_modelled);
-    }
+void test_swap_of_a_fixed_run_agrees_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "a swap of a fixed run agrees with the index model", RunCount{trial_count / 8},
+             [](Draw& draw) noexcept {
+                 Run model{};
+                 fill_with_draws(model, draw);
+                 StepNumbers const numbers = draw_step_numbers(draw, run_size - 1);
+                 auto subject = ::foundation::core::mint_keyed(
+                     ::foundation::core::fixed_array_owner<std::uint32_t, run_size>, model);
+                 subject.with_mut([&model, &numbers](auto run) noexcept {
+                     for (std::size_t step = 0; step < steps_in_a_trial; ++step) {
+                         Index<run_size> const first =
+                             Index<run_size>::check(number_at(numbers, 2 * step)).expect("below the size");
+                         Index<run_size> const second =
+                             Index<run_size>::check(number_at(numbers, 2 * step + 1)).expect("below the size");
+                         swap_at(run, first, second);
+                         std::uint32_t const held = model.at(first);
+                         model.set(first, model.at(second));
+                         model.set(second, held);
+                     }
+                 });
+                 return subject.with_view(
+                     [&model](auto run) noexcept { return ::foundation::core::equal(run, model.view()); });
+             });
 }
 
 // The property: the swaps of a run of a dynamic extent exchange the same two
 // elements as the model, and a swap with an offset at or past the count gives
 // the error and changes no element.
-void test_swap_of_a_dynamic_run_agrees_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0x5A4BD7A20000E005u};
-    int refused_count = 0;
-    for (int trial = 0; trial < trial_count / 8; ++trial) {
-        Run model;
-        fill_with_stream(model, stream);
-        std::size_t const size = stream.below(run_size + 1);
-        View<std::uint32_t const> const prefix = model.view().prefix_up_to(size);
-        HeapArray<std::uint32_t> subject =
-            ::foundation::core::mint_heap_array_copy<std::uint32_t>(allocation(), prefix);
-        subject = ::foundation::core::with_mut(
-            std::move(subject), [&model, &stream, &refused_count, size](auto run) noexcept {
-                for (int step = 0; step < steps_in_a_trial; ++step) {
-                    // Each offset goes two positions past the count, so some
-                    // swaps name no element.
-                    std::size_t const first = stream.below(size + 2);
-                    std::size_t const second = stream.below(size + 2);
-                    bool const is_swapped = swap_at(run, ElementCount{first}, ElementCount{second}).is_ok();
-                    CRUCIBLE_TEST_ASSERT(kTest, is_swapped == (first < size && second < size));
-                    if (!is_swapped) {
-                        ++refused_count;
-                        continue;
-                    }
-                    Index<run_size> const left = Index<run_size>::check(first).expect("below the size");
-                    Index<run_size> const right = Index<run_size>::check(second).expect("below the size");
-                    std::uint32_t const held = model.at(left);
-                    model.set(left, model.at(right));
-                    model.set(right, held);
-                }
-            });
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(subject.view(), model.view().prefix_up_to(size)));
-    }
+void test_swap_of_a_dynamic_run_agrees_with_the_index_model(PropertyPlan const& plan) {
+    std::uint64_t refused_count = 0;
+    property(kTest, plan, "a swap of a dynamic run agrees with the index model", RunCount{trial_count / 8},
+             [&refused_count](Draw& draw) noexcept {
+                 Run model{};
+                 fill_with_draws(model, draw);
+                 std::size_t const size = draw.integer<std::size_t>(0, run_size);
+                 // Each offset goes two positions past the count, so some swaps
+                 // name no element.
+                 StepNumbers const numbers = draw_step_numbers(draw, size + 1);
+                 View<std::uint32_t const> const prefix = model.view().prefix_up_to(size);
+                 HeapArray<std::uint32_t> subject =
+                     ::foundation::core::mint_heap_array_copy<std::uint32_t>(allocation(), prefix);
+                 bool is_agreed = true;
+                 subject = ::foundation::core::with_mut(
+                     std::move(subject), [&model, &numbers, &refused_count, &is_agreed, size](auto run) noexcept {
+                         for (std::size_t step = 0; step < steps_in_a_trial; ++step) {
+                             std::size_t const first = number_at(numbers, 2 * step);
+                             std::size_t const second = number_at(numbers, 2 * step + 1);
+                             bool const is_swapped = swap_at(run, ElementCount{first}, ElementCount{second}).is_ok();
+                             is_agreed = is_agreed && is_swapped == (first < size && second < size);
+                             if (!is_swapped) {
+                                 ++refused_count;
+                                 continue;
+                             }
+                             Index<run_size> const left = Index<run_size>::check(first).expect("below the size");
+                             Index<run_size> const right = Index<run_size>::check(second).expect("below the size");
+                             std::uint32_t const held = model.at(left);
+                             model.set(left, model.at(right));
+                             model.set(right, held);
+                         }
+                     });
+                 return is_agreed && ::foundation::core::equal(subject.view(), model.view().prefix_up_to(size));
+             });
     CRUCIBLE_TEST_ASSERT(kTest, refused_count > 0);
 }
 
@@ -449,27 +483,31 @@ void test_copy_within_of_a_run() {
 // of the whole run, so an overlap of the two windows does not change what it
 // reads.  A copy with a window that does not fit gives the error and changes
 // no element.
-void test_copy_within_agrees_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0xC097171D0000E006u};
-    int refused_count = 0;
-    int overlap_count = 0;
-    for (int trial = 0; trial < trial_count / 8; ++trial) {
-        Run model;
-        fill_with_stream(model, stream);
-        std::size_t const size = stream.below(run_size + 1);
-        HeapArray<std::uint32_t> subject =
-            ::foundation::core::mint_heap_array_copy<std::uint32_t>(allocation(), model.view().prefix_up_to(size));
-        subject = ::foundation::core::with_mut(
-            std::move(subject), [&model, &stream, &refused_count, &overlap_count, size](auto run) noexcept {
-                for (int step = 0; step < steps_in_a_trial; ++step) {
-                    // Each number goes two positions past the count, so some
-                    // windows do not fit.
-                    std::size_t const from = stream.below(size + 2);
-                    std::size_t const to = stream.below(size + 2);
-                    std::size_t const count = stream.below(size + 2);
+void test_copy_within_agrees_with_the_index_model(PropertyPlan const& plan) {
+    std::uint64_t refused_count = 0;
+    std::uint64_t overlap_count = 0;
+    property(
+        kTest, plan, "copy_within agrees with the index model", RunCount{trial_count / 8},
+        [&refused_count, &overlap_count](Draw& draw) noexcept {
+            Run model{};
+            fill_with_draws(model, draw);
+            std::size_t const size = draw.integer<std::size_t>(0, run_size);
+            // Each number goes two positions past the count, so some windows
+            // do not fit.
+            StepNumbers const numbers = draw_step_numbers(draw, size + 1);
+            HeapArray<std::uint32_t> subject =
+                ::foundation::core::mint_heap_array_copy<std::uint32_t>(allocation(), model.view().prefix_up_to(size));
+            bool is_agreed = true;
+            subject = ::foundation::core::with_mut(std::move(subject), [&model, &numbers, &refused_count,
+                                                                        &overlap_count, &is_agreed,
+                                                                        size](auto run) noexcept {
+                for (std::size_t step = 0; step < steps_in_a_trial; ++step) {
+                    std::size_t const from = number_at(numbers, 3 * step);
+                    std::size_t const to = number_at(numbers, 3 * step + 1);
+                    std::size_t const count = number_at(numbers, 3 * step + 2);
                     bool const fits = from <= size && count <= size - from && to <= size && count <= size - to;
                     bool const is_copied = copy_within(run, read_from(from), ElementCount{count}, write_at(to)).is_ok();
-                    CRUCIBLE_TEST_ASSERT(kTest, is_copied == fits);
+                    is_agreed = is_agreed && is_copied == fits;
                     if (!is_copied) {
                         ++refused_count;
                         continue;
@@ -489,9 +527,9 @@ void test_copy_within_agrees_with_the_index_model() {
                     }
                 }
             });
-        CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(subject.view(), model.view().prefix_up_to(size)));
-    }
-    // The stream gives windows that do not fit, and windows that overlap.
+            return is_agreed && ::foundation::core::equal(subject.view(), model.view().prefix_up_to(size));
+        });
+    // The draws give windows that do not fit, and windows that overlap.
     CRUCIBLE_TEST_ASSERT(kTest, refused_count > 0 && overlap_count > 0);
 }
 
@@ -539,47 +577,47 @@ void test_swap_of_two_arrays() {
 // that the model gives it.  The model exchanges the two elements at each index
 // of two copies with at() and set().  A second swap gives each array its own
 // elements back.
-void test_swap_of_two_arrays_agrees_with_the_index_model() {
-    ::crucible::test::PhiloxStream stream{0x5A4B0A440000E007u};
-    for (int trial = 0; trial < trial_count / 8; ++trial) {
-        Run left;
-        Run right;
-        fill_with_stream(left, stream);
-        fill_with_stream(right, stream);
-        Run const left_before = left;
-        Run const right_before = right;
-        Run model_left = left;
-        Run model_right = right;
-        for (Index<run_size> const index : model_left.indices()) {
-            std::uint32_t const held = model_left.at(index);
-            model_left.set(index, model_right.at(index));
-            model_right.set(index, held);
-        }
-        left.swap(right);
-        CRUCIBLE_TEST_ASSERT(kTest, left == model_left && right == model_right);
-        CRUCIBLE_TEST_ASSERT(kTest, left == right_before && right == left_before);
-        left.swap(right);
-        CRUCIBLE_TEST_ASSERT(kTest, left == left_before && right == right_before);
-    }
+void test_swap_of_two_arrays_agrees_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "a swap of two arrays agrees with the index model", RunCount{trial_count / 8},
+             [](Draw& draw) noexcept {
+                 Run left{};
+                 Run right{};
+                 fill_with_draws(left, draw);
+                 fill_with_draws(right, draw);
+                 Run const left_before = left;
+                 Run const right_before = right;
+                 Run model_left = left;
+                 Run model_right = right;
+                 for (Index<run_size> const index : model_left.indices()) {
+                     std::uint32_t const held = model_left.at(index);
+                     model_left.set(index, model_right.at(index));
+                     model_right.set(index, held);
+                 }
+                 left.swap(right);
+                 bool const is_swapped =
+                     left == model_left && right == model_right && left == right_before && right == left_before;
+                 left.swap(right);
+                 return is_swapped && left == left_before && right == right_before;
+             });
 }
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_is_empty_of_a_view();
-    test_is_empty_agrees_with_the_count();
+    test_is_empty_agrees_with_the_count(plan);
     test_first_and_last_of_a_view();
-    test_first_and_last_agree_with_the_index_model();
+    test_first_and_last_agree_with_the_index_model(plan);
     test_contains_of_a_view();
-    test_contains_agrees_with_the_index_model();
+    test_contains_agrees_with_the_index_model(plan);
     test_swap_of_a_fixed_run();
     test_swap_of_a_dynamic_run();
-    test_swap_of_a_fixed_run_agrees_with_the_index_model();
-    test_swap_of_a_dynamic_run_agrees_with_the_index_model();
+    test_swap_of_a_fixed_run_agrees_with_the_index_model(plan);
+    test_swap_of_a_dynamic_run_agrees_with_the_index_model(plan);
     test_copy_within_of_a_run();
-    test_copy_within_agrees_with_the_index_model();
+    test_copy_within_agrees_with_the_index_model(plan);
     test_swap_of_two_arrays();
-    test_swap_of_two_arrays_agrees_with_the_index_model();
+    test_swap_of_two_arrays_agrees_with_the_index_model(plan);
     ::fixy::check::pass(kTest, "test_core_verbs: all tests passed\n");
     return 0;
 }

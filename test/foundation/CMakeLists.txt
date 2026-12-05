@@ -5349,6 +5349,7 @@ foundation_test(test_core_window_stack)
 foundation_test(test_core_algorithms)
 foundation_test(test_core_iteration)
 foundation_test(test_core_verbs)
+crucible_property_test(test_core_verbs)
 foundation_test(test_core_walk)
 
 # The tree reduce, the scans and the sorts have one stated order each.  The
