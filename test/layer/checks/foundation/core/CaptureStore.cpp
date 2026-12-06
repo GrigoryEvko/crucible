@@ -306,6 +306,32 @@ struct CapturesStaticAndView {
 static_assert(type_parts_v<StaticText>.refers_static && type_parts_v<StaticAndView>.refers_static);
 static_assert(!is_refused<CapturesStaticText>() && is_refused<CapturesStaticAndView>());
 
+// C++ writes no const member, and a class with one has no assignment, so a
+// capture by reference of an object with a const View passes, also of an
+// object that holds such an object by value.  An owner and a class with raw
+// storage build a value again in place, so a const View of a value of an
+// Option or of a FixedList still refuses the body.
+struct ConstView {
+    View<int> const view{};
+};
+struct HoldsConstView {
+    ConstView part{};
+};
+struct CapturesConstView {
+    ConstView& held;
+};
+struct CapturesHeldConstView {
+    HoldsConstView& held;
+};
+struct CapturesOptionOfConstView {
+    Option<ConstView>& held;
+};
+struct CapturesListOfConstView {
+    FixedList<ConstView, 2>& held;
+};
+static_assert(!is_refused<CapturesConstView>() && !is_refused<CapturesHeldConstView>());
+static_assert(is_refused<CapturesOptionOfConstView>() && is_refused<CapturesListOfConstView>());
+
 }  // namespace detail::capture_store_checks
 
 }  // namespace foundation::core

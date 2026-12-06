@@ -44,11 +44,15 @@
 //       takes a named body that is no closure.  The caller can read a member
 //       of a named class, and no member of a closure
 //     * a member by value and a base keep the region of their class.  A
-//       mutable member is writable.  A member by reference, the target of a
-//       pointer and the target of a borrow are writable unless they are
-//       const, and read_only then.  This holds in each region, also behind a
-//       const pointer and in a read_only object.  A pointer is a borrow slot
-//       only in the writable region
+//       mutable member is writable.  A const member of a writable object is
+//       read_only: C++ writes no const member, and a class with one has no
+//       assignment.  But a door of an owner, of a class with raw storage and
+//       of a union builds a value of it again in place, so a const member of
+//       such a value, at each depth, stays writable.  A member by reference,
+//       the target of a pointer and the target of a borrow are writable unless
+//       they are const, and read_only then.  This holds in each region, also
+//       behind a const pointer and in a read_only object.  A pointer is a
+//       borrow slot only in the writable region
 //     * a borrow names its target: borrow_target of its parts
 //       (foundation/core/TypeParts.h), the type that its statement names or
 //       else its first type argument, such as the T of a View<T> or a
@@ -185,12 +189,16 @@ inline constexpr bool refuses_incomplete_class_v = refuse_incomplete_class_<Type
 
 // One node of the walk: a bare type in a region.  kept is the reflection of
 // the kept parts of a class, when the walk has it (TypePart), and may_read
-// tells that a class is complete.
+// tells that a class is complete.  is_rebuilt tells that a door can build the
+// object again in its place: a value that an owner, a class with raw storage
+// or a union holds, and each part of it.  Such a door writes each const member
+// of the object too.
 struct StoreNode {
     std::meta::info type{};
     std::meta::info kept{};
     StoreRegion region = StoreRegion::owned;
     bool may_read = false;
+    bool is_rebuilt = false;
 };
 
 // The node of a type that the walk reaches other than by value: a class is
@@ -224,15 +232,16 @@ public:
     }
 
     // Adds the node to the list, unless the list holds its type in its region
-    // or the type can hold no borrow slot (is_leaf_).  Complexity: linear in
-    // the list.
+    // or the type can hold no borrow slot (is_leaf_).  A node that a door can
+    // build again stands for one that it cannot, and not the other way.
+    // Complexity: linear in the list.
     consteval void push(StoreNode const& node) {
         std::meta::info const type = node.type;
         if (is_leaf_(type)) return;
         StoreNode const* const nodes = nodes_;
         for (std::size_t index = 0; index < size_; ++index) {
             if (nodes[index].type == type && nodes[index].region == node.region
-                && (nodes[index].may_read || !node.may_read)) {
+                && (nodes[index].may_read || !node.may_read) && (nodes[index].is_rebuilt || !node.is_rebuilt)) {
                 return;
             }
         }
@@ -308,10 +317,12 @@ enum class StoreFacts : unsigned char {
 
 // Pushes the bases and the members of the class in the region: a member by
 // reference in the region of its target, a mutable member of an object that
-// the body does not own in the writable region, and each other part in the
-// region of its class.  A pointer member of a class of the base that states
-// refers_static{} names static storage, so it is no part of the walk.
-consteval void push_members_(StoreWalk& walk, TypeParts const& parts, StoreRegion region) {
+// the body does not own in the writable region, a const member of a writable
+// object that no door builds again in the read_only region, and each other
+// part in the region of its class.  C++ writes no const member, and a class
+// with one has no assignment.  A pointer member of a class of the base that
+// states refers_static{} names static storage, so it is no part of the walk.
+consteval void push_members_(StoreWalk& walk, TypeParts const& parts, StoreRegion region, bool is_rebuilt) {
     PartRun const run = parts.run();
     for (std::size_t index = parts.member_start; index < parts.size; ++index) {
         TypePart const part = run[index];
@@ -319,10 +330,15 @@ consteval void push_members_(StoreWalk& walk, TypeParts const& parts, StoreRegio
         if (parts.refers_static && std::meta::is_pointer_type(part.type)) continue;
         if (part.has(PartFact::was_reference)) {
             walk.push(indirect_node_(part.type, target_region_(part)));
-        } else {
-            bool const is_written = part.has(PartFact::is_mutable) && region != StoreRegion::owned;
-            walk.push(StoreNode{part.type, part.kept, is_written ? StoreRegion::writable : region, true});
+            continue;
         }
+        StoreRegion held = region;
+        if (part.has(PartFact::is_mutable) && region != StoreRegion::owned) {
+            held = StoreRegion::writable;
+        } else if (part.has(PartFact::was_const) && region == StoreRegion::writable && !is_rebuilt) {
+            held = StoreRegion::read_only;
+        }
+        walk.push(StoreNode{part.type, part.kept, held, true, is_rebuilt});
     }
 }
 
@@ -381,7 +397,9 @@ struct SlotPlan {
             continue;
         }
         if (std::meta::is_array_type(type)) {
-            walk.push(indirect_node_(std::meta::remove_all_extents(type), region));
+            StoreNode element = indirect_node_(std::meta::remove_all_extents(type), region);
+            element.is_rebuilt = node.is_rebuilt;
+            walk.push(element);
             continue;
         }
         if (!is_class_or_union_(type)) continue;
@@ -404,7 +422,7 @@ struct SlotPlan {
         // A slot that only the store of an arena frame fills holds no borrow
         // slot, and its parts and targets go on in the framed region.
         if (parts.is_frame_slot && region == writable) {
-            walk.push(StoreNode{type, node.kept, StoreRegion::framed, true});
+            walk.push(StoreNode{type, node.kept, StoreRegion::framed, true, node.is_rebuilt});
             continue;
         }
         PartRun const run = parts.run();
@@ -432,10 +450,16 @@ struct SlotPlan {
             continue;
         }
         if (parts.keeps_own_borrows || (is_epoch_gate && is_stated_address_(parts))) continue;
-        if (!parts.is_storage_owner) push_members_(walk, parts, region);
+        // A door of a union builds a member again when it makes it active.
+        if (!parts.is_storage_owner) {
+            push_members_(walk, parts, region, node.is_rebuilt || std::meta::is_union_type(type));
+        }
         if (!parts.is_storage_owner && !parts.holds_bytes) continue;
+        // An owner and a class with raw storage build each value of a type
+        // argument in place.
         for (std::size_t index = 0; index < parts.argument_count; ++index) {
-            StoreNode const argument = indirect_node_(run[index].type, region);
+            StoreNode argument = indirect_node_(run[index].type, region);
+            argument.is_rebuilt = true;
             if (!holds_no_value_of_(argument)) walk.push(argument);
         }
     }
@@ -646,10 +670,12 @@ consteval void push_given_(StoreWalk& walk, ::foundation::reflect::TypeNodeList&
 // The target of each borrow slot that the members of the owner reach in the
 // writable region.  The walk reads the held parts of the owner, because a
 // storage owner of the base hides its members from its kept parts, and it
-// counts the owner as no part when a slot reaches it again.
+// counts the owner as no part when a slot reaches it again.  A constructor of
+// the owner is a door, and it writes each const member, so each member reads
+// as a member of an object that a door builds again.
 [[nodiscard]] consteval ::foundation::reflect::TypeNodeList slot_targets_of_(std::meta::info owner) {
     StoreWalk walk;
-    push_members_(walk, std::meta::extract<TypeParts const&>(kept_held_parts_of(owner)), StoreRegion::writable);
+    push_members_(walk, std::meta::extract<TypeParts const&>(kept_held_parts_of(owner)), StoreRegion::writable, true);
     ::foundation::reflect::TypeNodeList targets;
     static_cast<void>(drain_slots_(walk, SlotPlan{SlotRead::each, owner, false}, targets));
     return targets;
