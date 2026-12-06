@@ -56,7 +56,8 @@
 //
 // The storage has three forms, and the payload type selects the form:
 //
-//   niche    The payload declares an empty value through niche<T>.  The
+//   niche    The payload declares an empty value through the members of the
+//            niche protocol, which niche<T> reads.  The
 //            Option then has the size of the payload, and the empty value
 //            is the state "no value".
 //   plain    A payload with no niche whose copy, move and end are those of
@@ -100,7 +101,6 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
-#include <foundation/OpenExtension.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
@@ -300,35 +300,30 @@ public:
     static constexpr niche_statement is_niche_voucher{};
 };
 
-// The niche protocol.  A payload type T with an empty value that no valid
-// T holds can specialize niche<T> with two static members:
+// The niche protocol.  A payload class T with an empty value that no valid
+// T holds states its niche with two members of its own definition:
 //
-//   static constexpr T empty(niche_key<T> const&) noexcept;    the empty value
-//   static constexpr bool is_empty(niche_key<T> const&, T const&) noexcept;
-//
-// A class can also give the two members itself, which a class in a
-// namespace that cannot specialize niche needs:
-//
-//   static constexpr T niche_empty(niche_key<T> const&) noexcept;
+//   static constexpr T niche_empty(niche_key<T> const&) noexcept;    the empty value
 //   constexpr bool is_niche_empty(niche_key<T> const&) const noexcept;
 //
 // The members must be public.  The key is the proof that the storage of an
-// Option calls them, so no other code gets the empty value.  The primary
-// template declares no niche, so a type with no specialization and no
-// member of the protocol has no niche.  A niche payload has trivial copy and
-// move constructors and a trivial destructor, so the ABI passes the Option
-// in registers.  Its assignment can be user-provided, as the assignment of a
-// type that holds a byte seal is.
+// Option calls them, so no other code gets the empty value.  A class with no
+// member of the protocol has no niche.  A member stands only in the definition
+// of its class, so only the author of T states the niche of T, and the author
+// also writes each door that builds a T.  A class that derives from T does
+// not take the niche of T: the protocol reads the own members of a class only.
+// A niche payload has trivial copy and move constructors and a trivial
+// destructor, so the ABI passes the Option in registers.  Its assignment can
+// be user-provided, as the assignment of a type that holds a byte seal is.
 //
-// niche carries the open mark: only the file that defines a type can
-// specialize niche for it (the rule specialization-home).  So the author of
-// T writes niche<T>, and the author also writes each door that builds a T.
-// The author of a type of the base can then state that no door of T builds
-// the empty value, in the specialization or in the class of the member
-// protocol:
+// niche<T> is the one reader of the members.  Only this header specializes
+// it (the rule specialization-home refuses each other specialization), so no
+// file states the niche of a type of a different file.
 //
-//   static constexpr niche_statement is_empty_never_built{};          in niche<T>
-//   static constexpr niche_statement is_niche_empty_never_built{};    in T
+// The author of a type of the base can also state that no door of T builds
+// the empty value, with a third member of T:
+//
+//   static constexpr niche_statement is_niche_empty_never_built{};
 //
 // The payload gate checks the statement at compile time (the check of the
 // statement below): the constructors and the members of T, and the place of
@@ -339,8 +334,7 @@ public:
 // other niche, in each build, and a payload equal to the empty value ends the
 // process.
 template <class T>
-struct[[= detail::UndeclaredNiche{}]]
-      [[= ::foundation::open_extension{"a payload type states its empty value beside its own definition"}]] niche {};
+struct[[= detail::UndeclaredNiche{}]] niche {};
 
 namespace detail {
 
@@ -348,12 +342,50 @@ namespace detail {
 template <class T>
 concept UndeclaredNicheOf = ::foundation::reflect::carries_annotation(^^niche<T>, ^^UndeclaredNiche);
 
-// A class that names a member of the member protocol, also only the statement
-// is_niche_empty_never_built, so a statement with no member pair declares a
-// niche that is not well formed, and the payload gate refuses it.
+// True when the member that the reflection names is a member of the class
+// itself, and not of a base class.  The caller names the member only when
+// the class has one public member of that name.  The test reads no list of
+// the members of the class, so a member function of the class whose return
+// type is deduced later, such as a function that names an Option of the
+// class, stays open.
+consteval bool is_own_member(std::meta::info member, std::meta::info type) {
+    return std::meta::parent_of(member) == std::meta::dealias(type);
+}
+
+// The own public members of the niche protocol that a class declares.
+template <class T>
+consteval bool declares_own_niche_empty() {
+    if constexpr (requires { &T::niche_empty; }) {
+        return is_own_member(^^T::niche_empty, ^^T);
+    } else {
+        return false;
+    }
+}
+
+template <class T>
+consteval bool declares_own_niche_test() {
+    if constexpr (requires { &T::is_niche_empty; }) {
+        return is_own_member(^^T::is_niche_empty, ^^T);
+    } else {
+        return false;
+    }
+}
+
+template <class T>
+consteval bool declares_own_niche_statement() {
+    if constexpr (requires { &T::is_niche_empty_never_built; }) {
+        return is_own_member(^^T::is_niche_empty_never_built, ^^T);
+    } else {
+        return false;
+    }
+}
+
+// A class that declares a member of the member protocol, also only the
+// statement is_niche_empty_never_built, so a statement with no member pair
+// declares a niche that is not well formed, and the payload gate refuses it.
 template <class T>
 concept NamesMemberNiche =
-    requires { &T::niche_empty; } || requires { &T::is_niche_empty; } || requires { &T::is_niche_empty_never_built; };
+    declares_own_niche_empty<T>() || declares_own_niche_test<T>() || declares_own_niche_statement<T>();
 
 // A type whose copy, move and end are those of its bytes, and whose copy
 // assignment does not throw.  The assignment can be user-provided, as the
@@ -441,25 +473,19 @@ public:
     // True when is_empty gives true for the empty value.
     [[nodiscard]] static consteval bool holds_its_empty() noexcept { return is_empty_(empty_()); }
 
-    // True when niche<T>, or T in the member protocol, states that no door of
-    // T builds the empty value.  The payload gate holds the type and the
-    // place of the statement (the check of the statement).
-    [[nodiscard]] static consteval bool is_empty_never_built() noexcept {
-        return requires { niche<T>::is_empty_never_built; } || requires { T::is_niche_empty_never_built; };
-    }
+    // True when T states in a member of its own that no door of T builds the
+    // empty value.  The payload gate holds the type and the place of the
+    // statement (the check of the statement).
+    [[nodiscard]] static consteval bool is_empty_never_built() noexcept { return declares_own_niche_statement<T>(); }
 
-    // True when each statement of T is a niche_statement, and no reference
-    // to one.
+    // True when the statement of T is a niche_statement, and no reference to
+    // one.
     [[nodiscard]] static consteval bool is_statement_well_formed() noexcept {
-        bool is_well_formed = true;
-        if constexpr (requires { niche<T>::is_empty_never_built; }) {
-            is_well_formed = std::same_as<decltype(niche<T>::is_empty_never_built), niche_statement const>;
+        if constexpr (is_empty_never_built()) {
+            return std::same_as<decltype(T::is_niche_empty_never_built), niche_statement const>;
+        } else {
+            return true;
         }
-        if constexpr (requires { T::is_niche_empty_never_built; }) {
-            is_well_formed =
-                is_well_formed && std::same_as<decltype(T::is_niche_empty_never_built), niche_statement const>;
-        }
-        return is_well_formed;
     }
 
     // True when each byte of the empty value is zero, and false when a
@@ -517,7 +543,7 @@ public:
 //      function template, so T has no member function template other than a
 //      constructor template.
 //   3. The statement is of the base (StatedInBase).  The statement is a
-//      niche_statement, an own member of niche<T> or of T, and its mark
+//      niche_statement, an own member of T, and its mark
 //      stands in a header of include/foundation or include/fixy.  A
 //      reflection reads the members of a class and of its nested classes,
 //      but it does not see a friend or a body.  So the kind niche-access of
@@ -530,11 +556,10 @@ public:
 //   A private constructor, such as the constructor of the empty value, is a
 //   member of the class of the author, as the statement is.
 
-// True when a payload states that no door builds its empty value, in niche<U>
-// or in U itself.
+// True when a payload states in a member of its own that no door builds its
+// empty value.
 template <class U>
-inline constexpr bool states_empty_never_built =
-    requires { niche<U>::is_empty_never_built; } || requires { U::is_niche_empty_never_built; };
+inline constexpr bool states_empty_never_built = declares_own_niche_statement<U>();
 
 // True when the statement of the type passes the three checks of the check
 // of the statement.  The definition is after the three concepts.
@@ -550,27 +575,17 @@ consteval bool is_base_statement(std::meta::info member) {
 }
 
 // True when the statement of the type stands in the base (3 of the check of
-// the statement).  A specialization of niche states it in its own member,
-// and a class of the member protocol in a member of its own, and each one
-// that the type has is a niche_statement of the base.  A statement that a
-// class or a niche takes from a base class names no own member, so the
-// check refuses it.  A statement is public, because the gate reads it.
-// Complexity: linear in the members of the type and of its niche.
+// the statement).  The class states it in a member of its own, and the
+// member is a niche_statement of the base.  A statement that a class takes
+// from a base class names no own member, so the check refuses it.  A
+// statement is public, because the gate reads it.  Complexity: linear in the
+// members of the type.
 consteval bool is_stated_in_base(std::meta::info type) {
     std::meta::info const bare = std::meta::dealias(type);
-    std::meta::info const niche_type = std::meta::substitute(^^niche, {bare});
-    std::meta::access_context const each = std::meta::access_context::unprivileged();
-    std::meta::info const in_class =
-        std::meta::is_class_type(bare)
-            ? ::foundation::reflect::member_named_in(bare, each, "is_niche_empty_never_built")
-            : std::meta::info{};
-    std::meta::info const in_niche = ::foundation::reflect::member_named_in(niche_type, each, "is_empty_never_built");
-    bool const has_statement = in_class != std::meta::info{} || in_niche != std::meta::info{};
-    bool const is_class_statement_held =
-        in_class == std::meta::info{} || (std::meta::parent_of(in_class) == bare && is_base_statement(in_class));
-    bool const is_niche_statement_held =
-        in_niche == std::meta::info{} || (std::meta::parent_of(in_niche) == niche_type && is_base_statement(in_niche));
-    return has_statement && is_class_statement_held && is_niche_statement_held;
+    if (!std::meta::is_class_type(bare)) return false;
+    std::meta::info const in_class = ::foundation::reflect::member_named_in(
+        bare, std::meta::access_context::unprivileged(), "is_niche_empty_never_built");
+    return in_class != std::meta::info{} && std::meta::parent_of(in_class) == bare && is_base_statement(in_class);
 }
 
 // True when a class outside can call a constructor of the class: a
@@ -595,10 +610,9 @@ consteval bool has_reachable_constructor(std::meta::info type) {
 // True when the class states the mark of a key of the base: an own public
 // member is_niche_voucher, a niche_statement whose mark stands in a header of
 // the base, as the statement of a payload does.  A specialization of a
-// template of the base in a different file, such as a specialization of a
-// template with the open mark in the file of its argument or a
-// specialization in a PROBE: region, holds no member of its primary
-// template.  Its own mark reads its own file, and a class that derives from
+// template of the base in a different file, such as a specialization in a
+// PROBE: region, holds no member of its primary template.  Its own mark
+// reads its own file, and a class that derives from
 // a key holds no own mark.  So a key of a different file states nothing.
 // The answer is a variable template, so each unit reads the mark of a key
 // one time, and a Ref of each brand takes the answer for RefKey.
@@ -1035,7 +1049,8 @@ public:
 }  // namespace detail
 
 // The type declares no niche, or its niche is well formed.  A type declares
-// a niche when niche<T> is a specialization.  A well formed niche has the
+// a niche when niche<T> is a specialization, which the members of the niche
+// protocol select.  A well formed niche has the
 // trivial copy, move and destructor of the protocol, and its two members
 // take the key, have the types of the protocol and do not throw.  Its empty
 // value is a constant, and is_empty gives true for it.  A statement that no
@@ -2632,8 +2647,8 @@ public:
         with_mut(OnSome&& on_some, OnNone&& on_none) & noexcept {
         static_assert(detail::UndeclaredNicheOf<T> || detail::NicheRead<T>::is_empty_never_built(),
                       "Option::with_mut: a write through the RefMut can write the empty value of the niche of the "
-                      "payload, and a full Option would then read as empty.  State is_empty_never_built in the niche "
-                      "of the payload, or match the Option and build a new one");
+                      "payload, and a full Option would then read as empty.  State is_niche_empty_never_built in the "
+                      "payload, or match the Option and build a new one");
         if (!slot_.holds_()) return static_cast<OnNone&&>(on_none)();
         [[maybe_unused]] auto const lend = slot_.lend_();
         return static_cast<OnSome&&>(on_some)(RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});

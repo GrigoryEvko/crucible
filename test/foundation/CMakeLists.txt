@@ -938,9 +938,10 @@ foundation_neg_compile_test(neg_contract_specifier_template_member
 # declaration in a namespace of the base outside the base, which the rule
 # base-namespace refuses.  Each of its two regexes then gives one of the two
 # errors, with the place and the template.
-# Two fixtures hold the orphan rule of an extension point: a niche of a base
-# type, which forges a null Ref through the niche key, and a niche of each
-# pointer type, which no file owns.
+# Four fixtures hold the home of the two readers of the protocols that a
+# class states with its own members: a niche of a base type, which forges a
+# null Ref through the niche key, a niche of each pointer type, and the same
+# two shapes of atomic_word.  Only Choice.h and Atomic.h specialize them.
 foundation_neg_compile_test(neg_specialization_home_explicit
   "neg_specialization_home_explicit\\.cpp:10:[0-9]+: error: this file specializes the template .* outside its home .include/foundation/effects/Resources\\.h."
   "the template .foundation::effects::resource::SmBudget. outside its home")
@@ -961,9 +962,15 @@ foundation_neg_compile_test(neg_keyed_forged_owner_index
 foundation_neg_compile_test(neg_specialization_home_forward_declaration
   "neg_specialization_home_forward_declaration\\.cpp:12:[0-9]+: error: this file declares the variable template .foundation::algebra::is_graded_v. with .extern. before its definition"
   "neg_specialization_home_forward_declaration\\.cpp:12:[0-9]+: error: this file declares .foundation::algebra::is_graded_v. in a namespace of the base, outside the base")
-foundation_neg_compile_test(neg_specialization_home_orphan_ref
-  "neg_specialization_home_orphan_ref\\.cpp:19:[0-9]+: error: this file specializes the extension point .foundation::core::niche. for a type that a different file defines"
-  "the extension point .foundation::core::niche. for a type")
+foundation_neg_compile_test(neg_specialization_home_niche_ref
+  "neg_specialization_home_niche_ref\\.cpp:19:[0-9]+: error: this file specializes the template .foundation::core::niche. outside its home .include/foundation/core/Choice\\.h."
+  "C\\+\\+ has no orphan rule")
+foundation_neg_compile_test(neg_specialization_home_atomic_word_explicit
+  "neg_specialization_home_atomic_word_explicit\\.cpp:11:[0-9]+: error: this file specializes the template .foundation::core::atomic_word. outside its home .include/foundation/core/Atomic\\.h."
+  "C\\+\\+ has no orphan rule")
+foundation_neg_compile_test(neg_specialization_home_atomic_word_partial
+  "neg_specialization_home_atomic_word_partial\\.cpp:10:[0-9]+: error: this file specializes the template .foundation::core::atomic_word. outside its home .include/foundation/core/Atomic\\.h."
+  "C\\+\\+ has no orphan rule")
 # An explicit specialization of a function template outside its home is a
 # site of the rule too.  A friend function template of a class of the
 # language, a member template of a door and a befriended detail template give
@@ -990,9 +997,9 @@ foundation_neg_compile_test(neg_specialization_home_detail_text_bytes
 foundation_neg_compile_test(neg_specialization_home_detail_alternative_of
   "neg_specialization_home_detail_alternative_of\\.cpp:15:[0-9]+: error: this file specializes the template .foundation::core::detail::alternative_of_. outside its home .include/foundation/core/Choice\\.h."
   "an explicit specialization gives the function a different body")
-foundation_neg_compile_test(neg_specialization_home_orphan_partial
-  "neg_specialization_home_orphan_partial\\.cpp:9:[0-9]+: error: this file specializes the extension point .foundation::core::niche. for a type that a different file defines"
-  "specialize the template in the file that defines each of its arguments")
+foundation_neg_compile_test(neg_specialization_home_niche_partial
+  "neg_specialization_home_niche_partial\\.cpp:10:[0-9]+: error: this file specializes the template .foundation::core::niche. outside its home .include/foundation/core/Choice\\.h."
+  "C\\+\\+ has no orphan rule")
 
 # The rule base-namespace of utils/tools/quarantine/namespace.cpp makes each
 # declaration in a namespace of the base outside the base a compile error in
@@ -2977,10 +2984,8 @@ foundation_neg_compile_test(neg_core_option_niche_statement_outside_key
 set_property(TEST neg_core_option_niche_statement_outside_key APPEND PROPERTY ENVIRONMENT
   "CRUCIBLE_NEG_EXTRA_FLAGS=-fconcepts-diagnostics-depth=4")
 foundation_neg_compile_test(neg_core_option_niche_statement_open_key
-  "required for the satisfaction of .BuildsNoEmptyValue<T>. \\[with T = KeyedSlot<foundation::core::niche<OpenTag> >\\]"
-  "the expression .vouches_each_door\\(.*\\(\\^\\^ T\\) \\[with T = KeyedSlot<foundation::core::niche<OpenTag> >\\]. evaluated to .false.")
-set_property(TEST neg_core_option_niche_statement_open_key APPEND PROPERTY ENVIRONMENT
-  "CRUCIBLE_NEG_EXTRA_FLAGS=-fconcepts-diagnostics-depth=4")
+  "neg_core_option_niche_statement_open_key\\.cpp:17:[0-9]+: error: this file specializes the template .foundation::core::niche. outside its home .include/foundation/core/Choice\\.h."
+  "C\\+\\+ has no orphan rule")
 foundation_neg_compile_test(neg_core_option_niche_statement_wrapped_raw
   "required for the satisfaction of .BuildsNoEmptyValue<T>. \\[with T = WrappedRawSlot\\]"
   "the expression .vouches_each_door\\(.*\\(\\^\\^ T\\) \\[with T = WrappedRawSlot\\]. evaluated to .false.")
@@ -3107,26 +3112,25 @@ foundation_neg_compile_test(neg_core_option_niche_statement_constructor_template
   "the expression .vouches_each_door\\(.*\\(\\^\\^ T\\) \\[with T = TemplateDoorSlot\\]. evaluated to .false.")
 set_property(TEST neg_core_option_niche_statement_constructor_template APPEND PROPERTY ENVIRONMENT
   "CRUCIBLE_NEG_EXTRA_FLAGS=-fconcepts-diagnostics-depth=4")
-# A class template outside the base, which the gate forms first, and a niche
-# that takes the statement of the niche of a Ref by inheritance.  The mark of
-# a statement reads the file of its declaration, and the check reads only an
-# own member.  The witness row of NicheStatementPlace holds that a place that
-# a caller names does not compile.
+# A class template outside the base, which the gate forms first.  The mark of
+# a statement reads the file of its declaration.  The witness row of
+# NicheStatementPlace holds that a place that a caller names does not
+# compile.
 foundation_neg_compile_test(neg_core_option_niche_statement_class_template
   "required for the satisfaction of .StatedInBase<T>. \\[with T = TemplateSlot<0>\\]"
   "the expression .is_stated_in_base\\(.*\\(\\^\\^ T\\) \\[with T = TemplateSlot<0>\\]. evaluated to .false.")
 set_property(TEST neg_core_option_niche_statement_class_template APPEND PROPERTY ENVIRONMENT
   "CRUCIBLE_NEG_EXTRA_FLAGS=-fconcepts-diagnostics-depth=4")
+# A class that takes the statement of a base class by inheritance or by a
+# using-declaration states nothing, because the niche protocol reads only the
+# own members of a class.  So the frame door with_mut, which needs the
+# statement, refuses the payload.
 foundation_neg_compile_test(neg_core_option_niche_statement_inherited
-  "required for the satisfaction of .StatedInBase<T>. \\[with T = InheritedSlot\\]"
-  "the expression .is_stated_in_base\\(.*\\(\\^\\^ T\\) \\[with T = InheritedSlot\\]. evaluated to .false.")
-set_property(TEST neg_core_option_niche_statement_inherited APPEND PROPERTY ENVIRONMENT
-  "CRUCIBLE_NEG_EXTRA_FLAGS=-fconcepts-diagnostics-depth=4")
+  "static assertion failed: Option::with_mut: a write through the RefMut can write the empty value of the niche"
+  "T = InheritedSlot")
 foundation_neg_compile_test(neg_core_option_niche_statement_using
-  "required for the satisfaction of .StatedInBase<T>. \\[with T = UsingSlot\\]"
-  "the expression .is_stated_in_base\\(.*\\(\\^\\^ T\\) \\[with T = UsingSlot\\]. evaluated to .false.")
-set_property(TEST neg_core_option_niche_statement_using APPEND PROPERTY ENVIRONMENT
-  "CRUCIBLE_NEG_EXTRA_FLAGS=-fconcepts-diagnostics-depth=4")
+  "static assertion failed: Option::with_mut: a write through the RefMut can write the empty value of the niche"
+  "T = UsingSlot")
 # A word protocol states that only the empty value of the niche gives the
 # empty word (the word of a stated payload of foundation/core/Atomic.h).  The
 # gate refuses the statement for a value whose niche states nothing, and a
@@ -3152,7 +3156,7 @@ foundation_neg_compile_test(neg_core_niche_member_no_key
   "candidate expects 1 argument, 0 provided")
 foundation_neg_compile_test(neg_core_niche_key_of_other_type
   "cannot convert .const foundation::core::niche_key<SlotNumber>. to .const foundation::core::niche_key<foundation::core::Ref<int, ForgeBrand> >&."
-  "initializing argument 1 of .static constexpr foundation::core::Ref<[A-Za-z]+, [A-Za-z]+> foundation::core::niche<foundation::core::Ref<[A-Za-z]+, [A-Za-z]+> >::empty\\(")
+  "initializing argument 1 of .static constexpr T foundation::core::niche<T>::empty\\(")
 foundation_neg_compile_test(neg_core_ref_door_forges_null
   ".int\\* foundation::core::Ref<int, ForgeBrand>::object_. is private within this context"
   "foundation/core/Ref.h:[0-9]+:[0-9]+: note: declared private here")

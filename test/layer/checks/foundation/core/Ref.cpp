@@ -222,7 +222,7 @@ static_assert(!std::is_constructible_v<Ref<int, CheckBrand>, detail::RefNullTag>
               && std::is_default_constructible_v<detail::RefNullTag>);
 static_assert(detail::BuildsNoEmptyValue<Ref<Abstract, CheckBrand>>);
 static_assert(detail::WritesNoEmptyValue<Ref<int, CheckBrand>> && detail::StatedInBase<Ref<int, CheckBrand>>);
-static_assert(niche<Ref<int, CheckBrand>>::is_empty_never_built.is_in_base());
+static_assert(Ref<int, CheckBrand>::is_niche_empty_never_built.is_in_base());
 static_assert(detail::CheckedStatement<Ref<Abstract, CheckBrand>>
               && detail::CheckedStatement<Ref<OverAligned const, CheckBrand>>);
 

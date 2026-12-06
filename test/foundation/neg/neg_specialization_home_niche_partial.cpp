@@ -1,7 +1,8 @@
-// A partial specialization of the niche protocol for each pointer type, in a
-// file outside the base, gives an empty value to types that no file of the
-// test defines.  The argument T* has no head that a file defines, so no file
-// owns it, and the rule specialization-home refuses the specialization.
+// A partial specialization of the niche reader for each pointer type, in a
+// file outside the base, gives an empty value to types that no class states.
+// A class states its niche only with the members of its own definition, and
+// only foundation/core/Choice.h specializes niche, so the rule
+// specialization-home refuses the specialization.
 
 #include <foundation/core/Choice.h>
 

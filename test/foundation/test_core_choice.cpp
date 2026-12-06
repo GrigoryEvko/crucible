@@ -88,22 +88,14 @@ private:
 
 struct SlotNumber {
     std::uint32_t raw = 0;
-};
 
-}  // namespace
-
-template <>
-struct foundation::core::niche<SlotNumber> {
-    [[nodiscard]] static constexpr SlotNumber empty(foundation::core::niche_key<SlotNumber> const&) noexcept {
+    [[nodiscard]] static constexpr SlotNumber niche_empty(foundation::core::niche_key<SlotNumber> const&) noexcept {
         return SlotNumber{0xFFFFFFFFu};
     }
-    [[nodiscard]] static constexpr bool is_empty(foundation::core::niche_key<SlotNumber> const&,
-                                                 SlotNumber const& slot) noexcept {
-        return slot.raw == 0xFFFFFFFFu;
+    [[nodiscard]] constexpr bool is_niche_empty(foundation::core::niche_key<SlotNumber> const&) const noexcept {
+        return raw == 0xFFFFFFFFu;
     }
 };
-
-namespace {
 
 void test_empty_states() {
     Option<int> defaulted{};
@@ -383,9 +375,9 @@ void test_niche_empty_value_aborts() {
             "foundation: fatal: Option::some got the empty value of the niche of its payload"});
 }
 
-// A payload that gives the member niche protocol.  A class that cannot
-// specialize niche, such as a class in an anonymous namespace, gives its
-// empty value through its own members.
+// A payload that gives the member niche protocol, as each niche payload
+// does: a class in an anonymous namespace gives its empty value through its
+// own members.
 struct MemberSlot {
     std::uint32_t raw = 0;
     [[nodiscard]] static constexpr MemberSlot niche_empty(::foundation::core::niche_key<MemberSlot> const&) noexcept {

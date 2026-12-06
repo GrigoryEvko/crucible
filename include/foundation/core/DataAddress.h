@@ -135,16 +135,6 @@ class[[= equal_bytes{}]][[= names_data_bytes{}]] RunAddress {
     struct NullTag {};
     constexpr explicit RunAddress(NullTag) noexcept {}
 
-    // The null value of an Option of a RunAddress, and its test.  Each one
-    // takes the key that only the storage of an Option builds.
-    [[nodiscard]] friend constexpr RunAddress niche_null_(niche_key<RunAddress> const& /*key*/) noexcept {
-        return RunAddress{NullTag{}};
-    }
-    [[nodiscard]] friend constexpr bool niche_is_null_(niche_key<RunAddress> const& /*key*/,
-                                                       RunAddress const& address) noexcept {
-        return address.address_ == nullptr;
-    }
-
     // The one reader of the pointer.
     friend void* foreign_pointer(RunAddress address) noexcept;
 
@@ -157,6 +147,25 @@ public:
     // The constructor has no [[assume]] that the address is not null, for
     // the reason that the constructor of a Ref gives.
     constexpr RunAddress(void* address, detail::RunAddressKey const& /*key*/) noexcept : address_{address} {}
+
+    // The niche of an Option of a RunAddress (the niche protocol of
+    // foundation/core/Choice.h): the null pointer, which no RunAddress holds.
+    // No door builds the null pointer: each mint gives no value for it, and
+    // the seal refuses std::bit_cast.  The payload gate checks the statement
+    // (the check of the statement in foundation/core/Choice.h): the one
+    // constructor from a pointer takes the key of the mints, no public member
+    // writes a RunAddress, and the statement stands in a header of the base.
+    // So a loop over a mutable Option of a RunAddress gets a cursor that
+    // writes the RunAddress, and the storage of a full Option tests no
+    // RunAddress for the null pointer.  Each member takes the key that only
+    // the storage of an Option builds.
+    static constexpr niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] static constexpr RunAddress niche_empty(niche_key<RunAddress> const& /*key*/) noexcept {
+        return RunAddress{NullTag{}};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<RunAddress> const& /*key*/) const noexcept {
+        return address_ == nullptr;
+    }
 
     // True when the address is a multiple of Alignment, a power of two.  The
     // query is a friend and not a member function template, because a
@@ -173,49 +182,32 @@ public:
     }
 };
 
-// The empty value of an Option of a RunAddress: the null pointer, which no
-// RunAddress holds.  No door builds the null pointer: each mint gives no
-// value for it, and the seal refuses std::bit_cast.  The payload gate checks
-// the statement (the check of the statement in foundation/core/Choice.h): the
-// one constructor from a pointer takes the key of the mints, no public member
-// writes a RunAddress, and the statement stands in a header of the base.  So
-// a loop over a mutable Option of a RunAddress gets a cursor that writes the
-// RunAddress, and the storage of a full Option tests no RunAddress for the
-// null pointer.
-template <>
-struct niche<RunAddress> {
-    static constexpr niche_statement is_empty_never_built{};
-    [[nodiscard]] static constexpr RunAddress empty(niche_key<RunAddress> const& key) noexcept {
-        return niche_null_(key);
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<RunAddress> const& key, RunAddress const& address) noexcept {
-        return niche_is_null_(key, address);
-    }
-};
-
 template <DeviceIdentity Device>
 class DataAddress {
     RunAddress address_;
     Device device_{};
     FixedArray<unsigned char, sizeof(void*) - sizeof(Device)> pad_{};
 
-    // The null value of an Option of a DataAddress: the null address with
-    // the device of value initialization.  Only the niche below reads it, and
-    // it takes the key that only the storage of an Option builds, so it is a
-    // niche door.  DataAddress is a friend of RunAddress, so the kind
-    // niche-access of the rule proof-routes reads this body, and it admits
-    // the null RunAddress only in a function that takes a niche key.
-    [[nodiscard]] static constexpr DataAddress empty_(niche_key<DataAddress> const& /*key*/) noexcept {
-        return DataAddress{RunAddress{RunAddress::NullTag{}}, Device{}};
-    }
-    [[nodiscard]] constexpr bool is_empty_() const noexcept { return address_.address_ == nullptr; }
-
-    friend struct niche<DataAddress>;
-
 public:
     // The address on device.  The address is never null, so the pair needs
     // no check.
     constexpr DataAddress(RunAddress address, Device device) noexcept : address_{address}, device_{device} {}
+
+    // The niche of an Option of a DataAddress (the niche protocol of
+    // foundation/core/Choice.h): the null address with the device of value
+    // initialization.  Each DataAddress holds a RunAddress, and no RunAddress
+    // holds the null pointer, so no DataAddress holds the empty value.  Each
+    // member takes the key that only the storage of an Option builds, so it
+    // is a niche door.  DataAddress is a friend of RunAddress, so the kind
+    // niche-access of the rule proof-routes reads these bodies, and it admits
+    // the null RunAddress only in a function that takes a niche key.
+    static constexpr niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] static constexpr DataAddress niche_empty(niche_key<DataAddress> const& /*key*/) noexcept {
+        return DataAddress{RunAddress{RunAddress::NullTag{}}, Device{}};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<DataAddress> const& /*key*/) const noexcept {
+        return address_.address_ == nullptr;
+    }
 
     // The address alone, for a holder that keeps the device beside it.
     [[nodiscard]] constexpr RunAddress address() const noexcept { return address_; }
@@ -234,21 +226,6 @@ public:
     // The same address on the same device.
     [[nodiscard]] friend constexpr bool operator==(DataAddress const& left, DataAddress const& right) noexcept {
         return left.address_ == right.address_ && left.device_ == right.device_;
-    }
-};
-
-// The empty value of an Option of a DataAddress: the empty value of its
-// RunAddress.  Each DataAddress holds a RunAddress, and no RunAddress holds
-// the null pointer, so no DataAddress holds the empty value.
-template <DeviceIdentity Device>
-struct niche<DataAddress<Device>> {
-    static constexpr niche_statement is_empty_never_built{};
-    [[nodiscard]] static constexpr DataAddress<Device> empty(niche_key<DataAddress<Device>> const& key) noexcept {
-        return DataAddress<Device>::empty_(key);
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<DataAddress<Device>> const& /*key*/,
-                                                 DataAddress<Device> const& data) noexcept {
-        return data.is_empty_();
     }
 };
 

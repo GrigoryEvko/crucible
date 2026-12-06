@@ -11,13 +11,12 @@ struct Handle {
     constexpr Handle(Handle&& other) noexcept : descriptor{other.descriptor} { other.descriptor = -1; }
     Handle(Handle const&) = delete;
     constexpr Handle& operator=(Handle const&) noexcept = default;
-};
 
-template <>
-struct foundation::core::niche<Handle> {
-    [[nodiscard]] static constexpr Handle empty(niche_key<Handle> const&) noexcept { return Handle{}; }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<Handle> const&, Handle const& handle) noexcept {
-        return handle.descriptor < 0;
+    [[nodiscard]] static constexpr Handle niche_empty(foundation::core::niche_key<Handle> const&) noexcept {
+        return Handle{};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(foundation::core::niche_key<Handle> const&) const noexcept {
+        return descriptor < 0;
     }
 };
 

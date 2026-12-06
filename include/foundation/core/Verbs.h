@@ -92,6 +92,11 @@
 //                     The mints are free functions, so no member takes
 //                     their names.  zip is a name of the family list of
 //                     Walk (foundation/core/Walk.h)
+//   a member of a protocol of the base
+//                     the members of the niche protocol of
+//                     foundation/core/Choice.h and of the word protocol of
+//                     foundation/core/Atomic.h, which a class states in its
+//                     own definition, and the mark of a key of the base
 //   a language protocol
 //                     a constructor, the destructor, an assignment, and the
 //                     compare operators == and <=>.  The dereference
@@ -136,6 +141,14 @@ namespace foundation::core {
 // The names of the shared verbs that a member can take.
 inline constexpr TextView shared_verbs{"match expect get get_mut at read write view window with_mut size is_empty "
                                        "push append consume enumerate reverse windows chunks walk begin end"};
+
+// The names of the members of the protocols of the base that a class states
+// in its own definition: the niche protocol of foundation/core/Choice.h, the
+// word protocol of foundation/core/Atomic.h, and the mark of a key of the
+// base.  A gate of the protocol reads each one, so each one is public.
+inline constexpr TextView protocol_members{
+    "niche_empty is_niche_empty is_niche_empty_never_built is_niche_voucher atomic_word_type to_atomic_word "
+    "from_atomic_word atomic_empty_word is_atomic_word_of_niche"};
 
 // The names that the table retires.  Each one names a borrow, and the table
 // gives the borrow a name: a run is view(), and the first element is first()
@@ -382,7 +395,7 @@ consteval SurfaceVerdict surface_verdict_(std::meta::info type, TextView family_
             // No shared verb is a retired name or a name into_*, so only a
             // name that the family list admits takes the two checks of the
             // table.
-            if (lists_name_(shared_verbs, name)) continue;
+            if (lists_name_(shared_verbs, name) || lists_name_(protocol_members, name)) continue;
             if (lists_name_(family_list, name)) {
                 if (lists_name_(retired_verbs, name)) {
                     return SurfaceVerdict{static_text_<Checked>(std::meta::display_string_of(member)),

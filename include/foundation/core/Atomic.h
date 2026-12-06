@@ -42,22 +42,36 @@
 // Word of a value
 //   A value that keeps an invariant, such as a Ref that is never null, is
 //   not trivially copyable, so std::bit_cast cannot make it from bytes.  Its
-//   type states a word beside its own definition: atomic_word<T> gives a
-//   word_type, an integer, an enum or a pointer, and three members:
+//   class states a word with members of its own definition:
 //
-//     to_word(value)             the word of a value
-//     from_word(key, word)       the value of a word that to_word gave
-//     empty_word                 a constant word that no value gives
+//     using atomic_word_type             an integer, an enum or a pointer
+//     value.to_atomic_word()             the word of a value, a const member
+//     from_atomic_word(key, word)        the value of a word that to_atomic_word gave
+//     atomic_empty_word                  a constant word that no value gives,
+//                                        the zero word when the class names none
 //
-//   from_word takes an atomic_word_key<T> by reference.  Only the cells of
-//   this family make one, so only a cell makes a value from a word, and a
-//   cell holds only words that to_word gave.  The key of T opens only the
-//   from_word of T.
-//   A protocol whose from_word takes no key is refused, because each caller
-//   could then make a value from a word.  The cell copies the value out on
-//   each read and destroys no value, so the value is trivially destructible
-//   and copies with no throw.  A value with one bit pattern for each value
-//   keeps its own bits as its word, and an atomic_word for it is refused.
+//   to_atomic_word is a member function that is not static, and the zero
+//   word needs no member.  So a class whose niche states its fact, such as
+//   Ref, declares no static member that names the word type, and the check
+//   of the statement of Choice.h reads no part of a pointer target.
+//
+//   atomic_word<T> is the one reader of the members, as word_type, to_word,
+//   from_word and empty_word.  Only this header specializes it (the rule
+//   specialization-home refuses each other specialization), and a member
+//   stands only in the definition of its class, so only the author of T
+//   states the word of T.  A class that derives from T does not take the
+//   word of T: the protocol reads the own members of a class only.
+//
+//   from_atomic_word takes an atomic_word_key<T> by reference.  Only the
+//   cells of this family make one, so only a cell makes a value from a word,
+//   and a cell holds only words that to_atomic_word gave.  The key of T opens
+//   only the from_atomic_word of T.
+//   A protocol whose from_atomic_word takes no key is refused, because each
+//   caller could then make a value from a word.  The cell copies the value
+//   out on each read and destroys no value, so the value is trivially
+//   destructible and copies with no throw.  A value with one bit pattern for
+//   each value keeps its own bits as its word, and a word protocol for it is
+//   refused.
 //
 //   The word of Option<X> comes from the word of X: a full Option gives the
 //   word of its payload, and an empty Option gives empty_word.  The cell
@@ -68,10 +82,10 @@
 // Word of a stated payload
 //   The niche of a payload of the base can state that no door builds its
 //   empty value (the check of the statement of foundation/core/Choice.h).  Its
-//   protocol can then state that only the empty value of the niche gives
-//   empty_word:
+//   class can then state with one more member that only the empty value of
+//   the niche gives the empty word:
 //
-//     static constexpr niche_statement is_empty_word_of_niche{};
+//     static constexpr niche_statement is_atomic_word_of_niche{};
 //
 //   The gate of the protocol holds the statement: the mark of Choice.h, in a
 //   header of the base, for a payload whose niche states its fact.
@@ -222,7 +236,6 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
-#include <foundation/OpenExtension.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
@@ -251,14 +264,95 @@ struct UndeclaredWord final {};
 
 }  // namespace detail
 
-// The word protocol of a value (the word of a value).  The primary template
-// is empty and carries the annotation UndeclaredWord, so a type with no
-// specialization has no word.  The open mark is on the definition, because
-// the seventh GCC patch refuses an annotation on a declaration of a class
-// that is not its definition.
+// The reader of the word protocol of a value (the word of a value).  The
+// primary template is empty and carries the annotation UndeclaredWord, so a
+// class with no member of the protocol has no word.
 template <class T>
-struct[[= detail::UndeclaredWord{}]][[= ::foundation::open_extension{
-    "a type that keeps an invariant states the word of its atomic cell beside its own definition"}]] atomic_word {};
+struct[[= detail::UndeclaredWord{}]] atomic_word {};
+
+namespace detail {
+
+// A class that declares a member of the word protocol in its own definition.
+// A class that names only some members declares a word that is not complete,
+// and the gate of the protocol refuses it.
+template <class T>
+consteval bool declares_own_word_member() {
+    bool is_declared = false;
+    if constexpr (requires { &T::atomic_empty_word; }) {
+        is_declared = is_declared || is_own_member(^^T::atomic_empty_word, ^^T);
+    }
+    if constexpr (requires { &T::to_atomic_word; }) {
+        is_declared = is_declared || is_own_member(^^T::to_atomic_word, ^^T);
+    }
+    if constexpr (requires { &T::from_atomic_word; }) {
+        is_declared = is_declared || is_own_member(^^T::from_atomic_word, ^^T);
+    }
+    if constexpr (requires { &T::is_atomic_word_of_niche; }) {
+        is_declared = is_declared || is_own_member(^^T::is_atomic_word_of_niche, ^^T);
+    }
+    return is_declared;
+}
+
+template <class T>
+concept NamesMemberWord = declares_own_word_member<T>();
+
+// The word type of a class of the member protocol, when the class names one.
+// A base of the reader, so a class with no word type gives a reader with no
+// word_type, and the gate of the protocol refuses it with no hard error.
+template <class T>
+struct MemberWordType {};
+
+template <class T>
+    requires requires { typename T::atomic_word_type; }
+struct MemberWordType<T> {
+    using word_type = typename T::atomic_word_type;
+};
+
+// The empty word of a class of the member protocol: the constant that the
+// class names, or the zero word of its word type when the class names no
+// empty word.  A class that names an empty word that is no constant gives a
+// reader with no empty_word.  A base of the reader, for the reason of
+// MemberWordType.
+template <class T>
+struct MemberEmptyWord {};
+
+template <class T>
+    requires(
+        !requires { T::atomic_empty_word; } && requires { typename T::atomic_word_type; })
+struct MemberEmptyWord<T> {
+    static constexpr typename T::atomic_word_type empty_word{};
+};
+
+template <class T>
+    requires requires { typename std::bool_constant<(T::atomic_empty_word == T::atomic_empty_word)>; }
+struct MemberEmptyWord<T> {
+    static constexpr std::remove_cvref_t<decltype(T::atomic_empty_word)> empty_word = T::atomic_empty_word;
+};
+
+}  // namespace detail
+
+// The reader of the members of the word protocol of a class.  Each member
+// holds the shape of its member of the class in a constraint, so the gate of
+// the protocol refuses a member of a wrong shape with no hard error.
+template <class T>
+    requires detail::NamesMemberWord<T>
+struct atomic_word<T> : detail::MemberWordType<T>, detail::MemberEmptyWord<T> {
+    [[nodiscard]] static constexpr auto to_word(T const& value) noexcept
+        requires requires(T const& held) {
+            { held.to_atomic_word() } noexcept -> std::same_as<typename T::atomic_word_type>;
+        }
+    {
+        return value.to_atomic_word();
+    }
+
+    template <class Word>
+        requires requires(atomic_word_key<T> const& held_key, Word held_word) {
+            { T::from_atomic_word(held_key, held_word) } noexcept -> std::same_as<T>;
+        }
+    [[nodiscard]] static constexpr T from_word(atomic_word_key<T> const& key, Word word) noexcept {
+        return T::from_atomic_word(key, word);
+    }
+};
 
 namespace detail {
 
@@ -280,8 +374,8 @@ concept AtomicBitsValue = std::is_trivially_copyable_v<T> && std::has_unique_obj
 template <class W>
 concept AtomicWordType = AtomicBitsValue<W> && (std::is_integral_v<W> || std::is_enum_v<W> || std::is_pointer_v<W>);
 
-// A type with a specialization of atomic_word: its atomic_word does not
-// carry the annotation of the primary template.
+// A type that declares a word: its atomic_word is the reader of its members,
+// which does not carry the annotation of the primary template.
 template <class T>
 concept HasAtomicWord = !::foundation::reflect::carries_annotation(^^atomic_word<T>, ^^UndeclaredWord);
 
@@ -292,23 +386,39 @@ enum class WordStatement : unsigned char {
     refused,  // each other statement, which the gate of the protocol refuses
 };
 
-// The statement of the word of a stated payload in the protocol of the value
-// that the type reflects.  The caller makes sure that the value declares a
-// word.  The function is no template, so no unit can specialize what it
-// reads.  Complexity: linear in the members of the protocol and the niche.
+// The statement of the word of a stated payload in the class T, in its own
+// public member is_atomic_word_of_niche.  The caller makes sure that the
+// value declares a word.  A statement of a base class is refused.  The read
+// names the member and reads no list of the members of the class, for the
+// reason that is_own_member of Choice.h gives.
+template <class T>
+consteval WordStatement word_statement_in() {
+    if constexpr (requires { &T::is_atomic_word_of_niche; }) {
+        constexpr std::meta::info statement = ^^T::is_atomic_word_of_niche;
+        bool const is_held =
+            states_empty_never_built<T> && is_own_member(statement, ^^T) && is_base_statement(statement);
+        return is_held ? WordStatement::holds : WordStatement::refused;
+    } else {
+        return WordStatement::absent;
+    }
+}
+
+template <class T>
+inline constexpr WordStatement word_statement_v = word_statement_in<T>();
+
+// The statement of the word of the class that the type reflects
+// (word_statement_in).  The rule specialization-home refuses a specialization
+// of word_statement_v outside this header.  Complexity: constant.
 consteval WordStatement word_statement_of(std::meta::info type) {
-    std::meta::info const protocol = std::meta::substitute(^^atomic_word, {type});
-    std::meta::info const statement = ::foundation::reflect::member_named_in(
-        protocol, std::meta::access_context::unprivileged(), "is_empty_word_of_niche");
-    if (statement == std::meta::info{}) return WordStatement::absent;
-    bool const is_niche_stated = std::meta::extract<bool>(std::meta::substitute(^^states_empty_never_built, {type}));
-    bool const is_own = std::meta::parent_of(statement) == protocol;
-    return is_niche_stated && is_own && is_base_statement(statement) ? WordStatement::holds : WordStatement::refused;
+    return std::meta::extract<WordStatement>(std::meta::substitute(^^word_statement_v, {std::meta::dealias(type)}));
 }
 
 // The members of a word protocol.  empty_word is a constant of the word
-// type.  from_word takes the key of T, and no from_word takes the word
-// alone.  The cell copies the value out on each read and destroys no value.
+// type.  from_word takes the key of T, and no from_word of the reader and no
+// from_atomic_word of T takes the word alone.  The reader of this header can
+// hold an explicit specialization of the check file of this header, so the
+// gate reads the two.  The cell copies the value out on each read and
+// destroys no value.
 template <class T>
 concept AtomicWordMembers =
     HasAtomicWord<T> && AtomicWordType<typename atomic_word<T>::word_type>
@@ -319,6 +429,8 @@ concept AtomicWordMembers =
            { atomic_word<T>::from_word(key, word) } noexcept -> std::same_as<T>;
        } && !requires(typename atomic_word<T>::word_type word) {
            atomic_word<T>::from_word(word);
+       } && !requires(typename atomic_word<T>::word_type word) {
+           T::from_atomic_word(word);
        } && std::is_trivially_destructible_v<T> && std::is_nothrow_copy_constructible_v<T> && word_statement_of(^^T) != WordStatement::refused;
 
 // An Option whose payload declares a word.  The cell derives the word of the
@@ -331,7 +443,7 @@ concept OptionOfWordShape = IsOption<T> && HasAtomicWord<option_payload_t<T>>;
 
 // A complete word protocol of a value that has no bits of its own.  An
 // Option of a payload with a word takes the word of the payload, so the
-// protocol refuses a specialization of atomic_word for that Option.
+// protocol refuses a word of its own for that Option.
 template <class T>
 concept AtomicWordProtocol =
     detail::AtomicWordMembers<T> && !detail::AtomicBitsValue<T> && !detail::OptionOfWordShape<T>;
@@ -646,11 +758,11 @@ public:
 
 }  // namespace detail
 
-// The key of from_word (the word of a value).  Only a cell of this family
-// makes one, and the key of T opens only the from_word of T.  The protocol
-// takes the key by reference, as the niche protocol of Choice.h takes its
-// key, so nothing copies one.  Both constructors are user-provided and
-// private, so std::bit_cast and a lifetime start over bytes build no key.
+// The key of from_atomic_word (the word of a value).  Only a cell of this
+// family makes one, and the key of T opens only the from_atomic_word of T.
+// The protocol takes the key by reference, as the niche protocol of Choice.h
+// takes its key, so nothing copies one.  Both constructors are user-provided
+// and private, so std::bit_cast and a lifetime start over bytes build no key.
 template <class T>
 class [[nodiscard]] atomic_word_key final {
     template <class U>
@@ -661,6 +773,12 @@ class [[nodiscard]] atomic_word_key final {
 
 public:
     atomic_word_key& operator=(atomic_word_key const&) = delete("a word key lives for one call of the word protocol");
+
+    // The mark of a key of the base (the check of the statement of
+    // foundation/core/Choice.h).  A cell holds only words that to_atomic_word
+    // gave, so from_atomic_word of a stated payload, which takes this key,
+    // builds no empty value.
+    static constexpr niche_statement is_niche_voucher{};
 };
 
 namespace detail {

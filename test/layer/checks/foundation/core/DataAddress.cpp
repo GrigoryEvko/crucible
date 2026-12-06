@@ -58,12 +58,12 @@ static_assert(sizeof(Option<RunAddress>) == sizeof(void*));
 static_assert(sizeof(DataAddress<TwoBytes>) == 16 && alignof(DataAddress<TwoBytes>) == 8);
 static_assert(sizeof(DataAddress<FourBytes>) == 16 && sizeof(DataAddress<Kind>) == 16);
 static_assert(sizeof(Option<DataAddress<TwoBytes>>) == 16 && sizeof(Option<DataAddress<Kind>>) == 16);
-static_assert(niche<RunAddress>::is_empty_never_built.is_in_base()
-              && niche<DataAddress<TwoBytes>>::is_empty_never_built.is_in_base());
+static_assert(RunAddress::is_niche_empty_never_built.is_in_base()
+              && DataAddress<TwoBytes>::is_niche_empty_never_built.is_in_base());
 
 // A copy of a statement of the base in this file, which is outside the base,
 // states nothing.
-constexpr niche_statement copied_statement{niche<RunAddress>::is_empty_never_built};
+constexpr niche_statement copied_statement{RunAddress::is_niche_empty_never_built};
 static_assert(!copied_statement.is_in_base());
 static_assert(detail::BuildsNoEmptyValue<RunAddress> && detail::BuildsNoEmptyValue<DataAddress<TwoBytes>>);
 static_assert(detail::CheckedStatement<RunAddress> && detail::CheckedStatement<DataAddress<TwoBytes>>);

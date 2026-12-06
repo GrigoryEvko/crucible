@@ -42,22 +42,6 @@ class StaticTextDoor final : ::foundation::NoObject<StaticTextDoor> {
     }
 };
 
-// The word of a StaticText in an atomic cell (the word of a value of
-// foundation/core/Atomic.h): the pointer of its first character.  No
-// StaticText holds the null pointer, so the null pointer is the empty word,
-// and the cell of an Option of a StaticText holds one pointer.  Only a cell
-// makes the key of from_word, and a cell holds only words that to_word gave.
-template <>
-struct atomic_word<StaticText> {
-    using word_type = char const*;
-    static constexpr word_type empty_word = nullptr;
-
-    [[nodiscard]] static constexpr word_type to_word(StaticText const& text) noexcept;
-
-    [[nodiscard]] static constexpr StaticText from_word(atomic_word_key<StaticText> const& key,
-                                                        word_type word) noexcept;
-};
-
 // The text has static storage, and no thread writes it, so a StaticText
 // moves to another thread with no borrow (foundation/Transfer.h).  Each
 // constructor takes its pointer from a constant or from the word of a cell
@@ -103,10 +87,21 @@ public:
         return StaticTextDoor::text_(first_, size);
     }
 
-private:
-    friend struct atomic_word<StaticText>;
+    // The word of a StaticText in an atomic cell (the word of a value of
+    // foundation/core/Atomic.h): the pointer of its first character.  No
+    // StaticText holds the null pointer, so the null pointer is the empty
+    // word, and the cell of an Option of a StaticText holds one pointer.
+    // Only a cell makes the key of from_atomic_word, and a cell holds only
+    // words that to_atomic_word gave.  The empty word is the zero word.
+    using atomic_word_type = char const*;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return first_; }
+    [[nodiscard]] static constexpr StaticText from_atomic_word(atomic_word_key<StaticText> const& key,
+                                                               atomic_word_type word) noexcept {
+        return StaticText{word, key};
+    }
 
-    // The text of a word that the atomic word of this class gave.
+private:
+    // The text of a word that from_atomic_word gave.
     constexpr StaticText(char const* first, atomic_word_key<StaticText> const& /*key*/) noexcept : first_{first} {}
 
     char const* first_ = "";
@@ -114,14 +109,5 @@ private:
     // build a StaticText from the bytes of an address.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
-
-constexpr atomic_word<StaticText>::word_type atomic_word<StaticText>::to_word(StaticText const& text) noexcept {
-    return text.first_;
-}
-
-constexpr StaticText atomic_word<StaticText>::from_word(atomic_word_key<StaticText> const& key,
-                                                        word_type word) noexcept {
-    return StaticText{word, key};
-}
 
 }  // namespace foundation::core

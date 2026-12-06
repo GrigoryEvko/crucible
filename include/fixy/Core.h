@@ -11,10 +11,10 @@
 // is a using-declaration of the one entity, so the fixy name and the
 // foundation name are the same entity and not a second type.
 //
-// A specialization of a family template, for example of
-// foundation::core::niche or foundation::core::atomic_word, names the
-// template in namespace foundation::core.  A specialization through a
-// using-declaration is not valid C++.
+// A class states its niche and the word of its atomic cell with members of
+// its own definition (the niche protocol of foundation/core/Choice.h and the
+// word protocol of foundation/core/Atomic.h), so no file outside the base
+// specializes a family template.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Algorithms.h>

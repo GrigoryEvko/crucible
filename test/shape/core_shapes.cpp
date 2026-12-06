@@ -307,7 +307,6 @@ sole_load(fixy::Atomic<std::uint64_t, decltype(fixy::mint_sole_writer<ShapeHeadR
 class ShapeSeat final {
     std::uint32_t number_ = 1;
     constexpr explicit ShapeSeat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<ShapeSeat>;
 
 public:
     constexpr ShapeSeat(ShapeSeat const&) noexcept = default;
@@ -321,21 +320,14 @@ public:
     [[nodiscard]] constexpr bool is_niche_empty(fixy::niche_key<ShapeSeat> const&) const noexcept {
         return number_ == 0;
     }
-};
 
-}  // namespace
-
-template <>
-struct foundation::core::atomic_word<ShapeSeat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    [[nodiscard]] static constexpr word_type to_word(ShapeSeat const& seat) noexcept { return seat.number_; }
-    [[nodiscard]] static constexpr ShapeSeat from_word(atomic_word_key<ShapeSeat> const&, word_type word) noexcept {
+    using atomic_word_type = std::uint32_t;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr ShapeSeat from_atomic_word(fixy::atomic_word_key<ShapeSeat> const&,
+                                                              atomic_word_type word) noexcept {
         return ShapeSeat{word};
     }
 };
-
-namespace {
 
 [[gnu::used]] fixy::Option<ShapeSeat> word_option_load(fixy::Atomic<fixy::Option<ShapeSeat>> const& cell) noexcept {
     return cell.load_acquire();

@@ -851,8 +851,6 @@ class[[= ::foundation::transfer::refers{^^T}]] View {
         requires ViewElement<U> && ViewExtent<U, OtherExtent>
     friend class View;
 
-    friend struct niche<View>;
-
     // The doors of this header that make a View from the raw parts of a run
     // that a View or a unique view proves: the root stages and the cursors of
     // the walks, the unique view and the range of its chunks.  Each friend is
@@ -1205,27 +1203,24 @@ public:
     [[nodiscard]] constexpr View<T, Count> window_at() const noexcept {
         return View<T, Count>{first_ + Offset};
     }
-};
 
-// The empty value of an Option of a View.  A View of a fixed extent has a
-// null pointer only as this value.  A View of a dynamic extent has the
-// count dynamic_extent only as this value, because no View holds more
-// than max_view_count elements.
-template <class T, std::size_t Extent>
-struct niche<View<T, Extent>> {
-    [[nodiscard]] static constexpr View<T, Extent> empty(niche_key<View<T, Extent>> const&) noexcept {
+    // The niche of an Option of a View (the niche protocol of
+    // foundation/core/Choice.h).  A View of a fixed extent has a null pointer
+    // only as this value.  A View of a dynamic extent has the count
+    // dynamic_extent only as this value, because no View holds more than
+    // max_view_count elements.
+    [[nodiscard]] static constexpr View niche_empty(niche_key<View> const& /*key*/) noexcept {
         if constexpr (Extent == dynamic_extent) {
-            return View<T, Extent>{nullptr, dynamic_extent};
+            return View{nullptr, dynamic_extent};
         } else {
-            return View<T, Extent>{static_cast<T*>(nullptr)};
+            return View{static_cast<T*>(nullptr)};
         }
     }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<View<T, Extent>> const&,
-                                                 View<T, Extent> const& view) noexcept {
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<View> const& /*key*/) const noexcept {
         if constexpr (Extent == dynamic_extent) {
-            return view.count_.count == dynamic_extent;
+            return count_.count == dynamic_extent;
         } else {
-            return view.first_ == nullptr;
+            return first_ == nullptr;
         }
     }
 };

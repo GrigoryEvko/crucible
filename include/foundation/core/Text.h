@@ -175,7 +175,6 @@ class TextView {
     friend class FixedText;
     friend class CText;
     friend constexpr char const* detail::text_first_(TextView text) noexcept;
-    friend struct niche<TextView>;
 
     // The doors of a text (the comment above this class).
     friend class detail::TextPartsDoor;
@@ -225,8 +224,7 @@ public:
 
     // The count characters from offset, as an Option<TextView>, or no value
     // when they do not fit.  One branch.  The return type is deduced, so the
-    // Option is named only where this class is complete and its niche below
-    // it is visible.
+    // Option is named only where this class and its niche are complete.
     [[nodiscard]] constexpr auto window(std::size_t offset, std::size_t count) const noexcept;
 
     // The characters after the first count, or no character when this text
@@ -248,19 +246,17 @@ public:
         }
         return true;
     }
-};
 
-// The empty value of an Option of a TextView: the largest count, which no
-// TextView holds, because each door gives the characters of one object.
-// The specialization stands beside the class, so each Option and each Result
-// of a TextView sees it.
-template <>
-struct niche<TextView> {
-    [[nodiscard]] static constexpr TextView empty(niche_key<TextView> const&) noexcept {
+    // The niche of an Option of a TextView (the niche protocol of
+    // foundation/core/Choice.h): the largest count, which no TextView holds,
+    // because each door gives the characters of one object.  The members
+    // stand in the class, so each Option and each Result of a TextView sees
+    // them.
+    [[nodiscard]] static constexpr TextView niche_empty(niche_key<TextView> const& /*key*/) noexcept {
         return TextView{nullptr, ~std::size_t{0}};
     }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<TextView> const&, TextView const& text) noexcept {
-        return text.size_ == ~std::size_t{0};
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<TextView> const& /*key*/) const noexcept {
+        return size_ == ~std::size_t{0};
     }
 };
 

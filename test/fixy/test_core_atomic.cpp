@@ -66,12 +66,12 @@ struct Fourth {
 
 // A seat number that is never zero.  The assignment is user-provided, so the
 // seat is not trivially copyable, and no cast makes a seat from bytes.  Its
-// type states the word of its cell below: the number, with zero as the empty
-// word.  The member niche lets an Option of a seat copy.
+// class states the word of its cell with the members of the word protocol:
+// the number, with zero as the empty word.  The member niche lets an Option
+// of a seat copy.
 class Seat {
     std::uint32_t number_ = 1;
     constexpr explicit Seat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<Seat>;
 
 public:
     // The seat of a number that is not zero.
@@ -91,14 +91,20 @@ public:
     [[nodiscard]] constexpr bool is_niche_empty(::foundation::core::niche_key<Seat> const&) const noexcept {
         return number_ == 0;
     }
+
+    using atomic_word_type = std::uint32_t;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr Seat from_atomic_word(::foundation::core::atomic_word_key<Seat> const&,
+                                                         atomic_word_type word) noexcept {
+        return Seat{word};
+    }
 };
 
-// A seat of the same shape, whose protocol below has a defect: to_word gives
+// A seat of the same shape, whose protocol has a defect: to_atomic_word gives
 // the empty word for the seat 1.
 class LossySeat {
     std::uint32_t number_ = 1;
     constexpr explicit LossySeat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<LossySeat>;
 
 public:
     [[nodiscard]] static LossySeat of(std::uint32_t number) noexcept {
@@ -116,33 +122,16 @@ public:
     [[nodiscard]] constexpr bool is_niche_empty(::foundation::core::niche_key<LossySeat> const&) const noexcept {
         return number_ == 0;
     }
-};
 
-}  // namespace
-
-namespace foundation::core {
-
-template <>
-struct atomic_word<Seat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    [[nodiscard]] static constexpr word_type to_word(Seat const& seat) noexcept { return seat.number_; }
-    [[nodiscard]] static constexpr Seat from_word(atomic_word_key<Seat> const&, word_type word) noexcept {
-        return Seat{word};
-    }
-};
-
-template <>
-struct atomic_word<LossySeat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    [[nodiscard]] static constexpr word_type to_word(LossySeat const& seat) noexcept { return seat.number_ - 1; }
-    [[nodiscard]] static constexpr LossySeat from_word(atomic_word_key<LossySeat> const&, word_type word) noexcept {
+    using atomic_word_type = std::uint32_t;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_ - 1; }
+    [[nodiscard]] static constexpr LossySeat from_atomic_word(::foundation::core::atomic_word_key<LossySeat> const&,
+                                                              atomic_word_type word) noexcept {
         return LossySeat{word + 1};
     }
 };
 
-}  // namespace foundation::core
+}  // namespace
 
 namespace {
 

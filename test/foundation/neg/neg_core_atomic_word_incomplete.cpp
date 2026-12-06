@@ -1,6 +1,6 @@
-// A word protocol with no to_word.  The cell cannot make the word of a seat
-// that a caller stores, so the gate refuses the protocol, and no cell holds a
-// seat.
+// A word protocol with no to_atomic_word.  The cell cannot make the word of a
+// seat that a caller stores, so the gate refuses the protocol, and no cell
+// holds a seat.
 
 #include <foundation/core/Atomic.h>
 
@@ -11,7 +11,6 @@ namespace {
 class Seat {
     std::uint32_t number_ = 1;
     constexpr explicit Seat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<Seat>;
 
 public:
     constexpr Seat(Seat const&) noexcept = default;
@@ -19,18 +18,15 @@ public:
         number_ = other.number_;
         return *this;
     }
-};
 
-}  // namespace
-
-template <>
-struct foundation::core::atomic_word<Seat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    [[nodiscard]] static constexpr Seat from_word(atomic_word_key<Seat> const&, word_type word) noexcept {
+    using atomic_word_type = std::uint32_t;
+    [[nodiscard]] static constexpr Seat from_atomic_word(::foundation::core::atomic_word_key<Seat> const&,
+                                                         atomic_word_type word) noexcept {
         return Seat{word};
     }
 };
+
+}  // namespace
 
 int main() {
     static_cast<void>(::foundation::core::Atomic<Seat>{}.load_acquire());

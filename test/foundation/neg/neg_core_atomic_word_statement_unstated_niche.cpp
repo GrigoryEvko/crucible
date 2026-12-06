@@ -11,7 +11,6 @@
 class UnstatedSeat {
     std::uint32_t number_ = 1;
     constexpr explicit UnstatedSeat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<UnstatedSeat>;
 
 public:
     constexpr UnstatedSeat(UnstatedSeat const&) noexcept = default;
@@ -27,16 +26,12 @@ public:
     [[nodiscard]] constexpr bool is_niche_empty(::foundation::core::niche_key<UnstatedSeat> const&) const noexcept {
         return number_ == 0;
     }
-};
 
-template <>
-struct foundation::core::atomic_word<UnstatedSeat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    static constexpr ::foundation::core::niche_statement is_empty_word_of_niche{};
-    [[nodiscard]] static constexpr word_type to_word(UnstatedSeat const& seat) noexcept { return seat.number_; }
-    [[nodiscard]] static constexpr UnstatedSeat from_word(atomic_word_key<UnstatedSeat> const&,
-                                                          word_type word) noexcept {
+    using atomic_word_type = std::uint32_t;
+    static constexpr ::foundation::core::niche_statement is_atomic_word_of_niche{};
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr UnstatedSeat
+    from_atomic_word(::foundation::core::atomic_word_key<UnstatedSeat> const&, atomic_word_type word) noexcept {
         return UnstatedSeat{word};
     }
 };

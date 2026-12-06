@@ -273,9 +273,10 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
 }
 
 // True when the class or enumeration declares a niche: niche<T> is a
-// specialization, which carries no annotation UndeclaredNiche.  The rule
-// specialization-home admits a specialization of niche only in the file that
-// defines the type, so each unit that names the type sees the same answer.
+// specialization, which carries no annotation UndeclaredNiche.  A class
+// states its niche only with the members of its own definition, and only
+// foundation/core/Choice.h specializes niche, so each unit that names the
+// type sees the same answer.
 [[nodiscard]] consteval bool declares_niche_at(std::meta::info type) {
     if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) return false;
     return !::foundation::reflect::carries_annotation(std::meta::substitute(^^niche, {type}), ^^UndeclaredNiche);

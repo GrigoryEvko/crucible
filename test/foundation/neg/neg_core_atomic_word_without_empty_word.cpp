@@ -1,5 +1,6 @@
-// A word protocol with no empty_word.  The cell cannot hold an empty Option
-// of the seat, so the gate refuses the protocol, and no cell holds a seat.
+// A word protocol whose atomic_empty_word is no constant.  The reader then
+// has no empty word, the cell cannot hold an empty Option of the seat, so the
+// gate refuses the protocol, and no cell holds a seat.
 
 #include <foundation/core/Atomic.h>
 
@@ -10,7 +11,6 @@ namespace {
 class Seat {
     std::uint32_t number_ = 1;
     constexpr explicit Seat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<Seat>;
 
 public:
     constexpr Seat(Seat const&) noexcept = default;
@@ -18,18 +18,17 @@ public:
         number_ = other.number_;
         return *this;
     }
-};
 
-}  // namespace
-
-template <>
-struct foundation::core::atomic_word<Seat> {
-    using word_type = std::uint32_t;
-    [[nodiscard]] static constexpr word_type to_word(Seat const& seat) noexcept { return seat.number_; }
-    [[nodiscard]] static constexpr Seat from_word(atomic_word_key<Seat> const&, word_type word) noexcept {
+    using atomic_word_type = std::uint32_t;
+    static inline atomic_word_type atomic_empty_word = 0;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr Seat from_atomic_word(::foundation::core::atomic_word_key<Seat> const&,
+                                                         atomic_word_type word) noexcept {
         return Seat{word};
     }
 };
+
+}  // namespace
 
 int main() {
     static_cast<void>(::foundation::core::Atomic<Seat>{}.load_acquire());

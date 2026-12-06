@@ -188,14 +188,16 @@ static_assert(!HasGet<CacheLine<int>> && !HasGet<CacheLine<int> const>);
 // The closed surface of the family (plan section 10.2, item 9).  The list
 // holds the names of the family of plan section 11.6, value_type and
 // observed of main, and brand_type, the member that foundation/Brand.h reads.
-// The four members of a word protocol belong to each specialization of
-// atomic_word, and the list names them for the specializations of the base.
+// The four members of the reader belong to each specialization of
+// atomic_word, and the list names them for the reader and the members of the
+// word protocol of a class.
 inline constexpr TextView atomic_names{
     "Atomic AtomicValue AtomicCount AtomicBits AtomicWordProtocol CasRefusal Counter SoleWriter CacheLine Tally "
     "atomic_word atomic_word_key load_acquire store_release exchange_acq_rel cas_acq_rel cas_weak_acq_rel "
     "fetch_add_acq_rel fetch_sub_acq_rel fetch_or_acq_rel fetch_and_acq_rel fetch_xor_acq_rel fetch_max_acq_rel "
     "fetch_min_acq_rel fetch_add_relaxed fetch_sub_relaxed fetch_max_relaxed fetch_min_relaxed load_owned add read "
-    "value_type observed brand_type word_type empty_word to_word from_word is_empty_word_of_niche cas_seq_cst CasLost "
+    "value_type observed brand_type word_type empty_word to_word from_word atomic_word_type to_atomic_word "
+    "from_atomic_word atomic_empty_word is_atomic_word_of_niche is_niche_voucher cas_seq_cst CasLost "
     "ThreadClaim Seed ThreadIdentity calling_thread_identity load_seed value reload cas_weak_relaxed "
     "is_held_by_caller "
     "try_claim_by_caller release_by_caller load_relaxed"};
@@ -409,12 +411,12 @@ CRUCIBLE_CLOSED_SURFACE(atomic_names, OwnedHeadCell);
 // ── The word of a value ───────────────────────────────────────────────
 
 // A seat number that is never zero.  The assignment is user-provided, so the
-// seat is not trivially copyable, and its type states the word of its cell.
-// The member niche lets an Option of a seat copy.
+// seat is not trivially copyable, and its class states the word of its cell
+// with the members of the word protocol.  The member niche lets an Option of
+// a seat copy.
 class Seat {
     std::uint32_t number_ = 1;
     constexpr explicit Seat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<Seat>;
 
 public:
     constexpr Seat(Seat const&) noexcept = default;
@@ -425,6 +427,66 @@ public:
     [[nodiscard]] static constexpr Seat first() noexcept { return Seat{1}; }
     [[nodiscard]] static constexpr Seat niche_empty(niche_key<Seat> const&) noexcept { return Seat{0}; }
     [[nodiscard]] constexpr bool is_niche_empty(niche_key<Seat> const&) const noexcept { return number_ == 0; }
+
+    using atomic_word_type = std::uint32_t;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr Seat from_atomic_word(atomic_word_key<Seat> const&, atomic_word_type word) noexcept {
+        return Seat{word};
+    }
+};
+
+// A seat that derives from Seat, and so names the members of the word
+// protocol of its base only.  The protocol reads the own members of a class,
+// so the derived seat declares no word, and it has no bits of its own.
+class DerivedSeat : public Seat {};
+
+// A seat whose class states that only the empty value of the niche gives the
+// empty word, for a niche that states nothing (the word of a stated payload).
+class StatedSeat {
+    std::uint32_t number_ = 1;
+    constexpr explicit StatedSeat(std::uint32_t number) noexcept : number_{number} {}
+
+public:
+    constexpr StatedSeat(StatedSeat const&) noexcept = default;
+    constexpr StatedSeat& operator=(StatedSeat const& other) noexcept {
+        number_ = other.number_;
+        return *this;
+    }
+    [[nodiscard]] static constexpr StatedSeat niche_empty(niche_key<StatedSeat> const&) noexcept {
+        return StatedSeat{0};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<StatedSeat> const&) const noexcept { return number_ == 0; }
+
+    using atomic_word_type = std::uint32_t;
+    static constexpr niche_statement is_atomic_word_of_niche{};
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr StatedSeat from_atomic_word(atomic_word_key<StatedSeat> const&,
+                                                               atomic_word_type word) noexcept {
+        return StatedSeat{word};
+    }
+};
+
+// A seat whose from_atomic_word takes the word alone, beside the keyed one.
+class KeylessSeat {
+    std::uint32_t number_ = 1;
+    constexpr explicit KeylessSeat(std::uint32_t number) noexcept : number_{number} {}
+
+public:
+    constexpr KeylessSeat(KeylessSeat const&) noexcept = default;
+    constexpr KeylessSeat& operator=(KeylessSeat const& other) noexcept {
+        number_ = other.number_;
+        return *this;
+    }
+
+    using atomic_word_type = std::uint32_t;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr KeylessSeat from_atomic_word(atomic_word_key<KeylessSeat> const&,
+                                                                atomic_word_type word) noexcept {
+        return KeylessSeat{word};
+    }
+    [[nodiscard]] static constexpr KeylessSeat from_atomic_word(atomic_word_type word) noexcept {
+        return KeylessSeat{word};
+    }
 };
 
 // A value with a user-provided assignment, for the protocols that the gate
@@ -471,18 +533,10 @@ struct FourByteWord {
 
 }  // namespace detail::atomic_checks
 
-template <>
-struct atomic_word<detail::atomic_checks::Seat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    [[nodiscard]] static constexpr word_type to_word(detail::atomic_checks::Seat const& seat) noexcept {
-        return seat.number_;
-    }
-    [[nodiscard]] static constexpr detail::atomic_checks::Seat
-    from_word(atomic_word_key<detail::atomic_checks::Seat> const&, word_type word) noexcept {
-        return detail::atomic_checks::Seat{word};
-    }
-};
+// The explicit specializations below stand in the check file of the header of
+// atomic_word, the home of the reader, so they can give the reader a shape
+// that the members of a class do not give.  The rule specialization-home
+// refuses each such specialization in a different file.
 
 // from_word takes the key, and a second from_word takes the word alone.
 template <>
@@ -560,15 +614,6 @@ struct atomic_word<detail::atomic_checks::Sealed<7>>
     }
 };
 
-// A protocol states that only the empty value of the niche gives the empty
-// word, for a value whose niche states nothing (the word of a stated
-// payload).
-template <>
-struct atomic_word<detail::atomic_checks::Sealed<8>>
-    : detail::atomic_checks::FourByteWord<detail::atomic_checks::Sealed<8>> {
-    static constexpr bool is_empty_word_of_niche = true;
-};
-
 // Complete protocols of a value with a destructor that is not trivial, and
 // of a value with bits of its own.
 template <>
@@ -593,11 +638,17 @@ static_assert(AtomicWordProtocol<Sealed<5>> && AtomicValue<Sealed<5>>);
 static_assert(!AtomicValue<Sealed<0>> && !AtomicValue<Sealed<1>> && !AtomicValue<Sealed<2>>);
 static_assert(!AtomicValue<Sealed<3>> && !AtomicValue<Sealed<4>> && !AtomicValue<Sealed<7>>);
 
-// A protocol that states the word of a stated payload for a value whose niche
-// states nothing is refused, and a protocol that states nothing keeps the
-// test of the word.
-static_assert(word_statement_of(^^Sealed<8>) == WordStatement::refused && !AtomicValue<Sealed<8>>);
+// A class that states the word of a stated payload for a value whose niche
+// states nothing is refused, and a class that states nothing keeps the test
+// of the word.
+static_assert(word_statement_of(^^StatedSeat) == WordStatement::refused && !AtomicValue<StatedSeat>);
 static_assert(word_statement_of(^^Seat) == WordStatement::absent);
+
+// The members of a class give the word of that class only, and a keyless
+// from_atomic_word is refused as a keyless from_word is.
+static_assert(HasAtomicWord<Seat> && !HasAtomicWord<DerivedSeat> && !AtomicValue<DerivedSeat>);
+static_assert(HasAtomicWord<KeylessSeat> && !AtomicValue<KeylessSeat>);
+static_assert(atomic_word<Seat>::empty_word == 0);
 
 // A value whose destructor is not trivial, a value with bits of its own, and
 // an Option of a value with a word give no word of their own.  A value that

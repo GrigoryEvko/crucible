@@ -10,7 +10,6 @@
 class CountedSeat {
     std::uint32_t number_ = 1;
     constexpr explicit CountedSeat(std::uint32_t number) noexcept : number_{number} {}
-    friend struct ::foundation::core::atomic_word<CountedSeat>;
 
 public:
     constexpr CountedSeat(CountedSeat const&) noexcept = default;
@@ -19,15 +18,12 @@ public:
         return *this;
     }
     [[nodiscard]] static constexpr CountedSeat of(std::uint32_t number) noexcept { return CountedSeat{number}; }
-};
 
-template <>
-struct foundation::core::atomic_word<CountedSeat> {
-    using word_type = std::uint32_t;
-    static constexpr word_type empty_word = 0;
-    static constexpr int is_empty_word_of_niche = 1;
-    [[nodiscard]] static constexpr word_type to_word(CountedSeat const& seat) noexcept { return seat.number_; }
-    [[nodiscard]] static constexpr CountedSeat from_word(atomic_word_key<CountedSeat> const&, word_type word) noexcept {
+    using atomic_word_type = std::uint32_t;
+    static constexpr int is_atomic_word_of_niche = 1;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return number_; }
+    [[nodiscard]] static constexpr CountedSeat from_atomic_word(::foundation::core::atomic_word_key<CountedSeat> const&,
+                                                                atomic_word_type word) noexcept {
         return CountedSeat{word};
     }
 };

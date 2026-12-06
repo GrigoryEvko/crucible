@@ -445,6 +445,16 @@ template <class... Refused, class T>
     requires(!std::is_lvalue_reference_v<T>)
 void to(T&& object) = delete("a Ref of a temporary dangles at the end of the full expression");
 
+namespace detail {
+
+// The Ref of the word of an atomic cell (the definition below).  RefDoor
+// names it as a friend, and the word protocol of Ref calls it, so this
+// declaration stands before the class and the door.
+template <RefTarget T, ::foundation::brand::IsBrand Brand>
+[[nodiscard]] constexpr Ref<T, Brand> ref_of_word_(atomic_word_key<Ref<T, Brand>> const& key, T* word) noexcept;
+
+}  // namespace detail
+
 // A Ref is a reference that a value holds, so it moves between threads as a
 // reference to T does (foundation/Transfer.h).  Its brand names the owner of
 // its target (names_owner_second of foundation/core/TypeParts.h).  The brand
@@ -466,25 +476,55 @@ class[[= ::foundation::transfer::refers{^^T}]][[= ::foundation::transfer::names_
     // build a Ref from the bytes of an address.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    // The null value, from the tag of the null value.  Only the two hidden
-    // friends below build a Ref from it, because Ref has no other friend.  The
-    // tag is detail::RefNullTag, outside the class, for the compile cost of
-    // the walk of the niche statement.
+    // The null value, from the tag of the null value.  Only niche_empty below
+    // builds a Ref from it, because Ref has no other friend.  The tag is
+    // detail::RefNullTag, outside the class, for the compile cost of the walk
+    // of the niche statement.
     constexpr explicit Ref(detail::RefNullTag /*tag*/) noexcept {}
 
-    // The null value of an Option of a Ref, and its test.  Each one takes the
-    // key that only the storage of an Option builds, and the storage gives
-    // the key only to the niche that it calls.  A niche gets no friend, so
-    // the niche of a Ref reaches the null value only through these two doors.
-    // The rule specialization-home refuses a niche of a Ref outside this header.
-    [[nodiscard]] friend constexpr Ref niche_null_(niche_key<Ref> const& /*key*/) noexcept {
+public:
+    // The niche of an Option of a Ref (the niche protocol of
+    // foundation/core/Choice.h): the null pointer, which no Ref holds.
+    // Option<Ref<T, Brand>> then has the size of one pointer.  Each member
+    // takes the key that only the storage of an Option builds.
+    //
+    // No door of Ref builds the null pointer.  RefDoor builds a Ref from a
+    // reference, the widening constructor copies the address of a Ref, the
+    // seal refuses std::bit_cast and the checked lifetime start, and only the
+    // storage of an Option builds the key of niche_empty.  The payload gate
+    // checks the statement against the constructors and the members of Ref,
+    // and its place in this header, at compile time.  So a loop over a
+    // mutable Option of a Ref gets a cursor that writes the Ref, and the
+    // storage of a full Option tests no Ref for the null pointer.
+    static constexpr niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] static constexpr Ref niche_empty(niche_key<Ref> const& /*key*/) noexcept {
         return Ref{detail::RefNullTag{}};
     }
-    [[nodiscard]] friend constexpr bool niche_is_null_(niche_key<Ref> const& /*key*/, Ref const& ref) noexcept {
-        return ref.object_ == nullptr;
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<Ref> const& /*key*/) const noexcept {
+        return object_ == nullptr;
     }
 
-public:
+    // The word of a Ref in an atomic cell (the word of a value of
+    // foundation/core/Atomic.h): the pointer of its object.  No Ref holds the
+    // null pointer, so the null pointer is the empty word, and the cell of an
+    // Option of a Ref holds one pointer.  Only a cell makes the key of
+    // from_atomic_word, and a cell holds only words that to_atomic_word gave.
+    // So from_atomic_word lends the object of the word again, with the brand
+    // of the Ref, through detail::ref_of_word_, which takes the key.  The word
+    // of a Ref is the address of its object, and only the null Ref of the
+    // niche holds the null pointer, so the class states the word of a stated
+    // payload of Atomic.h.  The empty word is the zero word, which the class
+    // need not name.  The static member names no pointer to T, and
+    // from_atomic_word takes the word by a const reference, so the check of
+    // the statement reads no part of T and no writable parameter.
+    using atomic_word_type = T*;
+    static constexpr niche_statement is_atomic_word_of_niche{};
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return object_; }
+    [[nodiscard]] static constexpr Ref from_atomic_word(atomic_word_key<Ref> const& key,
+                                                        atomic_word_type const& word) noexcept {
+        return detail::ref_of_word_<T, Brand>(key, word);
+    }
+
     // A Ref of an object, with the key that only RefDoor builds.  A reference
     // is never null, so no key makes a null Ref.  The niche of a Ref states
     // that no door builds the null pointer, and the payload gate checks the
@@ -595,11 +635,6 @@ class WriteOnceRefDoor;
 
 namespace detail {
 
-// The Ref of the word of an atomic cell (the definition below).  RefDoor
-// names it as a friend, so this declaration stands before the door.
-template <RefTarget T, ::foundation::brand::IsBrand Brand>
-[[nodiscard]] constexpr Ref<T, Brand> ref_of_word_(atomic_word_key<Ref<T, Brand>> const& key, T* word) noexcept;
-
 // The door of the constructor of a Ref from an object.  Its one member is
 // private, and each friend names the proof of the object and of the brand:
 //   - to() gives the brand of a branded object or the fresh brand of its call.
@@ -610,7 +645,7 @@ template <RefTarget T, ::foundation::brand::IsBrand Brand>
 //     the cell, and an owner row of the rule owners names each file that
 //     calls it.
 //   - ref_of_word_ takes the key of the word of a cell, and only a cell builds
-//     the key, from a word that to_word gave for a Ref of the brand.
+//     the key, from a word that to_atomic_word gave for a Ref of the brand.
 //   - ref_of_static takes the object as its template argument, which proves
 //     static storage, and gives the one brand of static storage.
 //   - The door class of each owner above this header lends the objects of its
@@ -795,8 +830,8 @@ struct AddressDoor {
     [[nodiscard]] static constexpr AddressOfKey key() noexcept { return AddressOfKey{}; }
 };
 
-// The door of mint_address_key and of the atomic word of a key, and the one
-// friend of AddressKey.  Only the two of them call it.  The door holds no
+// The door of mint_address_key, and the one friend of AddressKey.  Only the
+// mint calls it.  The door holds no
 // template, so no explicit specialization of a template reaches the
 // constructor of a key.  The door is in namespace detail, and a use of that
 // namespace outside the base is a finding.
@@ -897,6 +932,21 @@ public:
     [[nodiscard]] friend constexpr bool operator==(AddressKey const& left, AddressKey const& right) noexcept {
         return left.value_ == right.value_;
     }
+
+    // The word of an AddressKey in an atomic cell (the word of a value of
+    // foundation/core/Atomic.h): the bits of its address.  So a table that
+    // threads share holds its keys in cells, and a compare of a key that a
+    // cell gives is a compare of one word.  Each address is a key, and the
+    // key of the null address gives the empty word.  So a cell of an Option
+    // of an AddressKey ends the process on a store of that key.  Only a cell
+    // makes the key of from_atomic_word, and a cell holds only words that
+    // to_atomic_word gave.  The empty word is the zero word.
+    using atomic_word_type = detail::AddressKeyWord;
+    [[nodiscard]] constexpr atomic_word_type to_atomic_word() const noexcept { return atomic_word_type{value_}; }
+    [[nodiscard]] static constexpr AddressKey from_atomic_word(atomic_word_key<AddressKey> const& /*cell*/,
+                                                               atomic_word_type word) noexcept {
+        return AddressKey{std::to_underlying(word)};
+    }
 };
 
 namespace detail {
@@ -907,39 +957,9 @@ struct AddressKeyDoor {
     [[nodiscard]] static AddressKey key_of(void const volatile* pointer) noexcept {
         return AddressKey{__builtin_bit_cast(std::uintptr_t, pointer)};
     }
-
-    // The word of a key, and the key of a word that a cell holds.  Only a cell
-    // makes the key of the word, and a cell holds only words that word_of gave.
-    [[nodiscard]] static constexpr AddressKeyWord word_of(AddressKey const& key) noexcept {
-        return AddressKeyWord{key.value_};
-    }
-    [[nodiscard]] static constexpr AddressKey key_of_word(atomic_word_key<AddressKey> const& /*cell*/,
-                                                          AddressKeyWord word) noexcept {
-        return AddressKey{std::to_underlying(word)};
-    }
 };
 
 }  // namespace detail
-
-// The word of an AddressKey in an atomic cell (the word of a value of
-// Atomic.h).  So a table that threads share holds its keys in cells, and a
-// compare of a key that a cell gives is a compare of one word.  Each address is
-// a key, and the key of the null address gives the empty word.  So a cell of an
-// Option of an AddressKey ends the process on a store of that key.
-template <>
-struct atomic_word<AddressKey> {
-    using word_type = detail::AddressKeyWord;
-    static constexpr word_type empty_word{};
-
-    [[nodiscard]] static constexpr word_type to_word(AddressKey const& key) noexcept {
-        return detail::AddressKeyDoor::word_of(key);
-    }
-
-    [[nodiscard]] static constexpr AddressKey from_word(atomic_word_key<AddressKey> const& cell,
-                                                        word_type word) noexcept {
-        return detail::AddressKeyDoor::key_of_word(cell, word);
-    }
-};
 
 // The key of the address that pointer holds.  A null pointer gives the key
 // of the address zero, which is equal only to the key of a null pointer.
@@ -995,69 +1015,18 @@ template <PrefetchAccess Access, int Locality, std::size_t Offset, class T>
 void prefetch_byte(T&& object) = delete("a prefetch of a temporary asks for a line that the full expression ends: "
                                         "prefetch an object that has a name");
 
-// The empty value of an Option of a Ref: the null pointer, which no Ref
-// holds.  Option<Ref<T, Brand>> then has the size of one pointer.  The
-// niche gives the key of its call to the hidden friends of Ref.
-//
-// No door of Ref builds the null pointer.  RefDoor builds a Ref from a
-// reference, the widening constructor copies the address of a Ref, the seal
-// refuses std::bit_cast and the checked lifetime start, and only the storage
-// of an Option builds the key of niche_null_.  The payload gate checks the
-// statement against the constructors and the members of Ref, and its place in
-// this header, at compile time.  So a
-// loop over a mutable Option of a Ref gets a cursor that writes the Ref, and
-// the storage of a full Option tests no Ref for the null pointer.
-template <RefTarget T, ::foundation::brand::IsBrand Brand>
-struct niche<Ref<T, Brand>> {
-    static constexpr niche_statement is_empty_never_built{};
-    [[nodiscard]] static constexpr Ref<T, Brand> empty(niche_key<Ref<T, Brand>> const& key) noexcept {
-        return niche_null_(key);
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<Ref<T, Brand>> const& key,
-                                                 Ref<T, Brand> const& ref) noexcept {
-        return niche_is_null_(key, ref);
-    }
-};
-
 namespace detail {
 
-// The Ref of a word that a cell gives back to from_word below.  The key
+// The Ref of a word that a cell gives back to Ref::from_atomic_word.  The key
 // proves the word: only a cell builds the key, and the cell holds only words
-// that to_word gave for a Ref of the brand.  So the word names a live object
-// and is not null.  RefDoor names this function as a friend.  The door names
-// no specialization of atomic_word, because each header can specialize the
-// template.
+// that to_atomic_word gave for a Ref of the brand.  So the word names a live
+// object and is not null.  RefDoor names this function as a friend.
 template <RefTarget T, ::foundation::brand::IsBrand Brand>
 [[nodiscard]] constexpr Ref<T, Brand> ref_of_word_(atomic_word_key<Ref<T, Brand>> const& /*key*/, T* word) noexcept {
     return RefDoor::lend<Brand>(*word);
 }
 
 }  // namespace detail
-
-// The word of a Ref in an atomic cell (the word of a value of Atomic.h): the
-// pointer of its object.  No Ref holds the null pointer, so the null pointer
-// is the empty word, and the cell of an Option of a Ref holds one pointer.
-// Only a cell makes the key of from_word, and a cell holds only words that
-// to_word gave.  So from_word lends the object of the word again, with the
-// brand of the Ref, through detail::ref_of_word_, which takes the key.  The
-// word of a Ref is the address of its object, and only the null Ref of the
-// niche holds the null pointer, so the protocol states the word of a stated
-// payload of Atomic.h.
-template <RefTarget T, ::foundation::brand::IsBrand Brand>
-struct atomic_word<Ref<T, Brand>> {
-    using word_type = T*;
-    static constexpr word_type empty_word = nullptr;
-    static constexpr niche_statement is_empty_word_of_niche{};
-
-    [[nodiscard]] static constexpr word_type to_word(Ref<T, Brand> const& ref) noexcept {
-        return __builtin_addressof(*ref);
-    }
-
-    [[nodiscard]] static constexpr Ref<T, Brand> from_word(atomic_word_key<Ref<T, Brand>> const& key,
-                                                           word_type word) noexcept {
-        return detail::ref_of_word_<T, Brand>(key, word);
-    }
-};
 
 // The object of a Box where a Box makes it or ends it: a payload of a
 // complete type that is not abstract, with a destructor that does not throw.

@@ -123,7 +123,6 @@ class[[= equal_bytes{}]] BrandedIndex final {
     friend class detail::BrandedIndexRange<Brand>;
     template <class Element, ::foundation::brand::IsBrand OtherBrand>
     friend class detail::BrandedEnumerateCursor;
-    friend struct niche<BrandedIndex>;
 
     constexpr explicit BrandedIndex(std::size_t value) noexcept : value_{value} {}
 
@@ -131,24 +130,21 @@ public:
     // The number, which is below the count of the view of Brand.
     [[nodiscard]] constexpr std::size_t raw() const noexcept { return value_; }
 
+    // The niche of an Option of a BrandedIndex (the niche protocol of
+    // foundation/core/Choice.h): the largest std::size_t, which no index
+    // holds.
+    [[nodiscard]] static constexpr BrandedIndex niche_empty(niche_key<BrandedIndex> const& /*key*/) noexcept {
+        return BrandedIndex{max_of<std::size_t>};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<BrandedIndex> const& /*key*/) const noexcept {
+        return value_ == max_of<std::size_t>;
+    }
+
     [[nodiscard]] friend constexpr bool operator==(BrandedIndex left, BrandedIndex right) noexcept {
         return left.value_ == right.value_;
     }
     [[nodiscard]] friend constexpr std::strong_ordering operator<=>(BrandedIndex left, BrandedIndex right) noexcept {
         return left.value_ <=> right.value_;
-    }
-};
-
-// The empty value of an Option of a BrandedIndex: the largest std::size_t,
-// which no index holds.
-template <::foundation::brand::IsBrand Brand>
-struct niche<BrandedIndex<Brand>> {
-    [[nodiscard]] static constexpr BrandedIndex<Brand> empty(niche_key<BrandedIndex<Brand>> const&) noexcept {
-        return BrandedIndex<Brand>{max_of<std::size_t>};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<BrandedIndex<Brand>> const&,
-                                                 BrandedIndex<Brand> const& index) noexcept {
-        return index.value_ == max_of<std::size_t>;
     }
 };
 

@@ -1,37 +1,37 @@
-// A niche outside the base takes the statement of the niche of a Ref by
-// inheritance, so its own class states nothing.  The check reads only an own
-// member of the niche or of the class (the check of the statement of
-// foundation/core/Choice.h), so the Option of the class does not compile.
+// A class outside the base takes the statement of a base class by
+// inheritance, so its own definition states nothing.  The niche protocol
+// reads only the own members of a class (the niche protocol of
+// foundation/core/Choice.h), so the storage of a full Option tests the
+// payload, and the frame door with_mut, which needs the statement, does not
+// compile.
 
 #include <foundation/core/Choice.h>
-#include <foundation/core/Ref.h>
 
 #include <cstdint>
 
-struct InheritBrand {};
+struct StatedBase {
+    static constexpr ::foundation::core::niche_statement is_niche_empty_never_built{};
+};
 
-// The one door of the slot builds the first slot with a key, so it passes
-// the walk of the doors.
-class InheritedSlot {
+class InheritedSlot : public StatedBase {
     std::uint32_t raw_ = 0;
     constexpr explicit InheritedSlot(std::uint32_t raw) noexcept : raw_{raw} {}
-    friend struct ::foundation::core::niche<InheritedSlot>;
 
 public:
     [[nodiscard]] static constexpr InheritedSlot first(::foundation::core::niche_key<InheritedSlot> const&) noexcept {
         return InheritedSlot{1u};
     }
-    [[nodiscard]] constexpr std::uint32_t raw() const noexcept { return raw_; }
-};
-
-template <>
-struct foundation::core::niche<InheritedSlot> : foundation::core::niche<foundation::core::Ref<int, InheritBrand>> {
-    [[nodiscard]] static constexpr InheritedSlot empty(niche_key<InheritedSlot> const&) noexcept {
-        return InheritedSlot{0};
+    [[nodiscard]] static constexpr InheritedSlot
+    niche_empty(::foundation::core::niche_key<InheritedSlot> const&) noexcept {
+        return InheritedSlot{0u};
     }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<InheritedSlot> const&, InheritedSlot const& slot) noexcept {
-        return slot.raw() == 0;
+    [[nodiscard]] constexpr bool is_niche_empty(::foundation::core::niche_key<InheritedSlot> const&) const noexcept {
+        return raw_ == 0;
     }
 };
 
-int main() { return ::foundation::core::Option<InheritedSlot>{}.is_some() ? 1 : 0; }
+int main() {
+    ::foundation::core::Option<InheritedSlot> slot{};
+    slot.with_mut([](auto) noexcept {}, [] noexcept {});
+    return 0;
+}

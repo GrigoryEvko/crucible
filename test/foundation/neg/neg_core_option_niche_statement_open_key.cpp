@@ -1,13 +1,11 @@
 // A class template outside the base states that no door builds its empty
 // value.  Its public constructor takes a raw word and a key of its template
-// argument.  The key is a specialization of niche, the template with the
-// open mark, in the file of its argument: a class of the namespace
-// foundation::core with no public constructor, which a friend of this file
-// builds.  The key also copies the mark of a key of the base, and that mark
-// reads this file.  A key vouches for a raw value only when its mark stands
-// in a header of the base (the check of the statement of
-// foundation/core/Choice.h).  So the walk of the constructors refuses the
-// class, and the Option of the empty value does not compile.
+// argument.  The key is a specialization of niche in the file of its
+// argument: a class of the namespace foundation::core with no public
+// constructor, which a friend of this file builds.  The key also copies the
+// mark of a key of the base.  Only foundation/core/Choice.h specializes
+// niche, so the rule specialization-home refuses the key, and the statement
+// gets no key of the namespace of the base from a different file.
 
 #include <foundation/core/Choice.h>
 
@@ -49,6 +47,4 @@ public:
 
 using OpenSlot = KeyedSlot<::foundation::core::niche<OpenTag>>;
 
-int main() {
-    return ::foundation::core::Option<OpenSlot>::some(OpenSlot{0xFFFFFFFFu, OpenTag::mint_key()}).is_some() ? 0 : 1;
-}
+int main() { return sizeof(OpenSlot) > 0 ? 0 : 1; }

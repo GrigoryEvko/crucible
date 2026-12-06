@@ -332,7 +332,6 @@ class SlotKey final {
     template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation>
         requires SlotMapElement<T> && std::is_class_v<OtherTag> && GenerationWord<Generation>
     friend class SlotMap;
-    friend struct niche<SlotKey>;
 
     // The key of the slot index of the map of the identity, whose value has
     // the generation.
@@ -340,7 +339,7 @@ class SlotKey final {
     constexpr SlotKey(SlotMapIdentity map, std::uint32_t index, LiveGeneration<Word> generation) noexcept
         : map_{map}, word_{std::uint64_t{index} | (std::uint64_t{generation.raw()} << detail::slot_index_bits_)} {}
 
-    // The empty value of an Option of a key (the niche below).
+    // The empty value of an Option of a key (niche_empty below).
     constexpr explicit SlotKey(niche_key<SlotKey> const& /*key*/) noexcept
         : map_{SlotMapIdentity::of_no_map()}, word_{detail::empty_slot_word_} {}
 
@@ -350,23 +349,18 @@ public:
     // The word of the key: its index and its generation, with no identity.
     [[nodiscard]] constexpr SlotWord<Tag, Brand> word() const noexcept { return word_; }
 
+    // The niche of an Option of a SlotKey (the niche protocol of
+    // foundation/core/Choice.h): the identity that no map holds and the word
+    // of each bit (empty_slot_word_).  No key has that word, because the
+    // index of a key is below 0xFFFFFFFF.  No map has that identity, so the
+    // empty value is the key of no map, also not of a map with no slots.
+    [[nodiscard]] static constexpr SlotKey niche_empty(niche_key<SlotKey> const& key) noexcept { return SlotKey{key}; }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<SlotKey> const& /*key*/) const noexcept {
+        return word_.raw() == detail::empty_slot_word_;
+    }
+
     [[nodiscard]] friend constexpr bool operator==(SlotKey const& left, SlotKey const& right) noexcept {
         return left.map_ == right.map_ && left.word_ == right.word_;
-    }
-};
-
-// The empty value of an Option of a SlotKey: the identity that no map holds
-// and the word of each bit (empty_slot_word_).  No key has that word, because
-// the index of a key is below 0xFFFFFFFF.  No map has that identity, so the
-// empty value is the key of no map, also not of a map with no slots.
-template <class Tag, ::foundation::brand::IsBrand Brand>
-struct niche<SlotKey<Tag, Brand>> {
-    [[nodiscard]] static constexpr SlotKey<Tag, Brand> empty(niche_key<SlotKey<Tag, Brand>> const& key) noexcept {
-        return SlotKey<Tag, Brand>{key};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<SlotKey<Tag, Brand>> const&,
-                                                 SlotKey<Tag, Brand> const& key) noexcept {
-        return key.word_.raw() == detail::empty_slot_word_;
     }
 };
 

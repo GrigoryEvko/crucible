@@ -35,6 +35,13 @@ namespace detail::choice_checks {
 // number with the largest value as its sentinel.
 struct SlotNumber {
     std::uint32_t raw = 0;
+
+    [[nodiscard]] static constexpr SlotNumber niche_empty(niche_key<SlotNumber> const& /*key*/) noexcept {
+        return SlotNumber{0xFFFFFFFFu};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<SlotNumber> const& /*key*/) const noexcept {
+        return raw == 0xFFFFFFFFu;
+    }
 };
 
 // A payload that owns something: its move and its destructor are not
@@ -72,17 +79,33 @@ struct NumberOwner final : public OwnerCore<NumberState, NumberOwner> {
 class TrustedSlot {
     std::uint32_t raw_ = 0;
     constexpr explicit TrustedSlot(std::uint32_t raw) noexcept : raw_{raw} {}
-    friend struct ::foundation::core::niche<TrustedSlot>;
 
 public:
     [[nodiscard]] static constexpr TrustedSlot of_byte(std::uint8_t byte) noexcept { return TrustedSlot{byte}; }
     [[nodiscard]] constexpr std::uint32_t raw() const noexcept { return raw_; }
+
+    static constexpr niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] static constexpr TrustedSlot niche_empty(niche_key<TrustedSlot> const& /*key*/) noexcept {
+        return TrustedSlot{0xFFFFFFFFu};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<TrustedSlot> const& /*key*/) const noexcept {
+        return raw_ == 0xFFFFFFFFu;
+    }
 };
 
 // Two false statements: an aggregate builds the empty value from its member,
 // and a public constructor takes a pointer with no key.
 struct AggregateStatedSlot {
     std::uint32_t raw = 0;
+
+    static constexpr niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] static constexpr AggregateStatedSlot
+    niche_empty(niche_key<AggregateStatedSlot> const& /*key*/) noexcept {
+        return AggregateStatedSlot{0xFFFFFFFFu};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<AggregateStatedSlot> const& /*key*/) const noexcept {
+        return raw == 0xFFFFFFFFu;
+    }
 };
 class PointerStatedSlot {
     std::uint32_t raw_ = 0;
@@ -90,6 +113,14 @@ class PointerStatedSlot {
 public:
     constexpr explicit PointerStatedSlot(std::nullptr_t /*address*/) noexcept {}
     [[nodiscard]] constexpr std::uint32_t raw() const noexcept { return raw_; }
+
+    static constexpr niche_statement is_niche_empty_never_built{};
+    [[nodiscard]] static constexpr PointerStatedSlot niche_empty(niche_key<PointerStatedSlot> const& /*key*/) noexcept {
+        return PointerStatedSlot{nullptr};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<PointerStatedSlot> const& /*key*/) const noexcept {
+        return raw_ == 0;
+    }
 };
 
 // A constructor of two raw values with no voucher, which only the reflection
@@ -111,75 +142,15 @@ public:
 // A niche whose statement is not a bool.
 struct MisstatedSlot {
     std::uint32_t raw = 0;
-};
 
-}  // namespace detail::choice_checks
-
-template <>
-struct niche<detail::choice_checks::TrustedSlot> {
-    static constexpr niche_statement is_empty_never_built{};
-    [[nodiscard]] static constexpr detail::choice_checks::TrustedSlot
-    empty(niche_key<detail::choice_checks::TrustedSlot> const&) noexcept {
-        return detail::choice_checks::TrustedSlot{0xFFFFFFFFu};
+    static constexpr int is_niche_empty_never_built = 1;
+    [[nodiscard]] static constexpr MisstatedSlot niche_empty(niche_key<MisstatedSlot> const& /*key*/) noexcept {
+        return MisstatedSlot{0xFFFFFFFFu};
     }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<detail::choice_checks::TrustedSlot> const&,
-                                                 detail::choice_checks::TrustedSlot const& slot) noexcept {
-        return slot.raw() == 0xFFFFFFFFu;
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<MisstatedSlot> const& /*key*/) const noexcept {
+        return raw == 0xFFFFFFFFu;
     }
 };
-
-template <>
-struct niche<detail::choice_checks::AggregateStatedSlot> {
-    static constexpr niche_statement is_empty_never_built{};
-    [[nodiscard]] static constexpr detail::choice_checks::AggregateStatedSlot
-    empty(niche_key<detail::choice_checks::AggregateStatedSlot> const&) noexcept {
-        return detail::choice_checks::AggregateStatedSlot{0xFFFFFFFFu};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<detail::choice_checks::AggregateStatedSlot> const&,
-                                                 detail::choice_checks::AggregateStatedSlot const& slot) noexcept {
-        return slot.raw == 0xFFFFFFFFu;
-    }
-};
-
-template <>
-struct niche<detail::choice_checks::PointerStatedSlot> {
-    static constexpr niche_statement is_empty_never_built{};
-    [[nodiscard]] static constexpr detail::choice_checks::PointerStatedSlot
-    empty(niche_key<detail::choice_checks::PointerStatedSlot> const&) noexcept {
-        return detail::choice_checks::PointerStatedSlot{nullptr};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<detail::choice_checks::PointerStatedSlot> const&,
-                                                 detail::choice_checks::PointerStatedSlot const& slot) noexcept {
-        return slot.raw() == 0;
-    }
-};
-
-template <>
-struct niche<detail::choice_checks::MisstatedSlot> {
-    static constexpr int is_empty_never_built = 1;
-    [[nodiscard]] static constexpr detail::choice_checks::MisstatedSlot
-    empty(niche_key<detail::choice_checks::MisstatedSlot> const&) noexcept {
-        return detail::choice_checks::MisstatedSlot{0xFFFFFFFFu};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<detail::choice_checks::MisstatedSlot> const&,
-                                                 detail::choice_checks::MisstatedSlot const& slot) noexcept {
-        return slot.raw == 0xFFFFFFFFu;
-    }
-};
-
-template <>
-struct niche<detail::choice_checks::SlotNumber> {
-    [[nodiscard]] static constexpr detail::choice_checks::SlotNumber
-    empty(niche_key<detail::choice_checks::SlotNumber> const&) noexcept {
-        return detail::choice_checks::SlotNumber{0xFFFFFFFFu};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<detail::choice_checks::SlotNumber> const&,
-                                                 detail::choice_checks::SlotNumber const& slot) noexcept {
-        return slot.raw == 0xFFFFFFFFu;
-    }
-};
-
-namespace detail::choice_checks {
 
 // The three forms and their layout.
 static_assert(option_form_of<SlotNumber> == OptionForm::niche);

@@ -9,15 +9,12 @@
 
 struct SlotNumber {
     std::uint32_t raw = 0;
-};
 
-template <>
-struct foundation::core::niche<SlotNumber> {
-    [[nodiscard]] static constexpr SlotNumber empty(niche_key<SlotNumber> const&) noexcept {
+    [[nodiscard]] static constexpr SlotNumber niche_empty(foundation::core::niche_key<SlotNumber> const&) noexcept {
         return SlotNumber{0xFFFFFFFFu};
     }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<SlotNumber> const&, SlotNumber const& slot) noexcept {
-        return slot.raw == 0xFFFFFFFFu;
+    [[nodiscard]] constexpr bool is_niche_empty(foundation::core::niche_key<SlotNumber> const&) const noexcept {
+        return raw == 0xFFFFFFFFu;
     }
 };
 

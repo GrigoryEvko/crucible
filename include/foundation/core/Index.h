@@ -128,7 +128,6 @@ class[[= equal_bytes{}]] Index final {
     friend class Index;
     friend class IndexCursor<Count>;
     friend class CyclicIndex<Count>;
-    friend struct niche<Index>;
 
     constexpr explicit Index(Word value) noexcept : value_{value} {}
 
@@ -220,17 +219,14 @@ public:
     [[nodiscard]] friend constexpr auto operator<=>(Index left, Index right) noexcept {
         return left.value_ <=> right.value_;
     }
-};
 
-// The empty value of an Option of an Index: the value Count, which no Index
-// holds.
-template <std::size_t Count>
-struct niche<Index<Count>> {
-    [[nodiscard]] static constexpr Index<Count> empty(niche_key<Index<Count>> const&) noexcept {
-        return Index<Count>{static_cast<detail::IndexWord<Count>>(Count)};
+    // The niche of an Option of an Index (the niche protocol of
+    // foundation/core/Choice.h): the value Count, which no Index holds.
+    [[nodiscard]] static constexpr Index niche_empty(niche_key<Index> const& /*key*/) noexcept {
+        return Index{static_cast<Word>(Count)};
     }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<Index<Count>> const&, Index<Count> const& index) noexcept {
-        return index.value_ == Count;
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<Index> const& /*key*/) const noexcept {
+        return value_ == Count;
     }
 };
 

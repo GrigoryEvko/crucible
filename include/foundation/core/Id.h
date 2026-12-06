@@ -47,16 +47,12 @@ public:
     // and an Option of an Id compares its one word.
     [[nodiscard]] constexpr bool operator==(Id const& other) const noexcept = default;
     [[nodiscard]] friend constexpr std::strong_ordering operator<=>(Id left, Id right) noexcept = default;
-};
 
-// The empty value of an Option of an Id: the highest value of the Word.
-template <class Tag, UnsignedInteger Word>
-struct niche<Id<Tag, Word>> {
-    [[nodiscard]] static constexpr Id<Tag, Word> empty(niche_key<Id<Tag, Word>> const&) noexcept {
-        return Id<Tag, Word>{max_of<Word>};
-    }
-    [[nodiscard]] static constexpr bool is_empty(niche_key<Id<Tag, Word>> const&, Id<Tag, Word> const& id) noexcept {
-        return id.raw() == max_of<Word>;
+    // The niche of an Option of an Id (the niche protocol of
+    // foundation/core/Choice.h): the highest value of the Word.
+    [[nodiscard]] static constexpr Id niche_empty(niche_key<Id> const& /*key*/) noexcept { return Id{max_of<Word>}; }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<Id> const& /*key*/) const noexcept {
+        return value_ == max_of<Word>;
     }
 };
 
