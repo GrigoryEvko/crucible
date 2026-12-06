@@ -202,7 +202,10 @@
 //     pointer names the resource, so the quarantine plugin reads the two
 //     marks: the end of the owner, or a call of a door of the owner that takes
 //     it by an rvalue reference, ends each borrow of its number.  The walks of
-//     this header do not read the two marks.
+//     this header follow no number.  A borrow class that holds no pointer and
+//     no reference must state refers_by_number{} with its resource, and the
+//     check of the numbers of foundation/core/TypeParts.h stops the build at
+//     each other such class that a walk reads.
 //
 // Doors of a synchronized class
 //     The check of a statement of synchronized{} also reads the member
@@ -447,7 +450,9 @@ struct payload_cell final {};
 struct synchronized final {};
 struct shares final {};
 // An owner of a resource of the kernel by its number, and a borrow of such a
-// resource by its number.  Only the quarantine plugin reads the two marks.
+// resource by its number.  The quarantine plugin reads the two marks, and the
+// check of a borrow statement of foundation/core/TypeParts.h reads
+// refers_by_number (the numbers).
 struct owns_by_number final {};
 struct refers_by_number final {};
 // A function whose result names a part of an object that it reads: a part of

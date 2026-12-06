@@ -51,6 +51,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
+#include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
@@ -808,6 +809,89 @@ consteval void list_arguments_(TypeParts& parts, PartList<Room>& list, std::meta
     return std::meta::info{};
 }
 
+// The first type argument of a specialization, bare, or a null reflection
+// when it has none: the resource that a borrow by number names.  A value
+// argument does not count.  Complexity: linear in the template arguments of
+// the class.
+[[nodiscard]] consteval std::meta::info first_type_argument_(std::meta::info type) {
+    if (!std::meta::has_template_arguments(type)) return std::meta::info{};
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+    std::meta::info const* const first = arguments.data();
+    std::size_t const count = arguments.size();
+    for (std::size_t index = 0; index < count; ++index) {
+        if (std::meta::is_type(first[index])) return ::foundation::reflect::bare_type(std::meta::dealias(first[index]));
+    }
+    return std::meta::info{};
+}
+
+// The depth of the walk of holds_address_at_.  A class that nests deeper
+// holds no address for the walk, so its borrow statement refuses (fail
+// closed).
+inline constexpr int address_walk_depth = 64;
+
+// True when a value of the type holds a pointer or a reference, at each depth
+// of its bases, its members and the elements of its arrays (the numbers of
+// foundation/Transfer.h).  The walk reads the parts that member_components_of
+// gives.  A member pointer names no object, and a class that the unit only
+// declares holds no address.  A specialization of a class template counts as
+// an address and the walk reads none of its members, because such a read makes
+// the compiler instantiate each member function with a deduced result, also
+// over an argument that the unit only declares.  Complexity: linear in the
+// subobject declarations that the walk reaches, and the walk stops at the first
+// address.
+[[nodiscard]] consteval bool holds_address_at_(std::meta::info spelled, int depth) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info const named = std::meta::dealias(spelled);
+    if (std::meta::is_reference_type(named)) return true;
+    std::meta::info const type = std::meta::remove_cv(std::meta::remove_all_extents(std::meta::remove_cv(named)));
+    if (std::meta::is_pointer_type(type) || std::meta::has_template_arguments(type)) return true;
+    if (depth > address_walk_depth || (!std::meta::is_class_type(type) && !std::meta::is_union_type(type))
+        || !std::meta::is_complete_type(type)) {
+        return false;
+    }
+    for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{type, true})) {
+        if (part.was_reference || holds_address_at_(part.type, depth + 1)) return true;
+    }
+    return false;
+}
+
+// The refusal of a borrow class that names no object (the numbers of
+// foundation/Transfer.h).  The check reads a specialization of the variable
+// below, which stops the build.  Its two messages give the rule and the class.
+template <std::meta::info Class>
+consteval bool refuse_number_borrow_() {
+    static_assert(Class == std::meta::info{},
+                  "transfer: a class states refers{}, refers_unique{} or refers_deep{}, and it holds no pointer and no "
+                  "reference, so it names no object that a rule can follow to its owner.  A class that refers to a "
+                  "resource of the kernel by its number states refers_by_number{}, and its first type argument names "
+                  "the resource (the numbers of foundation/Transfer.h).  The next message names the class");
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
+    return false;
+}
+
+template <std::meta::info Class>
+inline constexpr bool number_borrow_refusal_ = refuse_number_borrow_<Class>();
+
+// Stops the build when a complete borrow class holds no pointer and no
+// reference, and it states no refers_by_number{} with a first type argument
+// that names the resource.  read_marks_ runs it for each borrow class that a
+// walk reads, in the base and outside it.  A specialization of a class
+// template gets no check: a read of its members makes the compiler
+// instantiate each member function with a deduced result, also over an
+// argument that the unit only declares (list_parts_ reads no member of a
+// borrow that is a specialization for the same reason).  The kind
+// number-borrow of the quarantine plugin reads such a class.
+consteval void check_refers_number_statement_(std::meta::info type) {
+    if (std::meta::has_template_arguments(type) || !std::meta::is_complete_type(type)) return;
+    if (holds_address_at_(type, 0)) return;
+    if (::foundation::reflect::carries_annotation(type, ^^::foundation::transfer::refers_by_number)
+        && first_type_argument_(type) != std::meta::info{}) {
+        return;
+    }
+    std::meta::info const arguments[] = {std::meta::reflect_constant(type)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^number_borrow_refusal_, arguments)));
+}
+
 // Reads the marks of the class that a walk reads: is_borrow, borrow_target
 // and gives_const_access, is_storage_owner and the marks of an owner, the key
 // mark, keeps_own_borrows, filled_by_frame, refers_static, is_share, the
@@ -862,6 +946,9 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
         }
     }
     if (parts.is_borrow) {
+        // A borrow class names its object by a pointer or a reference, or it
+        // states refers_by_number{}: the check stops the build otherwise.
+        check_refers_number_statement_(type);
         tr::detail::BorrowTarget const target = tr::detail::borrow_target_of(type);
         if (target.is_found) {
             parts.borrow_target = target.node.type;

@@ -342,6 +342,39 @@ struct LargeHolder {
 };
 static_assert(type_parts_v<RawKeyed<PlainKey>>.holds_raw_words && type_parts_v<RawKeyed<LargeHolder>>.holds_raw_words);
 
+// The numbers: a borrow class names its object by a pointer or a reference at
+// each depth, or it states refers_by_number{} with its resource as its first
+// type argument.  A member pointer names no object, and a specialization of a
+// class template counts as an address, because the walk reads none of its
+// members.  The fixtures neg_transfer_*_number* and
+// neg_transfer_number_borrow_names_no_resource hold the refusals.
+struct HoldsReference {
+    int const& target;
+};
+struct HoldsReferenceDeep {
+    FixedArray<TextView, 2> texts{};
+};
+struct HoldsNumber {
+    unsigned long long number = 0;
+};
+struct Descriptor {};
+template <class Resource>
+struct[[= ::foundation::transfer::refers{}]][[= ::foundation::transfer::refers_by_number{}]] StatedNumberRef {
+    unsigned long long descriptor = 0;
+};
+struct[[= ::foundation::transfer::refers_unique{}]] ReferenceRef {
+    HoldsReference held;
+};
+static_assert(holds_address_at_(^^int*, 0) && holds_address_at_(^^int const&, 0));
+static_assert(holds_address_at_(^^HoldsReference, 0) && holds_address_at_(^^HoldsReferenceDeep, 0));
+static_assert(!holds_address_at_(^^int HoldsNumber::*, 0) && !holds_address_at_(^^HoldsNumber, 0));
+static_assert(holds_address_at_(^^StatedNumberRef<Descriptor>, 0) && holds_address_at_(^^FixedArray<int, 2>, 0));
+static_assert(first_type_argument_(^^StatedNumberRef<Descriptor>) == ^^Descriptor);
+static_assert(first_type_argument_(^^HoldsNumber) == std::meta::info{});
+// A walk of a borrow class that names its object, or that states its number
+// and its resource, passes the check.
+static_assert(type_parts_v<ReferenceRef>.is_borrow && type_parts_v<StatedNumberRef<Descriptor>>.is_borrow);
+
 }  // namespace foundation::core::detail::type_parts_checks
 
 // A class outside the base that states an owner mark or refers_deep{} gives no

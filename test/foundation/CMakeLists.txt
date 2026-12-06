@@ -5242,6 +5242,21 @@ foundation_neg_compile_test(neg_transfer_deep_copy_names_a_writable_target
 foundation_neg_compile_test(neg_transfer_borrow_names_a_writable_target
   "static assertion failed"
   "borrow_target::WritesNamedTarget<const int, int>")
+# A borrow class that holds no pointer and no reference, at each depth, and
+# states no refers_by_number{} with a resource names no object.  The kind
+# number-borrow of the quarantine plugin gives its own line for each.
+foundation_neg_compile_test(neg_transfer_borrow_holds_a_bare_number
+  "static assertion failed: transfer: a class states refers\\{\\}, refers_unique\\{\\} or refers_deep\\{\\}, and it holds no pointer and no reference"
+  "static assertion failed: BareNumberRef"
+  "this borrow class names no object by a pointer: BareNumberRef")
+foundation_neg_compile_test(neg_transfer_unique_borrow_holds_a_nested_number
+  "static assertion failed: transfer: a class states refers\\{\\}, refers_unique\\{\\} or refers_deep\\{\\}, and it holds no pointer and no reference"
+  "static assertion failed: NestedNumberRef"
+  "this borrow class names no object by a pointer: NestedNumberRef")
+foundation_neg_compile_test(neg_transfer_number_borrow_names_no_resource
+  "static assertion failed: transfer: a class states refers\\{\\}, refers_unique\\{\\} or refers_deep\\{\\}, and it holds no pointer and no reference"
+  "static assertion failed: NoResourceRef"
+  "this borrow class names no object by a pointer: NoResourceRef")
 foundation_neg_compile_test(neg_core_store_borrow_names_a_writable_target
   "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
