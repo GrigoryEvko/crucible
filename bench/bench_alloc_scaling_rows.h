@@ -971,7 +971,10 @@ public:
     public:
         // The token of the one producer and of the one consumer of the cells
         // of a Mailbox.  A token holds no byte, and only the Mailbox builds
-        // one, with the Mailbox.
+        // one, with the Mailbox.  A token has the shape of a linear class of
+        // foundation/Linear.h: it can move and it cannot copy.  Its two
+        // tokens are private members of the Mailbox, so no other code moves
+        // one.
         class[[= ::foundation::linear::authority{}]][[= ::foundation::linear::linear{}]] Producer final {
             constexpr Producer() noexcept = default;
             friend class Mailbox;
@@ -981,6 +984,9 @@ public:
         public:
             Producer(Producer const&) = delete("a Mailbox has one producer");
             Producer& operator=(Producer const&) = delete("a Mailbox has one producer");
+            constexpr Producer(Producer&&) noexcept = default;
+            constexpr Producer& operator=(Producer&&) noexcept { return *this; }
+            ~Producer() = default;
         };
         class[[= ::foundation::linear::authority{}]][[= ::foundation::linear::linear{}]] Consumer final {
             constexpr Consumer() noexcept = default;
@@ -991,6 +997,9 @@ public:
         public:
             Consumer(Consumer const&) = delete("a Mailbox has one consumer");
             Consumer& operator=(Consumer const&) = delete("a Mailbox has one consumer");
+            constexpr Consumer(Consumer&&) noexcept = default;
+            constexpr Consumer& operator=(Consumer&&) noexcept { return *this; }
+            ~Consumer() = default;
         };
 
         // Claims the cell when it is empty and puts item in it, or gives item
