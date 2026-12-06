@@ -14,7 +14,7 @@
 // Walk
 //   The walk reads each capture of the body (the members of its class, which
 //   the sixth patch of GCC shows) and each type that a capture reaches.  Each
-//   node of the walk is in one of three regions:
+//   node of the walk is in one of four regions:
 //     owned      the body owns the object: a capture by value, and each part
 //                of it.  A write of it stays in the body
 //     read_only  the body reads the object through a const reference, a
@@ -28,6 +28,10 @@
 //                const, of a pointer to an object that is not const, or of a
 //                borrow of an element that is not const, also inside a
 //                read_only object
+//     framed     the parts of a writable slot that only the store of an arena
+//                frame fills (filled_by_frame of foundation/core/TypeParts.h).
+//                No pointer and no borrow here is a borrow slot, and each
+//                target behind one moves as from the writable region
 //   A borrow slot in the writable region refuses the body.  A borrow slot is
 //   a pointer to an object, a class that states refers{}, refers_unique{} or
 //   refers_deep{} (foundation/Transfer.h), such as a View or a Ref, and a
@@ -74,6 +78,12 @@
 //       and the walk reads no part of it.  Each door of it that stores an
 //       object runs ArenaKeeps, so the object holds borrows only of the brand
 //       of the handle
+//     * a slot of the base that states filled_by_frame{}
+//       (foundation/core/TypeParts.h), such as a FrameLink, goes from the
+//       writable region to the framed region.  Only the store of an arena
+//       frame fills it, with a value in the arena of its holder, so no body
+//       puts a borrow of its own frame into it.  A FrameLink still gives a
+//       writable Ref of its target, so the walk reads the targets
 //     * a class that states synchronized_by_proof{}
 //       (foundation/core/TypeParts.h), in the base or outside it, is no
 //       borrow slot after its check passes (the check of
@@ -125,11 +135,12 @@ namespace foundation::core {
 
 namespace detail {
 
-// The three regions of the walk.
+// The four regions of the walk.
 enum class StoreRegion : unsigned char {
     owned,
     read_only,
     writable,
+    framed,
 };
 
 // How a door takes its body: a named body that the caller can read after the
@@ -232,15 +243,19 @@ public:
 
     // True when a node waits in some region.
     [[nodiscard]] consteval bool has_next() {
-        return waits_(StoreRegion::writable) || waits_(StoreRegion::owned) || waits_(StoreRegion::read_only);
+        return waits_(StoreRegion::writable) || waits_(StoreRegion::framed) || waits_(StoreRegion::owned)
+            || waits_(StoreRegion::read_only);
     }
 
     // The next node: the first one of the writable region, so a refusal comes
-    // early, then of the owned region, and then of the read_only region.
+    // early, then of the framed region, which leads to writable targets, then
+    // of the owned region, and then of the read_only region.
     [[nodiscard]] consteval StoreNode take() {
         StoreRegion region = StoreRegion::read_only;
         if (waits_(StoreRegion::writable)) {
             region = StoreRegion::writable;
+        } else if (waits_(StoreRegion::framed)) {
+            region = StoreRegion::framed;
         } else if (waits_(StoreRegion::owned)) {
             region = StoreRegion::owned;
         }
@@ -273,7 +288,7 @@ private:
     StoreNode* nodes_ = nullptr;
     std::size_t size_ = 0;
     std::size_t capacity_ = 0;
-    std::size_t next_[3]{};
+    std::size_t next_[4]{};
 };
 
 // Which borrow a slot must not keep: each borrow, or only a borrow of the
@@ -384,6 +399,12 @@ struct SlotPlan {
             if (plan.read == SlotRead::first) return true;
             has_slot = true;
             targets.push_back(::foundation::reflect::TypeNode{});
+            continue;
+        }
+        // A slot that only the store of an arena frame fills holds no borrow
+        // slot, and its parts and targets go on in the framed region.
+        if (parts.is_frame_slot && region == writable) {
+            walk.push(StoreNode{type, node.kept, StoreRegion::framed, true});
             continue;
         }
         PartRun const run = parts.run();

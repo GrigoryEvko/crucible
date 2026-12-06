@@ -139,9 +139,12 @@ class ArenaFrameDoor;
 // An empty slot states the absence of its object, and option() gives that
 // absence as an Option for a match.  A slot does not copy or move, because a
 // copy would carry its link into an object of a different arena with no store
-// of a frame.
+// of a frame.  Each slot of this header states filled_by_frame{} of
+// foundation/core/TypeParts.h, so the store check of a body reads no borrow of
+// a slot as a borrow slot, and the check file of this header pins the doors.
 template <RefTarget T, ::foundation::brand::IsBrand Family>
-class[[= ::foundation::transfer::refers_deep{^^T}]][[= detail::names_owner_second{}]] FrameLink final {
+class[[= ::foundation::transfer::refers_deep{^^T}]][[= detail::names_owner_second{}]][[= filled_by_frame{}]]
+    FrameLink final {
 public:
     constexpr FrameLink() noexcept = default;
     FrameLink(FrameLink const&) = delete("a slot takes a link only through a store of a frame");
@@ -206,7 +209,8 @@ private:
 // A slot of a run of the family: the run, or the empty run.  Its reads are
 // the reads of an ArenaRun, and only a frame fills it, as for FrameLink.
 template <ViewElement T, ::foundation::brand::IsBrand Family>
-class[[= ::foundation::transfer::refers_deep{^^T}]][[= detail::names_owner_second{}]] FrameRunSlot final {
+class[[= ::foundation::transfer::refers_deep{^^T}]][[= detail::names_owner_second{}]][[= filled_by_frame{}]]
+    FrameRunSlot final {
 public:
     constexpr FrameRunSlot() noexcept = default;
     FrameRunSlot(FrameRunSlot const&) = delete("a slot takes a run only through a store of a frame");
@@ -247,7 +251,7 @@ private:
 // sets the count of one slot of counts and each run of that slot together.
 template <UnsignedInteger Count, ::foundation::brand::IsFreshBrand Family, class... Runs>
     requires detail::RunsOfSet<Runs...>
-class FrameRunSetSlot final {
+class[[= filled_by_frame{}]] FrameRunSetSlot final {
 public:
     constexpr FrameRunSetSlot() noexcept = default;
     FrameRunSetSlot(FrameRunSetSlot const&) = delete("a slot takes its runs only through a store of a frame");

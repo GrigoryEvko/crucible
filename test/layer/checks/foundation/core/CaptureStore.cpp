@@ -345,6 +345,12 @@ struct[[= core::keeps_own_borrows{}]] HandleStash {
     core::Option<core::View<int>> held{};
 };
 static_assert(is_stash_refused<HandleStash>());
+// The walk trusts filled_by_frame{} only on a class of the base, so a class
+// outside the base that states it gets no bit, and its View is a borrow slot.
+struct[[= core::filled_by_frame{}]] FrameSlotStash {
+    core::Option<core::View<int>> held{};
+};
+static_assert(!core::detail::type_parts_v<FrameSlotStash>.is_frame_slot && is_stash_refused<FrameSlotStash>());
 
 // The walk trusts refers_static{} only on a class of the base, so a class
 // outside the base that states it gets no bit, and the walk reads each of its

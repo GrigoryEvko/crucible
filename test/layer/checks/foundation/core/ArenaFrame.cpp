@@ -101,6 +101,35 @@ static_assert(sizeof(CountedSlot) == sizeof(CountedRuns));
 static_assert(sizeof(WithCountedRuns) == sizeof(CountedRuns));
 static_assert(sizeof(WithCountedSlot) == sizeof(WithCountedRuns));
 
+// Each slot states filled_by_frame{} of foundation/core/TypeParts.h: only the
+// store of a frame fills it, and it has no copy and no move.  So the store
+// check of a body reads no borrow of a slot as a borrow slot, and a capture by
+// reference of an object with the slots passes.  The check still reads the
+// target of each slot, because a slot that is not const gives a writable Ref
+// of its target: a View in the object behind a link refuses the body.
+static_assert(!std::is_copy_constructible_v<CountedSlot> && !std::is_move_constructible_v<CountedSlot>);
+static_assert(!std::is_copy_assignable_v<CountedSlot> && !std::is_move_assignable_v<CountedSlot>);
+static_assert(type_parts_v<FrameLink<WithSlots, Family>>.is_frame_slot
+              && type_parts_v<FrameRunSlot<std::uint32_t const, Family>>.is_frame_slot
+              && type_parts_v<CountedSlot>.is_frame_slot && !type_parts_v<CountedRuns>.is_frame_slot);
+struct HoldsView {
+    View<int> view{};
+};
+struct LinksToView {
+    FrameLink<HoldsView, Family> next{};
+};
+consteval bool reads_slots_as_no_store_slots() {
+    WithSlots slots{};
+    WithCountedSlot counted{};
+    LinksToView link{};
+    auto into_slots = [&slots](auto run) noexcept { static_cast<void>(run); };
+    auto into_counted = [&counted](auto run) noexcept { static_cast<void>(run); };
+    auto into_link = [&link](auto run) noexcept { static_cast<void>(run); };
+    return StoresNoBorrowOutside<decltype(into_slots)> && StoresNoBorrowOutside<decltype(into_counted)>
+        && !StoresNoBorrowOutside<decltype(into_link)>;
+}
+static_assert(reads_slots_as_no_store_slots());
+
 // A slot moves between threads and is shared as the family form that it holds
 // is (foundation/Transfer.h).
 static_assert(::foundation::transfer::Sendable<WithSlots> == ::foundation::transfer::Sendable<WithFamilyForms>);

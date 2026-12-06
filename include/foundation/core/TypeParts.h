@@ -69,6 +69,17 @@ namespace foundation::core {
 // check file of each marked class pins its doors.
 struct keeps_own_borrows final {};
 
+// The mark of a slot of the base that only the store of an arena frame fills,
+// such as a FrameLink of foundation/core/ArenaFrame.h.  The store takes a
+// holder and a value of one frame, so the target of each borrow in the slot is
+// in the arena of its holder, and it outlives each frame.  No body of a frame
+// can put a borrow of its own frame into such a slot.  So the store check of
+// foundation/core/CaptureStore.h reads no borrow in the slot as a borrow slot,
+// and it reads the target of each one.  The check trusts the mark only in a
+// class of the base, and the check file of each marked class pins that it has
+// no public store, no copy and no move.
+struct filled_by_frame final {};
+
 // The mark of a class that states synchronized{} of foundation/Transfer.h and
 // whose doors keep no borrow that a caller gives them.  The store check of
 // foundation/core/CaptureStore.h reads a class with the mark as no borrow
@@ -244,6 +255,9 @@ struct TypeParts {
     // A handle of the base that states keeps_own_borrows{}.  The store check
     // reads it as no borrow slot.
     bool keeps_own_borrows = false;
+    // A slot of the base that states filled_by_frame{}.  The store check reads
+    // no borrow in it as a borrow slot.
+    bool is_frame_slot = false;
     // A class that states synchronized_by_proof{}, in the base or outside it.
     // The bit is the statement alone: the store check runs the check of the
     // mark before it trusts it.  Such a class is no plain class, so each walk
@@ -796,8 +810,8 @@ consteval void list_arguments_(TypeParts& parts, PartList<Room>& list, std::meta
 
 // Reads the marks of the class that a walk reads: is_borrow, borrow_target
 // and gives_const_access, is_storage_owner and the marks of an owner, the key
-// mark, keeps_own_borrows, refers_static, is_share, the statement of
-// synchronized_by_proof, owner_brand, states_stated_address and
+// mark, keeps_own_borrows, filled_by_frame, refers_static, is_share, the
+// statement of synchronized_by_proof, owner_brand, states_stated_address and
 // states_class_family.
 consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     namespace tr = ::foundation::transfer;
@@ -805,6 +819,7 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     bool owns_arguments = false;
     bool refers_deep = false;
     bool keeps_own = false;
+    bool fills_by_frame = false;
     bool refers_static = false;
     bool names_owner = false;
     bool states_address = false;
@@ -830,6 +845,8 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
             parts.is_key_marked = true;
         } else if (mark == ^^keeps_own_borrows) {
             keeps_own = true;
+        } else if (mark == ^^filled_by_frame) {
+            fills_by_frame = true;
         } else if (mark == ^^tr::refers_static) {
             refers_static = true;
         } else if (mark == ^^tr::shares) {
@@ -851,7 +868,10 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
             parts.is_borrow_target_const = target.node.was_const;
         }
     }
-    if (!states_owner && !refers_deep && !keeps_own && !refers_static && !names_owner && !states_address) return;
+    if (!states_owner && !refers_deep && !keeps_own && !fills_by_frame && !refers_static && !names_owner
+        && !states_address) {
+        return;
+    }
     bool const is_of_the_base = ::foundation::reflect::is_class_of_the_base_(type);
     if (names_owner && is_of_the_base) parts.owner_brand = second_type_argument_(type);
     parts.states_stated_address = states_address && is_of_the_base;
@@ -859,6 +879,7 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     parts.states_by_arguments = owns_arguments && is_of_the_base;
     parts.gives_const_access = refers_deep && is_of_the_base;
     parts.keeps_own_borrows = keeps_own && is_of_the_base;
+    parts.is_frame_slot = fills_by_frame && is_of_the_base;
     // The check of the constructors of a class that states refers_static{}
     // stops the build when one of them can take a pointer of the run time.
     if (refers_static && is_of_the_base) tr::detail::check_refers_static_statement(type);
