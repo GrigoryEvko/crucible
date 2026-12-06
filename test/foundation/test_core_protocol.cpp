@@ -1,22 +1,32 @@
 // Tests of foundation/core/Equatable.h and foundation/core/Protocol.h: equal,
 // order, hash, encode, decode and format of a class that derives them from
 // its parts.  The oracles are hand forms of each operation over the same
-// fields, written here and not in the headers.
+// fields, written here and not in the headers.  The drawn inputs run as
+// properties of fixy/check/Property.h, which shrink a failure to a small
+// value.
 
 #include <foundation/core/Protocol.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
 
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::bit_cast;
 using ::foundation::core::decode;
 using ::foundation::core::DecodeFault;
@@ -28,6 +38,7 @@ using ::foundation::core::encoded_size_v;
 using ::foundation::core::enum_from;
 using ::foundation::core::equal;
 using ::foundation::core::FixedArray;
+using ::foundation::core::FixedList;
 using ::foundation::core::FixedText;
 using ::foundation::core::format;
 using ::foundation::core::hash;
@@ -103,32 +114,129 @@ constexpr std::size_t kTicketAt = 46;
 
 using Image = FixedArray<std::byte, encoded_size_v<Sample>>;
 
-// A random Sample, with each leaf from the stream.  The float and the
-// double take random bits, so the stream reaches -0, a NaN and a subnormal.
-[[nodiscard]] Sample random_sample(::crucible::test::PhiloxStream& stream) noexcept {
-    constexpr FixedArray<Phase, 3> phases{Phase::forward, Phase::backward, Phase::other};
+// A leaf of an integer type of each magnitude: a value of each count of
+// bits, so a byte of each position takes part, and two leaves are often
+// equal.  A leaf shrinks toward 0.
+template <class Leaf>
+[[nodiscard]] Leaf draw_leaf(Draw& draw) noexcept {
+    return draw.magnitude<Leaf>();
+}
+
+// A float or a double: a value of the float draw, with its 16 edge values,
+// or each bit pattern, so a NaN with a payload occurs too.
+template <class Float>
+[[nodiscard]] Float draw_float(Draw& draw) noexcept {
+    using Word = std::conditional_t<sizeof(Float) == 4, std::uint32_t, std::uint64_t>;
+    if (draw.boolean()) return bit_cast<Float>(draw.integer<Word>(0, ::foundation::core::max_of<Word>));
+    return draw.floating<Float>();
+}
+
+// A random Sample, with each leaf from the draw.  The pad part stays zero,
+// because decode refuses a pad byte that is not zero.
+[[nodiscard]] Sample draw_sample(Draw& draw) noexcept {
     Sample sample{};
-    sample.tag = static_cast<std::int16_t>(stream.next_word());
-    sample.small = static_cast<std::uint8_t>(stream.next_word());
-    sample.signed_small = static_cast<std::int8_t>(stream.next_word());
-    sample.flag = (stream.next_word() & 1U) != 0;
-    sample.phase = phases.at(Index<3>::check(stream.below(3)).expect("below 3 is an index of the phases"));
-    sample.word = stream.next_word();
-    sample.wide = static_cast<std::int64_t>(stream.next_wide());
-    sample.ratio = bit_cast<float>(stream.next_word());
-    sample.scale = bit_cast<double>(stream.next_wide());
+    sample.tag = draw_leaf<std::int16_t>(draw);
+    sample.small = draw_leaf<std::uint8_t>(draw);
+    sample.signed_small = draw_leaf<std::int8_t>(draw);
+    sample.flag = draw.boolean();
+    sample.phase = draw.enumerator<Phase>();
+    sample.word = draw_leaf<std::uint32_t>(draw);
+    sample.wide = draw_leaf<std::int64_t>(draw);
+    sample.ratio = draw_float<float>(draw);
+    sample.scale = draw_float<double>(draw);
     for (auto const index : decltype(sample.lanes)::indices()) {
-        auto const lane = static_cast<std::uint16_t>(stream.next_word());
+        std::uint16_t const lane = draw_leaf<std::uint16_t>(draw);
         sample.lanes.set(index, lane);
     }
     for (auto const index : decltype(sample.pairs)::indices()) {
-        auto const pair = static_cast<std::int32_t>(stream.next_word());
+        std::int32_t const pair = draw_leaf<std::int32_t>(draw);
         sample.pairs.set(index, pair);
     }
-    sample.ticket = Ticket{stream.next_word()};
-    sample.address = stream.next_wide();
+    sample.ticket = Ticket{draw_leaf<std::uint32_t>(draw)};
+    sample.address = draw_leaf<std::uint64_t>(draw);
     return sample;
 }
+
+// The parts of a Sample that a draw can give again, other than the pad part.
+enum class SamplePart : std::uint8_t {
+    tag,
+    small,
+    signed_small,
+    flag,
+    phase,
+    word,
+    wide,
+    ratio,
+    scale,
+    lanes,
+    pairs,
+    ticket,
+    address
+};
+
+// Draws one part of the sample again: one element of an array part, or the
+// whole of each other part.  A copy of a Sample then differs from its source
+// in that part alone, or in no part when the draw gives the same value.
+void redraw_part(Sample& sample, SamplePart part, Draw& draw) noexcept {
+    switch (part) {
+        case SamplePart::tag:
+            sample.tag = draw_leaf<std::int16_t>(draw);
+            return;
+        case SamplePart::small:
+            sample.small = draw_leaf<std::uint8_t>(draw);
+            return;
+        case SamplePart::signed_small:
+            sample.signed_small = draw_leaf<std::int8_t>(draw);
+            return;
+        case SamplePart::flag:
+            sample.flag = draw.boolean();
+            return;
+        case SamplePart::phase:
+            sample.phase = draw.enumerator<Phase>();
+            return;
+        case SamplePart::word:
+            sample.word = draw_leaf<std::uint32_t>(draw);
+            return;
+        case SamplePart::wide:
+            sample.wide = draw_leaf<std::int64_t>(draw);
+            return;
+        case SamplePart::ratio:
+            sample.ratio = draw_float<float>(draw);
+            return;
+        case SamplePart::scale:
+            sample.scale = draw_float<double>(draw);
+            return;
+        case SamplePart::lanes: {
+            Index<3> const lane = Index<3>::check(draw.integer<std::size_t>(0, 2)).expect("a lane of three");
+            std::uint16_t const value = draw_leaf<std::uint16_t>(draw);
+            sample.lanes.set(lane, value);
+            return;
+        }
+        case SamplePart::pairs: {
+            Index<2> const pair = Index<2>::check(draw.integer<std::size_t>(0, 1)).expect("a pair of two");
+            std::int32_t const value = draw_leaf<std::int32_t>(draw);
+            sample.pairs.set(pair, value);
+            return;
+        }
+        case SamplePart::ticket:
+            sample.ticket = Ticket{draw_leaf<std::uint32_t>(draw)};
+            return;
+        case SamplePart::address:
+            sample.address = draw_leaf<std::uint64_t>(draw);
+            return;
+        default:
+            // The enumerator draw gives only a named part.
+            ::foundation::core::unreachable();
+    }
+}
+
+// How the second value of a run relates to the first: a copy, a copy with
+// one part drawn again, or a value of its own draws.
+enum class Pairing : std::uint8_t {
+    copy,
+    one_part,
+    fresh
+};
 
 // The hand compare of two Samples: each field with ==, a float by its bits.
 [[nodiscard]] bool hand_equal(Sample const& left, Sample const& right) noexcept {
@@ -277,29 +385,36 @@ template <class T>
     return decode<Sample>(image.view());
 }
 
-void test_equal_and_order_agree_with_the_hand_forms() {
-    ::crucible::test::PhiloxStream stream{0x50524F544F434F4CULL};
-    for (int round = 0; round < 4096; ++round) {
-        Sample const left = random_sample(stream);
-        Sample right = (stream.next_word() & 3U) == 0 ? left : random_sample(stream);
-        if ((stream.next_word() & 7U) == 0) right.address = left.address + 1;
-        CRUCIBLE_FATAL_INVARIANT(equal(left, right) == hand_equal(left, right));
-        CRUCIBLE_FATAL_INVARIANT(order(left, right) == hand_order(left, right));
-        CRUCIBLE_FATAL_INVARIANT(equal(left, right) == std::is_eq(order(left, right)));
-        CRUCIBLE_FATAL_INVARIANT(order(right, left) == hand_order(right, left));
-    }
+// A copy with one part drawn again reaches the order of each later part,
+// which two values of their own draws reach only when each earlier part is
+// equal.
+void test_equal_and_order_agree_with_the_hand_forms(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "equal and order of two Samples agree with the hand forms", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 Sample const left = draw_sample(draw);
+                 Pairing const pairing = draw.enumerator<Pairing>();
+                 Sample right = left;
+                 if (pairing == Pairing::one_part) {
+                     SamplePart const part = draw.enumerator<SamplePart>();
+                     redraw_part(right, part, draw);
+                 }
+                 if (pairing == Pairing::fresh) right = draw_sample(draw);
+                 if (draw.integer<std::uint8_t>(0, 7) == 7) right.address = left.address + 1;
+                 return equal(left, right) == hand_equal(left, right) && order(left, right) == hand_order(left, right)
+                     && equal(left, right) == std::is_eq(order(left, right))
+                     && order(right, left) == hand_order(right, left);
+             });
 }
 
-void test_hash_agrees_with_the_hand_fold() {
-    ::crucible::test::PhiloxStream stream{0x4841534846414D31ULL};
-    for (int round = 0; round < 4096; ++round) {
-        Sample const sample = random_sample(stream);
-        CRUCIBLE_FATAL_INVARIANT(hash(sample).raw() == hand_hash(sample));
-        // A local part has no place in the hash.
-        Sample moved = sample;
-        moved.address = ~sample.address;
-        CRUCIBLE_FATAL_INVARIANT(hash(moved) == hash(sample));
-    }
+void test_hash_agrees_with_the_hand_fold(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the hash of a Sample is the hand fold of its hand image", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 Sample const sample = draw_sample(draw);
+                 // A local part has no place in the hash.
+                 Sample moved = sample;
+                 moved.address = ~sample.address;
+                 return hash(sample).raw() == hand_hash(sample) && hash(moved) == hash(sample);
+             });
     // One pinned value: the fold reads values, so each target gives it.
     Sample pinned{};
     pinned.tag = -2;
@@ -380,89 +495,83 @@ struct[[= derive_protocol{}]] OneBlockAndByte {
     std::uint8_t more = 0;
 };
 
-// Each leaf of a value from the stream: the bits of its unsigned word.
-template <class Leaf>
-[[nodiscard]] Leaf random_leaf(::crucible::test::PhiloxStream& stream) noexcept {
-    return static_cast<Leaf>(stream.next_wide());
+template <class Leaf, std::size_t N>
+void fill(FixedArray<Leaf, N>& array, Draw& draw) noexcept {
+    for (auto const index : array.indices()) {
+        Leaf const leaf = draw_leaf<Leaf>(draw);
+        array.set(index, leaf);
+    }
 }
 
-template <class Leaf, std::size_t N>
-void fill(FixedArray<Leaf, N>& array, ::crucible::test::PhiloxStream& stream) noexcept {
-    for (auto const index : array.indices()) {
-        array.set(index, random_leaf<Leaf>(stream));
-    }
+[[nodiscard]] Pair draw_pair(Draw& draw) noexcept {
+    std::uint16_t const narrow = draw_leaf<std::uint16_t>(draw);
+    std::uint8_t const tiny = draw_leaf<std::uint8_t>(draw);
+    return Pair{narrow, tiny};
 }
 
 template <std::size_t N>
-void fill(FixedArray<Pair, N>& array, ::crucible::test::PhiloxStream& stream) noexcept {
+void fill(FixedArray<Pair, N>& array, Draw& draw) noexcept {
     for (auto const index : array.indices()) {
-        array.update(index, [&stream](Pair& pair) noexcept {
-            pair.narrow = random_leaf<std::uint16_t>(stream);
-            pair.tiny = random_leaf<std::uint8_t>(stream);
-        });
+        Pair const pair = draw_pair(draw);
+        array.set(index, pair);
     }
 }
 
-// The hash of the value is the hand fold of its image, and each byte of the
-// image takes part.
+// True when the hash of the value is the hand fold of its image, in which
+// each byte of the image takes part.
 template <class T>
-void expect_hash_of_image(T const& value) noexcept {
+[[nodiscard]] bool hashes_as_its_image(T const& value) noexcept {
     auto const image = encoded(value);
-    CRUCIBLE_FATAL_INVARIANT(hash(value).raw() == hand_hash_of_image(image));
+    return hash(value).raw() == hand_hash_of_image(image);
 }
 
-void test_hash_of_each_array_path() {
+void test_hash_of_each_array_path(TestRunnerCtx const& test, PropertyPlan const& plan) {
     static_assert(encoded_size_v<AlignedBytes> == 58 && encoded_size_v<AlignedLanes> == 76);
     static_assert(encoded_size_v<ShiftedWords> == 162 && encoded_size_v<ShiftedWide> == 164);
     static_assert(encoded_size_v<ManyPairs> == 55 && encoded_size_v<FewPairs> == 27);
     static_assert(encoded_size_v<Empty> == 0 && encoded_size_v<OneBlock> == 16
                   && encoded_size_v<OneBlockAndByte> == 17);
 
-    ::crucible::test::PhiloxStream stream{0x4841534850415448ULL};
-    for (int round = 0; round < 512; ++round) {
-        AlignedBytes aligned_bytes{};
-        aligned_bytes.lead = random_leaf<std::uint64_t>(stream);
-        fill(aligned_bytes.bytes, stream);
-        expect_hash_of_image(aligned_bytes);
+    property(test, plan, "the hash of each path of the fold over an array is the hand fold", RunCount{512},
+             [](Draw& draw) noexcept {
+                 AlignedBytes aligned_bytes{};
+                 aligned_bytes.lead = draw_leaf<std::uint64_t>(draw);
+                 fill(aligned_bytes.bytes, draw);
 
-        AlignedLanes aligned_lanes{};
-        aligned_lanes.lead = random_leaf<std::uint16_t>(stream);
-        fill(aligned_lanes.lanes, stream);
-        expect_hash_of_image(aligned_lanes);
+                 AlignedLanes aligned_lanes{};
+                 aligned_lanes.lead = draw_leaf<std::uint16_t>(draw);
+                 fill(aligned_lanes.lanes, draw);
 
-        ShiftedWords shifted_words{};
-        shifted_words.lead = random_leaf<std::uint8_t>(stream);
-        fill(shifted_words.words, stream);
-        shifted_words.last = random_leaf<std::uint8_t>(stream);
-        expect_hash_of_image(shifted_words);
+                 ShiftedWords shifted_words{};
+                 shifted_words.lead = draw_leaf<std::uint8_t>(draw);
+                 fill(shifted_words.words, draw);
+                 shifted_words.last = draw_leaf<std::uint8_t>(draw);
 
-        ShiftedWide shifted_wide{};
-        shifted_wide.lead = random_leaf<std::uint32_t>(stream);
-        fill(shifted_wide.wide, stream);
-        expect_hash_of_image(shifted_wide);
+                 ShiftedWide shifted_wide{};
+                 shifted_wide.lead = draw_leaf<std::uint32_t>(draw);
+                 fill(shifted_wide.wide, draw);
 
-        ManyPairs many_pairs{};
-        many_pairs.lead = random_leaf<std::uint8_t>(stream);
-        fill(many_pairs.pairs, stream);
-        expect_hash_of_image(many_pairs);
+                 ManyPairs many_pairs{};
+                 many_pairs.lead = draw_leaf<std::uint8_t>(draw);
+                 fill(many_pairs.pairs, draw);
 
-        FewPairs few_pairs{};
-        few_pairs.lead = random_leaf<std::uint32_t>(stream);
-        fill(few_pairs.pairs, stream);
-        few_pairs.crossing = random_leaf<std::uint64_t>(stream);
-        expect_hash_of_image(few_pairs);
+                 FewPairs few_pairs{};
+                 few_pairs.lead = draw_leaf<std::uint32_t>(draw);
+                 fill(few_pairs.pairs, draw);
+                 few_pairs.crossing = draw_leaf<std::uint64_t>(draw);
 
-        OneBlock one_block{random_leaf<std::uint64_t>(stream), random_leaf<std::uint64_t>(stream)};
-        expect_hash_of_image(one_block);
-
-        OneBlockAndByte one_more{random_leaf<std::uint64_t>(stream), random_leaf<std::uint64_t>(stream),
-                                 random_leaf<std::uint8_t>(stream)};
-        expect_hash_of_image(one_more);
-        // A byte past one full block gives a second fold, so the zero byte
-        // after a block differs from the block alone.
-        OneBlockAndByte const zero_more{one_block.low, one_block.high, 0};
-        CRUCIBLE_FATAL_INVARIANT(hash(zero_more).raw() != hash(one_block).raw());
-    }
+                 OneBlock const one_block{draw_leaf<std::uint64_t>(draw), draw_leaf<std::uint64_t>(draw)};
+                 OneBlockAndByte const one_more{draw_leaf<std::uint64_t>(draw), draw_leaf<std::uint64_t>(draw),
+                                                draw_leaf<std::uint8_t>(draw)};
+                 // A byte past one full block gives a second fold, so the zero
+                 // byte after a block differs from the block alone.
+                 OneBlockAndByte const zero_more{one_block.low, one_block.high, 0};
+                 return hashes_as_its_image(aligned_bytes) && hashes_as_its_image(aligned_lanes)
+                     && hashes_as_its_image(shifted_words) && hashes_as_its_image(shifted_wide)
+                     && hashes_as_its_image(many_pairs) && hashes_as_its_image(few_pairs)
+                     && hashes_as_its_image(one_block) && hashes_as_its_image(one_more)
+                     && hash(zero_more).raw() != hash(one_block).raw();
+             });
     // An image of no byte folds no block.
     CRUCIBLE_FATAL_INVARIANT(hash(Empty{}).raw() == kStartSeed);
 }
@@ -482,21 +591,20 @@ struct[[= derive_protocol{}]] HoldsWord {
     std::uint32_t word = 0;
 };
 
-void test_hash_of_a_leaf() {
+void test_hash_of_a_leaf(TestRunnerCtx const& test, PropertyPlan const& plan) {
     static_assert(::foundation::core::Hashable<std::uint32_t> && ::foundation::core::Hashable<Phase>);
     static_assert(::foundation::core::Hashable<bool> && ::foundation::core::Hashable<double>);
     static_assert(!::foundation::core::Hashable<int const*> && !::foundation::core::Hashable<std::uint32_t[2]>);
     static_assert(!::foundation::core::Hashable<long double>);
     static_assert(std::is_same_v<decltype(hash(std::uint32_t{1})), Digest<std::uint32_t>>);
 
-    ::crucible::test::PhiloxStream stream{0x4C45414648415348ULL};
-    for (int round = 0; round < 4096; ++round) {
-        std::uint32_t const word = stream.next_word();
-        CRUCIBLE_FATAL_INVARIANT(hash(word).raw() == hand_hash_of_image(image_of_leaf(word)));
-        CRUCIBLE_FATAL_INVARIANT(hash(word).raw() == hash(HoldsWord{word}).raw());
-        std::int64_t const wide = static_cast<std::int64_t>(stream.next_wide());
-        CRUCIBLE_FATAL_INVARIANT(hash(wide).raw() == hand_hash_of_image(image_of_leaf(wide)));
-    }
+    property(test, plan, "a leaf hashes as the image of its bytes", RunCount{4096}, [](Draw& draw) noexcept {
+        std::uint32_t const word = draw_leaf<std::uint32_t>(draw);
+        std::int64_t const wide = draw_leaf<std::int64_t>(draw);
+        return hash(word).raw() == hand_hash_of_image(image_of_leaf(word))
+            && hash(word).raw() == hash(HoldsWord{word}).raw()
+            && hash(wide).raw() == hand_hash_of_image(image_of_leaf(wide));
+    });
     // An enumeration hashes as its underlying integer, a bool as one byte of
     // 0 or 1, and a float by its bits, so the two zeros differ.
     CRUCIBLE_FATAL_INVARIANT(hash(Phase::other).raw() == hash(std::uint8_t{7}).raw());
@@ -552,20 +660,20 @@ struct[[= derive_protocol{}]] Filled {
 
 // The hash of a record whose leaves fill whole blocks is foldhash-f of its
 // fields, in declaration order.
-void test_hash_is_foldhash_on_whole_blocks() {
-    ::crucible::test::PhiloxStream stream{0x464F4C4448415348ULL};
-    for (int round = 0; round < 4096; ++round) {
-        Filled const filled{random_leaf<std::uint32_t>(stream), random_leaf<std::uint16_t>(stream),
-                            random_leaf<std::uint16_t>(stream), random_leaf<std::int64_t>(stream),
-                            random_leaf<std::uint64_t>(stream)};
-        Foldhash reference{};
-        reference.write(filled.id, 32);
-        reference.write(filled.kind, 16);
-        reference.write(filled.flags, 16);
-        reference.write(static_cast<std::uint64_t>(filled.payload), 64);
-        reference.write(filled.extra, 64);
-        CRUCIBLE_FATAL_INVARIANT(hash(filled).raw() == reference.finish());
-    }
+void test_hash_is_foldhash_on_whole_blocks(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the hash of a record of whole blocks is foldhash-f of its fields", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 Filled const filled{draw_leaf<std::uint32_t>(draw), draw_leaf<std::uint16_t>(draw),
+                                     draw_leaf<std::uint16_t>(draw), draw_leaf<std::int64_t>(draw),
+                                     draw_leaf<std::uint64_t>(draw)};
+                 Foldhash reference{};
+                 reference.write(filled.id, 32);
+                 reference.write(filled.kind, 16);
+                 reference.write(filled.flags, 16);
+                 reference.write(static_cast<std::uint64_t>(filled.payload), 64);
+                 reference.write(filled.extra, 64);
+                 return hash(filled).raw() == reference.finish();
+             });
 }
 
 // ── The hash of a run ───────────────────────────────────────────────────
@@ -615,27 +723,37 @@ template <class T, std::size_t N>
     return hash(run).raw();
 }
 
-void test_hash_of_a_run() {
-    ::crucible::test::PhiloxStream stream{0x52554E4841534831ULL};
-    FixedArray<Pair, 40> pairs{};
-    FixedArray<Edge, 40> edges{};
-    FixedArray<OneBlock, 6> blocks{};
-    for (int round = 0; round < 64; ++round) {
-        fill(pairs, stream);
-        for (auto const index : edges.indices()) {
-            edges.set(index, Edge{random_leaf<std::uint16_t>(stream), random_leaf<std::uint16_t>(stream)});
-        }
-        for (auto const index : blocks.indices()) {
-            blocks.set(index, OneBlock{random_leaf<std::uint64_t>(stream), random_leaf<std::uint64_t>(stream)});
-        }
-        for (std::size_t count = 0; count <= 40; ++count) {
-            CRUCIBLE_FATAL_INVARIANT(hash_of_run(pairs, count) == hand_hash_of_run(pairs, count));
-            CRUCIBLE_FATAL_INVARIANT(hash_of_run(edges, count) == hand_hash_of_run(edges, count));
-        }
-        for (std::size_t count = 0; count <= 6; ++count) {
-            CRUCIBLE_FATAL_INVARIANT(hash_of_run(blocks, count) == hand_hash_of_run(blocks, count));
-        }
+// True when the hash of the run of the elements of the list is the hand fold
+// of the run.
+template <class T, std::size_t N>
+[[nodiscard]] bool hashes_as_its_run(FixedList<T, N> const& list) noexcept {
+    FixedArray<T, N> elements{};
+    for (std::size_t position = 0; position < list.size(); ++position) {
+        T const element = *list.get(position).expect("a position below the size holds an element");
+        elements.set(Index<N>::check(position).expect("the size is at most N"), element);
     }
+    return hash_of_run(elements, list.size()) == hand_hash_of_run(elements, list.size());
+}
+
+// A run of each count from 0 to the capacity of each list: about 50 runs of
+// each count.
+void test_hash_of_a_run(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "the hash of a run is the hand fold of its images and its count", RunCount{2048},
+             [](Draw& draw) noexcept {
+                 FixedList<Pair, 40> const pairs =
+                     draw.list<40>([](Draw& source) noexcept { return draw_pair(source); });
+                 FixedList<Edge, 40> const edges = draw.list<40>([](Draw& source) noexcept {
+                     std::uint16_t const from = draw_leaf<std::uint16_t>(source);
+                     std::uint16_t const to = draw_leaf<std::uint16_t>(source);
+                     return Edge{from, to};
+                 });
+                 FixedList<OneBlock, 6> const blocks = draw.list<6>([](Draw& source) noexcept {
+                     std::uint64_t const low = draw_leaf<std::uint64_t>(source);
+                     std::uint64_t const high = draw_leaf<std::uint64_t>(source);
+                     return OneBlock{low, high};
+                 });
+                 return hashes_as_its_run(pairs) && hashes_as_its_run(edges) && hashes_as_its_run(blocks);
+             });
     // A zero element after a run gives another hash, and the order of the
     // elements takes part.
     FixedArray<Edge, 2> const one_and_zero{Edge{1, 2}, Edge{0, 0}};
@@ -645,25 +763,25 @@ void test_hash_of_a_run() {
     CRUCIBLE_FATAL_INVARIANT(hash_of_run(two, 2) != hash_of_run(swapped, 2));
 }
 
-void test_encode_writes_the_hand_image() {
-    ::crucible::test::PhiloxStream stream{0x494D414745494D31ULL};
-    for (int round = 0; round < 4096; ++round) {
-        Sample const sample = random_sample(stream);
-        CRUCIBLE_FATAL_INVARIANT(image_of(sample) == hand_image(sample));
-    }
+void test_encode_writes_the_hand_image(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "encode of a Sample writes its hand image", RunCount{4096}, [](Draw& draw) noexcept {
+        Sample const sample = draw_sample(draw);
+        return image_of(sample) == hand_image(sample);
+    });
 }
 
-void test_decode_inverts_encode() {
-    ::crucible::test::PhiloxStream stream{0x524F554E44545249ULL};
-    for (int round = 0; round < 4096; ++round) {
-        Sample const sample = random_sample(stream);
-        Sample expected = sample;
-        expected.address = 0;
-        bool const is_back = decode_of(image_of(sample))
-                                 .match([&expected](Sample back) noexcept { return equal(back, expected); },
-                                        [](DecodeFault) noexcept { return false; });
-        CRUCIBLE_FATAL_INVARIANT(is_back);
-    }
+// decode gives the local part its zero value, so the value back is the
+// sample with a zero address.
+void test_decode_inverts_encode(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "decode of the image of a Sample gives the Sample back", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 Sample const sample = draw_sample(draw);
+                 Sample expected = sample;
+                 expected.address = 0;
+                 return decode_of(image_of(sample))
+                     .match([&expected](Sample back) noexcept { return equal(back, expected); },
+                            [](DecodeFault) noexcept { return false; });
+             });
 }
 
 // The fault of an image, or a fault with an offset past each image when the
@@ -794,7 +912,7 @@ struct[[= derive_protocol{}]] HoldsPointer {
     [[= local_part{}]] int const* target = nullptr;
 };
 
-void test_c_array_and_pointer_parts() {
+void test_c_array_and_pointer_parts(TestRunnerCtx const& test, PropertyPlan const& plan) {
     static_assert(encoded_size_v<HoldsCArray> == 6 && encoded_size_v<HoldsFixedArray> == 6);
     static_assert(::foundation::core::Encodable<HoldsPointer> && encoded_size_v<HoldsPointer> == 4);
     static_assert(::foundation::core::Equatable<HoldsPointer> && !::foundation::core::Orderable<HoldsPointer>);
@@ -802,31 +920,29 @@ void test_c_array_and_pointer_parts() {
     static_assert(!::foundation::core::Equatable<StatesFloatCArray>
                   && ::foundation::core::PartialEquatable<StatesFloatCArray>);
 
-    ::crucible::test::PhiloxStream stream{0x4341525241595054ULL};
-    for (int round = 0; round < 1024; ++round) {
-        HoldsCArray c_array{};
-        HoldsFixedArray fixed_array{};
-        for (std::size_t lane = 0; lane < 3; ++lane) {
-            c_array.lanes[lane] = static_cast<std::uint16_t>(stream.next_word());
-            std::uint16_t const lane_value = c_array.lanes[lane];
-            fixed_array.lanes.set(Index<3>::check(lane).expect("three lanes"), lane_value);
-        }
-        CRUCIBLE_FATAL_INVARIANT(hash(c_array).raw() == hash(fixed_array).raw());
-        FixedArray<std::byte, 6> const c_image = ::foundation::core::build_fixed_array<std::byte, 6>(
-            [&c_array](auto run) noexcept { encode(c_array, std::move(run)); });
-        FixedArray<std::byte, 6> const fixed_image = ::foundation::core::build_fixed_array<std::byte, 6>(
-            [&fixed_array](auto run) noexcept { encode(fixed_array, std::move(run)); });
-        CRUCIBLE_FATAL_INVARIANT(c_image == fixed_image);
-        HoldsCArray other = c_array;
-        other.lanes[2] = static_cast<std::uint16_t>(other.lanes[2] + 1U);
-        CRUCIBLE_FATAL_INVARIANT(!equal(c_array, other) && equal(c_array, c_array));
-        CRUCIBLE_FATAL_INVARIANT(std::is_lt(order(c_array, other)) == (c_array.lanes[2] < other.lanes[2]));
-        FixedArray<std::byte, 6> const& read = c_image;
-        bool const is_back = decode<HoldsCArray>(read.view())
-                                 .match([&c_array](HoldsCArray back) noexcept { return equal(back, c_array); },
-                                        [](DecodeFault) noexcept { return false; });
-        CRUCIBLE_FATAL_INVARIANT(is_back);
-    }
+    property(test, plan, "a C array part agrees with a FixedArray part of the same elements", RunCount{1024},
+             [](Draw& draw) noexcept {
+                 HoldsCArray c_array{};
+                 HoldsFixedArray fixed_array{};
+                 for (std::size_t lane = 0; lane < 3; ++lane) {
+                     std::uint16_t const lane_value = draw_leaf<std::uint16_t>(draw);
+                     c_array.lanes[lane] = lane_value;
+                     fixed_array.lanes.set(Index<3>::check(lane).expect("three lanes"), lane_value);
+                 }
+                 FixedArray<std::byte, 6> const c_image = ::foundation::core::build_fixed_array<std::byte, 6>(
+                     [&c_array](auto run) noexcept { encode(c_array, std::move(run)); });
+                 FixedArray<std::byte, 6> const fixed_image = ::foundation::core::build_fixed_array<std::byte, 6>(
+                     [&fixed_array](auto run) noexcept { encode(fixed_array, std::move(run)); });
+                 HoldsCArray other = c_array;
+                 other.lanes[2] = static_cast<std::uint16_t>(other.lanes[2] + 1U);
+                 FixedArray<std::byte, 6> const& read = c_image;
+                 bool const is_back = decode<HoldsCArray>(read.view())
+                                          .match([&c_array](HoldsCArray back) noexcept { return equal(back, c_array); },
+                                                 [](DecodeFault) noexcept { return false; });
+                 return hash(c_array).raw() == hash(fixed_array).raw() && c_image == fixed_image
+                     && !equal(c_array, other) && equal(c_array, c_array)
+                     && std::is_lt(order(c_array, other)) == (c_array.lanes[2] < other.lanes[2]) && is_back;
+             });
 
     int const first = 1;
     int const second = 2;
@@ -921,25 +1037,22 @@ void test_sums_decode_back_and_hash_their_image() {
 
 // Random values of each alternative decode back, and the hash of each is the
 // hand fold of its image.
-void test_sums_round_trip_random_values() {
-    ::crucible::test::PhiloxStream stream{0x53554D53524F554EULL};
-    for (int round = 0; round < 4096; ++round) {
-        std::uint64_t const word = stream.next_word();
-        WithSums value{};
-        value.head = static_cast<std::uint16_t>(word);
-        bool const has_payload = ((word >> 16) & 1U) != 0;
-        bool const is_error = ((word >> 17) & 1U) != 0;
-        bool const is_first_fault = ((word >> 18) & 1U) != 0;
-        bool const is_wide = ((word >> 19) & 1U) != 0;
-        if (has_payload) value.maybe = MaybeWord::some(static_cast<std::uint32_t>(word >> 32));
-        SumFault const fault = is_first_fault ? SumFault::first : SumFault::second;
-        value.outcome = is_error ? Outcome{::foundation::core::Err<SumFault>{fault}}
-                                 : Outcome{static_cast<std::uint16_t>(word >> 20)};
-        std::uint64_t const wide = stream.next_word();
-        value.either = is_wide ? Either{wide} : Either{static_cast<std::uint8_t>(wide)};
-        CRUCIBLE_FATAL_INVARIANT(decodes_back(value));
-        CRUCIBLE_FATAL_INVARIANT(hash(value).raw() == hand_hash_of_image(encoded(value)));
-    }
+void test_sums_round_trip_random_values(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "each alternative of each sum decodes back and hashes as its image", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 WithSums value{};
+                 value.head = draw_leaf<std::uint16_t>(draw);
+                 if (draw.boolean()) value.maybe = MaybeWord::some(draw_leaf<std::uint32_t>(draw));
+                 if (draw.boolean()) {
+                     SumFault const fault = draw.enumerator<SumFault>();
+                     value.outcome = Outcome{::foundation::core::Err<SumFault>{fault}};
+                 } else {
+                     value.outcome = Outcome{draw_leaf<std::uint16_t>(draw)};
+                 }
+                 value.either = draw.one_of([](Draw& source) noexcept { return draw_leaf<std::uint8_t>(source); },
+                                            [](Draw& source) noexcept { return draw_leaf<std::uint64_t>(source); });
+                 return decodes_back(value) && hash(value).raw() == hand_hash_of_image(encoded(value));
+             });
 }
 
 struct[[= derive_protocol{}]] WithFloatSums {
@@ -1071,28 +1184,32 @@ void test_lists_encode_their_count_and_elements() {
     }
 }
 
+// A character of each byte value.
+[[nodiscard]] char draw_character(Draw& draw) noexcept { return bit_cast<char>(draw_leaf<std::uint8_t>(draw)); }
+
+// The text of the characters of a list.  The capacity of the text is the
+// capacity of the list, so each character fits.
+template <std::size_t N>
+[[nodiscard]] FixedText<N> copy_into_text(FixedList<char, N> const& characters) noexcept {
+    FixedText<N> text{};
+    for (char const character : characters) {
+        text.append(character).expect("a list of at most N characters fits the text");
+    }
+    return text;
+}
+
 // decode gives back random lists, the hash of each is the hand fold of its
 // image, and the bytes of a text past its count take no part.
-void test_lists_decode_back_and_hash_their_image() {
-    ::crucible::test::PhiloxStream stream{0x4C49535453524F55ULL};
-    for (int round = 0; round < 4096; ++round) {
-        std::uint64_t const word = stream.next_word();
-        WithLists value{};
-        value.head = static_cast<std::uint8_t>(word);
-        std::uint64_t const word_count = (word >> 8) % 4;
-        std::uint64_t const name_count = (word >> 16) % 6;
-        std::uint64_t const letters = stream.next_word();
-        bool is_built = true;
-        for (std::uint64_t index = 0; index < word_count; ++index) {
-            is_built = is_built && value.words.append(static_cast<std::uint16_t>(letters >> (16 * index))).is_ok();
-        }
-        for (std::uint64_t index = 0; index < name_count; ++index) {
-            is_built = is_built && value.name.append(static_cast<char>(letters >> (8 * index))).is_ok();
-        }
-        CRUCIBLE_FATAL_INVARIANT(is_built);
-        CRUCIBLE_FATAL_INVARIANT(decodes_back(value));
-        CRUCIBLE_FATAL_INVARIANT(hash(value).raw() == hand_hash_of_image(encoded(value)));
-    }
+void test_lists_decode_back_and_hash_their_image(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a value of bounded lists decodes back and hashes as its image", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 WithLists value{};
+                 value.head = draw_leaf<std::uint8_t>(draw);
+                 value.words = draw.list<3>([](Draw& source) noexcept { return draw_leaf<std::uint16_t>(source); });
+                 value.name =
+                     copy_into_text(draw.list<5>([](Draw& source) noexcept { return draw_character(source); }));
+                 return decodes_back(value) && hash(value).raw() == hand_hash_of_image(encoded(value));
+             });
 
     WithLists reused = sample_with_lists();
     reused.name.clear();
@@ -1144,45 +1261,51 @@ struct[[= derive_protocol{}]] WithListArrays {
     ::foundation::core::FixedList<float, 2> ratios{};
 };
 
+// A list of 0 to 2 ratios, each one of four values: the two zeros, a NaN
+// with a payload, and a plain value.  Four values make two drawn lists
+// often equal, or equal but for the sign of a zero.
+[[nodiscard]] FixedList<float, 2> draw_ratios(Draw& draw) noexcept {
+    return draw.list<2>([](Draw& source) noexcept {
+        FixedArray<float, 4> const ratios{0.0f, -0.0f, bit_cast<float>(std::uint32_t{0x7FC00001U}), 1.5f};
+        std::size_t const at = source.integer<std::size_t>(0, 3);
+        return ratios.at(Index<4>::check(at).expect("4 ratios"));
+    });
+}
+
+// A random WithListArrays: each name of 0 to 3 characters, a list of 0 to 5
+// words and a list of 0 to 2 ratios.
+[[nodiscard]] WithListArrays draw_list_arrays(Draw& draw) noexcept {
+    WithListArrays value{};
+    value.head = draw_leaf<std::uint32_t>(draw);
+    for (auto const index : decltype(value.names)::indices()) {
+        FixedText<3> const name =
+            copy_into_text(draw.list<3>([](Draw& source) noexcept { return draw_character(source); }));
+        value.names.set(index, name);
+    }
+    value.odd = draw_leaf<std::uint8_t>(draw);
+    value.words = draw.list<5>([](Draw& source) noexcept { return draw_leaf<std::uint32_t>(source); });
+    value.ratios = draw_ratios(draw);
+    return value;
+}
+
 // The hash of each list is the hand fold of its image, also as an element of
 // a long array and at an odd offset.  equal of two lists of floats agrees
-// with the equality of their images, so +0 and -0 differ.
-void test_lists_hash_as_array_elements_at_each_offset() {
+// with the equality of their images, so +0 and -0 differ.  The second value
+// of a run is a copy, a copy with its ratios drawn again, or a value of its
+// own draws.
+void test_lists_hash_as_array_elements_at_each_offset(TestRunnerCtx const& test, PropertyPlan const& plan) {
     static_assert(encoded_size_v<WithListArrays> == 4 + 17 * 4 + 1 + 21 + 9);
-    FixedArray<float, 4> const ratios{0.0f, -0.0f, bit_cast<float>(std::uint32_t{0x7FC00001U}), 1.5f};
-    ::crucible::test::PhiloxStream stream{0x4C49535441525241ULL};
-    WithListArrays last{};
-    for (int round = 0; round < 1024; ++round) {
-        std::uint64_t const word = stream.next_word();
-        std::uint64_t const letters = stream.next_word();
-        WithListArrays value{};
-        value.head = static_cast<std::uint32_t>(word);
-        value.odd = static_cast<std::uint8_t>(word >> 32);
-        bool is_built = true;
-        for (auto const index : decltype(value.names)::indices()) {
-            std::uint64_t const count = (letters >> (2 * index.raw())) % 4;
-            for (std::uint64_t letter = 0; letter < count; ++letter) {
-                char const character = static_cast<char>('a' + letter + index.raw());
-                is_built = is_built && value.names.update(index, [character](FixedText<3>& name) noexcept {
-                    return name.append(character).is_ok();
-                });
-            }
-        }
-        for (std::uint64_t index = 0; index < (word >> 40) % 6; ++index) {
-            is_built = is_built && value.words.append(static_cast<std::uint32_t>(letters >> index)).is_ok();
-        }
-        for (std::uint64_t index = 0; index < (word >> 48) % 3; ++index) {
-            float const ratio = ratios.at(Index<4>::check((word >> (52 + 2 * index)) % 4).expect("4 ratios"));
-            is_built = is_built && value.ratios.append(ratio).is_ok();
-        }
-        CRUCIBLE_FATAL_INVARIANT(is_built);
-        CRUCIBLE_FATAL_INVARIANT(decodes_back(value));
-        CRUCIBLE_FATAL_INVARIANT(hash(value).raw() == hand_hash_of_image(encoded(value)));
-        bool const has_equal_images = encoded(value) == encoded(last);
-        CRUCIBLE_FATAL_INVARIANT(equal(value, last) == has_equal_images);
-        CRUCIBLE_FATAL_INVARIANT((hash(value) == hash(last)) == has_equal_images);
-        last = value;
-    }
+    property(test, plan, "lists hash as their images at each offset, and equal agrees with the images", RunCount{1024},
+             [](Draw& draw) noexcept {
+                 WithListArrays const value = draw_list_arrays(draw);
+                 Pairing const pairing = draw.enumerator<Pairing>();
+                 WithListArrays other = value;
+                 if (pairing == Pairing::one_part) other.ratios = draw_ratios(draw);
+                 if (pairing == Pairing::fresh) other = draw_list_arrays(draw);
+                 bool const has_equal_images = encoded(value) == encoded(other);
+                 return decodes_back(value) && hash(value).raw() == hand_hash_of_image(encoded(value))
+                     && equal(value, other) == has_equal_images && (hash(value) == hash(other)) == has_equal_images;
+             });
 
     WithListArrays positive{};
     WithListArrays negative{};
@@ -1270,11 +1393,28 @@ using OracleImage = FixedArray<std::byte, kOracleBytes>;
     return DecodeFault{DecodeRefusal::bool_byte, 9999};
 }
 
-// decode agrees with the oracle on images that random writes change from
-// two seeds: each fault is the fault of the oracle, and an accepted image is
-// the one image of its value, so encode writes the same bytes back.  Half of
-// the writes put a small byte, which names a tag or a count more often.
-void test_decode_of_sums_and_lists_agrees_with_an_oracle() {
+// One write of a byte at an offset of an image: a step that a run draws
+// before it changes the image.  The two bytes leave no padding.
+struct ImageWrite {
+    std::uint8_t offset = 0;
+    std::uint8_t byte = 0;
+};
+
+// A write at each offset of an oracle image.  The byte is of each
+// magnitude, so about a third of the writes put a byte of 0 to 3, which
+// names a tag or a count more often.
+[[nodiscard]] ImageWrite draw_oracle_write(Draw& draw) noexcept {
+    std::uint8_t const offset = draw.integer<std::uint8_t>(0, std::uint8_t{kOracleBytes - 1});
+    std::uint8_t const byte = draw_leaf<std::uint8_t>(draw);
+    return ImageWrite{offset, byte};
+}
+
+// decode agrees with the oracle on images that 0 to 4 random writes change
+// from two seeds: each fault is the fault of the oracle, and an accepted
+// image is the one image of its value, so encode writes the same bytes back.
+// The share of the accepted images is a count of the runs, which the scale
+// of the plan multiplies: more than 1 run in 200, and less than 199 in 200.
+void test_decode_of_sums_and_lists_agrees_with_an_oracle(TestRunnerCtx const& test, PropertyPlan const& plan) {
     static_assert(encoded_size_v<OracleValue> == kOracleBytes);
     OracleValue full{};
     full.head = 0x0102;
@@ -1286,29 +1426,30 @@ void test_decode_of_sums_and_lists_agrees_with_an_oracle() {
     CRUCIBLE_FATAL_INVARIANT(is_built);
     FixedArray<OracleImage, 2> const seeds{encoded(OracleValue{}), encoded(full)};
 
-    ::crucible::test::PhiloxStream stream{0x4F5241434C455331ULL};
-    std::size_t accepted = 0;
-    for (int round = 0; round < 20000; ++round) {
-        std::uint64_t const word = stream.next_word();
-        OracleImage image = seeds.at(Index<2>::check(word & 1U).expect("two seeds"));
-        for (std::uint64_t write = 0; write <= ((word >> 1) & 3U); ++write) {
-            std::uint64_t const change = stream.next_word();
-            std::uint64_t const raw = (change & 1U) != 0 ? (change >> 8) % 4 : (change >> 8) & 0xFFU;
-            std::byte const byte = static_cast<std::byte>(raw);
-            image.set(Index<kOracleBytes>::check((change >> 16) % kOracleBytes).expect("an offset of the image"), byte);
-        }
-        OracleImage const& read = image;
-        DecodeFault const expected = first_oracle_fault(read);
-        bool const agrees = decode<OracleValue>(read.view())
-                                .match(
-                                    [&read, &expected, &accepted](OracleValue value) noexcept {
-                                        ++accepted;
-                                        return expected.offset() == 9999 && encoded(value) == read;
-                                    },
-                                    [&expected](DecodeFault fault) noexcept { return fault == expected; });
-        CRUCIBLE_FATAL_INVARIANT(agrees);
-    }
-    CRUCIBLE_FATAL_INVARIANT(accepted > 100 && accepted < 19900);
+    std::uint64_t runs = 0;
+    std::uint64_t accepted = 0;
+    property(test, plan, "decode of sums and lists agrees with the oracle on changed images", RunCount{20000},
+             [&seeds, &runs, &accepted](Draw& draw) noexcept {
+                 ++runs;
+                 bool const is_full = draw.boolean();
+                 FixedList<ImageWrite, 4> const writes =
+                     draw.list<4>([](Draw& source) noexcept { return draw_oracle_write(source); });
+                 OracleImage image = is_full ? seeds.at(index<1>()) : seeds.at(index<0>());
+                 for (ImageWrite const write : writes) {
+                     image.set(Index<kOracleBytes>::check(write.offset).expect("an offset of the image"),
+                               std::byte{write.byte});
+                 }
+                 OracleImage const& read = image;
+                 DecodeFault const expected = first_oracle_fault(read);
+                 return decode<OracleValue>(read.view())
+                     .match(
+                         [&read, &expected, &accepted](OracleValue value) noexcept {
+                             ++accepted;
+                             return expected.offset() == 9999 && encoded(value) == read;
+                         },
+                         [&expected](DecodeFault fault) noexcept { return fault == expected; });
+             });
+    CRUCIBLE_FATAL_INVARIANT(accepted > runs / 200 && accepted < runs - runs / 200);
 }
 
 // ── An open enumeration part ──────────────────────────────────────────
@@ -1451,31 +1592,31 @@ void test_each_image_of_two_bytes() {
 
 }  // namespace
 
-int main() {
-    test_equal_and_order_agree_with_the_hand_forms();
-    test_hash_agrees_with_the_hand_fold();
-    test_hash_of_each_array_path();
-    test_hash_of_a_leaf();
-    test_hash_is_foldhash_on_whole_blocks();
-    test_encode_writes_the_hand_image();
-    test_decode_inverts_encode();
-    test_hash_of_a_run();
+int crucible::test::run_properties(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    test_equal_and_order_agree_with_the_hand_forms(test, plan);
+    test_hash_agrees_with_the_hand_fold(test, plan);
+    test_hash_of_each_array_path(test, plan);
+    test_hash_of_a_leaf(test, plan);
+    test_hash_is_foldhash_on_whole_blocks(test, plan);
+    test_encode_writes_the_hand_image(test, plan);
+    test_decode_inverts_encode(test, plan);
+    test_hash_of_a_run(test, plan);
     test_decode_refuses_each_byte_that_names_no_value();
     test_format_names_each_part();
     test_float_rule();
-    test_c_array_and_pointer_parts();
+    test_c_array_and_pointer_parts(test, plan);
     test_sums_encode_their_tag_and_alternative();
     test_sums_decode_back_and_hash_their_image();
-    test_sums_round_trip_random_values();
+    test_sums_round_trip_random_values(test, plan);
     test_sums_obey_the_float_rule();
     test_sums_refuse_each_byte_that_names_no_value();
     test_sums_format_their_alternative();
     test_lists_encode_their_count_and_elements();
-    test_lists_decode_back_and_hash_their_image();
+    test_lists_decode_back_and_hash_their_image(test, plan);
     test_lists_refuse_each_byte_that_names_no_value();
-    test_lists_hash_as_array_elements_at_each_offset();
+    test_lists_hash_as_array_elements_at_each_offset(test, plan);
     test_lists_format_their_elements();
-    test_decode_of_sums_and_lists_agrees_with_an_oracle();
+    test_decode_of_sums_and_lists_agrees_with_an_oracle(test, plan);
     test_open_enumeration_part();
     test_each_image_of_two_bytes();
     return 0;

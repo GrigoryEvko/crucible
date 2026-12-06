@@ -1,9 +1,13 @@
 // The heap parts of the Protocol family (the heap parts of
 // foundation/core/Protocol.h): the image of a class with a HeapArray and a
 // HeapText part, its hash, its decode with each refusal, and its format.
+// The drawn inputs run as properties of fixy/check/Property.h, which shrink
+// a failure to a small value.
 
 #include <foundation/core/Protocol.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
@@ -12,7 +16,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/GuardedRegion.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +24,12 @@
 
 namespace {
 
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
+using ::foundation::core::bit_cast;
 using ::foundation::core::decode;
 using ::foundation::core::DecodeFault;
 using ::foundation::core::DecodeRefusal;
@@ -38,6 +48,7 @@ using ::foundation::core::HeapArray;
 using ::foundation::core::HeapDecodable;
 using ::foundation::core::HeapEncodable;
 using ::foundation::core::HeapText;
+using ::foundation::core::index;
 using ::foundation::core::mint_grow_text;
 using ::foundation::core::mint_heap_array_with;
 using ::foundation::core::mint_heap_array_zeroed;
@@ -220,35 +231,52 @@ void test_heap_image_is_the_hand_image() {
     CRUCIBLE_FATAL_INVARIANT(has_bytes(image_of(Message{}), empty));
 }
 
+// A leaf of an integer type of each magnitude: a value of each count of
+// bits, so a byte of each position takes part.  A leaf shrinks toward 0.
+template <class Leaf>
+[[nodiscard]] Leaf draw_leaf(Draw& draw) noexcept {
+    return draw.magnitude<Leaf>();
+}
+
+// A character of each byte value.
+[[nodiscard]] char draw_character(Draw& draw) noexcept { return bit_cast<char>(draw_leaf<std::uint8_t>(draw)); }
+
+[[nodiscard]] Point draw_point(Draw& draw) noexcept {
+    std::uint16_t const x_value = draw_leaf<std::uint16_t>(draw);
+    bool const is_flagged = draw.boolean();
+    return Point{x_value, is_flagged};
+}
+
+// The elements of a drawn list in a HeapArray of exactly their count.
+template <class T, std::size_t N>
+[[nodiscard]] HeapArray<T> copy_into_heap_array(FixedList<T, N> const& list) noexcept {
+    return mint_heap_array_with<T>(test_alloc(), list.size(), [&list](std::size_t position) noexcept {
+        return *list.get(position).expect("a position below the size holds an element");
+    });
+}
+
 // decode gives back random values, and the hash of each is the hand fold of
 // its image and its length.
-void test_heap_decode_inverts_encode() {
-    ::crucible::test::PhiloxStream stream{0x4845415050524F54ULL};
-    for (int round = 0; round < 2048; ++round) {
-        std::uint64_t const word = stream.next_word();
-        std::uint64_t const letters = stream.next_word();
-        Message value{};
-        value.id = static_cast<std::uint32_t>(word);
-        value.values = mint_heap_array_with<std::uint16_t>(
-            test_alloc(), (word >> 32) % 20, [&letters](std::size_t position) noexcept {
-                return static_cast<std::uint16_t>(letters >> (position % 4 * 16));
-            });
-        FixedText<24> characters{};
-        bool is_built = true;
-        for (std::uint64_t index = 0; index < (word >> 40) % 24; ++index) {
-            is_built = is_built && characters.append(static_cast<char>(letters >> (index % 8 * 8))).is_ok();
-        }
-        CRUCIBLE_FATAL_INVARIANT(is_built);
-        value.name = text_of(characters.view());
-        value.points =
-            mint_heap_array_with<Point>(test_alloc(), (word >> 48) % 5, [&letters](std::size_t position) noexcept {
-                return Point{static_cast<std::uint16_t>(letters >> position), ((letters >> position) & 1U) != 0};
-            });
-        value.kind = ((word >> 56) & 1U) != 0 ? Kind::first : Kind::second;
-        CRUCIBLE_FATAL_INVARIANT(decodes_back(value));
-        Bytes const image = image_of(value);
-        CRUCIBLE_FATAL_INVARIANT(hash(value).raw() == hand_heap_hash(image.view()));
-    }
+void test_heap_decode_inverts_encode(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a Message decodes back and hashes as its image and its length", RunCount{2048},
+             [](Draw& draw) noexcept {
+                 Message value{};
+                 value.id = draw_leaf<std::uint32_t>(draw);
+                 value.values = copy_into_heap_array(
+                     draw.list<20>([](Draw& source) noexcept { return draw_leaf<std::uint16_t>(source); }));
+                 FixedList<char, 24> const characters =
+                     draw.list<24>([](Draw& source) noexcept { return draw_character(source); });
+                 FixedText<24> name{};
+                 for (char const character : characters) {
+                     name.append(character).expect("a list of at most 24 characters fits the text");
+                 }
+                 value.name = text_of(name.view());
+                 value.points =
+                     copy_into_heap_array(draw.list<4>([](Draw& source) noexcept { return draw_point(source); }));
+                 value.kind = draw.enumerator<Kind>();
+                 Bytes const image = image_of(value);
+                 return decodes_back(value) && hash(value).raw() == hand_heap_hash(image.view());
+             });
     CRUCIBLE_FATAL_INVARIANT(decodes_back(Message{}));
     CRUCIBLE_FATAL_INVARIANT(hash(Message{}) != hash(sample_message()));
 }
@@ -307,32 +335,23 @@ struct[[= derive_protocol{}]] Tagged {
 
 // The hash of a HeapArray of lists folds the image of each list, and no raw
 // byte of the list, so the hash is the hand fold of the image.
-void test_heap_hash_of_an_array_of_lists() {
-    ::crucible::test::PhiloxStream stream{0x4845415054414753ULL};
-    for (int round = 0; round < 512; ++round) {
-        std::uint64_t const word = stream.next_word();
-        Tagged value{};
-        value.head = static_cast<std::uint8_t>(word);
-        value.tags = mint_heap_array_with<Tag>(test_alloc(), (word >> 8) % 9, [word](std::size_t position) noexcept {
-            Tag tag{};
-            std::uint64_t const count = (word >> (16 + 2 * (position % 8))) % 4;
-            bool is_built = true;
-            for (std::uint64_t index = 0; index < count; ++index) {
-                is_built = is_built && tag.append(static_cast<std::uint8_t>(position * 7 + index)).is_ok();
-            }
-            if (!is_built) ::foundation::core::unreachable();
-            return tag;
-        });
-        Bytes image = mint_heap_array_zeroed<std::byte>(test_alloc(), encoded_size(value));
-        image = ::foundation::core::with_mut(std::move(image),
-                                             [&value](auto bytes) noexcept { encode(value, std::move(bytes)); });
-        Bytes const& read = image;
-        CRUCIBLE_FATAL_INVARIANT(hash(value).raw() == hand_heap_hash(read.view()));
-        bool const is_back = decode<Tagged>(test_alloc(), kWideBudget, read.view())
-                                 .match([&value](Tagged back) noexcept { return equal(back, value); },
-                                        [](DecodeFault) noexcept { return false; });
-        CRUCIBLE_FATAL_INVARIANT(is_back);
-    }
+void test_heap_hash_of_an_array_of_lists(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a HeapArray of lists hashes as its image and decodes back", RunCount{512},
+             [](Draw& draw) noexcept {
+                 Tagged value{};
+                 value.head = draw_leaf<std::uint8_t>(draw);
+                 value.tags = copy_into_heap_array(draw.list<8>([](Draw& source) noexcept {
+                     return source.list<3>([](Draw& inner) noexcept { return draw_leaf<std::uint8_t>(inner); });
+                 }));
+                 Bytes image = mint_heap_array_zeroed<std::byte>(test_alloc(), encoded_size(value));
+                 image = ::foundation::core::with_mut(
+                     std::move(image), [&value](auto bytes) noexcept { encode(value, std::move(bytes)); });
+                 Bytes const& read = image;
+                 bool const is_back = decode<Tagged>(test_alloc(), kWideBudget, read.view())
+                                          .match([&value](Tagged back) noexcept { return equal(back, value); },
+                                                 [](DecodeFault) noexcept { return false; });
+                 return hash(value).raw() == hand_heap_hash(read.view()) && is_back;
+             });
 }
 
 // Runs of leaves at each kind of position: the words of AlignedWords start
@@ -370,30 +389,30 @@ template <class T>
 
 // The fold of a run of leaves takes whole blocks only from the start of a
 // block, so each count of words at each kind of position gives the hand fold.
-void test_heap_hash_of_runs_at_each_position() {
-    ::crucible::test::PhiloxStream stream{0x52554E5341544F46ULL};
-    for (std::size_t count = 0; count < 41; ++count) {
-        std::uint64_t const seed = stream.next_word();
-        auto const word_at = [seed](std::size_t position) noexcept {
-            return static_cast<std::uint32_t>(seed >> (position % 32)) ^ static_cast<std::uint32_t>(position);
-        };
-        auto const wide_at = [seed](std::size_t position) noexcept -> std::uint64_t {
-            return seed ^ (position * std::uint64_t{0x9E3779B97F4A7C15ULL});
-        };
-        AlignedWords aligned{};
-        aligned.head = static_cast<std::uint32_t>(seed);
-        aligned.words = mint_heap_array_with<std::uint32_t>(test_alloc(), count, word_at);
-        OddWords odd{};
-        odd.head = static_cast<std::uint8_t>(seed);
-        odd.words = mint_heap_array_with<std::uint32_t>(test_alloc(), count, word_at);
-        AlignedWide aligned_wide{};
-        aligned_wide.words = mint_heap_array_with<std::uint64_t>(test_alloc(), count, wide_at);
-        OddWide odd_wide{};
-        odd_wide.head = static_cast<std::uint8_t>(seed);
-        odd_wide.words = mint_heap_array_with<std::uint64_t>(test_alloc(), count, wide_at);
-        CRUCIBLE_FATAL_INVARIANT(hashes_as_its_image(aligned) && hashes_as_its_image(odd));
-        CRUCIBLE_FATAL_INVARIANT(hashes_as_its_image(aligned_wide) && hashes_as_its_image(odd_wide));
-    }
+// A list of 0 to 40 words gives about 12 runs of each count.
+void test_heap_hash_of_runs_at_each_position(TestRunnerCtx const& test, PropertyPlan const& plan) {
+    property(test, plan, "a run of leaves hashes as its image at each kind of position", RunCount{512},
+             [](Draw& draw) noexcept {
+                 std::uint32_t const aligned_head = draw_leaf<std::uint32_t>(draw);
+                 std::uint8_t const odd_head = draw_leaf<std::uint8_t>(draw);
+                 FixedList<std::uint32_t, 40> const words =
+                     draw.list<40>([](Draw& source) noexcept { return draw_leaf<std::uint32_t>(source); });
+                 FixedList<std::uint64_t, 40> const wide =
+                     draw.list<40>([](Draw& source) noexcept { return draw_leaf<std::uint64_t>(source); });
+                 AlignedWords aligned{};
+                 aligned.head = aligned_head;
+                 aligned.words = copy_into_heap_array(words);
+                 OddWords odd{};
+                 odd.head = odd_head;
+                 odd.words = copy_into_heap_array(words);
+                 AlignedWide aligned_wide{};
+                 aligned_wide.words = copy_into_heap_array(wide);
+                 OddWide odd_wide{};
+                 odd_wide.head = odd_head;
+                 odd_wide.words = copy_into_heap_array(wide);
+                 return hashes_as_its_image(aligned) && hashes_as_its_image(odd) && hashes_as_its_image(aligned_wide)
+                     && hashes_as_its_image(odd_wide);
+             });
 }
 
 void test_heap_format_names_each_part() {
@@ -470,58 +489,74 @@ struct HeapPartShape final {
     return DecodeFault{DecodeRefusal::bool_byte, 9999};
 }
 
+// One write of a byte at an offset of the bytes of a Message: a step that a
+// run draws before it changes the bytes.  The padding bytes are a member.
+struct HeapWrite {
+    std::size_t offset = 0;
+    std::uint8_t byte = 0;
+    FixedArray<std::uint8_t, 7> padding{};
+};
+
 // decode agrees with the oracle on bytes that random cuts, growths and
 // writes change from two seeds: each fault is the fault of the oracle, and
 // an accepted value is the one value of its bytes, so encode writes the same
-// bytes back and the hash is the hand fold of the bytes.  A write that puts
-// a large byte into a count makes a count that needs more bytes than remain,
-// which decode refuses before it allocates.  One round in four has a budget
-// of at most 15 bytes, so decode also refuses storage past the budget.
-void test_heap_decode_agrees_with_an_oracle() {
+// bytes back and the hash is the hand fold of the bytes.  One run in four
+// cuts the seed or grows it by up to 8 bytes.  A write of a byte of each
+// magnitude that puts a large byte into a count makes a count that needs
+// more bytes than remain, which decode refuses before it allocates.  One run
+// in four has a budget of at most 15 bytes, so decode also refuses storage
+// past the budget.  The shares are counts of the runs, which the scale of
+// the plan multiplies: more than 1 run in 200 for each.
+void test_heap_decode_agrees_with_an_oracle(TestRunnerCtx const& test, PropertyPlan const& plan) {
     FixedArray<Bytes, 2> const seeds{image_of(Message{}), image_of(sample_message())};
-    ::crucible::test::PhiloxStream stream{0x4845415052414E44ULL};
-    std::size_t accepted = 0;
-    std::size_t over_budget = 0;
-    for (int round = 0; round < 20000; ++round) {
-        std::uint64_t const word = stream.next_word();
-        Bytes const& seed = seeds.at(::foundation::core::Index<2>::check(word & 1U).expect("two seeds"));
-        std::size_t const seed_size = seed.size();
-        std::uint64_t const cut = (word >> 1) % 4 == 0 ? (word >> 8) % 17 : 8;
-        std::size_t const size = seed_size + 8 >= cut ? seed_size + 8 - cut : 0;
-        std::uint64_t const filler = stream.next_word();
-        Bytes bytes =
-            mint_heap_array_with<std::byte>(test_alloc(), size, [&seed, seed_size, filler](std::size_t at) noexcept {
-                if (at < seed_size) return *seed.view().get(at).expect("a byte of the seed");
-                return static_cast<std::byte>(static_cast<std::uint8_t>(filler >> (8 * (at % 8))));
-            });
-        bytes = ::foundation::core::with_mut(std::move(bytes), [&stream, word, size](auto cells) noexcept {
-            for (std::uint64_t write = 0; size != 0 && write < ((word >> 6) & 3U); ++write) {
-                std::uint64_t const change = stream.next_word();
-                std::uint64_t const raw = (change & 1U) != 0 ? (change >> 8) % 4 : (change >> 8) & 0xFFU;
-                auto cell = cells.get_mut((change >> 16) % size).expect("the offset is inside the image");
-                *cell = static_cast<std::byte>(raw);
-            }
-        });
-        std::uint64_t const purse = stream.next_word();
-        Budget const budget = purse % 4 == 0 ? Budget{(purse >> 8) % 16} : kWideBudget;
-        Bytes const& read = bytes;
-        DecodeFault const expected = first_heap_fault(budget, read.view());
-        if (expected.refusal() == DecodeRefusal::allocation_budget) ++over_budget;
-        bool const agrees = decode<Message>(test_alloc(), budget, read.view())
-                                .match(
-                                    [&read, &expected, &accepted](Message value) noexcept {
-                                        ++accepted;
-                                        if (expected.offset() != 9999 || encoded_size(value) != read.size())
-                                            return false;
-                                        Bytes const again = image_of(value);
-                                        return ::foundation::core::equal(again.view(), read.view())
-                                            && hash(value).raw() == hand_heap_hash(read.view());
-                                    },
-                                    [&expected](DecodeFault fault) noexcept { return fault == expected; });
-        CRUCIBLE_FATAL_INVARIANT(agrees);
-    }
-    CRUCIBLE_FATAL_INVARIANT(accepted > 100 && accepted < 19900);
-    CRUCIBLE_FATAL_INVARIANT(over_budget > 100);
+    std::uint64_t runs = 0;
+    std::uint64_t accepted = 0;
+    std::uint64_t over_budget = 0;
+    property(test, plan, "decode of a Message agrees with the oracle on cut, grown and changed bytes", RunCount{20000},
+             [&seeds, &runs, &accepted, &over_budget](Draw& draw) noexcept {
+                 ++runs;
+                 bool const is_full = draw.boolean();
+                 Bytes const& seed = is_full ? seeds.at(index<1>()) : seeds.at(index<0>());
+                 std::size_t const seed_size = seed.size();
+                 bool const is_resized = draw.integer<std::uint8_t>(0, 3) == 3;
+                 std::size_t const cut = is_resized ? draw.integer<std::size_t>(0, 16) : 8;
+                 // Each seed holds at least 29 bytes, so the size is at least 21.
+                 std::size_t const size = seed_size + 8 - cut;
+                 std::uint64_t const filler = draw.word();
+                 FixedList<HeapWrite, 3> const writes = draw.list<3>([size](Draw& source) noexcept {
+                     std::size_t const offset = source.integer<std::size_t>(0, size - 1);
+                     std::uint8_t const byte = draw_leaf<std::uint8_t>(source);
+                     return HeapWrite{.offset = offset, .byte = byte, .padding = {}};
+                 });
+                 bool const is_small_budget = draw.integer<std::uint8_t>(0, 3) == 3;
+                 Budget const budget = is_small_budget ? Budget{draw.integer<std::size_t>(0, 15)} : kWideBudget;
+                 Bytes bytes = mint_heap_array_with<std::byte>(
+                     test_alloc(), size, [&seed, seed_size, filler](std::size_t at) noexcept {
+                         if (at < seed_size) return *seed.view().get(at).expect("a byte of the seed");
+                         return static_cast<std::byte>(static_cast<std::uint8_t>(filler >> (8 * (at % 8))));
+                     });
+                 bytes = ::foundation::core::with_mut(std::move(bytes), [&writes](auto cells) noexcept {
+                     for (HeapWrite const& write : writes) {
+                         auto cell = cells.get_mut(write.offset).expect("the offset is inside the image");
+                         *cell = std::byte{write.byte};
+                     }
+                 });
+                 Bytes const& read = bytes;
+                 DecodeFault const expected = first_heap_fault(budget, read.view());
+                 if (expected.refusal() == DecodeRefusal::allocation_budget) ++over_budget;
+                 return decode<Message>(test_alloc(), budget, read.view())
+                     .match(
+                         [&read, &expected, &accepted](Message value) noexcept {
+                             ++accepted;
+                             if (expected.offset() != 9999 || encoded_size(value) != read.size()) return false;
+                             Bytes const again = image_of(value);
+                             return ::foundation::core::equal(again.view(), read.view())
+                                 && hash(value).raw() == hand_heap_hash(read.view());
+                         },
+                         [&expected](DecodeFault fault) noexcept { return fault == expected; });
+             });
+    CRUCIBLE_FATAL_INVARIANT(accepted > runs / 200 && accepted < runs - runs / 200);
+    CRUCIBLE_FATAL_INVARIANT(over_budget > runs / 200);
 }
 
 // ── The allocation budget ────────────────────────────────────────────────
@@ -657,14 +692,14 @@ void test_heap_decode_refuses_more_than_the_cap() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_heap_image_is_the_hand_image();
-    test_heap_decode_inverts_encode();
+    test_heap_decode_inverts_encode(test, plan);
     test_heap_decode_refuses_each_fault();
-    test_heap_hash_of_an_array_of_lists();
-    test_heap_hash_of_runs_at_each_position();
+    test_heap_hash_of_an_array_of_lists(test, plan);
+    test_heap_hash_of_runs_at_each_position(test, plan);
     test_heap_format_names_each_part();
-    test_heap_decode_agrees_with_an_oracle();
+    test_heap_decode_agrees_with_an_oracle(test, plan);
     test_heap_decode_refuses_storage_past_the_budget();
     test_heap_decode_charges_the_rounded_storage();
     test_heap_decode_refuses_a_hostile_count();
