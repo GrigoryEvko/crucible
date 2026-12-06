@@ -12,19 +12,23 @@
 //     each limit, in decimal and in hexadecimal
 //   - each text of one byte and of two bytes, for the 8-bit and the 16-bit
 //     types, also through parse_hex for the unsigned types
-//   - Philox-seeded values of each Integer type, in the two bases
-//   - Philox-seeded texts of digits, signs, prefixes and other characters.
+//   - drawn values of each Integer type, in the two bases
+//   - drawn texts of digits, signs, prefixes and other characters.
+//
+// The drawn values and texts run as properties of fixy/check/Property.h,
+// which shrink a failure to a short text.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/Parse.h>
 #include <foundation/effects/Effect.h>
 
 #include <foundation/Quarantine.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 
@@ -37,6 +41,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::append_hex;
 using ::foundation::core::FixedText;
 using ::foundation::core::format;
@@ -346,30 +354,34 @@ public:
         oracle_.put(character);
     }
 
-    // parse must give the result of the reference, and agree with the
-    // oracle on each text that the oracle reads to its end.
-    void expect_agreement() {
+    // True when parse gives the result of the reference, and agrees with
+    // the oracle on each text that the oracle reads to its end.
+    [[nodiscard]] bool agrees() {
         TextView const text = text_.view();
         Result<T, ParseError> const ours = parse<T>(text);
         Result<T, ParseError> const expected = reference_.result();
-        if (!same_result(ours, expected)) {
-            FixedText<64> ours_text;
-            FixedText<64> expected_text;
-            ::fixy::fatal("parse of the text \"{}\" gives {}, and the reference gives {}", text,
-                          text_of_result(ours_text, ours), text_of_result(expected_text, expected));
-        }
+        if (!same_result(ours, expected)) return false;
         ++agreed_texts;
         OracleVerdict<T> const verdict = oracle_.template read<T>();
-        if (!verdict.reads_to_end) {
-            if (ours.is_ok()) ::fixy::fatal("parse reads the text \"{}\", and std::from_chars does not", text);
-            return;
-        }
-        bool const agrees = verdict.is_out_of_range
-                              ? ours.err().value_or(ParseError{}).kind == ParseErrorKind::overflow
-                              : ours.match([&verdict](T const& value) { return value == verdict.value; },
-                                           [](ParseError const&) { return false; });
-        if (!agrees) ::fixy::fatal("parse of the text \"{}\" does not agree with std::from_chars", text);
-        ++oracle_texts;
+        if (!verdict.reads_to_end) return ours.is_err();
+        bool const is_agreed = verdict.is_out_of_range
+                                 ? ours.err().value_or(ParseError{}).kind == ParseErrorKind::overflow
+                                 : ours.match([&verdict](T const& value) { return value == verdict.value; },
+                                              [](ParseError const&) { return false; });
+        oracle_texts += is_agreed ? 1U : 0U;
+        return is_agreed;
+    }
+
+    // Ends the test with the text when parse does not agree with the
+    // reference or with the oracle.
+    void expect_agreement() {
+        if (agrees()) return;
+        FixedText<64> ours_text{};
+        FixedText<64> expected_text{};
+        ::fixy::fatal(
+            "parse of the text \"{}\" gives {}, and the reference gives {}, or std::from_chars does not agree",
+            text_.view(), text_of_result(ours_text, parse<T>(text_.view())),
+            text_of_result(expected_text, reference_.result()));
     }
 };
 
@@ -471,106 +483,138 @@ void test_each_short_text_agrees_with_the_reference() {
     expect_each_short_text<std::uint16_t>();
 }
 
-// The magnitude of a 64-bit value can be 2^63, so the wide values take the
-// text of the magnitude through a separate path.
+// One wide value: its magnitude, the count of the leading zeros of its
+// decimal text, its sign, and the case of its hexadecimal digits.
+struct WideValue {
+    std::uint64_t magnitude = 0;
+    std::uint64_t leading_zeros = 0;
+    bool is_negative = false;
+    bool is_upper = false;
+    ::foundation::core::FixedArray<std::uint8_t, 6> padding{};
+};
+
+// True when the decimal text and the hexadecimal text of a wide value agree
+// with the reference and the oracle.  The magnitude of a 64-bit value can be
+// 2^63, so the wide values take the text of the magnitude through a separate
+// path.
 template <class T>
-void expect_wide_value(std::uint64_t magnitude, bool is_negative, std::uint64_t leading_zeros, bool is_upper) {
-    Case<T> decimal;
-    if (is_negative) decimal.put('-');
-    for (std::uint64_t zero = 0; zero < leading_zeros; ++zero)
+[[nodiscard]] bool agrees_wide_value(WideValue const& value) {
+    Case<T> decimal{};
+    if (value.is_negative) decimal.put('-');
+    for (std::uint64_t zero = 0; zero < value.leading_zeros; ++zero)
         decimal.put('0');
     bool is_leading = true;
     for (std::uint64_t power = 10000000000000000000ULL; power > 0U; power /= 10U) {
-        std::uint64_t const digit = magnitude / power % 10U;
+        std::uint64_t const digit = value.magnitude / power % 10U;
         if (digit == 0U && is_leading && power > 1U) continue;
         is_leading = false;
         decimal.put(hex_digit_character(digit, false));
     }
-    decimal.expect_agreement();
+    bool const is_decimal_agreed = decimal.agrees();
 
-    Case<T> hexadecimal;
-    if (is_negative) hexadecimal.put('-');
+    Case<T> hexadecimal{};
+    if (value.is_negative) hexadecimal.put('-');
     hexadecimal.put('0');
     hexadecimal.put('x');
     is_leading = true;
     for (int shift = 60; shift >= 0; shift -= 4) {
-        std::uint64_t const digit = (magnitude >> shift) & 0xFU;
+        std::uint64_t const digit = (value.magnitude >> shift) & 0xFU;
         if (digit == 0U && is_leading && shift > 0) continue;
         is_leading = false;
-        hexadecimal.put(hex_digit_character(digit, is_upper));
+        hexadecimal.put(hex_digit_character(digit, value.is_upper));
     }
-    hexadecimal.expect_agreement();
+    return is_decimal_agreed && hexadecimal.agrees();
 }
 
-// Philox-seeded magnitudes of each width, with each sign, and the
-// magnitudes next to the limits of the 64-bit types.
+// Magnitudes of each width, with each sign, and the magnitudes next to the
+// limits of the 64-bit types.  A magnitude of each width is the magnitude
+// draw of the runner, so a failure shrinks toward fewer bits.
 template <class T>
-void expect_random_values(std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    for (int round = 0; round < 20000; ++round) {
-        std::uint64_t const width = 1U + stream.below(64U);
-        std::uint64_t const mask = width == 64U ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1U;
-        std::uint64_t const choice = stream.next_wide();
-        expect_wide_value<T>(stream.next_wide() & mask, (choice & 1U) != 0U, (choice >> 1) % 3U, (choice & 8U) != 0U);
-    }
+void expect_random_values(PropertyPlan const& plan, TextView name) {
+    property(kTest, plan, name, RunCount{20000}, [](Draw& draw) noexcept {
+        WideValue value{};
+        value.magnitude = draw.magnitude<std::uint64_t>();
+        value.leading_zeros = draw.integer<std::uint64_t>(0, 2);
+        value.is_negative = draw.boolean();
+        value.is_upper = draw.boolean();
+        return agrees_wide_value<T>(value);
+    });
     for (std::uint64_t step = 0; step < 3U; ++step) {
         for (int sign = 0; sign < 2; ++sign) {
-            expect_wide_value<T>(9223372036854775807ULL + step, sign == 1, 0, false);
-            expect_wide_value<T>(~std::uint64_t{0} - step, sign == 1, 0, true);
+            WideValue const low{.magnitude = 9223372036854775807ULL + step,
+                                .leading_zeros = 0,
+                                .is_negative = sign == 1,
+                                .is_upper = false,
+                                .padding = {}};
+            WideValue const high{.magnitude = ~std::uint64_t{0} - step,
+                                 .leading_zeros = 0,
+                                 .is_negative = sign == 1,
+                                 .is_upper = true,
+                                 .padding = {}};
+            CRUCIBLE_TEST_ASSERT(kTest, agrees_wide_value<T>(low) && agrees_wide_value<T>(high));
         }
     }
 }
 
-void test_random_values_read_back() {
-    expect_random_values<std::int8_t>(0x7061727365303031ULL);
-    expect_random_values<std::uint8_t>(0x7061727365303032ULL);
-    expect_random_values<std::int16_t>(0x7061727365303033ULL);
-    expect_random_values<std::uint16_t>(0x7061727365303034ULL);
-    expect_random_values<std::int32_t>(0x7061727365303035ULL);
-    expect_random_values<std::uint32_t>(0x7061727365303036ULL);
-    expect_random_values<std::int64_t>(0x7061727365303037ULL);
-    expect_random_values<std::uint64_t>(0x7061727365303038ULL);
+void test_random_values_read_back(PropertyPlan const& plan) {
+    expect_random_values<std::int8_t>(plan, "each wide text reads back as an int8_t");
+    expect_random_values<std::uint8_t>(plan, "each wide text reads back as a uint8_t");
+    expect_random_values<std::int16_t>(plan, "each wide text reads back as an int16_t");
+    expect_random_values<std::uint16_t>(plan, "each wide text reads back as a uint16_t");
+    expect_random_values<std::int32_t>(plan, "each wide text reads back as an int32_t");
+    expect_random_values<std::uint32_t>(plan, "each wide text reads back as a uint32_t");
+    expect_random_values<std::int64_t>(plan, "each wide text reads back as an int64_t");
+    expect_random_values<std::uint64_t>(plan, "each wide text reads back as a uint64_t");
 }
 
-// One random text of a seed: an optional sign, an optional prefix, and up to
-// 24 characters that are mostly digits.  The same seed gives the same text
-// for each type.
+// The most characters of a drawn text: a sign, a prefix of two characters
+// and 24 more.
+inline constexpr std::size_t kMaxTextCharacters = 27;
+
+// One drawn text: an optional sign, an optional prefix, and up to 24
+// characters that are mostly digits.
+[[nodiscard]] ::foundation::core::FixedList<char, kMaxTextCharacters> draw_text(Draw& draw) noexcept {
+    ::foundation::core::FixedList<char, kMaxTextCharacters> characters{};
+    if (draw.integer<std::uint64_t>(0, 2) == 0U) {
+        static_cast<void>(characters.append('-').expect("a text holds a sign"));
+    }
+    if (draw.integer<std::uint64_t>(0, 2) == 0U) {
+        static_cast<void>(characters.append('0').expect("a text holds a prefix"));
+        static_cast<void>(characters.append('x').expect("a text holds a prefix"));
+    }
+    ::foundation::core::FixedList<char, 24> const rest = draw.list<24>([](Draw& inner) noexcept {
+        std::uint64_t const roll = inner.integer<std::uint64_t>(0, 99);
+        std::uint64_t const last = roll < 60U ? 9U : (roll < 90U ? 21U : alphabet_size - 1U);
+        return alphabet_character(inner.integer<std::uint64_t>(0, last));
+    });
+    for (char const character : rest) {
+        static_cast<void>(characters.append(character).expect("a text holds 24 more characters"));
+    }
+    return characters;
+}
+
+// True when parse of the characters as a T agrees with the reference and
+// the oracle.
 template <class T>
-void expect_random_text(std::uint64_t seed) {
-    ::crucible::test::PhiloxStream stream{seed};
-    Case<T> text;
-    if (stream.below(3U) == 0U) text.put('-');
-    if (stream.below(3U) == 0U) {
-        text.put('0');
-        text.put('x');
+[[nodiscard]] bool agrees_text(::foundation::core::FixedList<char, kMaxTextCharacters> const& characters) {
+    Case<T> text{};
+    for (char const character : characters) {
+        text.put(character);
     }
-    std::uint64_t const length = stream.below(25U);
-    for (std::uint64_t index = 0; index < length; ++index) {
-        std::uint64_t const roll = stream.below(100U);
-        if (roll < 60U) {
-            text.put(alphabet_character(stream.below(10U)));
-        } else if (roll < 90U) {
-            text.put(alphabet_character(stream.below(22U)));
-        } else {
-            text.put(alphabet_character(stream.below(alphabet_size)));
-        }
-    }
-    text.expect_agreement();
+    return text.agrees();
 }
 
-void test_random_texts_agree_with_the_reference_and_the_oracle() {
-    ::crucible::test::PhiloxStream seeds{0x7061727365746578ULL};
-    for (int round = 0; round < 20000; ++round) {
-        std::uint64_t const seed = seeds.next_wide();
-        expect_random_text<std::int8_t>(seed);
-        expect_random_text<std::uint8_t>(seed);
-        expect_random_text<std::int16_t>(seed);
-        expect_random_text<std::uint16_t>(seed);
-        expect_random_text<std::int32_t>(seed);
-        expect_random_text<std::uint32_t>(seed);
-        expect_random_text<std::int64_t>(seed);
-        expect_random_text<std::uint64_t>(seed);
-    }
+// The property: parse of one drawn text agrees with the reference and the
+// oracle for each Integer type.
+void test_random_texts_agree_with_the_reference_and_the_oracle(PropertyPlan const& plan) {
+    property(kTest, plan, "parse of a drawn text agrees with the reference and the oracle", RunCount{20000},
+             [](Draw& draw) noexcept {
+                 ::foundation::core::FixedList<char, kMaxTextCharacters> const characters = draw_text(draw);
+                 return agrees_text<std::int8_t>(characters) && agrees_text<std::uint8_t>(characters)
+                     && agrees_text<std::int16_t>(characters) && agrees_text<std::uint16_t>(characters)
+                     && agrees_text<std::int32_t>(characters) && agrees_text<std::uint32_t>(characters)
+                     && agrees_text<std::int64_t>(characters) && agrees_text<std::uint64_t>(characters);
+             });
 }
 
 // A text that a program builds at run time, in a longer report.
@@ -607,13 +651,13 @@ static_assert(alphabet_character(alphabet_size - 1U) == '\xFF');
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_parse_reads_a_formatted_text();
     test_parse_hex_reads_bare_digits();
     test_each_short_value_reads_back();
     test_each_short_text_agrees_with_the_reference();
-    test_random_values_read_back();
-    test_random_texts_agree_with_the_reference_and_the_oracle();
+    test_random_values_read_back(plan);
+    test_random_texts_agree_with_the_reference_and_the_oracle(plan);
     ::fixy::check::pass(kTest, "test_core_parse: {} texts agree with the reference, and {} with std::from_chars\n",
                         agreed_texts, oracle_texts);
     return 0;

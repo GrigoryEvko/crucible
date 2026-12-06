@@ -9,18 +9,20 @@
 // Philox-seeded bit patterns of each class of value: each bit pattern, the
 // two ends and a middle of each binade, the subnormals, the band of plain
 // integers above the last exact integer, and the floats near each power of
-// ten.
+// ten.  The drawn inputs run as properties of fixy/check/Property.h, which
+// shrink a failure to a simple bit pattern.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/effects/Effect.h>
 
 #include <foundation/Quarantine.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstdint>
 #include <utility>
@@ -34,6 +36,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::decode;
 using ::foundation::core::FixedText;
 using ::foundation::core::format;
@@ -175,20 +181,34 @@ template <class Float>
 // agree ends the test with its bits and its text.
 std::uint64_t agreed_values = 0;
 
+// True when the text of format() is the text of std::to_chars, and that
+// text reads back to the value.
 template <class Float>
-void expect_oracle(Float value, std::uint64_t bits) {
-    FixedText<float_text_capacity> ours;
-    FixedText<float_text_capacity> theirs;
+[[nodiscard]] bool agrees_with_oracle(Float value) {
+    FixedText<float_text_capacity> ours{};
+    FixedText<float_text_capacity> theirs{};
     TextView const text = text_of(ours, value);
-    if (!(text == oracle_text(theirs, value)) || text.size() != oracle_length(value) || !oracle_reads_back(value)) {
-        ::fixy::fatal("the text {} of the float with the bits {} is not the text of std::to_chars", text, bits);
-    }
-    ++agreed_values;
+    bool const is_agreed =
+        text == oracle_text(theirs, value) && text.size() == oracle_length(value) && oracle_reads_back(value);
+    agreed_values += is_agreed ? 1U : 0U;
+    return is_agreed;
 }
 
-void expect_double(std::uint64_t bits) { expect_oracle(double_of(bits), bits); }
+[[nodiscard]] bool agrees_double(std::uint64_t bits) { return agrees_with_oracle(double_of(bits)); }
 
-void expect_float(std::uint32_t bits) { expect_oracle(float_of(bits), bits); }
+[[nodiscard]] bool agrees_float(std::uint32_t bits) { return agrees_with_oracle(float_of(bits)); }
+
+// Ends the test with the bits of a fixed value whose text is not the text
+// of std::to_chars.
+void expect_double(std::uint64_t bits) {
+    if (agrees_double(bits)) return;
+    ::fixy::fatal("the text of the double with the bits {} is not the text of std::to_chars", bits);
+}
+
+void expect_float(std::uint32_t bits) {
+    if (agrees_float(bits)) return;
+    ::fixy::fatal("the text of the float with the bits {} is not the text of std::to_chars", bits);
+}
 
 // The edge values and their exact texts.
 void test_edge_values_have_their_texts() {
@@ -242,25 +262,24 @@ void test_float_mixes_with_other_arguments() {
 
 // Each bit pattern: the high bits choose the binade, so each class of value
 // occurs.
-void test_random_bit_patterns_agree_with_the_oracle() {
-    ::crucible::test::PhiloxStream stream{0x6F72616E676531ULL};
-    for (int round = 0; round < 20000; ++round) {
-        expect_double(stream.next_wide());
-        expect_float(stream.next_word());
-    }
+void test_random_bit_patterns_agree_with_the_oracle(PropertyPlan const& plan) {
+    property(kTest, plan, "the text of each bit pattern agrees with std::to_chars", RunCount{20000},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const double_bits = draw.word();
+                 std::uint32_t const float_bits = draw.integer<std::uint32_t>(0, 0xFFFFFFFFU);
+                 return agrees_double(double_bits) && agrees_float(float_bits);
+             });
 }
 
 // Each binade at its smallest mantissa, where the gap below is half of the
-// gap above, at its largest mantissa and at a random mantissa, with each sign.
+// gap above, and at its largest mantissa, with each sign.
 void test_each_binade_agrees_with_the_oracle() {
-    ::crucible::test::PhiloxStream stream{0x62696E616465ULL};
     for (std::uint64_t biased = 0; biased < 0x7FFU; ++biased) {
         for (std::uint64_t sign = 0; sign < 2U; ++sign) {
             std::uint64_t const base = (sign << 63U) | (biased << 52U);
             expect_double(base);
             expect_double(base | 1U);
             expect_double(base | 0x000FFFFFFFFFFFFFULL);
-            expect_double(base | (stream.next_wide() & 0x000FFFFFFFFFFFFFULL));
         }
     }
     for (std::uint32_t biased = 0; biased < 0xFFU; ++biased) {
@@ -269,26 +288,44 @@ void test_each_binade_agrees_with_the_oracle() {
             expect_float(base);
             expect_float(base | 1U);
             expect_float(base | 0x007FFFFFU);
-            expect_float(base | (stream.next_word() & 0x007FFFFFU));
         }
     }
+}
+
+// A random mantissa of a random binade with each sign, about two runs for
+// each binade of a double.
+void test_random_mantissa_of_each_binade_agrees_with_the_oracle(PropertyPlan const& plan) {
+    property(kTest, plan, "a random mantissa of a binade agrees with std::to_chars", RunCount{4096},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const double_biased = draw.integer<std::uint64_t>(0, 0x7FEU);
+                 std::uint64_t const double_mantissa = draw.integer<std::uint64_t>(0, 0x000FFFFFFFFFFFFFULL);
+                 std::uint32_t const float_biased = draw.integer<std::uint32_t>(0, 0xFEU);
+                 std::uint32_t const float_mantissa = draw.integer<std::uint32_t>(0, 0x007FFFFFU);
+                 std::uint64_t const double_sign = draw.boolean() ? std::uint64_t{1} << 63U : 0U;
+                 std::uint32_t const float_sign = draw.boolean() ? std::uint32_t{1} << 31U : 0U;
+                 return agrees_double(double_sign | (double_biased << 52U) | double_mantissa)
+                     && agrees_float(float_sign | (float_biased << 23U) | float_mantissa);
+             });
 }
 
 // The subnormals, and the band above the last exact integer, where the plain
 // form holds the exact integer: 2^53 to 2^80 for a double and 2^24 to 2^40
 // for a float.
-void test_subnormals_and_wide_integers_agree_with_the_oracle() {
-    ::crucible::test::PhiloxStream stream{0x7375626E6F726DULL};
-    for (int round = 0; round < 4000; ++round) {
-        expect_double(stream.next_wide() & 0x000FFFFFFFFFFFFFULL);
-        expect_float(stream.next_word() & 0x007FFFFFU);
-        // The biased exponent 1023 + 53 gives the binade from 2^53 to 2^54,
-        // and 127 + 24 the binade from 2^24 to 2^25.
-        std::uint64_t const double_binade = 1023U + 53U + stream.below(27U);
-        expect_double((double_binade << 52U) | (stream.next_wide() & 0x000FFFFFFFFFFFFFULL));
-        std::uint32_t const float_binade = 127U + 24U + static_cast<std::uint32_t>(stream.below(16U));
-        expect_float((float_binade << 23U) | (stream.next_word() & 0x007FFFFFU));
-    }
+void test_subnormals_and_wide_integers_agree_with_the_oracle(PropertyPlan const& plan) {
+    property(kTest, plan, "a subnormal and a wide integer agree with std::to_chars", RunCount{4000},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const double_subnormal = draw.integer<std::uint64_t>(0, 0x000FFFFFFFFFFFFFULL);
+                 std::uint32_t const float_subnormal = draw.integer<std::uint32_t>(0, 0x007FFFFFU);
+                 // The biased exponent 1023 + 53 gives the binade from 2^53 to
+                 // 2^54, and 127 + 24 the binade from 2^24 to 2^25.
+                 std::uint64_t const double_binade = 1023U + 53U + draw.integer<std::uint64_t>(0, 26);
+                 std::uint64_t const double_mantissa = draw.integer<std::uint64_t>(0, 0x000FFFFFFFFFFFFFULL);
+                 std::uint32_t const float_binade = 127U + 24U + draw.integer<std::uint32_t>(0, 15);
+                 std::uint32_t const float_mantissa = draw.integer<std::uint32_t>(0, 0x007FFFFFU);
+                 return agrees_double(double_subnormal) && agrees_float(float_subnormal)
+                     && agrees_double((double_binade << 52U) | double_mantissa)
+                     && agrees_float((float_binade << 23U) | float_mantissa);
+             });
 }
 
 // The floats near each power of ten, where the decimal exponent changes,
@@ -312,12 +349,13 @@ void test_powers_of_ten_agree_with_the_oracle() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_edge_values_have_their_texts();
     test_float_mixes_with_other_arguments();
-    test_random_bit_patterns_agree_with_the_oracle();
+    test_random_bit_patterns_agree_with_the_oracle(plan);
     test_each_binade_agrees_with_the_oracle();
-    test_subnormals_and_wide_integers_agree_with_the_oracle();
+    test_random_mantissa_of_each_binade_agrees_with_the_oracle(plan);
+    test_subnormals_and_wide_integers_agree_with_the_oracle(plan);
     test_powers_of_ten_agree_with_the_oracle();
     ::fixy::check::pass(kTest, "test_core_float_format: {} values agree with std::to_chars\n", agreed_values);
     return 0;

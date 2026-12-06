@@ -2632,7 +2632,9 @@ endif()
 foundation_test(test_report_sink_pipe)
 foundation_test(test_core_text)
 foundation_test(test_core_float_format)
+crucible_property_test(test_core_float_format)
 foundation_test(test_core_parse)
+crucible_property_test(test_core_parse)
 
 foundation_neg_compile_test(neg_core_parse_character_type
   "no matching function for call to .parse<char>\\(const char \\[2\\]\\)."
@@ -4997,6 +4999,7 @@ crucible_property_test(test_core_scalar_oracle)
 # The fixed text and the padded text of the Report family give the text of
 # printf for each value, count of decimals, width, side and sign.
 foundation_test(test_core_fixed_text)
+crucible_property_test(test_core_fixed_text)
 
 foundation_neg_compile_test(neg_core_decode_pointer_member
   "no matching function for call to .decode<HoldsAddress>\\(uint64_t\\)."

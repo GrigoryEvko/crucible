@@ -10,7 +10,9 @@
 // side also runs in the three other rounding modes, and it gives the text of
 // the default mode in each.  Each call of the C library stays in the one
 // opt-out region of the class ORACLE, and each function of the region takes
-// and gives plain values and texts of the base only.
+// and gives plain values and texts of the base only.  The drawn values run as
+// properties of fixy/check/Property.h, which shrink a failure to a simple
+// value.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Format.h>
@@ -19,10 +21,12 @@
 #include <foundation/core/Scalar.h>
 #include <foundation/core/Text.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Property.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 
-#include "philox_stream.h"
+#include "property_main.h"
 
 #include <cfenv>
 #include <cstddef>
@@ -32,7 +36,10 @@
 namespace {
 
 namespace core = ::foundation::core;
-using ::crucible::test::PhiloxStream;
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 
 // The capacity of a text of the test: a sign, the 309 digits of the largest
 // double, a point, 20 decimals and a width of at most 255.
@@ -161,37 +168,55 @@ template <std::size_t Decimals, std::size_t Width, core::Align Side, core::SignM
     return text;
 }
 
-// Checks one Fixed form of the value against printf.
+// True when one Fixed form of the value gives the text of printf.
 template <std::size_t Decimals, std::size_t Width, core::Align Side, core::SignMark Sign>
-void check_fixed_form(double value) noexcept {
+[[nodiscard]] bool agrees_fixed_form(double value) noexcept {
+    ++checks_run;
     Text const base = base_fixed<Decimals, Width, Side, Sign>(value);
     Text const oracle = printf_fixed(value, Decimals, Width, Form{.side = Side, .sign = Sign});
-    expect_same(base.view(), oracle.view(), core::TextView{"fixed text"}, core::bit_cast<std::uint64_t>(value));
+    return base.view() == oracle.view();
 }
 
-// The five forms of one count of decimals: no width, a width with each
-// side, and a plus sign with each side.
+// True for the five forms of one count of decimals: no width, a width with
+// each side, and a plus sign with each side.
 template <std::size_t Decimals>
-void check_fixed_forms(double value) noexcept {
-    check_fixed_form<Decimals, 0, core::Align::Right, core::SignMark::NegativeOnly>(value);
-    check_fixed_form<Decimals, 12, core::Align::Right, core::SignMark::NegativeOnly>(value);
-    check_fixed_form<Decimals, 12, core::Align::Left, core::SignMark::NegativeOnly>(value);
-    check_fixed_form<Decimals, 9, core::Align::Right, core::SignMark::Always>(value);
-    check_fixed_form<Decimals, 30, core::Align::Left, core::SignMark::Always>(value);
+[[nodiscard]] bool agrees_fixed_forms(double value) noexcept {
+    return agrees_fixed_form<Decimals, 0, core::Align::Right, core::SignMark::NegativeOnly>(value)
+        && agrees_fixed_form<Decimals, 12, core::Align::Right, core::SignMark::NegativeOnly>(value)
+        && agrees_fixed_form<Decimals, 12, core::Align::Left, core::SignMark::NegativeOnly>(value)
+        && agrees_fixed_form<Decimals, 9, core::Align::Right, core::SignMark::Always>(value)
+        && agrees_fixed_form<Decimals, 30, core::Align::Left, core::SignMark::Always>(value);
 }
 
-// Each count of decimals from Decimals to 20, each in its five forms.
+// True for each count of decimals from Decimals to 20, each in its five
+// forms.
 template <std::size_t Decimals>
-void check_each_decimals(double value) noexcept {
-    check_fixed_forms<Decimals>(value);
-    if constexpr (Decimals < 20) check_each_decimals<Decimals + 1>(value);
+[[nodiscard]] bool agrees_each_decimals(double value) noexcept {
+    bool const is_agreed = agrees_fixed_forms<Decimals>(value);
+    if constexpr (Decimals < 20) {
+        return is_agreed && agrees_each_decimals<Decimals + 1>(value);
+    } else {
+        return is_agreed;
+    }
 }
 
-// The plain form of the counts of decimals from Decimals to Last.
+// True for the plain form of the counts of decimals from Decimals to Last.
 template <std::size_t Decimals, std::size_t Last>
-void check_plain_decimals(double value) noexcept {
-    check_fixed_form<Decimals, 0, core::Align::Right, core::SignMark::NegativeOnly>(value);
-    if constexpr (Decimals < Last) check_plain_decimals<Decimals + 1, Last>(value);
+[[nodiscard]] bool agrees_plain_decimals(double value) noexcept {
+    bool const is_agreed = agrees_fixed_form<Decimals, 0, core::Align::Right, core::SignMark::NegativeOnly>(value);
+    if constexpr (Decimals < Last) {
+        return is_agreed && agrees_plain_decimals<Decimals + 1, Last>(value);
+    } else {
+        return is_agreed;
+    }
+}
+
+// Ends the test with the bits of a fixed value whose text in some form is
+// not the text of printf.
+void expect_each_decimals(double value) noexcept {
+    if (agrees_each_decimals<0>(value)) return;
+    core::fatal("a fixed text of the value with the bits {} is not the text of printf",
+                core::bit_cast<std::uint64_t>(value));
 }
 
 // The edge values: the zeros, the ties at each place, the ends of the
@@ -255,8 +280,8 @@ void test_edge_values() noexcept {
         3450000000.0,
     };
     for (double const value : kEdges) {
-        check_each_decimals<0>(value);
-        check_each_decimals<0>(-value);
+        expect_each_decimals(value);
+        expect_each_decimals(-value);
     }
     constexpr core::FixedArray<std::uint64_t, 9> kSpecialBits{
         0x7FF0000000000000ULL,  // inf
@@ -270,82 +295,81 @@ void test_edge_values() noexcept {
         0x7FEFFFFFFFFFFFFFULL,  // the largest finite value
     };
     for (std::uint64_t const bits : kSpecialBits) {
-        check_each_decimals<0>(core::bit_cast<double>(bits));
+        expect_each_decimals(core::bit_cast<double>(bits));
     }
 }
 
-// Random bits of a fixed seed: each exponent, the subnormals, the
-// infinities and the NaNs, each count of decimals in each form.
-void test_random_bits() noexcept {
-    PhiloxStream stream{0x6D2B79F5A0C3E1B7ULL};
-    for (std::uint32_t draw = 0; draw < 1500; ++draw) {
-        check_each_decimals<0>(core::bit_cast<double>(stream.next_wide()));
-    }
+// Each double: each exponent, the subnormals, the infinities and the NaNs,
+// each count of decimals in each form.
+void test_random_bits(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    property(test, plan, "each fixed text of a double agrees with printf", RunCount{1500}, [](Draw& draw) noexcept {
+        double const value = draw.floating<double>();
+        return agrees_each_decimals<0>(value);
+    });
 }
 
 // Values of a middle magnitude, from 2^-40 to 2^40: random mantissas with
 // a random exponent near the point.
-void test_middle_magnitudes() noexcept {
-    PhiloxStream stream{0x1F83D9ABFB41BD6BULL};
-    for (std::uint32_t draw = 0; draw < 12000; ++draw) {
-        std::uint64_t const mantissa = stream.next_wide() & 0x000FFFFFFFFFFFFFULL;
-        std::uint64_t const exponent = 1023U - 40U + stream.below(81);
-        std::uint64_t const sign = (stream.next_word() & 1U) == 0U ? 0U : 0x8000000000000000ULL;
-        double const value = core::bit_cast<double>(sign | (exponent << 52U) | mantissa);
-        check_plain_decimals<0, 20>(value);
-        check_fixed_form<2, 8, core::Align::Right, core::SignMark::NegativeOnly>(value);
-        check_fixed_form<2, 6, core::Align::Right, core::SignMark::Always>(value);
-        check_fixed_form<1, 4, core::Align::Right, core::SignMark::NegativeOnly>(value);
-    }
+void test_middle_magnitudes(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    property(test, plan, "a fixed text of a middle magnitude agrees with printf", RunCount{12000},
+             [](Draw& draw) noexcept {
+                 std::uint64_t const mantissa = draw.integer<std::uint64_t>(0, 0x000FFFFFFFFFFFFFULL);
+                 std::uint64_t const exponent = 1023U - 40U + draw.integer<std::uint64_t>(0, 80);
+                 std::uint64_t const sign = draw.boolean() ? 0x8000000000000000ULL : 0U;
+                 double const value = core::bit_cast<double>(sign | (exponent << 52U) | mantissa);
+                 return agrees_plain_decimals<0, 20>(value)
+                     && agrees_fixed_form<2, 8, core::Align::Right, core::SignMark::NegativeOnly>(value)
+                     && agrees_fixed_form<2, 6, core::Align::Right, core::SignMark::Always>(value)
+                     && agrees_fixed_form<1, 4, core::Align::Right, core::SignMark::NegativeOnly>(value);
+             });
 }
 
 // Decimal fractions: k / 2^j holds an exact tie at many counts of decimals,
 // and k / 10^j is the nearest double to a decimal fraction, whose exact value
 // lies just above or just below the tie.
-void test_decimal_ties() noexcept {
-    PhiloxStream stream{0x9E3779B97F4A7C15ULL};
-    constexpr core::FixedArray<double, 7> kTenths{1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0};
-    for (std::uint32_t draw = 0; draw < 20000; ++draw) {
-        auto const numerator = static_cast<double>(stream.below(2000000001));
-        double const binary_tie = numerator / static_cast<double>(std::uint64_t{1} << stream.below(12));
+void test_decimal_ties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    property(test, plan, "a fixed text of a decimal tie agrees with printf", RunCount{20000}, [](Draw& draw) noexcept {
+        constexpr core::FixedArray<double, 7> kTenths{1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0};
+        auto const numerator = static_cast<double>(draw.integer<std::uint64_t>(0, 2000000000));
+        std::uint64_t const shift = draw.integer<std::uint64_t>(0, 11);
+        std::size_t const tenth = draw.integer<std::size_t>(0, 6);
+        double const binary_tie = numerator / static_cast<double>(std::uint64_t{1} << shift);
         double const decimal =
-            numerator / kTenths.at(core::Index<7>::check(stream.below(7)).expect("a draw below 7 is an index"));
-        check_plain_decimals<0, 8>(binary_tie);
-        check_plain_decimals<0, 8>(-binary_tie);
-        check_plain_decimals<0, 8>(decimal);
-    }
+            numerator / kTenths.at(core::Index<7>::check(tenth).expect("a draw below 7 is an index"));
+        return agrees_plain_decimals<0, 8>(binary_tie) && agrees_plain_decimals<0, 8>(-binary_tie)
+            && agrees_plain_decimals<0, 8>(decimal);
+    });
 }
 
 // A float writes the text of the double of the same value, as printf
 // promotes a float.
-void test_floats() noexcept {
-    PhiloxStream stream{0xD1B54A32D192ED03ULL};
-    for (std::uint32_t draw = 0; draw < 4000; ++draw) {
-        float const value = core::bit_cast<float>(stream.next_word());
+void test_floats(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    property(test, plan, "the fixed text of a float agrees with printf", RunCount{4000}, [](Draw& draw) noexcept {
+        float const value = draw.floating<float>();
+        ++checks_run;
         Text base{};
         static_cast<void>(core::format(base, "{}", core::Fixed<3>{value}));
         Text const oracle = printf_fixed(static_cast<double>(value), 3, 0, Form{});
-        expect_same(base.view(), oracle.view(), core::TextView{"fixed text of a float"},
-                    core::bit_cast<std::uint64_t>(static_cast<double>(value)));
-    }
+        return base.view() == oracle.view();
+    });
 }
 
 // The base side runs in each rounding mode, and the oracle in the default
 // mode: the text does not change with the mode.
-void test_rounding_modes() noexcept {
-    PhiloxStream stream{0x94D049BB133111EBULL};
-    constexpr core::FixedArray<Rounding, 3> kModes{Rounding::Upward, Rounding::Downward, Rounding::TowardZero};
-    for (Rounding const mode : kModes) {
-        for (std::uint32_t draw = 0; draw < 1000; ++draw) {
-            double const value = static_cast<double>(stream.below(2000000001)) / 1024.0;
-            set_rounding(mode);
-            Text const base = base_fixed<3, 0, core::Align::Right, core::SignMark::NegativeOnly>(value);
-            set_rounding(Rounding::Nearest);
-            Text const oracle = printf_fixed(value, 3, 0, Form{});
-            expect_same(base.view(), oracle.view(), core::TextView{"fixed text in a rounding mode"},
-                        core::bit_cast<std::uint64_t>(value));
-        }
-    }
+// A run draws each mode, the mode to the nearest too, and the body sets the
+// mode back to the nearest before the oracle runs.
+void test_rounding_modes(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept {
+    property(test, plan, "a fixed text in each rounding mode agrees with printf", RunCount{4000},
+             [](Draw& draw) noexcept {
+                 Rounding const mode = draw.enumerator<Rounding>();
+                 double const value = static_cast<double>(draw.integer<std::uint64_t>(0, 2000000000)) / 1024.0;
+                 ++checks_run;
+                 set_rounding(mode);
+                 Text const base = base_fixed<3, 0, core::Align::Right, core::SignMark::NegativeOnly>(value);
+                 set_rounding(Rounding::Nearest);
+                 Text const oracle = printf_fixed(value, 3, 0, Form{});
+                 return base.view() == oracle.view();
+             });
 }
 
 // Checks one padded text of each literal against printf.
@@ -426,13 +450,13 @@ void test_cut_in_a_small_buffer() noexcept {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_edge_values();
-    test_random_bits();
-    test_middle_magnitudes();
-    test_decimal_ties();
-    test_floats();
-    test_rounding_modes();
+    test_random_bits(test, plan);
+    test_middle_magnitudes(test, plan);
+    test_decimal_ties(test, plan);
+    test_floats(test, plan);
+    test_rounding_modes(test, plan);
     test_padded();
     test_cut_in_a_small_buffer();
     core::report(core::Sink::Out, "test_core_fixed_text: {} texts agree with printf\n", checks_run);
