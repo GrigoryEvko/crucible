@@ -12,8 +12,8 @@
 # garbage collection at each opportunity, and each collection keeps the copy of
 # the body (30).  It reads the instance of a template, whose body the unit makes
 # at its end (35), one time.  The compile checked reads the same unit with the
-# argument route-check, so each use of a kept answer of route.cpp after a
-# collection, also a target of the rule, walks the answer again.  The owner of
+# argument kept-check, so each use of a kept answer of route.cpp or of escape.cpp
+# after a collection, also a target of the rule, walks the answer again.  The owner of
 # each unit is a class of the base, because the rule trusts by_arguments only
 # there.
 
@@ -57,7 +57,7 @@ finding collected view-escape stored-borrow src/collected.cpp:30:9 | borrow of t
 finding collected view-escape escaped-borrow src/collected.cpp:35:22 | borrow of the local local
 finding collected quarantine raw-pointer-object src/collected.cpp:33:21 | (unnamed)
 compile checked src/collected.cpp errors=collected
-flag checked -freflection --param=ggc-min-expand=0 --param=ggc-min-heapsize=0 -fplugin-arg-crucible_quarantine-route-check=on
+flag checked -freflection --param=ggc-min-expand=0 --param=ggc-min-heapsize=0 -fplugin-arg-crucible_quarantine-kept-check=on
 exit checked fail
 finding checked view-escape stored-borrow src/collected.cpp:30:9 | borrow of the local local into the parameter out
 finding checked view-escape escaped-borrow src/collected.cpp:35:22 | borrow of the local local

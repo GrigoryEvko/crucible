@@ -143,7 +143,7 @@
 # of a closure that captures it outlives the list, and a door that only runs a
 # closure, as update, keeps no borrow of its captures.  The pointer member is a
 # quarantine line.
-# The unit kept runs with the argument route-check, so each use of a kept answer of
+# The unit kept runs with the argument kept-check, so each use of a kept answer of
 # route.cpp walks the answer again, and an answer that keeps the first reading in a
 # later body stops the compile with an error of the check.  A lookup declares the
 # copy assignment of a class between two bodies, deleted, and keep_taken_owners of
@@ -316,7 +316,7 @@ exit appends pass
 finding appends quarantine raw-pointer-object src/appends.cpp:23:16 | at
 
 compile kept src/kept.cpp
-flag kept -freflection -fplugin-arg-crucible_quarantine-route-check=on
+flag kept -freflection -fplugin-arg-crucible_quarantine-kept-check=on
 exit kept pass
 
 compile member_moves src/member_moves.cpp must-consume=on

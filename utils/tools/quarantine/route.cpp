@@ -97,7 +97,7 @@
 //     member is declared inside a reading, because no walk instantiates a
 //     template or declares a member.  An answer with an unread part outside the
 //     family, such as an open question of holds_borrow, holds only until
-//     begin_route_reading().  The argument route-check of plugin.cpp walks each
+//     begin_route_reading().  The argument kept-check of plugin.cpp walks each
 //     kept answer again at each use, and gives an error at a difference.
 //
 //     A collection can free a tree.  The tree of each fact and each typed target
@@ -155,10 +155,6 @@ ReadFacts* facts_in_progress = nullptr;
 
 // The number of the reading in progress, which begin_route_reading() counts.
 unsigned reading_number = 1;
-
-// True when each use of a kept answer walks the answer again and compares (the
-// argument route-check of plugin.cpp).
-bool is_route_check = false;
 
 // True in such a walk again, which reads no open answer and keeps no answer.
 bool is_check_walk = false;
@@ -220,7 +216,7 @@ void add_id(TypeSet& set, unsigned id) {
 bool has_id(const TypeSet& set, unsigned id) { return std::binary_search(set.begin(), set.end(), id); }
 
 // True when an answer and the answer of a walk again are the same (the argument
-// route-check).  An owner compares the sets that it names.
+// kept-check).  An owner compares the sets that it names.
 bool is_same_answer(bool one, bool other) { return one == other; }
 
 bool is_same_answer(const TypeSet& one, const TypeSet& other) { return one == other; }
@@ -251,7 +247,7 @@ bool is_same_answer(const std::vector<OwnerClass>& one, const std::vector<OwnerC
 template <typename Answer>
 class RouteAnswers {
 public:
-    // NAME is the name of the question in the error of the argument route-check.
+    // NAME is the name of the question in the error of the argument kept-check.
     explicit RouteAnswers(const char* name) : name_(name) {}
 
     // The answer for KEY, which MAKE gives one time, and again after a change of
@@ -269,7 +265,7 @@ public:
         auto& open = open_[is_wide_reading ? 1 : 0];
         auto kept = open.find(key);
         if (kept != open.end() && holds(kept->second)) {
-            if (is_route_check) {
+            if (checks_kept_answers) {
                 check_again(kept->second, make);
             }
             give_to_answer_in_progress(kept->second);
@@ -334,7 +330,7 @@ private:
     }
 
     // Walks the answer of OPEN again, as a new reading does, and gives an error
-    // when the new answer differs (the argument route-check).
+    // when the new answer differs (the argument kept-check).
     template <typename Make>
     void check_again(const OpenAnswer& open, Make make) {
         if (open.reading != 0) {
@@ -1178,8 +1174,6 @@ void begin_route_reading(bool is_wide) {
     is_wide_reading = is_wide;
     ++reading_number;
 }
-
-void check_route_answers() { is_route_check = true; }
 
 bool have_common_type(const TypeSet& first, const TypeSet& second) {
     auto one = first.begin();

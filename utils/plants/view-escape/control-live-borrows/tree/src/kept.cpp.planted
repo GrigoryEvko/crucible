@@ -1,5 +1,5 @@
 // The facts that an answer of the borrow route reads and that change between two
-// bodies (the answers of route.cpp).  The unit runs with the argument route-check,
+// bodies (the answers of route.cpp).  The unit runs with the argument kept-check,
 // so each use of a kept answer walks the answer again and compares.
 //
 // A class of the base that keeps its blocks has a deleted move constructor and an

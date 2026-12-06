@@ -146,6 +146,16 @@
 //   holds a borrow, so it reads the body again at the end of the unit, on a copy
 //   (the kept bodies of plugin.cpp).  Only the last reading gives findings.
 //
+// Kept answers
+//   The rule keeps two answers to the end of the unit: whether a type holds a
+//   borrow, and whether it holds a borrow that the statics read.  The key of
+//   each answer is a TYPE_UID, which no collection reuses, so no table holds a
+//   tree.  A table keeps only an answer whose walk read each part, so no class
+//   that the unit completes later changes it.  The argument kept-check of
+//   plugin.cpp walks each kept answer again at each use, and gives an error at a
+//   difference.  The targets and the held types of a type are kept answers of
+//   route.cpp (the answers there).
+//
 // Stores
 //   A function can also keep a borrow past its frame with no return: it
 //   stores the borrow into an object that outlives the frame.  Such an object
@@ -263,7 +273,10 @@ struct EscapeNames {
 
 EscapeNames escape_names;
 
-// The answers of holds_borrow and of holds_unstatic_borrow (ReachWalk).
+// The answers of holds_borrow and of holds_unstatic_borrow (ReachWalk), by
+// TYPE_UID, which no collection reuses.  A walk keeps only a final answer, and
+// no collection runs inside a walk, so the tables hold no tree and each answer
+// holds to the end of the unit (the collections of plugin.h).
 ReachAnswers borrow_classes;
 ReachAnswers unstatic_borrow_classes;
 
@@ -529,12 +542,44 @@ struct BorrowAnswer {
     bool is_open = false;
 };
 
+// The answer of a walk of the borrows of TYPE that REACH reads, with the
+// answers ANSWERS: whether the type holds such a borrow, and whether the "no"
+// can change.  Complexity: linear in the classes that the type reaches
+// (ReachWalk).
+struct ReachResult {
+    bool holds = false;
+    bool is_open = false;
+};
+
+ReachResult walk_reach(tree type, ReachAnswers& answers, BorrowReach reach) {
+    ReachWalk walk(answers);
+    bool const holds = reaches_borrow(type, walk, 0, reach);
+    return ReachResult{holds, !holds && walk.is_open()};
+}
+
+// The answer of REACH for TYPE from the kept table ANSWERS.  Under the argument
+// kept-check of plugin.cpp, a walk with a new table gives the answer again,
+// and a difference is an error.  That walk leaves the count of the unread parts
+// as it was.
+ReachResult kept_reach(tree type, ReachAnswers& answers, BorrowReach reach) {
+    ReachResult const kept = walk_reach(type, answers, reach);
+    if (checks_kept_answers) {
+        unsigned const unread = unread_parts;
+        ReachAnswers fresh;
+        ReachResult const again = walk_reach(type, fresh, reach);
+        unread_parts = unread;
+        if (again.holds != kept.holds || again.is_open != kept.is_open) {
+            error("quarantine: a kept answer of the borrows of view-escape differs from a new walk of its type; a "
+                  "fact that the answer read changed after the walk (the kept answers of escape.cpp)");
+        }
+    }
+    return kept;
+}
+
 // Complexity: linear in the classes that the type reaches (ReachWalk).
 BorrowAnswer borrow_answer(tree type) {
-    ReachWalk walk(borrow_classes);
-    bool const holds = reaches_borrow(type, walk, 0, BorrowReach::each);
-    bool const is_open = !holds && walk.is_open();
-    return BorrowAnswer{holds || (is_open && open_answer == OpenAnswer::each), !holds, is_open};
+    ReachResult const reach = kept_reach(type, borrow_classes, BorrowReach::each);
+    return BorrowAnswer{reach.holds || (reach.is_open && open_answer == OpenAnswer::each), !reach.holds, reach.is_open};
 }
 
 // True when TYPE can hold a borrow, and true when it can hold none.
@@ -2469,10 +2514,7 @@ void on_pre_genericize(void* gcc_data, void*) {
 // True when TYPE holds a borrow type of the base whose template arguments
 // name no StaticStorageBrand (the statics).  Complexity: linear in the
 // classes that the type reaches (ReachWalk).
-bool holds_unstatic_borrow(tree type) {
-    ReachWalk walk(unstatic_borrow_classes);
-    return reaches_borrow(type, walk, 0, BorrowReach::unstatic);
-}
+bool holds_unstatic_borrow(tree type) { return kept_reach(type, unstatic_borrow_classes, BorrowReach::unstatic).holds; }
 
 // The callback of cp_walk_tree that finds an address of an object that has no
 // static storage in an initializer: a local, a parameter, a temporary or a
@@ -2544,11 +2586,6 @@ bool has_static_constant_initializer(tree decl) {
     }
     ReadClasses visited;
     return !holds_mutable_borrow(TREE_TYPE(decl), visited, 0);
-}
-
-void on_collection(void*, void*) {
-    borrow_classes.clear();
-    unstatic_borrow_classes.clear();
 }
 
 }  // namespace
@@ -2713,7 +2750,6 @@ void register_view_escape(const char* plugin_name) {
     escape_names.fixy = get_identifier("fixy");
     escape_names.std_name = get_identifier("std");
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize, nullptr);
-    register_callback(plugin_name, PLUGIN_GGC_START, on_collection, nullptr);
 }
 
 }  // namespace crucible_plugin
