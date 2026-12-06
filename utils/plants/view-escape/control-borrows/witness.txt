@@ -39,7 +39,10 @@
 # each object names no object of a borrow class: the reference that a temporary
 # Ref gives names the target of the Ref, also when the class of the target holds
 # an erased address (80).  A pointer to void with no const names no local that a
-# const member lends (91).  The pointers are quarantine lines.
+# const member lends (91).  A pointer at a parameter of a door is a pointer value:
+# a handle whose target holds no int names no local int at a pointer to int
+# (109), and a number that a door gives from a pointer to const void names no
+# local (121).  The pointers are quarantine lines.
 
 compile borrows src/borrows.cpp
 flag borrows -freflection
@@ -79,3 +82,6 @@ finding erased quarantine raw-pointer-object src/erased.cpp:68:13 | address_besi
 finding erased quarantine raw-pointer-object src/erased.cpp:70:13 | address_beside_a_temporary_config
 finding erased quarantine raw-pointer-object src/erased.cpp:86:25 | get
 finding erased quarantine raw-pointer-object src/erased.cpp:89:7 | data_of_a_local_allocation
+finding erased quarantine raw-pointer-object src/erased.cpp:102:13 | header
+finding erased quarantine raw-pointer-object src/erased.cpp:105:24 | first
+finding erased quarantine raw-pointer-object src/erased.cpp:112:38 | data

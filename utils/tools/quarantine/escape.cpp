@@ -30,11 +30,19 @@
 //   view(), get(), append(), and the constructors of a View and a Ref.  A
 //   function or a constructor outside the base, a helper or a closure, can pass
 //   such a borrow on.  So the rule follows a call of each function:
-//     * an argument by reference or by pointer names an object.  When the type
-//       of the object holds a borrow, the result can carry that borrow on, as
+//     * an argument by reference names an object.  When the type of the
+//       object holds a borrow, the result can carry that borrow on, as
 //       expect() of a Result of a Ref does, so the origins are the origins of
 //       the object.  Each other object, such as an owner or an int, is the
-//       object that the result borrows
+//       object that the result borrows.  So does the object parameter of a
+//       member
+//     * an argument at each other parameter of pointer type is a pointer
+//       value, as the data of from_blob(void*) is.  When a borrow of the
+//       result can carry on a borrow of the type of the parameter
+//       (could_forward), the origins are the origins of the pointer.  So the
+//       result of a pointer to void names the object of the pointer, and a
+//       result whose target no int holds names no object of a pointer to int
+//       (the pointer values)
 //     * an argument by value whose type holds a borrow gives its own origins,
 //       as the Ref of erase_brand(ref) does
 //     * a constructor builds the object of its first argument, which is no
@@ -1575,7 +1583,21 @@ public:
             ObjectPlace const place = is_by_value   ? ObjectPlace::by_value_parameter
                                     : is_const_lend ? ObjectPlace::lent_as_const
                                                     : ObjectPlace::lent;
-            bool const is_value = add_reference_argument(argument, lend, result, out, depth + 1, reading, place);
+            // An argument at a parameter of pointer type is a pointer value, as
+            // the data of from_blob(void*) is: the result names what the pointer
+            // names when a borrow of the result can carry on a borrow of the
+            // parameter type (the pointer values).  The object parameter of a
+            // member lends its object.
+            bool const is_pointer_parameter =
+                !(is_member && index == 0) && parameter != NULL_TREE && TREE_CODE(parameter) == POINTER_TYPE;
+            bool is_value = true;
+            if (is_pointer_parameter) {
+                if (could_forward(result, parameter, runs_)) {
+                    add_origins(argument, out, depth + 1);
+                }
+            } else {
+                is_value = add_reference_argument(argument, lend, result, out, depth + 1, reading, place);
+            }
             is_lend_taken = is_lend_taken || is_value;
             if (is_moved) {
                 add_object(argument_object(argument), moved, depth + 1);
@@ -1646,13 +1668,17 @@ public:
     // reading).  The reading of an origin stops at a borrow class (the parts of
     // a borrow): an origin that is a Ref or a View, or a list of them, names its
     // target and holds no part of it, so a result that names that target names
-    // no part of the origin.
+    // no part of the origin.  A copy or a move of a class names each object that
+    // its source names, also an origin of a pointer value (the pointer values),
+    // so a carrier of the class of the result keeps each origin.
     void add_named_origins(tree expression, tree result, std::vector<tree>& out, int depth) {
         PartsOfBorrow const borrows = PartsOfBorrow::stop;
         tree carrier = expression != NULL_TREE ? TREE_TYPE(expression) : NULL_TREE;
         if (carrier != NULL_TREE && TREE_CODE(carrier) == REFERENCE_TYPE) {
             carrier = TREE_TYPE(carrier);
         }
+        bool const is_copy_of_result = carrier != NULL_TREE && result != NULL_TREE && CLASS_TYPE_P(carrier)
+                                    && TYPE_MAIN_VARIANT(carrier) == TYPE_MAIN_VARIANT(result);
         // The walk of the targets of the carrier runs only for an origin that
         // the held reading does not name, and at most one time.
         enum class CarrierBytes : std::uint8_t {
@@ -1684,7 +1710,7 @@ public:
             // type, so it can hold each target of the result (the marked
             // owners).
             bool const holds_each_type = type != NULL_TREE && owns_its_storage(type);
-            bool const is_named = holds_each_type
+            bool const is_named = is_copy_of_result || holds_each_type
                                || could_name(result, type, Lend::part, runs_, ByteReading::held_bytes, borrows)
                                || names_by_bytes(type);
             if (origin != NULL_TREE && is_named) {

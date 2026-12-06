@@ -91,4 +91,34 @@ void* data_of_a_local_allocation() noexcept {
     return local.get();
 }
 
+// A pointer at a parameter of a door is a pointer value: a handle whose target
+// holds no int names no local int at a pointer to int, and a number that a door
+// gives from a pointer to const void names no local.
+struct Header {
+    float scale = 0.0F;
+};
+
+struct Wrapped {
+    Header* header = nullptr;
+};
+
+Wrapped wrap_ints(int* first) noexcept;
+
+Wrapped wrapped_of_a_local_int() noexcept {
+    int local = 0;
+    return wrap_ints(&local);
+}
+
+unsigned long hash_bytes(void const* data) noexcept;
+
+struct Keyed {
+    fc::Ref<Counter> counter;
+    unsigned long digest = 0;
+};
+
+Keyed keyed_beside_a_local(fc::Ref<Counter> counter) noexcept {
+    Counter local{};
+    return Keyed{counter, hash_bytes(&local)};
+}
+
 }  // namespace planted

@@ -52,4 +52,38 @@ void* cache_of_a_local() noexcept {
     return local.cache_address();
 }
 
+// A pointer to void at a parameter of a door is a pointer value, so a handle
+// that the door gives from the address of a local names the local, as a tensor
+// of from_blob over a local buffer does.  A move of a named handle names each
+// object that the handle names.
+struct BlobImpl {
+    long size = 0;
+};
+
+struct Blob {
+    BlobImpl* impl = nullptr;
+};
+
+Blob wrap_blob(void* data) noexcept;
+
+Blob blob_of_a_local() noexcept {
+    float local = 0.0F;
+    return wrap_blob(&local);
+}
+
+struct OwnedBlob {
+    BlobImpl* impl = nullptr;
+    OwnedBlob() noexcept = default;
+    OwnedBlob(OwnedBlob&& other) noexcept;
+    ~OwnedBlob();
+};
+
+OwnedBlob wrap_owned_blob(void* data) noexcept;
+
+OwnedBlob named_blob_of_a_local() noexcept {
+    float local = 0.0F;
+    OwnedBlob kept = wrap_owned_blob(&local);
+    return kept;
+}
+
 }  // namespace planted

@@ -56,7 +56,11 @@
 # parameter by value gives a borrow of the parameter (40).  A const member of a
 # class with a mutable member can give a pointer to void with no const to that
 # member with no cast, so such a pointer names a local of the class that the
-# member lends as const (52).  The pointers are quarantine lines.
+# member lends as const (52).  A pointer to void at a parameter of a door is a
+# pointer value, so a handle that the door gives from the address of a local
+# names the local, as a tensor of from_blob over a local buffer does (71).  A
+# move of a named handle names each object that the handle names (86).  The
+# pointers are quarantine lines.
 # The unit getters gives back the raw reference of a getter of the base, which
 # lends a part of its object, past the end of that object: value() of a local
 # Tagged (24) and of a Tagged parameter by value (27), and at() of a local
@@ -213,6 +217,8 @@ finding erased view-escape escaped-borrow src/erased.cpp:27:37 | borrow of the l
 finding erased view-escape escaped-borrow src/erased.cpp:32:41 | borrow of the local local
 finding erased view-escape escaped-borrow src/erased.cpp:40:68 | borrow of the parameter config
 finding erased view-escape escaped-borrow src/erased.cpp:52:32 | borrow of the local local
+finding erased view-escape escaped-borrow src/erased.cpp:71:28 | borrow of the local local
+finding erased view-escape escaped-borrow src/erased.cpp:86:12 | borrow of the local local
 finding erased quarantine raw-pointer-object src/erased.cpp:16:13 | address_of
 finding erased quarantine raw-pointer-object src/erased.cpp:18:13 | address_of_a_local
 finding erased quarantine raw-pointer-object src/erased.cpp:23:7 | writable_address_of
@@ -220,8 +226,14 @@ finding erased quarantine raw-pointer-object src/erased.cpp:25:7 | writable_addr
 finding erased quarantine raw-pointer-object src/erased.cpp:40:13 | address_of_parameter
 finding erased quarantine raw-pointer-object src/erased.cpp:47:25 | cache_address
 finding erased quarantine raw-pointer-object src/erased.cpp:50:7 | cache_of_a_local
+finding erased quarantine raw-pointer-object src/erased.cpp:64:15 | impl
+finding erased quarantine raw-pointer-object src/erased.cpp:67:22 | data
+finding erased quarantine raw-pointer-object src/erased.cpp:75:15 | impl
+finding erased quarantine raw-pointer-object src/erased.cpp:81:33 | data
 error erased src/erased.cpp:20 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error erased src/erased.cpp:27 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error erased src/erased.cpp:32 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error erased src/erased.cpp:40 | this function gives back a borrow of the parameter config, and that object ends with the frame of the function
 error erased src/erased.cpp:52 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error erased src/erased.cpp:71 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+error erased src/erased.cpp:86 | this function gives back a borrow of the local local, and that object ends with the frame of the function
