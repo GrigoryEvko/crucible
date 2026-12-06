@@ -92,6 +92,12 @@ struct MirrorSlot {
     ScopeHash scope_hash{};
     CallsiteHash callsite_hash{};
     OpDepth depth{};
+    // The entry is aligned to a cache line, so the slot is two lines.  The
+    // bytes after the depth are named, so a mirror of 256 slots holds no
+    // padding byte (PaddedListFits of foundation/core/Scalar.h).
+    ::fixy::FixedArray<unsigned char, sizeof(TraceRing::Entry) - sizeof(MetaIndex) - sizeof(ScopeHash)
+                                          - sizeof(CallsiteHash) - sizeof(OpDepth)>
+        pad_after_depth{};
 };
 
 // Populate `e` from RNG.  Keep scalar_types / op_flags legal so that
