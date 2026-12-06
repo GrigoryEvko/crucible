@@ -89,6 +89,12 @@ struct FillOp {
     MetaIndex meta_start{};
     ScopeHash scope_hash{};
     CallsiteHash callsite_hash{};
+    // The entry is aligned to a cache line, so the op is two lines.  The bytes
+    // after the hashes are named, so the list of ops holds no padding byte
+    // (PaddedListFits of foundation/core/Scalar.h).
+    ::fixy::FixedArray<unsigned char,
+                       sizeof(TraceRing::Entry) - sizeof(MetaIndex) - sizeof(ScopeHash) - sizeof(CallsiteHash)>
+        pad_after_callsite_hash{};
 };
 
 using FillOps = ::fixy::FixedArray<FillOp, kTraceOps>;
