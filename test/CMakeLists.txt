@@ -2334,6 +2334,15 @@ crucible_neg_compile_test(neg_built_region_buffer_assignment
 crucible_neg_compile_test(neg_publish_job_captures_this
   "static assertion failed: run_on_publish_stage: the body captures .this. \\(field __this, type \\{anonymous\\}::Owner\\*\\)"
   "Capture the parts that the body uses, not the whole object")
+# A job of the publish stage and a body of the trace build store no borrow
+# outside the call, as a body of a frame door does: a capture by reference of
+# an Option of a View is refused.
+crucible_neg_compile_test(neg_publish_job_keeps_a_view
+  "static assertion failed: run_on_publish_stage: a body of a frame door stores no borrow outside the frame"
+  "StoresNoBorrowOutside of foundation/core/CaptureStore.h")
+crucible_neg_compile_test(neg_trace_build_body_keeps_a_view
+  "static assertion failed: with_trace_build_state: a body of a frame door stores no borrow outside the frame"
+  "StoresNoBorrowOutside of foundation/core/CaptureStore.h")
 # A build of a trace outside the pipeline writes the state of the trace build
 # of the build stage, so only a Stopped handle lends that state in a frame.  No
 # reference to the state leaves the frame, and no body of the frame reaches a

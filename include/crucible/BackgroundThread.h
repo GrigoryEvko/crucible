@@ -1033,14 +1033,13 @@ public:
     // A job of run_on_publish_stage.  A job that gives a value gives one that
     // the door can build empty and then assign, such as an Option.
     //
-    // The gate states no StoresNoBorrowOutside of the gates of a frame body.
-    // The reach walk and the closure check of the door hold the store routes
-    // of a job: a capture that reaches the thread or its view, and a write of
-    // a capture through a borrow that is not const of a type that is not
-    // Sendable.  The store walk of foundation/core/CaptureStore.h reads an
-    // owner or an arena, such as a BuiltRegion, a scratch arena or a log, as
-    // a holder of borrow slots, so it would refuse correct jobs that move or
-    // write such an object.
+    // The door refuses a job that stores a borrow outside the call, as a door
+    // of a frame refuses such a body (StoresNoBorrowOutside of
+    // foundation/core/CaptureStore.h), after the closure check and the reach
+    // walk, so a job that they refuse gives their one error.  The reach walk
+    // and the closure check hold the other store routes of a job: a capture
+    // that reaches the thread or its view, and a write of a capture through a
+    // borrow that is not const of a type that is not Sendable.
     template <typename Job>
     static constexpr bool is_publish_stage_job_v =
         std::is_nothrow_invocable_v<Job&, PublishStageView&, PublishStage const&>
@@ -1117,6 +1116,9 @@ private:
                       "run_on_publish_stage: a capture of the job reaches a BackgroundThread, such as a Ref, a "
                       "reference or a pointer of it.  The job then reaches the state of each stage.  Capture no "
                       "BackgroundThread: the PublishStageView of the job gives the doors of the publish stage");
+        static_assert(!verdict.is_admitted() || reaches_background_thread_(^^std::remove_cvref_t<Job>)
+                          || ::foundation::core::StoresNoBorrowOutside<Job>,
+                      "run_on_publish_stage: " CRUCIBLE_STORING_BODY_REFUSAL);
         if constexpr (std::is_void_v<Value>) {
             auto with_owner = [&job, this](PublishStage const& stage) noexcept {
                 PublishStageView view{*this};
@@ -2309,12 +2311,12 @@ public:
 
     // A body of with_trace_build_state.
     //
-    // The gate states no StoresNoBorrowOutside of the gates of a frame body.
-    // TraceBuildState has no public part, so a stored borrow of the state names
-    // the state, and the reach walk of the door refuses it.  The store walk of
-    // foundation/core/CaptureStore.h reads an owner or an arena, such as a
-    // BuiltRegion, a scratch arena or a log, as a holder of borrow slots, so it
-    // would refuse correct bodies that write such an object.
+    // The door refuses a body that stores a borrow outside the call, as a door
+    // of a frame refuses such a body (StoresNoBorrowOutside of
+    // foundation/core/CaptureStore.h), after the reach walk, so a body that the
+    // reach walk refuses gives its one error.  TraceBuildState has no public
+    // part, so a stored borrow of the state names the state, and the reach
+    // walk of the door refuses it.
     template <class Body>
     static constexpr bool is_trace_build_body_v =
         std::is_nothrow_invocable_v<Body&, TraceBuildState&> && ::foundation::linear::HoldsNoLinearValue<Body>;
@@ -2337,6 +2339,9 @@ private:
         static_assert(!reaches_build_state_(^^std::remove_cvref_t<Body>),
                       "with_trace_build_state: a capture of the body reaches the state of the trace build, a "
                       "BackgroundThread or a class that the walk cannot read.  Capture the parts that the body uses");
+        static_assert(reaches_build_state_(^^std::remove_cvref_t<Body>)
+                          || ::foundation::core::StoresNoBorrowOutside<Body>,
+                      "with_trace_build_state: " CRUCIBLE_STORING_BODY_REFUSAL);
         static_assert(!reaches_build_state_(^^Value),
                       "with_trace_build_state: the value of the body reaches the state of the trace build, a "
                       "BackgroundThread or a class that the walk cannot read.  Give the region or a plain value");
