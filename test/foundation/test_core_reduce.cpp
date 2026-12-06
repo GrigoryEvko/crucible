@@ -1,17 +1,22 @@
 // Tests of foundation/core/Reduce.h: the tree sum against a naive tree of
 // the same rule, for each count of lanes and for the counts around each
 // power of two; the split into grains in random orders and for 1, 2, 4, 8
-// and 64 shards; the error bound; the sum of runs and the segments.
+// and 64 shards; the error bound; the sum of runs and the segments.  The
+// data of each run is a fixed Philox stream.  The orders of the grains and
+// the cuts of the segments run as properties of fixy/check/Property.h, which
+// shrink a failure to a small change of the plain order or of the plain cuts.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/effects/Effect.h>
 
 #include "nan_outputs.h"
 #include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +30,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::HeapArray;
 using ::foundation::core::View;
 using ::foundation::core::with_mut;
@@ -161,22 +170,34 @@ void test_left_fold_differs_from_the_tree() {
     CRUCIBLE_TEST_ASSERT(kTest, !same_bits(left_fold(all), ::foundation::core::sum_by_tree(all)));
 }
 
-// The positions 0 to count - 1 in an order that the stream draws.
-[[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, ::crucible::test::PhiloxStream& stream) noexcept {
-    HeapArray<std::size_t> order = ::foundation::core::mint_heap_array(test_alloc(), count, std::size_t{0});
-    order = with_mut(std::move(order), [&stream, count](auto slots) noexcept {
-        for (std::size_t index = 0; index < count; ++index) {
-            auto slot = slots.get_mut(index).expect("a test reads an element at or past the count of its View");
-            *slot = index;
-        }
-        for (std::size_t index = count; index > 1; --index) {
-            std::size_t const other = stream.below(index);
+// The positions 0 to count - 1 in their order.
+[[nodiscard]] HeapArray<std::size_t> build_plain_order(std::size_t count) noexcept {
+    return ::foundation::core::mint_heap_array_with<std::size_t>(test_alloc(), count,
+                                                                 [](std::size_t index) noexcept { return index; });
+}
+
+// The positions 0 to count - 1 in an order that the run draws: a shuffle
+// from the last position down, in which the word zero keeps a position in
+// place.  So a failure shrinks toward the plain order.  The run draws each
+// swap before the frame of the order opens.  Complexity: O(count).
+[[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, Draw& draw) noexcept {
+    std::size_t const swap_count = count < 2 ? 0 : count - 1;
+    HeapArray<std::size_t> const others = ::foundation::core::mint_heap_array_with<std::size_t>(
+        test_alloc(), swap_count, [&draw, count](std::size_t step) noexcept {
+            std::size_t const index = count - step;
+            return index - 1 - draw.integer<std::size_t>(0, index - 1);
+        });
+    HeapArray<std::size_t> order = build_plain_order(count);
+    order = with_mut(std::move(order), [&others, count](auto slots) noexcept {
+        std::size_t index = count;
+        for (std::size_t const other : others) {
             std::size_t const kept =
                 *slots.get(index - 1).expect("a test reads an element at or past the count of its View");
             auto last = slots.get_mut(index - 1).expect("a test reads an element at or past the count of its View");
             *last = *slots.get(other).expect("a test reads an element at or past the count of its View");
             auto drawn = slots.get_mut(other).expect("a test reads an element at or past the count of its View");
             *drawn = kept;
+            --index;
         }
     });
     return order;
@@ -189,22 +210,51 @@ void test_left_fold_differs_from_the_tree() {
     return shard * smaller + (shard < larger ? shard : larger);
 }
 
+// The orders of a split into shards: the order of the shards, and for each
+// shard the order of the offsets of its grains, at the positions of its
+// grains.
+struct ShardOrders {
+    HeapArray<std::size_t> shards{};
+    HeapArray<std::size_t> grains{};
+};
+
+// The orders of a split of grains into shards: the order of the shards, and
+// the order of the grains of each shard, from order_of, which gives an order
+// of the positions 0 to count - 1 for a count.
+template <class OrderOf>
+[[nodiscard]] ShardOrders build_orders(std::size_t grains, std::size_t shards, OrderOf order_of) noexcept {
+    ShardOrders orders{};
+    orders.shards = order_of(shards);
+    orders.grains = ::foundation::core::mint_heap_array(test_alloc(), grains, std::size_t{0});
+    for (std::size_t shard = 0; shard < shards; ++shard) {
+        std::size_t const first = shard_start(grains, shards, shard);
+        HeapArray<std::size_t> const local = order_of(shard_start(grains, shards, shard + 1) - first);
+        orders.grains = with_mut(std::move(orders.grains), [&local, first](auto slots) noexcept {
+            std::size_t position = first;
+            for (std::size_t const offset : local) {
+                auto slot = slots.get_mut(position).expect("a test reads an element at or past the count of its View");
+                *slot = offset;
+                ++position;
+            }
+        });
+    }
+    return orders;
+}
+
 // The partials of a split into grains of Grain, computed by shards shards in
-// an order that the stream draws.  Each shard takes a proportional cut of the
-// grains, as a parallel loop does, and computes its grains in a drawn order.
-// Each grain writes its partial through a frame of its own.
+// the orders.  Each shard takes a proportional cut of the grains, as a
+// parallel loop does, and computes its grains in its order.  Each grain
+// writes its partial through a frame of its own.
 template <std::size_t Grain>
-[[nodiscard]] float sum_by_shards(View<float const> run, std::size_t shards,
-                                  ::crucible::test::PhiloxStream& stream) noexcept {
+[[nodiscard]] float sum_by_shards(View<float const> run, std::size_t shards, ShardOrders const& orders) noexcept {
     std::size_t const grains = ::foundation::core::count_tree_grains<Grain>(run.size());
     HeapArray<float> partials = ::foundation::core::mint_heap_array(test_alloc(), grains, 0.0f);
-    HeapArray<std::size_t> const shard_order = draw_order(shards, stream);
-    partials = with_mut(std::move(partials), [run, grains, shards, &shard_order, &stream](auto slots) noexcept {
-        for (std::size_t const shard : shard_order) {
+    View<std::size_t const> const grain_orders{orders.grains.view()};
+    partials = with_mut(std::move(partials), [run, grains, shards, &orders, grain_orders](auto slots) noexcept {
+        for (std::size_t const shard : orders.shards) {
             std::size_t const first = shard_start(grains, shards, shard);
             std::size_t const count = shard_start(grains, shards, shard + 1) - first;
-            HeapArray<std::size_t> const grain_order = draw_order(count, stream);
-            for (std::size_t const offset : grain_order) {
+            for (std::size_t const offset : grain_orders.window(first, count).expect("the grains of the shard")) {
                 ::fixy::FixedArray<float, 1> const one =
                     ::fixy::build_fixed_array<float, 1>([run, first, offset](auto own) noexcept {
                         ::foundation::core::sum_grains_by_tree(
@@ -221,25 +271,81 @@ template <std::size_t Grain>
     return ::foundation::core::sum_by_tree(View<float const>{partials.view()});
 }
 
-// Each grain, each shard count and each drawn order give the bits of the
-// tree sum of the run.
+// The width of the grains of a split.
+enum class GrainWidth : std::uint8_t {
+    width_1,
+    width_16,
+    width_256,
+    width_4096
+};
+
+// The tree sum of the run, split into grains of the width by shards shards,
+// in the orders that order_of gives.
+template <class OrderOf>
+[[nodiscard]] float sum_by_shards_of_width(View<float const> run, std::size_t shards, GrainWidth width,
+                                           OrderOf order_of) noexcept {
+    namespace core = ::foundation::core;
+    switch (width) {
+        case GrainWidth::width_1:
+            return sum_by_shards<1>(run, shards,
+                                    build_orders(core::count_tree_grains<1>(run.size()), shards, order_of));
+        case GrainWidth::width_16:
+            return sum_by_shards<16>(run, shards,
+                                     build_orders(core::count_tree_grains<16>(run.size()), shards, order_of));
+        case GrainWidth::width_256:
+            return sum_by_shards<256>(run, shards,
+                                      build_orders(core::count_tree_grains<256>(run.size()), shards, order_of));
+        case GrainWidth::width_4096:
+            return sum_by_shards<4096>(run, shards,
+                                       build_orders(core::count_tree_grains<4096>(run.size()), shards, order_of));
+        default:
+            // The enumerator draw and the sweep give only a named width.
+            ::foundation::core::unreachable();
+    }
+}
+
+// The counts of the split tests: each side of each power of two that a grain
+// width takes, to the count of the run.
+constexpr ::fixy::FixedArray<std::size_t, 17> kSplitCounts{1,    2,    3,    15,    16,    17,    255,    256,   257,
+                                                           4095, 4096, 4097, 65535, 65536, 65537, 131071, 131072};
+constexpr ::fixy::FixedArray<std::size_t, 5> kShardCounts{1, 2, 4, 8, 64};
+constexpr ::fixy::FixedArray<GrainWidth, 4> kGrainWidths{GrainWidth::width_1, GrainWidth::width_16,
+                                                         GrainWidth::width_256, GrainWidth::width_4096};
+
+// Each grain width and each shard count give the bits of the tree sum of the
+// run, with the shards and the grains of each shard in their plain order.
 void test_grains_split_the_tree_at_its_nodes() {
     HeapArray<float> const run = draw_floats(std::size_t{1} << 17, 0x7E570004u);
     View<float const> const all{run.view()};
-    ::crucible::test::PhiloxStream stream{0x7E570005u};
-    ::fixy::FixedArray<std::size_t, 17> const counts{1,    2,    3,    15,    16,    17,    255,    256,   257,
-                                                     4095, 4096, 4097, 65535, 65536, 65537, 131071, 131072};
-    ::fixy::FixedArray<std::size_t, 5> const shard_counts{1, 2, 4, 8, 64};
-    for (std::size_t const count : counts) {
+    auto const plain = [](std::size_t count) noexcept { return build_plain_order(count); };
+    for (std::size_t const count : kSplitCounts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
         float const sum = ::foundation::core::sum_by_tree(part);
-        for (std::size_t const shards : shard_counts) {
-            CRUCIBLE_TEST_ASSERT(kTest, same_bits(sum, sum_by_shards<1>(part, shards, stream)));
-            CRUCIBLE_TEST_ASSERT(kTest, same_bits(sum, sum_by_shards<16>(part, shards, stream)));
-            CRUCIBLE_TEST_ASSERT(kTest, same_bits(sum, sum_by_shards<256>(part, shards, stream)));
-            CRUCIBLE_TEST_ASSERT(kTest, same_bits(sum, sum_by_shards<4096>(part, shards, stream)));
+        for (std::size_t const shards : kShardCounts) {
+            for (GrainWidth const width : kGrainWidths) {
+                CRUCIBLE_TEST_ASSERT(kTest, same_bits(sum, sum_by_shards_of_width(part, shards, width, plain)));
+            }
         }
     }
+}
+
+// A drawn count, shard count and grain width, with the shards and the grains
+// of each shard in drawn orders, give the bits of the tree sum of the run.
+void test_grains_in_drawn_orders_split_the_tree_at_its_nodes(PropertyPlan const& plan) {
+    HeapArray<float> const run = draw_floats(std::size_t{1} << 17, 0x7E570004u);
+    View<float const> const all{run.view()};
+    property(
+        kTest, plan, "grains in drawn orders give the bits of the tree sum", RunCount{256}, [all](Draw& draw) noexcept {
+            using ::foundation::core::Index;
+            std::size_t const count =
+                kSplitCounts.at(Index<17>::check(draw.integer<std::size_t>(0, 16)).expect("17 counts"));
+            std::size_t const shards =
+                kShardCounts.at(Index<5>::check(draw.integer<std::size_t>(0, 4)).expect("5 shard counts"));
+            GrainWidth const width = draw.enumerator<GrainWidth>();
+            View<float const> const part = all.window(0, count).expect("the part fits the run");
+            auto const drawn = [&draw](std::size_t order_count) noexcept { return draw_order(order_count, draw); };
+            return same_bits(::foundation::core::sum_by_tree(part), sum_by_shards_of_width(part, shards, width, drawn));
+        });
 }
 
 // The generic grains with an order-sensitive combine: the tree of the
@@ -425,8 +531,9 @@ struct SegmentCuts {
 // mint_checked_segments gives each SegmentError with no write.  Checked
 // segments that split_by cuts at drawn cuts give, part by part, the bits of
 // the whole segments: each part ends at the start of the next segment, or at
-// the end of the last one.  The sum and the reduce with an add agree.
-void test_checked_segments_split_with_their_facts() {
+// the end of the last one.  The sum and the reduce with an add agree.  Each
+// cut is a position from 0 to 8, and the plain cuts are each zero.
+void test_checked_segments_split_with_their_facts(PropertyPlan const& plan) {
     namespace core = ::foundation::core;
     HeapArray<float> const run = draw_floats(5000, 0x7E570021u);
     View<float const> const all{run.view()};
@@ -441,29 +548,32 @@ void test_checked_segments_split_with_their_facts() {
     trees = with_mut(std::move(trees), [all, checked, add](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, core::reduce_segments_by_tree(all, checked, std::move(out), 0.0f, add).is_ok());
     });
-    ::crucible::test::PhiloxStream stream{0x7E570022u};
-    for (int draw = 0; draw < 32; ++draw) {
-        SegmentCuts<4> cuts{};
-        cuts.positions = core::build_fixed_array<std::size_t, 4>([&stream](auto positions) noexcept {
-            for (std::size_t& position : positions) {
-                position = stream.below(9);
-            }
-        });
-        HeapArray<float> parts = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
-        parts = with_mut(std::move(parts), [all, checked, &cuts](auto out) noexcept {
-            auto segments = core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
-            auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
-            (core::sum_segments_by_tree(std::move(pieces)), ...);
-        });
-        CRUCIBLE_TEST_ASSERT(kTest, same_runs(View<float const>{parts.view()}, View<float const>{sums.view()}));
-        HeapArray<float> reduced = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
-        reduced = with_mut(std::move(reduced), [all, checked, &cuts, add](auto out) noexcept {
-            auto segments = core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
-            auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
-            (core::reduce_segments_by_tree(std::move(pieces), 0.0f, add), ...);
-        });
-        CRUCIBLE_TEST_ASSERT(kTest, same_runs(View<float const>{reduced.view()}, View<float const>{trees.view()}));
-    }
+    View<float const> const whole_sums{sums.view()};
+    View<float const> const whole_trees{trees.view()};
+    property(kTest, plan, "checked segments split at drawn cuts give the bits of the whole segments", RunCount{256},
+             [all, checked, add, whole_sums, whole_trees](Draw& draw) noexcept {
+                 std::size_t const first = draw.integer<std::size_t>(0, 8);
+                 std::size_t const second = draw.integer<std::size_t>(0, 8);
+                 std::size_t const third = draw.integer<std::size_t>(0, 8);
+                 std::size_t const fourth = draw.integer<std::size_t>(0, 8);
+                 SegmentCuts<4> const cuts{.positions = {first, second, third, fourth}};
+                 HeapArray<float> parts = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+                 parts = with_mut(std::move(parts), [all, checked, &cuts](auto out) noexcept {
+                     auto segments =
+                         core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
+                     auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
+                     (core::sum_segments_by_tree(std::move(pieces)), ...);
+                 });
+                 HeapArray<float> reduced = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+                 reduced = with_mut(std::move(reduced), [all, checked, &cuts, add](auto out) noexcept {
+                     auto segments =
+                         core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
+                     auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
+                     (core::reduce_segments_by_tree(std::move(pieces), 0.0f, add), ...);
+                 });
+                 return same_runs(View<float const>{parts.view()}, whole_sums)
+                     && same_runs(View<float const>{reduced.view()}, whole_trees);
+             });
     ::fixy::FixedArray<std::size_t, 6> const too_few{3, 3, 20, 1044, 1045, 4096};
     ::fixy::FixedArray<std::size_t, 7> const out_of_order{3, 20, 3, 1044, 1045, 4096, 5000};
     ::fixy::FixedArray<std::size_t, 7> const past_end{3, 3, 20, 1044, 1045, 4096, 5001};
@@ -782,16 +892,17 @@ void test_scan_range_refuses_a_partial_overlap() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_sum_by_tree_agrees_with_the_naive_tree();
     test_sum_by_tree_of_doubles_agrees_with_the_naive_tree();
     test_left_fold_differs_from_the_tree();
     test_grains_split_the_tree_at_its_nodes();
+    test_grains_in_drawn_orders_split_the_tree_at_its_nodes(plan);
     test_generic_grains_keep_the_order_of_operands();
     test_error_stays_inside_the_bound();
     test_sum_of_runs_takes_the_tree_of_the_runs();
     test_segments_take_the_tree_of_their_window();
-    test_checked_segments_split_with_their_facts();
+    test_checked_segments_split_with_their_facts(plan);
     test_nan_outputs_are_canonical();
     test_sum_of_runs_refuses_a_partial_overlap();
     test_grain_ranges_give_their_errors();

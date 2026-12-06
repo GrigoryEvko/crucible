@@ -2,16 +2,21 @@
 // blocks of the stated order, the scan in place and its door against the scan
 // of two runs, the split into grains for
 // 1, 2, 4, 8 and 64 shards in drawn orders, the error bound, and the plan of
-// larger scans.
+// larger scans.  The data of each run is a fixed Philox stream.  The orders
+// of the grains and the leaves of the plans run as properties of
+// fixy/check/Property.h, which shrink a failure to a small change of the
+// plain order or to a short scan.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/check/Property.h>
 #include <foundation/core/Scan.h>
 #include <foundation/effects/Effect.h>
 
 #include "nan_outputs.h"
 #include "philox_stream.h"
+#include "property_main.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +30,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::fixy::check::Draw;
+using ::fixy::check::property;
+using ::fixy::check::PropertyPlan;
+using ::fixy::check::RunCount;
 using ::foundation::core::HeapArray;
 using ::foundation::core::View;
 
@@ -373,21 +382,37 @@ void test_exclusive_scan_in_place_gives_the_bits_of_two_runs() {
     }
 }
 
-[[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, ::crucible::test::PhiloxStream& stream) noexcept {
-    HeapArray<std::size_t> order = ::foundation::core::mint_heap_array(test_alloc(), count, std::size_t{0});
-    order = ::foundation::core::with_mut(std::move(order), [&stream, count](auto slots) noexcept {
-        for (std::size_t index = 0; index < count; ++index) {
-            auto slot = slots.get_mut(index).expect("a test reads an element at or past the count of its View");
-            *slot = index;
-        }
-        for (std::size_t index = count; index > 1; --index) {
-            std::size_t const other = stream.below(index);
+// The positions 0 to count - 1 in their order.
+[[nodiscard]] HeapArray<std::size_t> build_plain_order(std::size_t count) noexcept {
+    return ::foundation::core::mint_heap_array_with<std::size_t>(test_alloc(), count,
+                                                                 [](std::size_t index) noexcept { return index; });
+}
+
+// The plain order of each count, one closure type for each caller.
+constexpr auto kPlainOrder = [](std::size_t count) noexcept { return build_plain_order(count); };
+
+// The positions 0 to count - 1 in an order that the run draws: a shuffle
+// from the last position down, in which the word zero keeps a position in
+// place.  So a failure shrinks toward the plain order.  The run draws each
+// swap before the frame of the order opens.  Complexity: O(count).
+[[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, Draw& draw) noexcept {
+    std::size_t const swap_count = count < 2 ? 0 : count - 1;
+    HeapArray<std::size_t> const others = ::foundation::core::mint_heap_array_with<std::size_t>(
+        test_alloc(), swap_count, [&draw, count](std::size_t step) noexcept {
+            std::size_t const index = count - step;
+            return index - 1 - draw.integer<std::size_t>(0, index - 1);
+        });
+    HeapArray<std::size_t> order = build_plain_order(count);
+    order = ::foundation::core::with_mut(std::move(order), [&others, count](auto slots) noexcept {
+        std::size_t index = count;
+        for (std::size_t const other : others) {
             std::size_t const kept =
                 *slots.get(index - 1).expect("a test reads an element at or past the count of its View");
             auto last = slots.get_mut(index - 1).expect("a test reads an element at or past the count of its View");
             *last = *slots.get(other).expect("a test reads an element at or past the count of its View");
             auto drawn = slots.get_mut(other).expect("a test reads an element at or past the count of its View");
             *drawn = kept;
+            --index;
         }
     });
     return order;
@@ -399,6 +424,38 @@ void test_exclusive_scan_in_place_gives_the_bits_of_two_runs() {
     return shard * smaller + (shard < larger ? shard : larger);
 }
 
+// The orders of a parallel scan: the order of the tree sums of the grains,
+// the order of the shards, and for each shard the order of the offsets of
+// its grains, at the positions of its grains.
+struct ScanOrders {
+    HeapArray<std::size_t> sums{};
+    HeapArray<std::size_t> shards{};
+    HeapArray<std::size_t> grains{};
+};
+
+// The orders of a parallel scan of grains in shards, from order_of, which
+// gives an order of the positions 0 to count - 1 for a count.
+template <class OrderOf>
+[[nodiscard]] ScanOrders build_orders(std::size_t grains, std::size_t shards, OrderOf order_of) noexcept {
+    ScanOrders orders{};
+    orders.sums = order_of(grains);
+    orders.shards = order_of(shards);
+    orders.grains = ::foundation::core::mint_heap_array(test_alloc(), grains, std::size_t{0});
+    for (std::size_t shard = 0; shard < shards; ++shard) {
+        std::size_t const first = shard_start(grains, shards, shard);
+        HeapArray<std::size_t> const local = order_of(shard_start(grains, shards, shard + 1) - first);
+        orders.grains = ::foundation::core::with_mut(std::move(orders.grains), [&local, first](auto slots) noexcept {
+            std::size_t position = first;
+            for (std::size_t const offset : local) {
+                auto slot = slots.get_mut(position).expect("a test reads an element at or past the count of its View");
+                *slot = offset;
+                ++position;
+            }
+        });
+    }
+    return orders;
+}
+
 // The form of the scan of the grains: the generic form with an add, or the
 // sum form with SIMD lanes.
 enum class GrainForm : std::uint8_t {
@@ -406,18 +463,25 @@ enum class GrainForm : std::uint8_t {
     Sum = 1,
 };
 
-// The three phases of a parallel scan, with shards shards in drawn orders:
-// the tree sums of the grains, their exclusive scan, and the scan of each
-// grain with its carry.
+// The orders of a parallel scan of the run in grains of Grain, from order_of.
+template <std::size_t Grain, class OrderOf>
+[[nodiscard]] ScanOrders build_grain_orders(View<float const> run, std::size_t shards, OrderOf order_of) noexcept {
+    return build_orders(::foundation::core::count_tree_grains<Grain>(run.size()), shards, order_of);
+}
+
+// The three phases of a parallel scan, with shards shards in the orders: the
+// tree sums of the grains, their exclusive scan, and the scan of each grain
+// with its carry.  The orders come from build_grain_orders of the same run
+// and Grain.
 template <std::size_t Grain>
 [[nodiscard]] HeapArray<float> scan_by_shards(View<float const> run, ::foundation::core::ScanKind kind,
-                                              std::size_t shards, ::crucible::test::PhiloxStream& stream,
+                                              std::size_t shards, ScanOrders const& orders,
                                               GrainForm form = GrainForm::Generic) noexcept {
     std::size_t const grains = ::foundation::core::count_tree_grains<Grain>(run.size());
+    View<std::size_t const> const grain_orders{orders.grains.view()};
     HeapArray<float> carries = zeros(grains);
     View<float const> const carry_slots{carries.view()};
-    HeapArray<std::size_t> const first_order = draw_order(grains, stream);
-    for (std::size_t const grain : first_order) {
+    for (std::size_t const grain : orders.sums) {
         write_window(carries, grain, 1, [run, grain](auto slot) noexcept {
             ::foundation::core::sum_grains_by_tree(
                 ::foundation::core::mint_grain_range<Grain>(run, ::foundation::core::GrainId{grain}, std::move(slot))
@@ -428,13 +492,11 @@ template <std::size_t Grain>
         ::foundation::core::scan_exclusive_sums_in_place(std::move(whole));
     });
     HeapArray<float> out = zeros(run.size());
-    HeapArray<std::size_t> const shard_order = draw_order(shards, stream);
     auto const add = [](float const& left, float const& right) noexcept { return left + right; };
-    for (std::size_t const shard : shard_order) {
+    for (std::size_t const shard : orders.shards) {
         std::size_t const first = shard_start(grains, shards, shard);
         std::size_t const count = shard_start(grains, shards, shard + 1) - first;
-        HeapArray<std::size_t> const grain_order = draw_order(count, stream);
-        for (std::size_t const offset : grain_order) {
+        for (std::size_t const offset : grain_orders.window(first, count).expect("the grains of the shard")) {
             std::size_t const grain = first + offset;
             View<float const> const carry = carry_slots.window(grain, 1).expect("the carry fits");
             std::size_t const start = grain * Grain;
@@ -460,44 +522,121 @@ template <std::size_t Grain>
     return out;
 }
 
-// Each grain, each shard count and each drawn order give the bits of the
-// scan of the whole run.
+// One split of a parallel scan: the width of its grains, its kind and the
+// form of the scan of its grains.
+enum class ScanSplit : std::uint8_t {
+    inclusive_of_1,
+    inclusive_of_16,
+    inclusive_of_4096,
+    exclusive_of_256,
+    inclusive_sums_of_16,
+    exclusive_sums_of_4096
+};
+
+constexpr ::fixy::FixedArray<ScanSplit, 6> kScanSplits{
+    ScanSplit::inclusive_of_1,   ScanSplit::inclusive_of_16,      ScanSplit::inclusive_of_4096,
+    ScanSplit::exclusive_of_256, ScanSplit::inclusive_sums_of_16, ScanSplit::exclusive_sums_of_4096};
+
+// The counts of the split tests, and the counts of their shards.
+constexpr ::fixy::FixedArray<std::size_t, 9> kSplitCounts{1, 17, 255, 256, 257, 4097, 20000, 32767, 32768};
+constexpr ::fixy::FixedArray<std::size_t, 5> kShardCounts{1, 2, 4, 8, 64};
+
+// The scan of the part by the split in shards shards, in the orders that
+// order_of gives.
+template <class OrderOf>
+[[nodiscard]] HeapArray<float> scan_by_split(View<float const> part, ScanSplit split, std::size_t shards,
+                                             OrderOf order_of) noexcept {
+    using ::foundation::core::ScanKind;
+    switch (split) {
+        case ScanSplit::inclusive_of_1:
+            return scan_by_shards<1>(part, ScanKind::Inclusive, shards, build_grain_orders<1>(part, shards, order_of));
+        case ScanSplit::inclusive_of_16:
+            return scan_by_shards<16>(part, ScanKind::Inclusive, shards,
+                                      build_grain_orders<16>(part, shards, order_of));
+        case ScanSplit::inclusive_of_4096:
+            return scan_by_shards<4096>(part, ScanKind::Inclusive, shards,
+                                        build_grain_orders<4096>(part, shards, order_of));
+        case ScanSplit::exclusive_of_256:
+            return scan_by_shards<256>(part, ScanKind::Exclusive, shards,
+                                       build_grain_orders<256>(part, shards, order_of));
+        case ScanSplit::inclusive_sums_of_16:
+            return scan_by_shards<16>(part, ScanKind::Inclusive, shards, build_grain_orders<16>(part, shards, order_of),
+                                      GrainForm::Sum);
+        case ScanSplit::exclusive_sums_of_4096:
+            return scan_by_shards<4096>(part, ScanKind::Exclusive, shards,
+                                        build_grain_orders<4096>(part, shards, order_of), GrainForm::Sum);
+        default:
+            // The enumerator draw and the sweep give only a named split.
+            ::foundation::core::unreachable();
+    }
+}
+
+// The inclusive and the exclusive sum scans of a part, the models of each
+// split.
+struct WholeScans {
+    HeapArray<float> inclusive{};
+    HeapArray<float> exclusive{};
+};
+
+[[nodiscard]] WholeScans scan_whole(View<float const> const part) noexcept {
+    WholeScans whole{};
+    whole.inclusive = zeros(part.size());
+    whole.exclusive = zeros(part.size());
+    CRUCIBLE_TEST_ASSERT(kTest, scan_into(whole.inclusive, part.size(), [&part](auto out) noexcept {
+                             return ::foundation::core::scan_inclusive_sums(part, std::move(out));
+                         }));
+    CRUCIBLE_TEST_ASSERT(kTest, scan_into(whole.exclusive, part.size(), [&part](auto out) noexcept {
+                             return ::foundation::core::scan_exclusive_sums(part, std::move(out));
+                         }));
+    return whole;
+}
+
+// True when the scan of the split has the bits of the whole scan of its kind.
+[[nodiscard]] bool has_the_bits_of_the_whole(WholeScans const& whole, ScanSplit split,
+                                             HeapArray<float> const& by_split) noexcept {
+    bool const is_exclusive = split == ScanSplit::exclusive_of_256 || split == ScanSplit::exclusive_sums_of_4096;
+    View<float const> const model =
+        is_exclusive ? View<float const>{whole.exclusive.view()} : View<float const>{whole.inclusive.view()};
+    return same_runs(model, View<float const>{by_split.view()});
+}
+
+// Each split and each shard count give the bits of the scan of the whole run,
+// with the sums, the shards and the grains of each shard in their plain
+// order.
 void test_grains_give_the_bits_of_the_scan() {
     HeapArray<float> const run = draw_floats(std::size_t{1} << 15, 0x5CA40003u);
     View<float const> const all{run.view()};
-    ::crucible::test::PhiloxStream stream{0x5CA40004u};
-    ::fixy::FixedArray<std::size_t, 9> const counts{1, 17, 255, 256, 257, 4097, 20000, 32767, 32768};
-    ::fixy::FixedArray<std::size_t, 5> const shard_counts{1, 2, 4, 8, 64};
-    for (std::size_t const count : counts) {
+    auto const& plain = kPlainOrder;
+    for (std::size_t const count : kSplitCounts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
-        HeapArray<float> inclusive = zeros(count);
-        HeapArray<float> exclusive = zeros(count);
-        CRUCIBLE_TEST_ASSERT(kTest, scan_into(inclusive, count, [&](auto out) noexcept {
-                                 return ::foundation::core::scan_inclusive_sums(part, std::move(out));
-                             }));
-        CRUCIBLE_TEST_ASSERT(kTest, scan_into(exclusive, count, [&](auto out) noexcept {
-                                 return ::foundation::core::scan_exclusive_sums(part, std::move(out));
-                             }));
-        View<float const> const whole_inclusive{inclusive.view()};
-        View<float const> const whole_exclusive{exclusive.view()};
-        for (std::size_t const shards : shard_counts) {
-            using ::foundation::core::ScanKind;
-            HeapArray<float> const by_single = scan_by_shards<1>(part, ScanKind::Inclusive, shards, stream);
-            HeapArray<float> const by_sixteen = scan_by_shards<16>(part, ScanKind::Inclusive, shards, stream);
-            HeapArray<float> const by_page = scan_by_shards<4096>(part, ScanKind::Inclusive, shards, stream);
-            HeapArray<float> const exclusive_by_grains = scan_by_shards<256>(part, ScanKind::Exclusive, shards, stream);
-            HeapArray<float> const sum_by_sixteen =
-                scan_by_shards<16>(part, ScanKind::Inclusive, shards, stream, GrainForm::Sum);
-            HeapArray<float> const sum_by_page =
-                scan_by_shards<4096>(part, ScanKind::Exclusive, shards, stream, GrainForm::Sum);
-            CRUCIBLE_TEST_ASSERT(kTest, same_runs(whole_inclusive, View<float const>{by_single.view()}));
-            CRUCIBLE_TEST_ASSERT(kTest, same_runs(whole_inclusive, View<float const>{by_sixteen.view()}));
-            CRUCIBLE_TEST_ASSERT(kTest, same_runs(whole_inclusive, View<float const>{by_page.view()}));
-            CRUCIBLE_TEST_ASSERT(kTest, same_runs(whole_exclusive, View<float const>{exclusive_by_grains.view()}));
-            CRUCIBLE_TEST_ASSERT(kTest, same_runs(whole_inclusive, View<float const>{sum_by_sixteen.view()}));
-            CRUCIBLE_TEST_ASSERT(kTest, same_runs(whole_exclusive, View<float const>{sum_by_page.view()}));
+        WholeScans const whole = scan_whole(part);
+        for (std::size_t const shards : kShardCounts) {
+            for (ScanSplit const split : kScanSplits) {
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, has_the_bits_of_the_whole(whole, split, scan_by_split(part, split, shards, plain)));
+            }
         }
     }
+}
+
+// A drawn count, shard count and split, with the sums, the shards and the
+// grains of each shard in drawn orders, give the bits of the scan of the
+// whole run.
+void test_grains_in_drawn_orders_give_the_bits_of_the_scan(PropertyPlan const& plan) {
+    HeapArray<float> const run = draw_floats(std::size_t{1} << 15, 0x5CA40003u);
+    View<float const> const all{run.view()};
+    property(kTest, plan, "grains in drawn orders give the bits of the scan", RunCount{256},
+             [all](Draw& draw) noexcept {
+                 using ::foundation::core::Index;
+                 std::size_t const count =
+                     kSplitCounts.at(Index<9>::check(draw.integer<std::size_t>(0, 8)).expect("9 counts"));
+                 std::size_t const shards =
+                     kShardCounts.at(Index<5>::check(draw.integer<std::size_t>(0, 4)).expect("5 shard counts"));
+                 ScanSplit const split = draw.enumerator<ScanSplit>();
+                 View<float const> const part = all.window(0, count).expect("the part fits the run");
+                 auto const drawn = [&draw](std::size_t order_count) noexcept { return draw_order(order_count, draw); };
+                 return has_the_bits_of_the_whole(scan_whole(part), split, scan_by_split(part, split, shards, drawn));
+             });
 }
 
 // The error of each output of the float scan stays inside gamma(d) times the
@@ -542,60 +681,83 @@ void test_scan_error_stays_inside_the_bound() {
     }
 }
 
-// The plans of larger scans give the outputs of the scans, for a combine
-// that is neither associative nor commutative.
-void test_large_plans_agree_with_the_scans() {
+// True when the plans of the inclusive and the exclusive scan of the leaves
+// give the outputs of the scans, for a combine that is neither associative
+// nor commutative.
+[[nodiscard]] bool plans_agree_with_the_scans(View<std::uint64_t const> const in) noexcept {
     auto const mix = [](std::uint64_t const& left, std::uint64_t const& right) noexcept {
         return ::fixy::rotl(left, 7) * 0x9E3779B97F4A7C15u + (right ^ 0xD1B54A32D192ED03u);
     };
+    std::size_t const count = in.size();
+    ::fixy::FixedArray<::foundation::core::ScanKind, 2> const kinds{::foundation::core::ScanKind::Inclusive,
+                                                                    ::foundation::core::ScanKind::Exclusive};
+    bool is_agreed = true;
+    for (::foundation::core::ScanKind const kind : kinds) {
+        std::size_t const step_count =
+            ::foundation::core::count_scan_plan_steps(count, kind).expect("the count is below the limit");
+        HeapArray<::foundation::core::TreeStep> steps =
+            ::foundation::core::mint_heap_array(test_alloc(), step_count, ::foundation::core::TreeStep{});
+        HeapArray<::foundation::core::PlanNode> outputs =
+            ::foundation::core::mint_heap_array(test_alloc(), count, ::foundation::core::PlanNode{});
+        bool is_planned = false;
+        steps = ::foundation::core::with_mut(std::move(steps), [&](auto step_out) noexcept {
+            outputs = ::foundation::core::with_mut(std::move(outputs), [&](auto output_out) noexcept {
+                is_planned =
+                    ::foundation::core::write_scan_plan(kind, std::move(step_out), std::move(output_out)).is_ok();
+            });
+        });
+        HeapArray<std::uint64_t> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(), step_count, std::uint64_t{0});
+        HeapArray<std::uint64_t> from_plan = ::foundation::core::mint_heap_array(test_alloc(), count, std::uint64_t{0});
+        HeapArray<std::uint64_t> from_scan = ::foundation::core::mint_heap_array(test_alloc(), count, std::uint64_t{0});
+        View<::foundation::core::TreeStep const> const step_view{steps.view()};
+        View<::foundation::core::PlanNode const> const output_view{outputs.view()};
+        bool is_evaluated = false;
+        scratch = ::foundation::core::with_mut(std::move(scratch), [&](auto scratch_out) noexcept {
+            from_plan = ::foundation::core::with_mut(std::move(from_plan), [&](auto plan_out) noexcept {
+                is_evaluated =
+                    ::foundation::core::evaluate_scan_plan(step_view, output_view, in, std::move(scratch_out),
+                                                           std::move(plan_out), std::uint64_t{0}, mix)
+                        .is_ok();
+            });
+        });
+        bool const is_scanned = scan_into(from_scan, count, [&](auto out) noexcept {
+            if (kind == ::foundation::core::ScanKind::Inclusive) {
+                return ::foundation::core::scan_inclusive(in, std::move(out), mix);
+            }
+            return ::foundation::core::scan_exclusive(in, std::move(out), std::uint64_t{0}, mix);
+        });
+        is_agreed = is_agreed && is_planned && is_evaluated && is_scanned
+                 && ::foundation::core::equal(from_plan.view(), from_scan.view());
+    }
+    return is_agreed;
+}
+
+// The counts on each side of a power of two, and a count of no such place,
+// with leaves of a fixed rule.
+void test_large_plans_agree_with_the_scans() {
     ::fixy::FixedArray<std::size_t, 5> const counts{127, 128, 129, 1000, 4097};
-    ::crucible::test::PhiloxStream stream{0x5CA40006u};
     for (std::size_t const count : counts) {
         HeapArray<std::uint64_t> const leaves = ::foundation::core::mint_heap_array_with<std::uint64_t>(
-            test_alloc(), count, [&stream](std::size_t) noexcept { return stream.next_wide(); });
-        View<std::uint64_t const> const in{leaves.view()};
-        ::fixy::FixedArray<::foundation::core::ScanKind, 2> const kinds{::foundation::core::ScanKind::Inclusive,
-                                                                        ::foundation::core::ScanKind::Exclusive};
-        for (::foundation::core::ScanKind const kind : kinds) {
-            std::size_t const step_count =
-                ::foundation::core::count_scan_plan_steps(count, kind).expect("the count is below the limit");
-            HeapArray<::foundation::core::TreeStep> steps =
-                ::foundation::core::mint_heap_array(test_alloc(), step_count, ::foundation::core::TreeStep{});
-            HeapArray<::foundation::core::PlanNode> outputs =
-                ::foundation::core::mint_heap_array(test_alloc(), count, ::foundation::core::PlanNode{});
-            steps = ::foundation::core::with_mut(std::move(steps), [&](auto step_out) noexcept {
-                outputs = ::foundation::core::with_mut(std::move(outputs), [&](auto output_out) noexcept {
-                    CRUCIBLE_TEST_ASSERT(
-                        kTest,
-                        ::foundation::core::write_scan_plan(kind, std::move(step_out), std::move(output_out)).is_ok());
-                });
+            test_alloc(), count, [](std::size_t position) noexcept {
+                return (position + 1) * std::uint64_t{0x9E3779B97F4A7C15u} ^ 0xC2B2AE3D27D4EB4Fu;
             });
-            HeapArray<std::uint64_t> scratch =
-                ::foundation::core::mint_heap_array(test_alloc(), step_count, std::uint64_t{0});
-            HeapArray<std::uint64_t> from_plan =
-                ::foundation::core::mint_heap_array(test_alloc(), count, std::uint64_t{0});
-            HeapArray<std::uint64_t> from_scan =
-                ::foundation::core::mint_heap_array(test_alloc(), count, std::uint64_t{0});
-            View<::foundation::core::TreeStep const> const step_view{steps.view()};
-            View<::foundation::core::PlanNode const> const output_view{outputs.view()};
-            scratch = ::foundation::core::with_mut(std::move(scratch), [&](auto scratch_out) noexcept {
-                from_plan = ::foundation::core::with_mut(std::move(from_plan), [&](auto plan_out) noexcept {
-                    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::evaluate_scan_plan(
-                                                    step_view, output_view, in, std::move(scratch_out),
-                                                    std::move(plan_out), std::uint64_t{0}, mix)
-                                                    .is_ok());
-                });
-            });
-            bool const is_scanned = scan_into(from_scan, count, [&](auto out) noexcept {
-                if (kind == ::foundation::core::ScanKind::Inclusive) {
-                    return ::foundation::core::scan_inclusive(in, std::move(out), mix);
-                }
-                return ::foundation::core::scan_exclusive(in, std::move(out), std::uint64_t{0}, mix);
-            });
-            CRUCIBLE_TEST_ASSERT(kTest, is_scanned);
-            CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(from_plan.view(), from_scan.view()));
-        }
+        CRUCIBLE_TEST_ASSERT(kTest, plans_agree_with_the_scans(View<std::uint64_t const>{leaves.view()}));
     }
+}
+
+// A drawn count to 4097 and drawn leaves.  The count is 1 plus a value of a
+// drawn count of bits from 0 to 12, so a small count is as frequent as a
+// large one, and a failure shrinks to the least count and to zero leaves.
+void test_drawn_plans_agree_with_the_scans(PropertyPlan const& plan) {
+    property(kTest, plan, "the plan of a drawn scan gives the outputs of the scan", RunCount{256},
+             [](Draw& draw) noexcept {
+                 std::size_t const width = draw.integer<std::size_t>(0, 12);
+                 std::size_t const count = 1 + draw.integer<std::size_t>(0, std::size_t{1} << width);
+                 HeapArray<std::uint64_t> const leaves = ::foundation::core::mint_heap_array_with<std::uint64_t>(
+                     test_alloc(), count, [&draw](std::size_t) noexcept { return draw.word(); });
+                 return plans_agree_with_the_scans(View<std::uint64_t const>{leaves.view()});
+             });
 }
 
 // ── The canonical NaN ───────────────────────────────────────────────────
@@ -665,13 +827,13 @@ void test_nan_outputs_of_the_scans_are_canonical() {
         check_count(count, 2);
     }
     check_count(2100, 0);
-    ::crucible::test::PhiloxStream stream{0x5CA40042u};
     HeapArray<float> whole = zeros(all.size());
     CRUCIBLE_TEST_ASSERT(kTest, scan_into(whole, all.size(), [&](auto out) noexcept {
                              return ::foundation::core::scan_inclusive_sums(all, std::move(out));
                          }));
+    ScanOrders const plain_orders = build_grain_orders<16>(all, 4, kPlainOrder);
     HeapArray<float> const by_grains =
-        scan_by_shards<16>(all, ::foundation::core::ScanKind::Inclusive, 4, stream, GrainForm::Sum);
+        scan_by_shards<16>(all, ::foundation::core::ScanKind::Inclusive, 4, plain_orders, GrainForm::Sum);
     CRUCIBLE_TEST_ASSERT(kTest, same_runs(View<float const>{whole.view()}, View<float const>{by_grains.view()}));
     CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::float_bits(*whole.view().get(0).expect(
                                     "a test reads an element at or past the count of its View"))
@@ -788,7 +950,7 @@ void test_overlap_edges_of_a_scan() {
 
 }  // namespace
 
-int main() {
+int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_shifted_input_gives_partial_overlap();
     test_overlap_edges_of_a_scan();
     test_sum_scans_agree_with_the_naive_fold();
@@ -797,8 +959,10 @@ int main() {
     test_scan_in_place_and_under_append();
     test_exclusive_scan_in_place_gives_the_bits_of_two_runs();
     test_grains_give_the_bits_of_the_scan();
+    test_grains_in_drawn_orders_give_the_bits_of_the_scan(plan);
     test_scan_error_stays_inside_the_bound();
     test_large_plans_agree_with_the_scans();
+    test_drawn_plans_agree_with_the_scans(plan);
     test_nan_outputs_of_the_scans_are_canonical();
     ::fixy::check::pass(kTest, "test_core_scan: all tests passed\n");
     return 0;

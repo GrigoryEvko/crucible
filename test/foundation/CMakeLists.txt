@@ -5426,7 +5426,9 @@ crucible_property_test(test_core_walk)
 # count of SIMD lanes, each split into grains and each drawn order of the
 # grains.
 foundation_test(test_core_reduce)
+crucible_property_test(test_core_reduce)
 foundation_test(test_core_scan)
+crucible_property_test(test_core_scan)
 # The sort test prints the digest line of the sorted runs of each sort form
 # with a Philox input (the label output_digest of `loop evidence levels`).
 # The write of a digest line and the heap pad are in the library fixy.
