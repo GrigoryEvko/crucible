@@ -245,13 +245,22 @@ struct BorrowsHolder {
     HoldsOwner& holder;
 };
 template <class T>
-struct[[= ::foundation::transfer::refers{}]] NamesTarget {};
+struct[[= ::foundation::transfer::refers{}]] NamesTarget {
+    T const& target;
+};
 template <class T>
 struct[[= ::foundation::transfer::by_arguments{}]] OwnsTarget {};
+// A borrow class names its object by an address (the numbers of
+// foundation/Transfer.h).  A reference to an int names no owner, so the two
+// classes below keep the answer of their first argument.
 template <int Number, class T>
-struct[[= ::foundation::transfer::refers{}]] NamesNumberFirst {};
+struct[[= ::foundation::transfer::refers{}]] NamesNumberFirst {
+    int const& address;
+};
 template <template <class> class Form, class T>
-struct[[= ::foundation::transfer::refers{}]] NamesFormFirst {};
+struct[[= ::foundation::transfer::refers{}]] NamesFormFirst {
+    int const& address;
+};
 template <class T>
 struct[[= ::foundation::transfer::payload_cell{}]] Cell {
     T payload;
