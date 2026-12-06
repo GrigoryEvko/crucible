@@ -91,14 +91,19 @@ public:
     // every call site.
     using value_type = ::fixy::Refined<::fixy::in_range<std::uint64_t{0}, MaxValue>, std::uint64_t>;
 
+    // The four bytes after the index are a named member, so a bucket holds no
+    // padding byte, and a long list of buckets passes PaddedListFits of
+    // foundation/core/Scalar.h.
     struct EncodedBucket {
         std::uint32_t index;
+        ::fixy::FixedArray<unsigned char, 4> pad_after_index{};
         std::uint64_t lowest_value;
         std::uint64_t count;
     };
 
     struct LogEncodedBucket {
         std::uint32_t index;
+        ::fixy::FixedArray<unsigned char, 4> pad_after_index{};
         std::uint64_t count;
     };
 
