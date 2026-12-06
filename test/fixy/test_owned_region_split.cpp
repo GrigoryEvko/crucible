@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -125,7 +124,9 @@ void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test) {
     const std::size_t count = seeded.size();
 
     auto parts = ::fixy::mint_split<8>(std::move(seeded));
-    std::apply([&test](auto const&... shard) { (check_slice_range(test, shard), ...); }, parts.shards);
+    [&test, &parts]<std::size_t... Is>(std::index_sequence<Is...>) {
+        (check_slice_range(test, parts.shards.at(::foundation::core::index<Is>())), ...);
+    }(std::make_index_sequence<8>{});
 
     // The receipt the split wrote is surrendered beside the shards, and
     // it is what tells recombine that one split produced them.

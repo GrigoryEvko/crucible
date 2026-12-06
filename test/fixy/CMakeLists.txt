@@ -9718,13 +9718,13 @@ fixy_neg_compile_test(neg_disjoint_recombine_without_receipt
   "no matching function for call to .fixy::OwnedRegion<int, \\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)> >::recombine\\("
   "candidate expects 2 arguments, 1 provided")
 
-# The headline: two splits of two same-typed regions, and a tuple that
+# The headline: two splits of two same-typed regions, and a Record that
 # takes one shard from each.  The shard's own type carries the name of
-# the split, so the mixed tuple is not the one the receipt goes with.
+# the split, so the mixed Record is not the one the receipt goes with.
 fixy_neg_compile_test(neg_disjoint_receipt_from_another_split
   "no matching function for call to .fixy::OwnedRegion<int, \\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)> >::recombine\\("
   "fixy::Disjoint<\\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)>, fixy::<lambda\\(\\)>, 2>"
-  "std::tuple<fixy::OwnedRegion<T, foundation::permissions::Slice<Tag, Is, sizeof\\.\\.\\. \\(Is\\), SplitName>, Brand>\\.\\.\\.>&&")
+  "foundation::core::Record<fixy::OwnedRegion<T, foundation::permissions::Slice<Tag, Is, sizeof\\.\\.\\. \\(Is\\), SplitName>, Brand>\\.\\.\\.>&&")
 
 # One split authorizes one rebuild.
 fixy_neg_compile_test(neg_disjoint_receipt_copied

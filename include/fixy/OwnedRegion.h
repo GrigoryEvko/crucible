@@ -41,6 +41,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
@@ -54,7 +55,6 @@
 #include <cstddef>
 #include <meta>
 #include <span>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -63,9 +63,9 @@ namespace fixy {
 // The tag of a shard and the name of no split are in
 // foundation/permissions/Permission.h, beside the relation that reads them.
 // A shard has to say which split cut it.  Two splits are two names, so
-// their shards are two types, and a tuple that takes one shard from each
+// their shards are two types, and a Record that takes one shard from each
 // does not satisfy recombine.  The receipt alone cannot say this: nothing
-// in a tuple of shards would contradict it.
+// in a Record of shards would contradict it.
 using ::foundation::permissions::Slice;
 using ::foundation::permissions::Unsplit;
 
@@ -97,8 +97,8 @@ struct split_mint_t {};
 // What the receipt catches.
 //
 //   A rebuild from shards nobody split.  Without a receipt, a caller
-//   who held shards could assemble a tuple and get a whole.  The
-//   receipt has no public constructor, so a tuple alone does not reach
+//   who held shards could assemble a Record and get a whole.  The
+//   receipt has no public constructor, so a Record alone does not reach
 //   recombine.
 //
 //   A copied receipt.  The type is move-only, and the copy is deleted
@@ -118,7 +118,7 @@ struct split_mint_t {};
 // names a mint SITE, not a mint CALL: fact 2 of foundation/Brand.h,
 // measured rather than assumed.  So two regions minted by one statement
 // in a loop are one type, their shards are one type, and their receipts
-// are one type, and a tuple that takes shard 0 from the first and shard
+// are one type, and a Record that takes shard 0 from the first and shard
 // 1 from the second is well typed here.  Every region on the erased
 // brand is also one type.  A borrow checker refuses the mix because it
 // reasons about the flow of one program point to another, and a
@@ -189,8 +189,9 @@ struct split_parts_for_;
 
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t... Is>
 struct split_parts_for_<T, Tag, Brand, SplitName, std::index_sequence<Is...>> {
-    using type = SplitParts<Disjoint<Tag, Brand, SplitName, sizeof...(Is)>,
-                            std::tuple<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>>;
+    using type =
+        SplitParts<Disjoint<Tag, Brand, SplitName, sizeof...(Is)>,
+                   ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>>;
 };
 
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t N>
@@ -350,9 +351,9 @@ public:
 
     // Each door that consumes a region takes its base and its count, so
     // the consumed region is empty.  A shard that a caller moves out of a
-    // tuple therefore covers no byte of the whole that recombine rebuilds,
-    // and recombine aborts on the tuple.  The use-after-move guard sees a
-    // moved name, but not a moved tuple element.
+    // Record therefore covers no byte of the whole that recombine rebuilds,
+    // and recombine aborts on the Record.  The use-after-move guard sees a
+    // moved name, but not a moved part of a Record.
     constexpr OwnedRegion(OwnedRegion&&) noexcept = default;
     // An assignment would write over the Permission of the target, and the
     // move assignment of a Permission does nothing, so the token of the old
@@ -435,21 +436,22 @@ public:
     template <typename SplitName, std::size_t... Is>
     [[nodiscard]] static OwnedRegion
     recombine(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
-              std::tuple<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&& shards) noexcept {
+              ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
+                  shards) noexcept {
         static_assert(sizeof...(Is) > 0, "recombine() needs at least one shard.");
         // The receipt is spent by being taken by rvalue and named here.
         // It carries no bytes, so there is nothing else to consume.
         [[maybe_unused]] Disjoint<Tag, Brand, SplitName, sizeof...(Is)> spent{std::move(witness)};
         // Each shard gives up its base and its count here, so no shard in
-        // the consumed tuple keeps its bytes beside the rebuilt whole.
-        std::array<State, sizeof...(Is)> const taken{std::get<Is>(shards).take_state_()...};
+        // the consumed Record keeps its bytes beside the rebuilt whole.
+        std::array<State, sizeof...(Is)> const taken{shards.at(::foundation::core::index<Is>()).take_state_()...};
         std::array<T*, sizeof...(Is)> const bases{taken[Is].base...};
         std::array<std::size_t, sizeof...(Is)> const counts{taken[Is].count...};
         // Shard 0 starts at offset 0, so its base is the whole's base.
         // Each shard must start where the one before it ends.  Two regions
         // split at one site share a brand, so their shards and receipts are
         // one type, and only their addresses tell them apart.  A shard that
-        // was moved out of the tuple is empty at a null base, so it breaks
+        // was moved out of the Record is empty at a null base, so it breaks
         // the chain too.  With the check the rebuilt span is exactly the
         // storage of the shards that were consumed.  Complexity: one
         // comparison per shard.
@@ -463,9 +465,9 @@ public:
             total += counts[index];
         }
         CRUCIBLE_FATAL_INVARIANT(contiguous);
-        return OwnedRegion{
-            base, total,
-            ::foundation::permissions::mint_permission_combine_n<Tag>(std::move(std::get<Is>(shards).perm_)...)};
+        return OwnedRegion{base, total,
+                           ::foundation::permissions::mint_permission_combine_n<Tag>(
+                               std::move(shards.at(::foundation::core::index<Is>()).perm_)...)};
     }
 
 private:
@@ -855,7 +857,7 @@ auto OwnedRegion<T, Tag, Brand>::split_into_impl_(std::index_sequence<Is...>) &&
     auto [... sub_perms] =
         ::foundation::permissions::mint_permission_split_n<Slice<Tag, Is, N, SplitName>...>(std::move(perm_));
 
-    using Shards = std::tuple<OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>...>;
+    using Shards = ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, N, SplitName>, Brand>...>;
     using Witness = Disjoint<Tag, Brand, SplitName, N>;
     return SplitParts<Witness, Shards>{
         Witness{detail::split_mint_t{}},

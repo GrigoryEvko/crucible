@@ -1,6 +1,6 @@
 // Shards alone are not authority to rebuild a whole.  A recombine that
-// took a tuple and nothing else would let a caller who held the shards
-// assemble a tuple and get a region back.  recombine also takes the
+// took a Record and nothing else would let a caller who held the shards
+// assemble a Record and get a region back.  recombine also takes the
 // receipt, so the one-argument call is no call at all.
 
 #include <fixy/OwnedRegion.h>
@@ -10,7 +10,6 @@
 #include "../owned_region_unchecked_arena.h"
 
 #include <cstddef>
-#include <tuple>
 #include <utility>
 
 namespace {

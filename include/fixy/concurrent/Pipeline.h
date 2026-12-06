@@ -46,6 +46,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/diag/Runtime.h>
@@ -54,7 +55,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -733,13 +733,13 @@ public:
     template <std::size_t I>
         requires(I < arity)
     [[nodiscard]] constexpr auto& stage() & noexcept {
-        return std::get<I>(stages_);
+        return stages_.at(::foundation::core::index<I>());
     }
 
     template <std::size_t I>
         requires(I < arity)
     [[nodiscard]] constexpr auto const& stage() const& noexcept {
-        return std::get<I>(stages_);
+        return stages_.at(::foundation::core::index<I>());
     }
 
     // The class that holds this runner checks the context of the caller
@@ -767,10 +767,10 @@ private:
 
     template <std::size_t... Is>
     void run_inline_(std::index_sequence<Is...>) && noexcept {
-        ((void)std::move(std::get<Is>(stages_)).run(), ...);
+        ((void)std::move(stages_.at(::foundation::core::index<Is>())).run(), ...);
     }
 
-    // The frame of one threaded stage: the stage in the tuple of the runner,
+    // The frame of one threaded stage: the stage in the Record of the runner,
     // and the CPU that the stage takes, or -1.
     template <class Stage>
     struct stage_frame_ {
@@ -779,8 +779,8 @@ private:
     };
 
     // Runs on the thread of one stage.  The thread moves the stage out of
-    // the tuple, so the stage lives on its own thread and ends there.  The
-    // caller waits in the join, so it does not touch the tuple while a
+    // the Record, so the stage lives on its own thread and ends there.  The
+    // caller waits in the join, so it does not touch the Record while a
     // thread reads it.  A body that moves storage: only this thread empties
     // the erased frame of the stage.
     template <class Stage>
@@ -810,10 +810,11 @@ private:
         (affinity_cpus.with_element(::foundation::core::index<Is>(),
                                     [](int& cpu) noexcept { give_back_unpinnable_stage_cpu_<Stages>(cpu); }),
          ...);
-        std::tuple<stage_frame_<Stages>...> frames{
-            stage_frame_<Stages>{&std::get<Is>(stages_), affinity_cpus.read(::foundation::core::index<Is>())}...};
+        ::foundation::core::Record<stage_frame_<Stages>...> frames{stage_frame_<Stages>{
+            &stages_.at(::foundation::core::index<Is>()), affinity_cpus.read(::foundation::core::index<Is>())}...};
         ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
-            ::foundation::core::mint_erased_address(std::get<Is>(frames)), &run_threaded_stage_<Stages>}...};
+            ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
+            &run_threaded_stage_<Stages>}...};
         ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
                                                  ::fixy::thread::ThreadOptions{})
             .expect("Pipeline: no stage thread started.  The stages wait on each other, so the pipeline cannot run "
@@ -822,7 +823,7 @@ private:
             [](auto cpus) noexcept { give_back_stage_cpus(*process_stage_cpu_claims(), std::move(cpus)); });
     }
 
-    std::tuple<Stages...> stages_;
+    ::foundation::core::Record<Stages...> stages_;
 };
 
 // The run-time half of the link check.  The concept makes sure that the

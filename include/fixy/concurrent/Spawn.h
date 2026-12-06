@@ -26,7 +26,7 @@
 //  3. The runner of mint_parallel_for is the frame door of each shard
 //     (foundation/core/Frame.h).  A body gets the ViewMut of the elements of
 //     its shard and the ShardPlace of the shard, and it names no region.  The
-//     shards stay in the tuple of the runner, which no body names, so no
+//     shards stay in the Record of the runner, which no body names, so no
 //     door of a body reaches the run of a shard beside its ViewMut.  The
 //     ViewMut of shard I carries the tag of shard I as its brand, so the
 //     ViewMuts of two shards name two brands, and their runs do not overlap.
@@ -1142,7 +1142,7 @@ for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::fo
 // shard whose index is its own modulo `threads`.  Each shard then has
 // exactly one thread.  The door of fixy/os/ThreadTasks.h starts the threads
 // and joins every one before it returns, so every body has returned before
-// the member does and the tuple is whole again for recombine.
+// the member does and the Record of the shards is whole again for recombine.
 //
 // Starting threads is the work of the mint, so only the mint may reach it.
 // The members are private and static, the two mints are the only friends,
@@ -1281,10 +1281,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // shards under one name.
     template <typename Shards>
     [[nodiscard]] static __UINTPTR_TYPE__ first_of_whole_(Shards& shards) noexcept {
-        return __builtin_bit_cast(
-            __UINTPTR_TYPE__,
-            first_of_(::foundation::core::detail::BaseLayerRead{},
-                      frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(), std::get<0>(shards))));
+        return __builtin_bit_cast(__UINTPTR_TYPE__,
+                                  first_of_(::foundation::core::detail::BaseLayerRead{},
+                                            frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(),
+                                                       shards.at(::foundation::core::index<0>()))));
     }
 
     // The frame of shard I (design note 3): body gets the ViewMut of the
@@ -1293,11 +1293,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // split cut each shard out of one run, so the position of the shard is the
     // distance of its first element from the first element of the whole.  A
     // shard of const elements gives the View of its elements (shard_run_t).
-    // The shard stays in the tuple, and only this frame lends its run.
+    // The shard stays in the Record, and only this frame lends its run.
     // Complexity: O(1), and the cost of body.
     template <std::size_t I, std::size_t N, typename Shards, typename Body, typename... Runs>
     static void run_shard_(Shards& shards, Body& body, __UINTPTR_TYPE__ whole_first, Runs const&... inputs) noexcept {
-        auto& shard = std::get<I>(shards);
+        auto& shard = shards.at(::foundation::core::index<I>());
         using Shard = std::remove_reference_t<decltype(shard)>;
         using Element = typename Shard::value_type;
         ::foundation::core::View<Element> const run =

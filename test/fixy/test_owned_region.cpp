@@ -34,7 +34,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -267,10 +266,10 @@ auto split_branded_in_two(Arena& arena) {
                                                                           mint_permission_root<DataA>()));
 }
 
-// The mixed tuple takes shard 1 of the second region, so the second
+// The mixed Record takes shard 1 of the second region, so the second
 // region cannot recombine after it.  A third split at the same site shows
 // that its own shards still recombine.
-// The recombine of the mixed tuple runs in a child through expect_dies of the
+// The recombine of the mixed Record runs in a child through expect_dies of the
 // Check family.
 template <typename Split>
 void require_mixed_rebuild_aborts(TestRunnerCtx const& test, Split split) {
@@ -278,18 +277,19 @@ void require_mixed_rebuild_aborts(TestRunnerCtx const& test, Split split) {
     auto parts_a = split(arena);
     auto parts_b = split(arena);
     static_assert(std::is_same_v<decltype(parts_a), decltype(parts_b)>, "one split site is one type");
-    using Whole = std::remove_cvref_t<decltype(std::get<0>(parts_a.shards))>::brand_type;
+    using Whole = std::remove_cvref_t<decltype(parts_a.shards.at(::foundation::core::index<0>()))>::brand_type;
     using Region = OwnedRegion<std::uint64_t, DataA, Whole>;
     expect_dies(
         test,
         [&] noexcept {
-            auto mixed = std::tuple{std::move(std::get<0>(parts_a.shards)), std::move(std::get<1>(parts_b.shards))};
+            auto mixed = ::foundation::core::Record{std::move(parts_a.shards.at(::foundation::core::index<0>())),
+                                                    std::move(parts_b.shards.at(::foundation::core::index<1>()))};
             (void)Region::recombine(std::move(parts_a.witness), std::move(mixed));
         },
         kRefusedRecombine);
     auto parts_c = split(arena);
     ::foundation::core::View<std::uint64_t const> const first_shard =
-        ::fixy::mint_borrowed(std::get<0>(parts_c.shards));
+        ::fixy::mint_borrowed(parts_c.shards.at(::foundation::core::index<0>()));
     auto whole = Region::recombine(std::move(parts_c.witness), std::move(parts_c.shards));
     // Shard 0 of its own split lies at the start of the whole.
     CRUCIBLE_TEST_ASSERT(test, ::foundation::core::offset_of(::fixy::mint_borrowed(whole), first_shard)
@@ -297,21 +297,22 @@ void require_mixed_rebuild_aborts(TestRunnerCtx const& test, Split split) {
                                    && whole.size() == 4);
 }
 
-// A shard moved out of the tuple before the recombine is empty at a null
+// A shard moved out of the Record before the recombine is empty at a null
 // base, so it breaks the chain of shards and recombine aborts.  A shard
 // that kept its base and its count would write the bytes of the rebuilt
 // whole.  The use-after-move guard does not see this use, because it
-// moves a tuple element and then the tuple.
+// moves a part of the Record and then the Record.
 template <std::size_t KeptIndex>
 void require_recombine_aborts_without_shard(TestRunnerCtx const& test) {
     Arena arena;
     auto parts = split_branded_in_two(arena);
-    using Region = OwnedRegion<std::uint64_t, DataA,
-                               typename std::remove_cvref_t<decltype(std::get<0>(parts.shards))>::brand_type>;
+    using Region = OwnedRegion<
+        std::uint64_t, DataA,
+        typename std::remove_cvref_t<decltype(parts.shards.at(::foundation::core::index<0>()))>::brand_type>;
     expect_dies(
         test,
         [&] noexcept {
-            auto kept = std::move(std::get<KeptIndex>(parts.shards));
+            auto kept = std::move(parts.shards.at(::foundation::core::index<KeptIndex>()));
             (void)Region::recombine(std::move(parts.witness), std::move(parts.shards));
             auto written = ::fixy::with_mut(std::move(kept), [](auto run) noexcept {
                 auto element = run.get_mut(0).expect("the kept shard holds two elements");
@@ -322,7 +323,7 @@ void require_recombine_aborts_without_shard(TestRunnerCtx const& test) {
         kRefusedRecombine);
 }
 
-void test_recombine_refuses_a_shard_moved_out_of_the_tuple(TestRunnerCtx const& test) {
+void test_recombine_refuses_a_shard_moved_out_of_the_record(TestRunnerCtx const& test) {
     require_recombine_aborts_without_shard<0>(test);
     require_recombine_aborts_without_shard<1>(test);
 }
@@ -351,8 +352,8 @@ void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, lies_outside(all, moved_into));
 
     auto whole = Branded::recombine(std::move(parts.witness), std::move(parts.shards));
-    CRUCIBLE_TEST_ASSERT(test, lies_outside(all, std::get<0>(parts.shards)));
-    CRUCIBLE_TEST_ASSERT(test, lies_outside(all, std::get<1>(parts.shards)));
+    CRUCIBLE_TEST_ASSERT(test, lies_outside(all, parts.shards.at(::foundation::core::index<0>())));
+    CRUCIBLE_TEST_ASSERT(test, lies_outside(all, parts.shards.at(::foundation::core::index<1>())));
     CRUCIBLE_TEST_ASSERT(test, starts_at(all, whole, 0) && whole.size() == 4);
 
     // The release door gives the token back, and the token adopts a fresh
@@ -422,8 +423,8 @@ int main() {
     pass(test, "  test_brand_travels_through_split_and_recombine: PASSED\n");
     test_recombine_refuses_shards_of_two_regions_of_one_site(test);
     pass(test, "  test_recombine_refuses_shards_of_two_regions_of_one_site: PASSED\n");
-    test_recombine_refuses_a_shard_moved_out_of_the_tuple(test);
-    pass(test, "  test_recombine_refuses_a_shard_moved_out_of_the_tuple: PASSED\n");
+    test_recombine_refuses_a_shard_moved_out_of_the_record(test);
+    pass(test, "  test_recombine_refuses_a_shard_moved_out_of_the_record: PASSED\n");
     test_every_consuming_door_empties_the_region(test);
     pass(test, "  test_every_consuming_door_empties_the_region: PASSED\n");
     pass(test, "test_owned_region: ALL PASSED\n");

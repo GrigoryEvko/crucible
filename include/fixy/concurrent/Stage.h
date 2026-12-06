@@ -38,6 +38,8 @@
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/concurrent/WorkingSet.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Record.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -47,7 +49,6 @@
 
 #include <cstddef>
 #include <type_traits>
-#include <tuple>
 #include <utility>
 
 // The claims the carriers in this header make that no lattice grades.
@@ -288,7 +289,7 @@ consteval bool variadic_stage_rows_admitted() noexcept {
 }
 
 // The handles of a variadic stage body, in the order of its parameters:
-// the tuple that holds them, the payload of the row hash, and the working
+// the Record that holds them, the payload of the row hash, and the working
 // set of one call.
 template <auto FnPtr, class Positions>
 struct stage_handle_pack;
@@ -298,7 +299,7 @@ struct stage_handle_pack<FnPtr, std::index_sequence<Is...>> {
     template <std::size_t I>
     using handle_at = std::remove_reference_t<::foundation::reflect::param_type_t<FnPtr, I>>;
 
-    using tuple_type = std::tuple<handle_at<Is>...>;
+    using record_type = ::foundation::core::Record<handle_at<Is>...>;
 
     template <class Ctx>
     using row_payload = ::foundation::diag::row_payloads<Ctx, handle_at<Is>...>;
@@ -510,13 +511,13 @@ public:
     template <std::size_t I>
         requires(I < input_count)
     [[nodiscard]] constexpr auto& input() & noexcept {
-        return std::get<I>(handles_);
+        return handles_.at(::foundation::core::index<I>());
     }
 
     template <std::size_t I>
         requires(I < output_count)
     [[nodiscard]] constexpr auto& output() & noexcept {
-        return std::get<input_count + I>(handles_);
+        return handles_.at(::foundation::core::index<input_count + I>());
     }
 
 private:
@@ -536,7 +537,7 @@ private:
 
     template <std::size_t... Is>
     void run_impl_(std::index_sequence<Is...>) && noexcept {
-        run_body_(ctx_, std::move(std::get<Is>(handles_))...);
+        run_body_(ctx_, std::move(handles_.at(::foundation::core::index<Is>()))...);
     }
 
     // The handles move into the parameters of this call, so they end when
@@ -547,7 +548,7 @@ private:
     }
 
     [[no_unique_address]] Ctx ctx_;
-    typename handle_pack::tuple_type handles_;
+    typename handle_pack::record_type handles_;
 };
 
 template <auto FnPtr, class Ctx>

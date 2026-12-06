@@ -13,6 +13,8 @@
 #include <foundation/Lifetime.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 
 #include "owned_region_unchecked_arena.h"
@@ -25,7 +27,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <tuple>
 #include <utility>
 
 namespace test_owned_region {
@@ -132,7 +133,7 @@ template <std::size_t N, typename Region>
     [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         (
             [&] {
-                auto& shard = std::get<Is>(parts.shards);
+                auto& shard = parts.shards.at(::foundation::core::index<Is>());
                 CRUCIBLE_TEST_ASSERT(test, starts_at(all, shard, next_start));
                 CRUCIBLE_TEST_ASSERT(test, shard.size() == total / N || shard.size() == total / N + 1);
                 CRUCIBLE_TEST_ASSERT(test, holds_positions_from(shard, next_start));
