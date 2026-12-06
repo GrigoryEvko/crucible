@@ -147,11 +147,12 @@
 //   (the kept bodies of plugin.cpp).  Only the last reading gives findings.
 //
 // Kept answers
-//   The rule keeps two answers to the end of the unit: whether a type holds a
-//   borrow, and whether it holds a borrow that the statics read.  The key of
-//   each answer is a TYPE_UID, which no collection reuses, so no table holds a
-//   tree.  A table keeps only an answer whose walk read each part, so no class
-//   that the unit completes later changes it.  The argument kept-check of
+//   The rule keeps three answers to the end of the unit: whether a type holds a
+//   borrow, whether it holds a borrow that the statics read, and whether a
+//   whole holds a part of a type (holds_own_part).  The key of each answer is a
+//   TYPE_UID, which no collection reuses, so no table holds a tree.  A table
+//   keeps only an answer whose walk read each part, so no class that the unit
+//   completes later changes it.  The argument kept-check of
 //   plugin.cpp walks each kept answer again at each use, and gives an error at a
 //   difference.  The targets and the held types of a type are kept answers of
 //   route.cpp (the answers there).
@@ -787,11 +788,49 @@ bool reaches_own_part(tree whole, tree part, ReadClasses& read, int depth, PartP
     return false;
 }
 
-// True when WHOLE holds a part of the type PART (reaches_own_part).
-// Complexity: linear in the classes and the parts that the type reaches.
-bool holds_own_part(tree whole, tree part) {
+// The answers of holds_own_part by the pair of the TYPE_UID of the main
+// variant of the whole and the TYPE_UID of the part, which no collection
+// reuses.  A walk that counts no unread part read only complete classes and
+// closed answers of inline_types, which reads no lazy member, so its answer
+// holds to the end of the unit.  Only such an answer is kept.
+std::unordered_map<std::uint64_t, bool> own_part_answers;
+
+// The answer of a walk of reaches_own_part with a new set of read classes.
+bool walk_own_part(tree whole, tree part) {
     ReadClasses read;
     return reaches_own_part(whole, part, read, 0, PartPlace::member);
+}
+
+// True when WHOLE holds a part of the type PART (reaches_own_part), from the
+// kept answers.  Under the argument kept-check of plugin.cpp, a new walk gives
+// a kept answer again, and a difference is an error.  That walk leaves the
+// count of the unread parts as it was.  Complexity: one search of the table,
+// and on a miss linear in the classes and the parts that the type reaches.
+bool holds_own_part(tree whole, tree part) {
+    if (whole == NULL_TREE || whole == error_mark_node || part == NULL_TREE) {
+        return false;
+    }
+    std::uint64_t const key = (static_cast<std::uint64_t>(TYPE_UID(TYPE_MAIN_VARIANT(whole))) << 32) | TYPE_UID(part);
+    auto const found = own_part_answers.find(key);
+    if (found == own_part_answers.end()) {
+        unsigned const unread = unread_parts;
+        bool const holds = walk_own_part(whole, part);
+        if (unread_parts == unread) {
+            own_part_answers.emplace(key, holds);
+        }
+        return holds;
+    }
+    if (checks_kept_answers) {
+        unsigned const unread = unread_parts;
+        bool const again = walk_own_part(whole, part);
+        bool const is_open_again = unread_parts != unread;
+        unread_parts = unread;
+        if (again != found->second || is_open_again) {
+            error("quarantine: a kept answer of the own parts of view-escape differs from a new walk of its pair "
+                  "of types; a fact that the answer read changed after the walk (the kept answers of escape.cpp)");
+        }
+    }
+    return found->second;
 }
 
 // How a reading takes a target of the bytes of each object (the byte

@@ -36,6 +36,19 @@ Own<T> return_early(T const* /*tag*/) noexcept {
 }
 Own<Node> instance_early() noexcept { return return_early<Node>(nullptr); }
 
+}  // namespace planted
+
+// An owner of the base with an end, so its element is a part of it.
+namespace fixy::planted {
+template <class T>
+struct [[= ::foundation::transfer::by_arguments{}]] Held {
+    int word = 0;
+    constexpr ~Held() noexcept {}
+};
+}  // namespace fixy::planted
+
+namespace planted {
+
 // Definitions between the bodies and the class, where a collection runs.
 int first(int word) noexcept { return word + 1; }
 int second(int word) noexcept { return first(word) + 1; }
@@ -47,6 +60,26 @@ struct [[= ::foundation::transfer::refers{}]] Borrow {
 };
 struct Node {
     Borrow<int> borrow;
+};
+
+// A door gives a borrow of a part of an owner with an end, whose element class
+// is incomplete here.  At the end of the unit the element holds the part and a
+// borrow, so the borrow of the part names the local owner.
+struct Part {
+    int value = 0;
+};
+struct Leaf;
+
+Borrow<Part> part_of(::fixy::planted::Held<Leaf> const& held) noexcept;
+
+Borrow<Part> part_early() noexcept {
+    ::fixy::planted::Held<Leaf> const local{};
+    return part_of(local);
+}
+
+struct Leaf {
+    Borrow<int> borrow;
+    Part part{};
 };
 
 int fourth(int word) noexcept { return third(word) + 1; }
