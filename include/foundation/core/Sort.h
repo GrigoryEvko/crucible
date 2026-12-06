@@ -473,8 +473,10 @@ struct InputRun {
 };
 
 // Whether a run of the merge tree is in order, or holds elements that a
-// quicksort orders before the run takes part in a merge.
-enum class RunState : std::uint8_t {
+// quicksort orders before the run takes part in a merge.  The state fills a
+// word, so a TreeRun holds no padding byte (PaddedListFits of
+// foundation/core/Scalar.h): the stack of the merge tree holds 66 runs.
+enum class RunState : std::uint64_t {
     sorted,
     unsorted,
 };
