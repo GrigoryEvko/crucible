@@ -1094,9 +1094,10 @@ struct HoldsReference {
 };
 // A class that states a refers mark of foundation/Transfer.h holds a borrow
 // also when no member of it is a pointer, as the borrow of a descriptor holds
-// the number of its Handle by value.
+// the number of its Handle by value.  Such a class states refers_by_number{},
+// and its first type argument names the resource.
 template <class Target>
-struct[[= ::foundation::transfer::refers{}]] RefersByNumber {
+struct[[= ::foundation::transfer::refers{}]][[= ::foundation::transfer::refers_by_number{}]] RefersByNumber {
     int number = 0;
 };
 static_assert(!HoldsNoBorrow<RefersByNumber<Code>> && !HoldsNoBorrow<Option<RefersByNumber<Code>>>);
