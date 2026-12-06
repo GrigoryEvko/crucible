@@ -10,8 +10,9 @@
 // draws give each of their forms.  A property that fails ends the test with
 // the shrunk input, and the shrunk input is the least input that fails: 1000
 // for x < 1000, -101 for -100 <= x, 2^40 for a magnitude below 2^40, [3, 101]
-// for a list that must not hold 3 and a value above 100.  A run of more words
-// than the record replays as it ran.
+// for a list that must not hold 3 and a value above 100, and [] 990 for a
+// mark of 990 or more after a list of elements of three words.  A run of more
+// words than the record replays as it ran.
 // An oracle compares popcount of the Scalar family with a model that counts
 // the bits one at a time.  Each failure runs inside expect_dies, which
 // requires its report.  The edge values of the float draws are bit patterns
@@ -414,6 +415,58 @@ void list_shrinks_to_its_least_form(Test const& test) {
     pass(test, "  list_shrinks_to_its_least_form: PASSED\n");
 }
 
+// An element of three words: a magnitude, which takes two words, and an
+// integer of one word.
+struct WidePair {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+};
+
+// A list of elements of three words, and a mark after it.  The shrink
+// removes each element that the failure does not need with its words, and
+// lowers the length of the list in the same edit, so the mark keeps its word.
+// A failure that needs one element whose first value is above 100 and a mark
+// above 500 keeps that element.  A failure that needs only a mark of 990 or
+// more keeps no element: a removal of the element words alone, or a lower of
+// the length alone, gives the mark a word of an element.
+void list_of_wide_elements_shrinks_to_its_needed_elements(Test const& test) {
+    expect_dies(
+        test,
+        [&test] noexcept {
+            property(test, fixed_plan(test), "no list of wide pairs holds a large first value under a large mark",
+                     RunCount{5000}, [](Draw& draw) noexcept {
+                         auto const pairs = draw.list<16>([](Draw& inner) noexcept {
+                             std::uint32_t const first = inner.magnitude<std::uint32_t>();
+                             std::uint32_t const second = inner.integer<std::uint32_t>(0, 1000);
+                             return WidePair{.first = first, .second = second};
+                         });
+                         std::uint32_t const mark = draw.integer<std::uint32_t>(0, 1000);
+                         bool has_large = false;
+                         for (WidePair const pair : pairs) {
+                             has_large = has_large || pair.first > 100;
+                         }
+                         return !(has_large && mark > 500);
+                     });
+        },
+        ::fixy::TextView{"property: the shrunk input: [101, 0] 501\n"});
+    expect_dies(
+        test,
+        [&test] noexcept {
+            property(test, fixed_plan(test), "no mark after a list of wide pairs is 990 or more", RunCount{5000},
+                     [](Draw& draw) noexcept {
+                         auto const pairs = draw.list<16>([](Draw& inner) noexcept {
+                             std::uint32_t const first = inner.magnitude<std::uint32_t>();
+                             std::uint32_t const second = inner.integer<std::uint32_t>(0, 1000);
+                             return WidePair{.first = first, .second = second};
+                         });
+                         std::uint32_t const mark = draw.integer<std::uint32_t>(0, 1000);
+                         return pairs.size() > 16 || mark < 990;
+                     });
+        },
+        ::fixy::TextView{"property: the shrunk input: [] 990\n"});
+    pass(test, "  list_of_wide_elements_shrinks_to_its_needed_elements: PASSED\n");
+}
+
 // A float fails inside (1000, 2000), where no edge value of the range is, so
 // the shrink gives the least double above 1000.  An enumerator shrinks to
 // the least that fails, and so does the arm of a one_of.
@@ -558,6 +611,7 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     enumerator_and_one_of_draws(test);
     failing_property_shrinks(test);
     list_shrinks_to_its_least_form(test);
+    list_of_wide_elements_shrinks_to_its_needed_elements(test);
     magnitude_shrinks_to_the_least_value(test);
     other_draws_shrink(test);
     long_failure_replays(test);

@@ -71,6 +71,11 @@
 //   then replays the body on smaller sequences and keeps each one that still
 //   fails.  "Smaller" is the shortlex order: fewer words first, and then the
 //   lexicographic order of the words.  The passes:
+//     elements    removes the words of one element of a list and lowers the
+//                 length word of the list to the least word of one element
+//                 less, in one edit, so the draws after the list keep their
+//                 words.  A replay of the record gives the spans of the
+//                 elements, at most kMaxSpans of them
 //     remove      removes a block of 8, 4, 2 or 1 words
 //     lower       sets one word to the least value that still fails, by a
 //                 binary search from zero
@@ -145,6 +150,9 @@ inline constexpr std::uint32_t kShrinkRuns = 16384;
 // The most flags that the plan reads.
 inline constexpr std::size_t kMaxPlanFlags = 8;
 
+// The most elements of lists whose spans one replay of the shrink records.
+inline constexpr std::size_t kMaxSpans = 1024;
+
 // The count of the runs of a property: a strong count with no arithmetic.
 // The scale of the plan multiplies it inside the runner.
 class RunCount final {
@@ -208,6 +216,21 @@ struct ShownValues {
     ::foundation::core::FixedList<DrawnValue, kMaxShown> values{};
     std::uint64_t more = 0;
 };
+
+// The words of one element of a list in a replay: the position of the
+// length word of its list, the capacity and the length of the list, and the
+// positions from the first word of the element to the word after its last.
+struct ElementSpan {
+    std::size_t length_position = 0;
+    std::size_t capacity = 0;
+    std::size_t length = 0;
+    std::size_t start = 0;
+    std::size_t end = 0;
+};
+
+// The spans of the elements of the lists of one replay, in the order in which
+// each element ends: an inner element before the element that holds it.
+using ElementSpans = ::foundation::core::FixedList<ElementSpan, kMaxSpans>;
 
 // The plan of the flags, or the end of the process with the refused flag.
 [[nodiscard]] auto parse_property_flags_(::foundation::core::View<::foundation::core::TextView const> flags) noexcept
@@ -320,18 +343,27 @@ private:
         none,
         remove,
         replace,
-        swap
+        swap,
+        lower_and_remove
     };
 
     // The edit of a candidate: remove width words from first, replace the
-    // word at first with value, or swap the words at first and first + 1.
+    // word at first with value, swap the words at first and first + 1, or
+    // replace the word at lowered with value and remove width words from
+    // first, where lowered is below first.
     struct Edit {
         EditKind kind = EditKind::none;
         ::foundation::core::FixedArray<std::uint8_t, 7> padding{};
         std::size_t first = 0;
         std::size_t width = 0;
         std::uint64_t value = 0;
+        std::size_t lowered = 0;
     };
+
+    // True when the edit removes a block of words.
+    [[nodiscard]] bool removes_words_() const noexcept {
+        return edit_.kind == EditKind::remove || edit_.kind == EditKind::lower_and_remove;
+    }
 
     // An array of capacity zero words for the failed run of origin.  The
     // runner fills the words, the count and the tail.
@@ -349,7 +381,7 @@ private:
     // The count of the words of the candidate: the count less a removed
     // block.
     [[nodiscard]] std::size_t edited_count_() const noexcept {
-        return edit_.kind == EditKind::remove ? count_ - edit_.width : count_;
+        return removes_words_() ? count_ - edit_.width : count_;
     }
 
     // The word at a position of the candidate.
@@ -358,7 +390,10 @@ private:
     // Applies the edit to the record, and keeps only the first drawn words
     // when the replay of the candidate drew no word past them.
     void commit_(std::size_t drawn) noexcept {
-        if (edit_.kind == EditKind::remove) {
+        if (edit_.kind == EditKind::lower_and_remove) {
+            words_.set(edit_.lowered, edit_.value);
+        }
+        if (removes_words_()) {
             for (std::size_t position = edit_.first; position + edit_.width < count_; ++position) {
                 words_.set(position, stored_(position + edit_.width));
             }
@@ -539,13 +574,20 @@ public:
               && ::foundation::linear::HoldsNoLinearValue<Element>
     [[nodiscard]] ::foundation::core::FixedList<std::invoke_result_t<Element&, Draw&>, Capacity>
     list(Element&& element) noexcept {
+        std::size_t const length_position = position_;
         ++hidden_depth_;
         std::size_t const length = integer<std::size_t>(0, Capacity);
         --hidden_depth_;
         show_(detail::ShownKind::list_open, 0);
         ::foundation::core::FixedList<std::invoke_result_t<Element&, Draw&>, Capacity> items{};
         for (std::size_t index = 0; index < length; ++index) {
+            std::size_t const start = position_;
             static_cast<void>(items.append(element(*this)).expect("the length of a list is at most its capacity"));
+            record_span_(detail::ElementSpan{.length_position = length_position,
+                                             .capacity = Capacity,
+                                             .length = length,
+                                             .start = start,
+                                             .end = position_});
         }
         show_(detail::ShownKind::list_close, 0);
         return items;
@@ -612,6 +654,9 @@ private:
 
     Draw(ChoiceWords const& replay, detail::ShownValues& shown) noexcept
         : key_{replay.key_}, run_{replay.run_}, replay_{&replay}, shown_{&shown} {}
+
+    Draw(ChoiceWords const& replay, detail::ElementSpans& spans) noexcept
+        : key_{replay.key_}, run_{replay.run_}, replay_{&replay}, spans_{&spans} {}
 
     // The bits of an integer of at most 64 bits, which wrap: a negative value
     // gives its bits of two's complement.
@@ -849,6 +894,15 @@ private:
         }
     }
 
+    // Records the span of one element of a list in the replay of the spans.
+    // A span past kMaxSpans has no record.
+    void record_span_(detail::ElementSpan const& span) noexcept {
+        if (spans_ == nullptr) [[likely]] {
+            return;
+        }
+        static_cast<void>(spans_->append(span));
+    }
+
     std::uint64_t key_ = 0;
     std::uint64_t run_ = 0;
     std::size_t position_ = 0;
@@ -856,6 +910,9 @@ private:
     ChoiceWords const* replay_ = nullptr;
     // The values of the report replay, or none outside it.
     detail::ShownValues* shown_ = nullptr;
+    // The spans of the elements of the lists in the replay of the spans, or
+    // none outside it.
+    detail::ElementSpans* spans_ = nullptr;
     // The depth of the draws inside a draw, whose values the report does not
     // write: the length of a list, the index of an enumerator.
     std::uint64_t hidden_depth_ = 0;
@@ -868,10 +925,12 @@ private:
 };
 
 inline std::uint64_t ChoiceWords::word_at_(std::size_t position) const noexcept {
-    std::size_t const source =
-        edit_.kind == EditKind::remove && position >= edit_.first ? position + edit_.width : position;
+    std::size_t const source = removes_words_() && position >= edit_.first ? position + edit_.width : position;
     if (source < count_) {
         if (edit_.kind == EditKind::replace && source == edit_.first) {
+            return edit_.value;
+        }
+        if (edit_.kind == EditKind::lower_and_remove && source == edit_.lowered) {
             return edit_.value;
         }
         if (edit_.kind == EditKind::swap && source == edit_.first) {
@@ -965,6 +1024,9 @@ private:
         bool has_improved = true;
         while (has_improved && budget_ > 0) {
             has_improved = false;
+            if (failed_->tail_ == ChoiceWords::Tail::zero && remove_elements_()) {
+                has_improved = true;
+            }
             if (failed_->tail_ == ChoiceWords::Tail::zero && remove_blocks_()) {
                 has_improved = true;
             }
@@ -975,6 +1037,61 @@ private:
                 has_improved = true;
             }
         }
+    }
+
+    // Removes each element of a list that the failure does not need, from the
+    // last element that a replay of the record shows.  One edit removes the
+    // words of the element and lowers the length word of its list to the
+    // least word of one element less, so the draws after the list read the
+    // words that they read before.  A kept edit moves the later spans, so the
+    // pass replays the record again after it.  Each replay is one run of the
+    // budget.
+    [[nodiscard]] bool remove_elements_() noexcept {
+        bool has_improved = false;
+        bool has_removed = true;
+        while (has_removed && budget_ > 0) {
+            has_removed = false;
+            detail::ElementSpans spans{};
+            --budget_;
+            {
+                Draw draw{*failed_, spans};
+                static_cast<void>((*body_)(draw));
+            }
+            for (std::size_t index = spans.size(); index-- > 0 && budget_ > 0;) {
+                detail::ElementSpan const span = *spans.get(index).expect("an index below the size holds a span");
+                if (span.end > failed_->count_) {
+                    continue;
+                }
+                if (try_edit_(ChoiceWords::Edit{.kind = ChoiceWords::EditKind::lower_and_remove,
+                                                .padding = {},
+                                                .first = span.start,
+                                                .width = span.end - span.start,
+                                                .value = least_word_of_(span.length - 1, span.capacity),
+                                                .lowered = span.length_position})) {
+                    has_improved = true;
+                    has_removed = true;
+                    break;
+                }
+            }
+        }
+        return has_improved;
+    }
+
+    // The least word that the length draw of a list of the capacity reads as
+    // the length, by a binary search over the scale of Draw::integer, which
+    // keeps the order of the words.  Complexity: 64 steps of the scale.
+    [[nodiscard]] static std::uint64_t least_word_of_(std::size_t length, std::size_t capacity) noexcept {
+        std::uint64_t low = 0;
+        std::uint64_t high = ~std::uint64_t{0};
+        while (low < high) {
+            std::uint64_t const middle = low + (high - low) / 2;
+            if (Draw::scale_(middle, capacity) >= length) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        return low;
     }
 
     // Removes each block of 8, 4, 2 and 1 words that the failure does not
@@ -992,7 +1109,8 @@ private:
                                                 .padding = {},
                                                 .first = start,
                                                 .width = width,
-                                                .value = 0})) {
+                                                .value = 0,
+                                                .lowered = 0})) {
                     has_improved = true;
                 }
             }
@@ -1037,8 +1155,12 @@ private:
             if (failed_->stored_(position) <= failed_->stored_(position + 1)) {
                 continue;
             }
-            if (try_edit_(ChoiceWords::Edit{
-                    .kind = ChoiceWords::EditKind::swap, .padding = {}, .first = position, .width = 0, .value = 0})) {
+            if (try_edit_(ChoiceWords::Edit{.kind = ChoiceWords::EditKind::swap,
+                                            .padding = {},
+                                            .first = position,
+                                            .width = 0,
+                                            .value = 0,
+                                            .lowered = 0})) {
                 has_improved = true;
             }
         }
@@ -1047,8 +1169,12 @@ private:
 
     // The edit that replaces the word at a position.
     [[nodiscard]] static ChoiceWords::Edit replace_(std::size_t position, std::uint64_t value) noexcept {
-        return ChoiceWords::Edit{
-            .kind = ChoiceWords::EditKind::replace, .padding = {}, .first = position, .width = 0, .value = value};
+        return ChoiceWords::Edit{.kind = ChoiceWords::EditKind::replace,
+                                 .padding = {},
+                                 .first = position,
+                                 .width = 0,
+                                 .value = value,
+                                 .lowered = 0};
     }
 
     // Runs the body one more time on the shrunk words, and ends the process
