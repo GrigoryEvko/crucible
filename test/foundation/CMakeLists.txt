@@ -854,6 +854,7 @@ foundation_neg_compile_test(neg_computation_then_hands_out_a_capability
 
 foundation_test(test_decide)
 foundation_test(test_decide_fuzz)
+crucible_property_test(test_decide_fuzz)
 foundation_test(test_pre_post)
 
 # The contract handler of src/foundation/ContractHandler.cpp, in child
