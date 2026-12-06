@@ -672,6 +672,9 @@ struct SlotModel {
     std::uint64_t value = 0;
     bool is_live = false;
     bool is_retired = false;
+    // The six bytes after the flags, named, so a model of 64 slots holds no
+    // padding byte (PaddedListFits of foundation/core/Scalar.h).
+    FixedArray<unsigned char, 6> pad_after_flags{};
 };
 
 // One step of the property of a SlotMap.  The choice picks the operation:
