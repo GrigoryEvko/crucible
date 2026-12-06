@@ -415,6 +415,9 @@ struct WalkedRegion final {
     uint64_t pushes_before = 0;
     uint64_t left_generation = NOT_LEFT;
     bool is_live = false;
+    // The seven bytes after the flag, named, so the oracle of 200 regions
+    // holds no padding byte (PaddedListFits of foundation/core/Scalar.h).
+    ::fixy::FixedArray<unsigned char, 7> pad_after_is_live{};
 };
 
 // True when the two hold one key.
