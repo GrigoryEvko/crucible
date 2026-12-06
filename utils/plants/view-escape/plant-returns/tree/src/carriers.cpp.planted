@@ -95,4 +95,30 @@ auto view_of_the_elements() {
     return elements.carriers();
 }
 
+// The return of one of two named holders that the call moves names the local
+// of each holder, through a trivial move and through a move constructor.
+Holder one_of_two_holders(fc::Option<int> choice) {
+    fc::FixedArray<int, 4> const first{};
+    fc::FixedArray<int, 4> const second{};
+    Holder kept{first.view()};
+    Holder other{second.view()};
+    return choice.is_some() ? std::move(kept) : std::move(other);
+}
+
+struct MovedHolder {
+    int const* first = nullptr;
+    explicit MovedHolder(int const* given) noexcept : first{given} {}
+    MovedHolder(MovedHolder&& other) noexcept;
+    MovedHolder(MovedHolder const&) = delete;
+    ~MovedHolder() {}
+};
+
+MovedHolder one_of_two_moved_holders(fc::Option<int> choice) {
+    int const first = 0;
+    int const second = 0;
+    MovedHolder kept{&first};
+    MovedHolder other{&second};
+    return choice.is_some() ? std::move(kept) : std::move(other);
+}
+
 }  // namespace planted

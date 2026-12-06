@@ -1263,31 +1263,9 @@ public:
                 }
                 return;
             }
-            case INDIRECT_REF: {
-                // A read through the address of a local, through a local reference,
-                // or through std::move of a local, has the origins of the object that
-                // it reads.  The front end gives a trivial move as such a read.
-                tree operand = strip_conversions(TREE_OPERAND(expression, 0));
-                tree const moved = operand != NULL_TREE && TREE_CODE(operand) == CALL_EXPR
-                                     ? standard_reference_object(operand)
-                                     : NULL_TREE;
-                if (moved != NULL_TREE) {
-                    add_held_origins(moved, out, depth + 1);
-                } else if (operand != NULL_TREE && TREE_CODE(operand) == ADDR_EXPR) {
-                    add_origins(TREE_OPERAND(operand, 0), out, depth + 1);
-                } else if (operand != NULL_TREE && VAR_P(operand) && TREE_CODE(TREE_TYPE(operand)) == REFERENCE_TYPE) {
-                    // A read of the value of a local reference has the origins of
-                    // the borrows of the object that the reference names.
-                    add_held_origins(operand, out, depth + 1);
-                } else if (operand != NULL_TREE && TREE_CODE(operand) == CALL_EXPR
-                           && can_hold_borrow(TREE_TYPE(expression))) {
-                    // A read through a reference that a call gives, such as the
-                    // hook of a structured binding or a door of a part, has the
-                    // origins of the borrow of that part (add_call_origins).
-                    add_origins(operand, out, depth + 1);
-                }
+            case INDIRECT_REF:
+                add_read_origins(TREE_OPERAND(expression, 0), TREE_TYPE(expression), out, depth);
                 return;
-            }
             case PARM_DECL:
                 // A parameter by reference as a value names its object, as a
                 // reference result of it does.
@@ -1348,6 +1326,37 @@ public:
             }
             default:
                 return;
+        }
+    }
+
+    // The origins of a read of a value of the type READ through the address
+    // ADDRESS.  A read through the address of a local, through a local
+    // reference, or through std::move of a local, has the origins of the object
+    // that it reads.  The front end gives a trivial move as such a read, and a
+    // conditional of two lvalues as a conditional of their addresses, so a read
+    // through such a conditional has the origins of each arm.
+    void add_read_origins(tree address, tree read, std::vector<tree>& out, int depth) {
+        tree const operand = strip_conversions(address);
+        if (operand == NULL_TREE) {
+            return;
+        }
+        tree const moved = TREE_CODE(operand) == CALL_EXPR ? standard_reference_object(operand) : NULL_TREE;
+        if (moved != NULL_TREE) {
+            add_held_origins(moved, out, depth + 1);
+        } else if (TREE_CODE(operand) == ADDR_EXPR) {
+            add_origins(TREE_OPERAND(operand, 0), out, depth + 1);
+        } else if (VAR_P(operand) && TREE_CODE(TREE_TYPE(operand)) == REFERENCE_TYPE) {
+            // A read of the value of a local reference has the origins of
+            // the borrows of the object that the reference names.
+            add_held_origins(operand, out, depth + 1);
+        } else if (TREE_CODE(operand) == CALL_EXPR && can_hold_borrow(read)) {
+            // A read through a reference that a call gives, such as the
+            // hook of a structured binding or a door of a part, has the
+            // origins of the borrow of that part (add_call_origins).
+            add_origins(operand, out, depth + 1);
+        } else if (TREE_CODE(operand) == COND_EXPR) {
+            add_read_origins(TREE_OPERAND(operand, 1), read, out, depth + 1);
+            add_read_origins(TREE_OPERAND(operand, 2), read, out, depth + 1);
         }
     }
 
@@ -1718,6 +1727,16 @@ public:
             given != NULL_TREE && POINTER_TYPE_P(given) ? TYPE_MAIN_VARIANT(TREE_TYPE(given)) : NULL_TREE;
         if (is_one_byte_type(given_target) && given_target != element_class(object_type)) {
             reading = ByteReading::each_object;
+        }
+        // The front end gives a conditional of two lvalues as a conditional of
+        // their addresses, as in a return of one of two named holders that the
+        // call moves.  So each arm is an argument of its own.
+        if (TREE_CODE(stripped) == COND_EXPR) {
+            bool const is_first_value =
+                add_reference_argument(TREE_OPERAND(stripped, 1), lend, result, out, depth + 1, reading, place);
+            bool const is_second_value =
+                add_reference_argument(TREE_OPERAND(stripped, 2), lend, result, out, depth + 1, reading, place);
+            return is_first_value || is_second_value;
         }
         bool const is_address = TREE_CODE(stripped) == ADDR_EXPR;
         bool const is_pointer_value = !is_address && TREE_CODE(TREE_TYPE(stripped)) == POINTER_TYPE;

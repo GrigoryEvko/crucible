@@ -23,8 +23,12 @@
 # local reference (46) and through a door of a part (53), a named holder that a
 # constructor builds (59), a named Option of a holder with an end (65), a Ref of a
 # local that holds a View (70), a Ref of a local View (76), a Ref of a part of a
-# local through a local reference (82), and a View of the elements of a local
-# owner whose elements hold a View (95).
+# local through a local reference (82), a View of the elements of a local
+# owner whose elements hold a View (95), and one of two named holders that the
+# return moves, through a trivial move (105) and through a move constructor of
+# a holder of a pointer (121): the front end gives a conditional of two lvalues
+# as a conditional of their addresses, and the walk reads each arm.  The
+# pointers are quarantine lines.
 # The unit holders gives back a local through a view of its bytes or through a
 # holder that a call stores a borrow into: the bytes of a local class with
 # members (27) and of a local int (32), a class with a pointer to bytes and no
@@ -136,6 +140,10 @@ finding carriers view-escape escaped-borrow src/carriers.cpp:70:24 | borrow of t
 finding carriers view-escape escaped-borrow src/carriers.cpp:76:23 | borrow of the local view
 finding carriers view-escape escaped-borrow src/carriers.cpp:82:26 | borrow of the local parts
 finding carriers view-escape escaped-borrow src/carriers.cpp:95:30 | borrow of the local elements
+finding carriers view-escape escaped-borrow src/carriers.cpp:105:64 | borrow of the local first
+finding carriers view-escape escaped-borrow src/carriers.cpp:121:64 | borrow of the local first
+finding carriers quarantine raw-pointer-object src/carriers.cpp:109:16 | first
+finding carriers quarantine raw-pointer-object src/carriers.cpp:110:37 | given
 error carriers src/carriers.cpp:39 | this function gives back a borrow of the local array, and that object ends with the frame of the function
 error carriers src/carriers.cpp:46 | this function gives back a borrow of the local array, and that object ends with the frame of the function
 error carriers src/carriers.cpp:53 | this function gives back a borrow of the local array, and that object ends with the frame of the function
@@ -145,6 +153,8 @@ error carriers src/carriers.cpp:70 | this function gives back a borrow of the lo
 error carriers src/carriers.cpp:76 | this function gives back a borrow of the local view, and that object ends with the frame of the function
 error carriers src/carriers.cpp:82 | this function gives back a borrow of the local parts, and that object ends with the frame of the function
 error carriers src/carriers.cpp:95 | this function gives back a borrow of the local elements, and that object ends with the frame of the function
+error carriers src/carriers.cpp:105 | this function gives back a borrow of the local first, and that object ends with the frame of the function
+error carriers src/carriers.cpp:121 | this function gives back a borrow of the local first, and that object ends with the frame of the function
 
 compile holders src/holders.cpp
 flag holders -freflection
