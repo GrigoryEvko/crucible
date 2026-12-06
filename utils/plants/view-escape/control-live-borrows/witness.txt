@@ -116,8 +116,18 @@
 # of the unit moves is static for the same reason.  A consuming call of a callee
 # with no body gives no finding for a use through a second name when the callee is
 # a try_ door that fails, when the use comes before the call, or when a placement
-# new builds the object again at its storage after the call.  The pointer local and
-# the placement new are quarantine lines.
+# new builds the object again at its storage after the call.  A body that reads,
+# stores, or moves and builds again the object behind a member of a holder leaves
+# no object of the caller moved from.  The pointer local, the placement new and
+# the pointer member are quarantine lines.
+# In the unit member_pointees an object behind a member of a holder is the object
+# that the loans of the member name, and no line names the kind moved-use: a read
+# with no move, a store through the member after a move, a callee that stores the
+# object again after a callee that moves it, the object of a second holder and of
+# the second member of a pair after a move through the first, a store of a
+# different target into the member after a move, and a callee that reads the
+# object before a move.  The holders are the planted header
+# include/foundation/PlantedHolder.h, as in the plant.
 # In the unit empties a list of the base ends each element at clear(), and the
 # annotation empties_holder of its clear() says so.  A clear before the end of the
 # source of a View drops the loans of the list, so a use of the list after that end
@@ -292,8 +302,9 @@ exit unbinds pass
 compile hidden src/hidden.cpp
 flag hidden -freflection
 exit hidden pass
-finding hidden quarantine raw-pointer-object src/hidden.cpp:99:18 | storage
-finding hidden quarantine raw-new-delete src/hidden.cpp:101:47 | placement new
+finding hidden quarantine raw-pointer-object src/hidden.cpp:101:18 | storage
+finding hidden quarantine raw-new-delete src/hidden.cpp:103:47 | placement new
+finding hidden quarantine raw-pointer-object src/hidden.cpp:111:12 | target
 
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection
@@ -341,3 +352,7 @@ compile pointer_moves src/pointer_moves.cpp
 flag pointer_moves -freflection
 exit pointer_moves pass
 finding pointer_moves quarantine c-array-object src/pointer_moves.cpp:41:11 | list
+
+compile member_pointees src/member_pointees.cpp
+flag member_pointees -freflection
+exit member_pointees pass

@@ -1,0 +1,77 @@
+// An object behind a member of a holder that names one object is the object
+// that the loans of the member name, and these uses of it compile: a read with
+// no move; a store of the object through the member after a move, then a use; a
+// callee that stores the object again after a callee that moves it; a use of the
+// object behind a second holder after a move through the first holder, and of
+// the object behind the second member of a pair after a move through the first; a
+// store of a different target into the member after a move, then a use through
+// the member; and a callee that reads the object before a move.  The holders are
+// the planted header include/foundation/PlantedHolder.h.
+#include <foundation/PlantedHolder.h>
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+unsigned long read_with_no_move() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    return holder.target->size() + items.size();
+}
+
+unsigned long store_after_the_move() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    [[maybe_unused]] Items const taken{std::move(*holder.target)};
+    *holder.target = Items{};
+    return items.size();
+}
+
+unsigned long callee_stores_after_the_move() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    fc::move_target(holder);
+    fc::store_target(holder);
+    return items.size();
+}
+
+unsigned long second_holder() noexcept {
+    Items one{};
+    Items two{};
+    fc::PlantedHolder<Items> first{&one};
+    fc::PlantedHolder<Items> second{&two};
+    [[maybe_unused]] Items const taken{std::move(*first.target)};
+    return second.target->size() + two.size();
+}
+
+unsigned long second_member_of_a_pair() noexcept {
+    Items one{};
+    Items two{};
+    fc::PlantedPair<Items> pair{&one, &two};
+    [[maybe_unused]] Items const taken{std::move(*pair.first)};
+    return pair.second->size() + two.size();
+}
+
+unsigned long new_target_after_the_move() noexcept {
+    Items items{};
+    Items other{};
+    fc::PlantedHolder<Items> holder{&items};
+    [[maybe_unused]] Items const taken{std::move(*holder.target)};
+    holder.target = &other;
+    return holder.target->size() + other.size();
+}
+
+unsigned long read_before_the_move() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    unsigned long const count = fc::read_target(holder);
+    fc::move_target(holder);
+    return count;
+}
+
+}  // namespace planted

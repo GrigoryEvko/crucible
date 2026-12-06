@@ -19,9 +19,12 @@
 # names an element of a run, and the walk names no object there, so the use of
 # list[1] after take_element(list, 1), a base function that moves first[at],
 # gives no line.  The function is the planted header
-# include/foundation/PlantedTake.h, and the C array is a quarantine line.
+# include/foundation/PlantedTake.h, and the C array is a quarantine line.  A known
+# limit of the same kind: a callee that can write a holder reads no object behind
+# a member of the holder, so the read of the moved-from object in inspect() gives
+# no line.  The holder is the planted header include/foundation/PlantedHolder.h.
 
 compile limits src/limits.cpp
 flag limits -freflection
 exit limits pass
-finding limits quarantine c-array-object src/limits.cpp:163:11 | list
+finding limits quarantine c-array-object src/limits.cpp:164:11 | list

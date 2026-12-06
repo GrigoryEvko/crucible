@@ -297,8 +297,8 @@ ESCAPE_ERRORS = {
     "number-borrow": "this borrow class names no object by a pointer: {entity}",
     "moved-use": "this use reads {entity}",
     "hidden-move": (
-        "this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a "
-        "caller in a different unit cannot see the move: {entity}"
+        "this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a "
+        "pointer or a member, and a caller in a different unit cannot see the move: {entity}"
     ),
 }
 # The rule specialization-home, and the start of the error of each of its kinds that is an error in each mode

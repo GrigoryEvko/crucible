@@ -241,14 +241,30 @@
 # In the unit hidden a function of external linkage leaves the whole object of a
 # parameter by a reference or by a pointer moved from or unbound, and a caller in
 # a different unit reads its call as no move, so its body is the kind
-# hidden-move: a move of the parameter (45), a move on one path (47), a move of
-# the own object by a member with no && qualifier, at the function (53), a
-# constructor (55) and an assignment operator (57) that move from their argument,
-# a callee that closes a handle (62), and a move through a pointer parameter
-# (86).  A consuming call of a callee with no body in the unit counts as a move
-# for a use through a second name, the kind moved-use: a reference local (73) and
-# a pointer local (80).  The pointer parameter and the pointer local are
-# quarantine lines.
+# hidden-move: a move of the parameter (47), a move on one path (49), a move of
+# the own object by a member with no && qualifier, at the function (55), a
+# constructor (57) and an assignment operator (59) that move from their argument,
+# a callee that closes a handle (64), a move through a pointer parameter (88),
+# and a move of the object behind a member of a holder by a const reference (98)
+# and by value (102).  A consuming call of a callee with no body in the unit
+# counts as a move for a use through a second name, the kind moved-use: a
+# reference local (75) and a pointer local (82).  The pointer parameter, the
+# pointer local and the pointer member are quarantine lines.
+#
+# In the unit member_pointees an object behind a member of a holder that names one
+# object, as a pointer member of the base or a member of a borrow class that names
+# one object, is the object that the loans of the member name, so a use of it
+# after a move through the member is the kind moved-use: a local move, then a use
+# by the name (39) and through the member (46); a callee that takes the holder by
+# a reference (53), by a reference to a const holder (60) and by value (67); a
+# member function of the holder (74); a nested holder through a second callee
+# (81); a holder that a constructor built (88); a callee by a const reference that
+# reads the object (95); and a member of a borrow class, with a callee that takes
+# the object (102) and a callee that takes the holder (109, through the member
+# and by the loan of the member).  The holders are the planted header
+# include/foundation/PlantedHolder.h, because a pointer member outside the base is
+# a quarantine line, and the borrow class is the planted header
+# include/foundation/PlantedRef.h.
 #
 # In the unit empties the annotation empties_holder drops the loans of a list
 # only after a call that reads them, and only in a base file: a clear() of a list
@@ -874,26 +890,31 @@ error unbinds src/unbinds.cpp:118 | this use reads probe after a call of foundat
 compile hidden src/hidden.cpp must-consume=on
 flag hidden -freflection
 exit hidden fail
-finding hidden view-escape hidden-move src/hidden.cpp:45:23 | planted::take_out() moves parameter 1
-finding hidden view-escape hidden-move src/hidden.cpp:47:30 | planted::take_on_one_path() moves parameter 1
-finding hidden view-escape hidden-move src/hidden.cpp:53:6 | planted::Keeper::hand_over() moves this
-finding hidden view-escape hidden-move src/hidden.cpp:55:21 | planted::Taker::Taker() moves parameter 1
-finding hidden view-escape hidden-move src/hidden.cpp:57:32 | planted::Taker::operator=() moves parameter 1
-finding hidden view-escape hidden-move src/hidden.cpp:62:24 | planted::close_out() unbinds parameter 1
-finding hidden view-escape moved-use src/hidden.cpp:73:22 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
-finding hidden quarantine raw-pointer-object src/hidden.cpp:78:18 | alias
-finding hidden view-escape moved-use src/hidden.cpp:80:12 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
-finding hidden quarantine raw-pointer-object src/hidden.cpp:86:36 | items
-finding hidden view-escape hidden-move src/hidden.cpp:86:36 | planted::take_through_a_pointer() moves parameter 1
-error hidden src/hidden.cpp:45 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
-error hidden src/hidden.cpp:47 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
-error hidden src/hidden.cpp:53 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
-error hidden src/hidden.cpp:55 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::Taker::Taker() moves parameter 1
-error hidden src/hidden.cpp:57 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::Taker::operator=() moves parameter 1
-error hidden src/hidden.cpp:62 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1
-error hidden src/hidden.cpp:73 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
-error hidden src/hidden.cpp:80 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
-error hidden src/hidden.cpp:86 | this body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it, and a caller in a different unit cannot see the move: planted::take_through_a_pointer() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:47:23 | planted::take_out() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:49:30 | planted::take_on_one_path() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:55:6 | planted::Keeper::hand_over() moves this
+finding hidden view-escape hidden-move src/hidden.cpp:57:21 | planted::Taker::Taker() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:59:32 | planted::Taker::operator=() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:64:24 | planted::close_out() unbinds parameter 1
+finding hidden view-escape moved-use src/hidden.cpp:75:22 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+finding hidden quarantine raw-pointer-object src/hidden.cpp:80:18 | alias
+finding hidden view-escape moved-use src/hidden.cpp:82:12 | alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+finding hidden quarantine raw-pointer-object src/hidden.cpp:88:36 | items
+finding hidden view-escape hidden-move src/hidden.cpp:88:36 | planted::take_through_a_pointer() moves parameter 1
+finding hidden quarantine raw-pointer-object src/hidden.cpp:95:12 | target
+finding hidden view-escape hidden-move src/hidden.cpp:98:41 | planted::take_behind_a_member() moves an object behind a member of parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:102:43 | planted::take_behind_a_member_by_value() moves an object behind a member of parameter 1
+error hidden src/hidden.cpp:47 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
+error hidden src/hidden.cpp:49 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
+error hidden src/hidden.cpp:55 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
+error hidden src/hidden.cpp:57 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::Taker::Taker() moves parameter 1
+error hidden src/hidden.cpp:59 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::Taker::operator=() moves parameter 1
+error hidden src/hidden.cpp:64 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::close_out() unbinds parameter 1
+error hidden src/hidden.cpp:75 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+error hidden src/hidden.cpp:82 | this use reads alias after a call of planted::sink_elsewhere with items, which reaches a function with no body in this unit
+error hidden src/hidden.cpp:88 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_through_a_pointer() moves parameter 1
+error hidden src/hidden.cpp:98 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_behind_a_member() moves an object behind a member of parameter 1
+error hidden src/hidden.cpp:102 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_behind_a_member_by_value() moves an object behind a member of parameter 1
 
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection
@@ -1071,3 +1092,31 @@ error pointer_moves src/pointer_moves.cpp:41 | this use reads pointer after a ca
 error pointer_moves src/pointer_moves.cpp:47 | this use reads items after a call of foundation::core::take_on_one_path with items, which can move it
 error pointer_moves src/pointer_moves.cpp:53 | this use reads items after a call of foundation::core::take_through_a_second with items, which can move it
 error pointer_moves src/pointer_moves.cpp:59 | this use reads pair.first after a call of foundation::core::take_first_through with pair, which can move it
+
+compile member_pointees src/member_pointees.cpp
+flag member_pointees -freflection
+exit member_pointees fail
+finding member_pointees view-escape moved-use src/member_pointees.cpp:39:12 | items after a move of items
+finding member_pointees view-escape moved-use src/member_pointees.cpp:46:19 | items after a move of items
+finding member_pointees view-escape moved-use src/member_pointees.cpp:53:12 | items after a call of foundation::core::move_target with holder, which can move the object behind holder.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:60:12 | items after a call of foundation::core::move_target_of_const with holder, which can move the object behind holder.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:67:12 | items after a call of foundation::core::move_target_by_value with holder, which can move the object behind holder.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:74:12 | items after a call of foundation::core::PlantedHolder::drain with holder, which can move the object behind holder.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:81:12 | items after a call of foundation::core::move_inner with nest, which can move the object behind nest.inner.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:88:12 | items after a move of items
+finding member_pointees view-escape moved-use src/member_pointees.cpp:95:27 | items after a call of foundation::core::move_target with holder, which can move the object behind holder.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:102:12 | items after a call of planted::take with items, which can move it
+finding member_pointees view-escape moved-use src/member_pointees.cpp:109:19 | holder.target after a call of planted::move_ref_target with holder, which can move the object behind holder.target
+finding member_pointees view-escape moved-use src/member_pointees.cpp:109:25 | items after a call of planted::move_ref_target with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:39 | this use reads items after a move of items
+error member_pointees src/member_pointees.cpp:46 | this use reads items after a move of items
+error member_pointees src/member_pointees.cpp:53 | this use reads items after a call of foundation::core::move_target with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:60 | this use reads items after a call of foundation::core::move_target_of_const with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:67 | this use reads items after a call of foundation::core::move_target_by_value with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:74 | this use reads items after a call of foundation::core::PlantedHolder::drain with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:81 | this use reads items after a call of foundation::core::move_inner with nest, which can move the object behind nest.inner.target
+error member_pointees src/member_pointees.cpp:88 | this use reads items after a move of items
+error member_pointees src/member_pointees.cpp:95 | this use reads items after a call of foundation::core::move_target with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:102 | this use reads items after a call of planted::take with items, which can move it
+error member_pointees src/member_pointees.cpp:109 | this use reads holder.target after a call of planted::move_ref_target with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:109 | this use reads items after a call of planted::move_ref_target with holder, which can move the object behind holder.target

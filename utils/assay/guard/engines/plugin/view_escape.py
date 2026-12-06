@@ -91,9 +91,9 @@ MESSAGES = {
         "before the use"
     ),
     "hidden-move": (
-        "a body moves or unbinds the whole object of a parameter by a reference or a pointer that writes it "
-        "({entity}), and a caller in a different unit cannot see the move.  Take the object by an rvalue reference "
-        "or by value, or give the member the qualifier &&, so the signature states the move"
+        "a body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer "
+        "or a member ({entity}), and a caller in a different unit cannot see the move.  Take the object itself by an "
+        "rvalue reference or by value, or give the member the qualifier &&, so the signature states the move"
     ),
 }
 

@@ -12,6 +12,13 @@
 # In the unit numbers a function whose parameter
 # names an owner of a resource by its number by an rvalue reference ends the number,
 # also in a class that keeps the owner (63) and in a function that gives it back (70).
+# In the unit members a holder that a constructor built names each loan of its local
+# of the type of the object behind a member, so a move through the first of two
+# members of one type meets a use of the object of the second (37).  A run of the
+# walk is one place, so a member that pointer arithmetic moves along a C array
+# keeps naming the run, as a pointer local does, and the move of the second element
+# meets the move of the first (44).  The raw pointers and the C array are quarantine
+# lines.
 
 compile limits src/limits.cpp
 flag limits -freflection
@@ -48,3 +55,15 @@ finding numbers view-escape stale-borrow src/numbers.cpp:63:12 | borrow of owner
 finding numbers view-escape stale-borrow src/numbers.cpp:70:12 | borrow of owner in borrow after a call of planted::pass_back with owner, which ends the number of the resource that it owns
 error numbers src/numbers.cpp:63 | this use reads a borrow of owner in borrow after a constructor of planted::Keeper with owner, which ends the number of the resource that it owns
 error numbers src/numbers.cpp:70 | this use reads a borrow of owner in borrow after a call of planted::pass_back with owner, which ends the number of the resource that it owns
+
+compile members src/members.cpp
+flag members -freflection
+exit members fail
+finding members quarantine raw-pointer-object src/members.cpp:22:12 | first
+finding members quarantine raw-pointer-object src/members.cpp:23:12 | second
+finding members quarantine raw-pointer-object src/members.cpp:27:12 | at
+finding members view-escape moved-use src/members.cpp:37:12 | two after a move of two
+finding members quarantine c-array-object src/members.cpp:41:11 | list
+finding members view-escape moved-use src/members.cpp:44:24 | list[] after a call of planted::take with list[], which can move it
+error members src/members.cpp:37 | this use reads two after a move of two
+error members src/members.cpp:44 | this use reads list[] after a call of planted::take with list[], which can move it

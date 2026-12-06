@@ -4,7 +4,9 @@
 // from or unbound, or its own object through a member with no && qualifier, is
 // a finding of the kind hidden-move: a move of the parameter, a move on one
 // path, a move of the own object, a constructor and an assignment operator that
-// move from their argument, a callee that closes a handle, and a move of *items.
+// move from their argument, a callee that closes a handle, a move of *items, and
+// a move of the object behind a member of a holder by a const reference and by
+// value.
 #include <foundation/Linear.h>
 #include <foundation/PlantedBinding.h>
 #include <foundation/core/Array.h>
@@ -84,5 +86,21 @@ unsigned long through_a_pointer_local() noexcept {
 // as a move of a parameter by a reference does.  The raw pointer parameter is a
 // quarantine line.
 void take_through_a_pointer(Items* items) noexcept { [[maybe_unused]] Items const kept{std::move(*items)}; }
+
+// A move of an object behind a member of a parameter leaves an object of the
+// caller moved from, also through a holder by a reference to const or by value,
+// because the holder gives that object.  The pointer members are quarantine
+// lines.
+struct Holder {
+    Items* target;
+};
+
+void take_behind_a_member(Holder const& holder) noexcept {
+    [[maybe_unused]] Items const kept{std::move(*holder.target)};
+}
+
+void take_behind_a_member_by_value(Holder holder) noexcept {
+    [[maybe_unused]] Items const kept{std::move(*holder.target)};
+}
 
 }  // namespace planted

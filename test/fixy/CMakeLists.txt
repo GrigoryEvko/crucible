@@ -7999,10 +7999,10 @@ fixy_neg_compile_test(neg_view_escape_merge_producer_closed_through_a_callee
 # that moves the object of a parameter by an lvalue reference, or its own object
 # through a member with no && qualifier.
 fixy_neg_compile_test(neg_view_escape_hidden_move_through_a_reference
-  "neg_view_escape_hidden_move_through_a_reference\\.cpp:18:[0-9]+: error: this body moves or unbinds the whole object of a parameter"
+  "neg_view_escape_hidden_move_through_a_reference\\.cpp:18:[0-9]+: error: this body moves or unbinds an object of the caller"
   "hidden_move::take_out\\(\\) moves parameter 1")
 fixy_neg_compile_test(neg_view_escape_hidden_move_of_its_own_object
-  "neg_view_escape_hidden_move_of_its_own_object\\.cpp:21:[0-9]+: error: this body moves or unbinds the whole object of a parameter"
+  "neg_view_escape_hidden_move_of_its_own_object\\.cpp:21:[0-9]+: error: this body moves or unbinds an object of the caller"
   "hidden_move::Keeper::hand_over\\(\\) moves this")
 # A consuming call of a function with no body in the unit, by an rvalue
 # reference and of no try_ door, counts as a move for a read through a second
@@ -8010,6 +8010,17 @@ fixy_neg_compile_test(neg_view_escape_hidden_move_of_its_own_object
 fixy_neg_compile_test(neg_view_escape_consumed_by_a_callee_with_no_body
   "neg_view_escape_consumed_by_a_callee_with_no_body\\.cpp:22:[0-9]+: error: this use reads alias after a call of hidden_move::sink_elsewhere with items"
   "which reaches a function with no body in this unit")
+# The object behind a member of a holder that names one object, as a Ref, is
+# the object that the loans of the member name.  A move through the member, by
+# a call that takes the object or by a callee that takes the holder, leaves that
+# object moved from, and a later read by its name or through the member is the
+# kind moved-use.
+fixy_neg_compile_test(neg_view_escape_moved_object_behind_a_ref_member
+  "neg_view_escape_moved_object_behind_a_ref_member\\.cpp:28:[0-9]+: error: this use reads items after a call of behind_a_member::take with items"
+  "which can move it")
+fixy_neg_compile_test(neg_view_escape_moved_object_behind_a_ref_member_by_a_callee
+  "neg_view_escape_moved_object_behind_a_ref_member_by_a_callee\\.cpp:28:[0-9]+: error: this use reads items after a call of behind_a_member::drain with holder"
+  "which can move the object behind holder.target")
 
 # A closure captures a HeapArray by reference and gives a View of it: a call at
 # once, and a helper that takes the closure by value.  The result of the call

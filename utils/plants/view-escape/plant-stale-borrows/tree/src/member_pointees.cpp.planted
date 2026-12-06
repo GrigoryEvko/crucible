@@ -1,0 +1,112 @@
+// An object behind a member of a holder that names one object, as a pointer
+// member of the base or a member of a borrow class that names one object, is
+// the object that the loans of the member name.  So a move through the member
+// moves that object, and a use of it after the move, by its own name or through
+// the member, on a route that the rule use-after-move does not see, is the kind
+// moved-use: a local move, then a use by the name and through the member; a
+// callee that takes the holder by a reference, by a reference to a const holder
+// or by value; a member function of the holder; a nested holder through a second
+// callee; a holder that a constructor built; a callee by a const reference that
+// reads the object; and a member of a borrow class, with a callee that takes the
+// object and a callee that takes the holder.  The holders are the planted header
+// include/foundation/PlantedHolder.h, because a pointer member outside the base
+// is a quarantine line, and the borrow class is the planted header
+// include/foundation/PlantedRef.h.
+#include <foundation/PlantedHolder.h>
+#include <foundation/PlantedRef.h>
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct RefHolder {
+    fc::PlantedRef<Items> target;
+};
+
+static Items take(Items& items) noexcept { return Items{std::move(items)}; }
+
+static void move_ref_target(RefHolder& holder) noexcept { [[maybe_unused]] Items const taken = take(*holder.target); }
+
+unsigned long local_move_then_the_name() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    [[maybe_unused]] Items const taken{std::move(*holder.target)};
+    return items.size();
+}
+
+unsigned long local_move_then_the_member() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    [[maybe_unused]] Items const taken{std::move(*holder.target)};
+    return holder.target->size();
+}
+
+unsigned long callee_by_a_reference() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    fc::move_target(holder);
+    return items.size();
+}
+
+unsigned long callee_of_a_const_holder() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    fc::move_target_of_const(holder);
+    return items.size();
+}
+
+unsigned long callee_by_value() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    fc::move_target_by_value(holder);
+    return items.size();
+}
+
+unsigned long member_function_of_the_holder() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    holder.drain();
+    return items.size();
+}
+
+unsigned long nested_through_a_second_callee() noexcept {
+    Items items{};
+    fc::PlantedNest<Items> nest{fc::PlantedHolder<Items>{&items}};
+    fc::move_inner(nest);
+    return items.size();
+}
+
+unsigned long holder_of_a_constructor() noexcept {
+    Items items{};
+    fc::PlantedBuilt<Items> built{items};
+    [[maybe_unused]] Items const taken{std::move(*built.target)};
+    return items.size();
+}
+
+unsigned long read_by_a_callee() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    fc::move_target(holder);
+    return fc::read_target(holder);
+}
+
+unsigned long borrow_member_taken() noexcept {
+    Items items{};
+    RefHolder holder{fc::PlantedRef<Items>{items}};
+    [[maybe_unused]] Items const taken = take(*holder.target);
+    return items.size();
+}
+
+unsigned long borrow_member_of_a_callee() noexcept {
+    Items items{};
+    RefHolder holder{fc::PlantedRef<Items>{items}};
+    move_ref_target(holder);
+    return holder.target->size();
+}
+
+}  // namespace planted

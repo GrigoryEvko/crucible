@@ -1,0 +1,49 @@
+// Two limits of the place analysis of an object behind a member are an error
+// with no read of dead storage.  A holder that a constructor built names each
+// loan of its local of the type of the object behind a member, so two members of
+// one type name each of the two objects, and a move through the first member
+// meets a use of the object of the second.  A run of the walk is one place, so a
+// member that pointer arithmetic moves along a C array keeps naming the run, and
+// the move of the second element meets the move of the first, as for a pointer
+// local.  The raw pointers and the C array are quarantine lines.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+struct BuiltPair {
+    BuiltPair(Items& one, Items& two) noexcept : first{&one}, second{&two} {}
+
+    Items* first;
+    Items* second;
+};
+
+struct Cursor {
+    Items* at;
+};
+
+static Items take(Items& items) noexcept { return Items{std::move(items)}; }
+
+unsigned long second_member_of_a_built_pair() noexcept {
+    Items one{};
+    Items two{};
+    BuiltPair pair{one, two};
+    [[maybe_unused]] Items const taken{std::move(*pair.first)};
+    return two.size();
+}
+
+unsigned long cursor_along_a_run() noexcept {
+    Items list[2]{};
+    Cursor cursor{list};
+    [[maybe_unused]] Items const first = take(*cursor.at);
+    cursor.at = cursor.at + 1;
+    [[maybe_unused]] Items const second = take(*cursor.at);
+    return first.size() + second.size();
+}
+
+}  // namespace planted

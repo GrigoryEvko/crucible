@@ -1,0 +1,66 @@
+// Holders of the base that name one object by a pointer member, as a holder of
+// the repository can, and functions of the base that move the object behind the
+// member.  A pointer member outside the base is a quarantine line, and the
+// headers of the repository are outside the root of the plant, so the plant
+// holds holders of its own.
+#pragma once
+
+namespace foundation::core {
+
+template <class Target>
+struct PlantedHolder {
+    Target* target;
+
+    constexpr void drain() noexcept { [[maybe_unused]] Target const taken{static_cast<Target&&>(*target)}; }
+};
+
+template <class Target>
+struct PlantedPair {
+    Target* first;
+    Target* second;
+};
+
+template <class Target>
+struct PlantedNest {
+    PlantedHolder<Target> inner;
+};
+
+template <class Target>
+class PlantedBuilt final {
+public:
+    explicit constexpr PlantedBuilt(Target& object) noexcept : target{&object} {}
+
+    Target* target;
+};
+
+template <class Target>
+constexpr void move_target(PlantedHolder<Target>& holder) noexcept {
+    [[maybe_unused]] Target const taken{static_cast<Target&&>(*holder.target)};
+}
+
+template <class Target>
+constexpr void move_target_of_const(PlantedHolder<Target> const& holder) noexcept {
+    [[maybe_unused]] Target const taken{static_cast<Target&&>(*holder.target)};
+}
+
+template <class Target>
+constexpr void move_target_by_value(PlantedHolder<Target> holder) noexcept {
+    [[maybe_unused]] Target const taken{static_cast<Target&&>(*holder.target)};
+}
+
+template <class Target>
+constexpr void move_inner(PlantedNest<Target>& nest) noexcept {
+    move_target(nest.inner);
+}
+
+template <class Target>
+constexpr void store_target(PlantedHolder<Target>& holder) noexcept {
+    *holder.target = Target{};
+}
+
+template <class Target>
+[[nodiscard]] constexpr unsigned long read_target(PlantedHolder<Target> const& holder) noexcept {
+    return holder.target->size();
+}
+
+}  // namespace foundation::core

@@ -8,7 +8,9 @@
 // that moves its own object, and a move constructor.  A consuming call of a
 // callee with no body gives no finding for a use through a second name when the
 // callee is a try_ door that fails, when the use comes before the call, or when a
-// placement new builds the object again at its storage after the call.
+// placement new builds the object again at its storage after the call.  A body
+// that reads, stores, or moves and builds again the object behind a member of a
+// holder gives no finding either.
 #include <foundation/core/Array.h>
 
 #include <utility>
@@ -100,6 +102,22 @@ unsigned long placement_after_a_consuming_call() noexcept {
     consume_elsewhere(std::move(items));
     ::new (static_cast<void*>(storage)) Items{};
     return storage->size();
+}
+
+// A body that reads or stores the object behind a member of a holder, or moves
+// it and builds it again, leaves no object of the caller moved from.  The
+// pointer members are quarantine lines.
+struct Holder {
+    Items* target;
+};
+
+unsigned long read_behind_a_member(Holder& holder) noexcept { return holder.target->size(); }
+
+void store_behind_a_member(Holder& holder) noexcept { *holder.target = Items{}; }
+
+void move_and_build_behind_a_member(Holder& holder) noexcept {
+    Items kept{std::move(*holder.target)};
+    *holder.target = std::move(kept);
 }
 
 }  // namespace planted

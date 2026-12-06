@@ -13,6 +13,7 @@
 // moved-use either.  A raw pointer plus an offset names an element of a run, so
 // a move through it in a callee is no event.  The C array is a quarantine line.
 #include <foundation/Platform.h>
+#include <foundation/PlantedHolder.h>
 #include <foundation/PlantedTake.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
@@ -163,6 +164,17 @@ unsigned long element_at_an_offset() noexcept {
     Items list[2]{};
     fc::take_element(list, 1);
     return list[1].size();
+}
+
+// A known limit: a callee that can write the holder reads no object behind its
+// member, so the read of the moved-from object in inspect() gives no line.
+static unsigned long inspect(fc::PlantedHolder<Items>& holder) noexcept { return holder.target->size(); }
+
+unsigned long callee_that_can_write_the_holder() noexcept {
+    Items items{};
+    fc::PlantedHolder<Items> holder{&items};
+    [[maybe_unused]] Items const taken{std::move(*holder.target)};
+    return inspect(holder);
 }
 
 }  // namespace planted
