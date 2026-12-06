@@ -1,0 +1,34 @@
+// A capture by const reference only reads the object, so it hides no consume
+// of the object (the captures of linear.cpp): a const token that a closure
+// reads and that no path consumes, and a token that a closure reads through a
+// const reference and that the caller consumes two times.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+    [[nodiscard]] constexpr int value() const noexcept { return 1; }
+};
+
+void take(Token&& token) noexcept;
+
+int reads_a_const_token() {
+    Token const fixed;
+    auto const read = [&fixed] { return fixed.value(); };
+    return read();
+}
+
+int reads_through_a_const_reference() {
+    Token token;
+    auto const read = [&held = static_cast<Token const&>(token)] { return held.value(); };
+    int const value = read();
+    take(static_cast<Token&&>(token));
+    take(static_cast<Token&&>(token));
+    return value;
+}
+
+}  // namespace planted

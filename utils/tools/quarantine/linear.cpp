@@ -428,7 +428,9 @@
 // Captures
 //     A lambda initializes a capture by reference with the address of the
 //     object.  The closure hides each later consume, so the object gives no
-//     finding, and the rule linear-capture reports the capture.  A loan key,
+//     finding, and the rule linear-capture reports the capture.  A capture by
+//     const reference hides nothing when it cannot consume the object, as the
+//     next lines tell, so the object keeps its findings.  A loan key,
 //     the class LoanKey of foundation/core/Frame.h with the annotation
 //     loan_key_class_ of foundation/core/LoanKeyTrait.h, owes no consume: the
 //     end of its scope is its door.  A nested frame of two keyed owners
@@ -2201,6 +2203,17 @@ bool moves_own_storage(tree function) {
 
 tree capture_field_of(tree node, tree closure);
 void collect_brands(tree type, std::vector<tree>& out);
+bool consumes_through_const(tree type, int depth);
+
+// The captures: true when the capture by reference FIELD can consume the
+// object that it names: a reference that is not const, or a const reference
+// to a class with a door that consumes a const object.  Each other capture by
+// const reference only reads the object.
+bool can_consume_through(tree field) {
+    tree type = TREE_TYPE(field);
+    tree object = type != NULL_TREE && TYPE_REF_P(type) ? TREE_TYPE(type) : NULL_TREE;
+    return object != NULL_TREE && (!TYPE_READONLY(object) || consumes_through_const(TYPE_MAIN_VARIANT(object), 0));
+}
 
 // The kinds: the text of the linear type of an object or a temporary in the
 // entity of a line.  type_text of library.cpp gives one text for one type in
@@ -4457,8 +4470,11 @@ private:
             && !TYPE_READONLY(TREE_TYPE(target_type));
         if (source != NULL_TREE && is_reference_capture) {
             // The closure can fill a captured sum (the sums), and a call of
-            // the closure applies its summary to the sum (the summaries).
-            mark_escaped(source);
+            // the closure applies its summary to the sum (the summaries).  A
+            // capture by const reference that cannot consume hides nothing.
+            if (can_consume_through(TREE_OPERAND(target, 1))) {
+                mark_escaped(source);
+            }
             note_alias(source, field, state);
             tree closure = TYPE_MAIN_VARIANT(TREE_TYPE(TREE_OPERAND(target, 0)));
             if (field == NULL_TREE && sum_slot(source, NULL_TREE) != kNoParent) {
@@ -4866,13 +4882,16 @@ private:
             }
             if (field != NULL_TREE && TREE_CODE(field) == FIELD_DECL && TREE_TYPE(field) != NULL_TREE
                 && TYPE_REF_P(TREE_TYPE(field)) && !TYPE_REF_IS_RVALUE(TREE_TYPE(field))) {
-                // The captures: a closure that captures a tracked object by
-                // reference hides each later consume of it.  A reference
-                // member that is not const can fill a tracked sum (the sums).
+                // The captures: a closure that captures a tracked object by a
+                // reference that can consume it hides each later consume of
+                // it.  A reference member that is not const can fill a
+                // tracked sum (the sums).
                 bool saw_reference = false;
                 tree referred = strip_to_tracked(value, saw_reference);
                 if (referred != NULL_TREE && LAMBDA_TYPE_P(TREE_TYPE(node))) {
-                    mark_escaped(referred);
+                    if (can_consume_through(field)) {
+                        mark_escaped(referred);
+                    }
                     // The summaries: a call of the closure applies its summary
                     // to this sum.
                     if (sum_slot(referred, NULL_TREE) != kNoParent) {

@@ -7,6 +7,12 @@
 # lambda.  The directory src/ has the enforce mode error, and the tree holds
 # no ledger of must-consume, so each counted line is a compile error (THE
 # COUNTED LINES of utils/tools/quarantine/plugin.cpp).
+#
+# In the unit const_capture a capture by const reference only reads its object,
+# so it hides no consume of the object (the captures of linear.cpp): a const
+# token that a closure reads and that no path consumes (line 20), and a token
+# that a closure reads through a const reference and that the caller consumes
+# two times (30).
 compile owned src/owned.cpp must-consume=on
 flag owned -freflection
 exit owned fail
@@ -20,3 +26,11 @@ error owned src/owned.cpp:40 | quarantine: capture-unconsumed planted::unnamed_c
 error owned src/owned.cpp:46 | quarantine: capture-unconsumed planted::consumed_on_one_path: closure (planted::consumed_on_one_path()::<lambda()>); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
 error owned src/owned.cpp:56 | quarantine: capture-unconsumed planted::one_field_consumed: closure (planted::one_field_consumed()::<lambda()>); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
 error owned src/owned.cpp:68 | quarantine: capture-unconsumed planted::closure_given_to_a_door: closure (planted::closure_given_to_a_door()::<lambda()>); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+
+compile const_capture src/const_capture.cpp must-consume=on
+flag const_capture -freflection
+exit const_capture fail
+finding const_capture must-consume unconsumed src/const_capture.cpp:20:17 | planted::reads_a_const_token: fixed (planted::Token)
+finding const_capture must-consume double-consume src/const_capture.cpp:30:9 | planted::reads_through_a_const_reference: token (planted::Token)
+error const_capture src/const_capture.cpp:20 | quarantine: unconsumed planted::reads_a_const_token: fixed (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error const_capture src/const_capture.cpp:30 | quarantine: double-consume planted::reads_through_a_const_reference: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error

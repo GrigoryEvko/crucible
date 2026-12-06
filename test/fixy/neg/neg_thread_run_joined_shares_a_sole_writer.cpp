@@ -11,6 +11,7 @@
 // Expected diagnostic: the verdict of the door names the field of the writer.
 
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 
@@ -29,5 +30,6 @@ int main() {
     auto second = [&cell, &proof]() noexcept { cell.store_release(proof, cell.load_owned(proof) + 1); };
     [[maybe_unused]] auto started =
         ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, std::move(first), std::move(second));
+    ::foundation::linear::drop(static_cast<Writer&&>(writer));
     return static_cast<int>(cell.load_acquire());
 }

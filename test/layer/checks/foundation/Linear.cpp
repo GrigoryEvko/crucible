@@ -259,7 +259,9 @@ static_assert([] consteval {
         static_cast<void>(reader);
         ++count;
     };
-    return HoldsNoLinearValue<decltype(borrows)>;
+    bool const holds_none = HoldsNoLinearValue<decltype(borrows)>;
+    drop(static_cast<lc::Token&&>(token));
+    return holds_none;
 }());
 
 // The door end_unrun_body ends a body that holds a token by value, and it
