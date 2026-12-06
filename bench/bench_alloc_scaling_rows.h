@@ -442,6 +442,9 @@ struct alignas(64) Tally {
     std::uint64_t releases = 0;
     std::uint64_t gap_after_releases = 0;
     std::uint64_t live_bytes = 0;
+    // The rest of the line, named, so the array of the tallies of the threads
+    // holds no padding byte (PaddedListFits of foundation/core/Scalar.h).
+    ::fixy::FixedArray<unsigned char, 64 - 5 * 8> gap_after_live_bytes{};
 };
 
 // ── The adapter ────────────────────────────────────────────────────────
@@ -1131,6 +1134,11 @@ struct alignas(64) ThreadLine {
     ::fixy::Atomic<std::uint64_t> releases{};
     ::fixy::Atomic<std::uint64_t> live_bytes{};
     ::fixy::Atomic<bool> is_published{false};
+    // The bytes from the flag to the end of the line, named, so the table of
+    // lines holds no padding byte (PaddedListFits of foundation/core/Scalar.h).
+    // The member is const, so each part of the line stays Synchronized or
+    // const, and the element door of the table lends a line to a body.
+    const ::fixy::FixedArray<unsigned char, 63 - (bench::kWindows * 8 + 32) % 64> pad_after_is_published{};
 };
 
 struct alignas(64) PhaseLine {
