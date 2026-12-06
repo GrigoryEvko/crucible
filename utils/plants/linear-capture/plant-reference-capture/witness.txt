@@ -6,6 +6,10 @@
 # line: a holder of a linear value (105), and a token with a door at the end
 # of its scope (106).  A class that holds a LoanKey and states no mark gives
 # its line too (107).
+#
+# The unit folded compiles with must-consume too.  The front end folds an
+# initializer to its value there, and must-consume reads the original of the
+# fold, so the rule reads the capture in that original (line 25).
 
 compile capture src/capture.cpp linear-shapes=on
 flag capture -freflection
@@ -19,3 +23,10 @@ finding capture linear-capture reference-capture src/capture.cpp:72:18 | planted
 finding capture linear-capture reference-capture src/capture.cpp:105:20 | planted::captures_marked: holder
 finding capture linear-capture reference-capture src/capture.cpp:106:19 | planted::captures_marked: token
 finding capture linear-capture reference-capture src/capture.cpp:107:21 | planted::captures_marked: key_holder
+
+compile folded src/folded.cpp linear-shapes=on must-consume=on
+flag folded -freflection
+exit folded pass
+judge folded
+finding folded must-consume closure-move-out src/folded.cpp:20:16 | planted::through: body (planted::folded()::<lambda()>)
+finding folded linear-capture reference-capture src/folded.cpp:25:28 | planted::folded: token

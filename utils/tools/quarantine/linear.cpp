@@ -650,7 +650,9 @@
 //                           class is no aggregate, and it is linear by its parts
 //                           or it has a destructor that is not trivial
 //       linear-capture      a capture by reference of a linear object that is
-//                           no loan key
+//                           no loan key.  The rule also reads the closures of
+//                           the original of a fold, as must-consume reads that
+//                           original (the folds)
 //       drop-door          an assignment over a linear object that is no
 //                           tracked object of must-consume, and a destructor
 //                           call or a clobber of such an object.  A door, a
@@ -6732,6 +6734,42 @@ void note_linear_variable(tree variable, ShapeWalk& walk) {
     }
 }
 
+tree walk_folded_captures(tree* node_pointer, int* walk_subtrees, void* data);
+
+// The captures: a fold replaced NODE, a tree of the body, with its value, and
+// must-consume reads the original before the fold (the folds), so a capture in
+// the original hides each later consume there.  The rule linear-capture reads
+// the closures of the original too.  The walk shares the nodes that it saw
+// with the walk of the body, so it reads no node two times.
+void walk_fold_originals(tree node, ShapeWalk& walk) {
+    auto const folded = folded_initializers.find(node);
+    if (folded == folded_initializers.end()) {
+        return;
+    }
+    for (const FoldEntry& entry : folded->second) {
+        if (is_fold_of_function(entry, node, walk.function)) {
+            tree original = entry.original;
+            cp_walk_tree(&original, walk_folded_captures, &walk, &walk.visited);
+        }
+    }
+}
+
+// The callback of cp_walk_tree for walk_fold_originals: the closures of an
+// original of a fold.
+tree walk_folded_captures(tree* node_pointer, int* walk_subtrees, void* data) {
+    tree node = *node_pointer;
+    auto& walk = *static_cast<ShapeWalk*>(data);
+    if (node == NULL_TREE || TYPE_P(node) || DECL_P(node)) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    if (TREE_CODE(node) == CONSTRUCTOR && LAMBDA_TYPE_P(TREE_TYPE(node))) {
+        check_captures(node, walk);
+    }
+    walk_fold_originals(node, walk);
+    return NULL_TREE;
+}
+
 tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
     tree node = *node_pointer;
     auto& walk = *static_cast<ShapeWalk*>(data);
@@ -6744,6 +6782,7 @@ tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
         check_named_static(node, walk);
         return NULL_TREE;
     }
+    walk_fold_originals(node, walk);
     if (EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
         walk.last_location = EXPR_LOCATION(node);
     }
