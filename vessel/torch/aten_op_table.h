@@ -47,8 +47,9 @@ struct OpEntry {
     // FNV-1a over "aten::name" plus ".overload" when the overload is named.
     // The same hash crucible_fallback.cpp:146 computes.
     uint64_t schema_hash = 0;
-    // Arguments, not counting the keyword-only separator.
-    uint8_t arity = 0;
+    // Arguments, not counting the keyword-only separator.  A word, so that
+    // the masks after it start with no padding byte.
+    uint32_t arity = 0;
     // Bit i is set when argument i is a tensor. Bit positions are argument
     // positions in the schema, which are the parameter positions of
     // `call`; record_kernel.h asserts that correspondence by reflection.
@@ -64,6 +65,10 @@ struct OpEntry {
     // boxed fallback asks the parser at run time; a recording kernel reads
     // it from here, so both paths set the IS_MUTABLE op flag from one fact.
     bool is_mutable = false;
+    // The two bytes after the mutation flag, named so that a row holds no
+    // padding byte: each part of the rows is a FixedArray of 128 rows
+    // (PaddedListFits of foundation/core/Scalar.h).
+    ::fixy::FixedArray<unsigned char, 2> pad_after_is_mutable{};
 };
 
 // The count of the rows, and the rows of one part at most.
