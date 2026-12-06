@@ -192,13 +192,15 @@ public:
         // Claims an empty slot for the content hash.  One compare-and-swap
         // claims a slot, so one claim of a slot wins, and it gives the writer
         // of the slot.  Each other claim gives the content hash that the slot
-        // holds.  Complexity: O(1).
+        // holds.  The writer borrows this slot, which the swap does not end,
+        // so the rvalue match of the swap gives it.  Complexity: O(1).
         [[nodiscard]] CRUCIBLE_INLINE Claim claim(ContentHash content_hash) noexcept {
             CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
-            auto claimed = content_hash_.cas_acq_rel(uint64_t{0}, content_hash.raw());
-            if (claimed.is_ok()) return WriterHandle{*this};
-            return ::fixy::err(
-                ContentHash{std::move(claimed).err().expect("a refused swap gives the value that it read").observed});
+            return content_hash_.cas_acq_rel(uint64_t{0}, content_hash.raw())
+                .match([this](::fixy::Unit /*stored*/) noexcept -> Claim { return WriterHandle{*this}; },
+                       [](::fixy::CasRefusal<uint64_t> refusal) noexcept -> Claim {
+                           return ::fixy::err(ContentHash{refusal.observed});
+                       });
         }
 
         [[nodiscard]] ReaderHandle reader() const noexcept { return ReaderHandle{*this}; }

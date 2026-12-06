@@ -1566,6 +1566,190 @@ struct HoldsBorrow {
     return std::meta::is_reference_type(type) || !is_clear_named_root_<HoldsBorrow>(type, HoldsBorrow::in_bytes);
 }
 
+// The type of an object as a part: the bare type of an element, with no alias,
+// no const and no extent.
+[[nodiscard]] consteval std::meta::info part_type_(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    return std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(refl::bare_type(type))));
+}
+
+// The predicate "a value of the root holds an object of the type part": the
+// root, each base, member and element at each depth, each payload of a sum,
+// each type argument of an owner or of a cell, and the object behind a pointer
+// member of a class that is no borrow and no closure.  A class that states no
+// ownership and holds a pointer can own the object behind it, as a container
+// of std does, so the walk counts that object as a part, and it fails closed
+// there.  A borrow names an object that it does not own, and no capture of a
+// closure owns its target.  The walk reads the members of a class by the one
+// step of foundation/reflect/TypeComponents.h, so a member of a leaf type is
+// a part too.  part is a part type (part_type_).  The engine lists no leaf
+// node, so the walk tests each type before it lists it, and the caller tests
+// the root.
+struct HoldsPart {
+    std::meta::info part{};
+
+    // Lists the type of a part in the walk.  True when it is the part.
+    [[nodiscard]] consteval bool lists_(TypeWalk& walk, std::meta::info type) const {
+        if (part_type_(type) == part) return true;
+        walk.push_reached(type, WalkRegion::first);
+        return false;
+    }
+
+    // Lists each type argument of the class that is no reference: the
+    // payloads of a sum, or the objects of an owner or of a cell.  The type of
+    // a value argument is no object of the class.
+    [[nodiscard]] consteval bool lists_arguments_(TypeWalk& walk, std::meta::info type) const {
+        namespace refl = ::foundation::reflect;
+        for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
+            if (argument.is_value_argument || argument.was_reference) continue;
+            if (lists_(walk, argument.type)) return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        namespace refl = ::foundation::reflect;
+        std::meta::info const type = node.type;
+        if (part_type_(type) == part) return true;
+        if (std::meta::is_array_type(type)) return lists_(walk, std::meta::remove_all_extents(type));
+        if (!is_class_or_union_(type) || !node.may_read) return false;
+        if (HoldsBorrow::is_sum_(type)) return lists_arguments_(walk, type);
+        bool may_own_target = false;
+        if (!is_closure_class_(type)) {
+            TypeParts const parts = walk.open(node);
+            may_own_target = !parts.is_borrow && !parts.is_frame_borrow && !parts.refers_static;
+            if ((parts.is_storage_owner || parts.states_cell) && lists_arguments_(walk, type)) return true;
+        }
+        for (refl::TypeNode const& held : walk.direct_parts(node)) {
+            if (held.was_reference) continue;
+            if (lists_(walk, held.type)) return true;
+            if (!may_own_target || !std::meta::is_pointer_type(held.type)) continue;
+            std::meta::info const target = std::meta::remove_pointer(held.type);
+            if (!std::meta::is_function_type(target) && lists_(walk, target)) return true;
+        }
+        return false;
+    }
+};
+
+// The types whose objects end in a door, such as the payload of an rvalue
+// match and its arms (BorrowsNoPart).  The class only names them.
+template <class... Ends>
+struct EndList;
+
+// The root of the walk of a result: the result itself, or a pointer to the
+// referent of a reference, which names the same object.
+template <class Given>
+using borrow_root_t = std::conditional_t<std::is_reference_v<Given>, std::remove_reference_t<Given>*, Given>;
+
+// The predicate "a value of the root holds a borrow that can name a part of an
+// end": an object that a door ends, such as the payload of an rvalue match or
+// an arm of it.  ends is an EndList of the end types.  The walk reads the
+// bytes of the root as in_result of HoldsBorrow reads them, and it tests the
+// object that each borrow names: a sum by its payloads, an owner of the base by
+// its type arguments, a closure by its captures, and a borrow by its members and
+// by its stated target.  A borrow whose target the walk does not find is a hit.
+//
+// The object that a borrow names is a hit when its type can name a part of an
+// end (names_part_).  The walk does not read on from that object.  A part of an
+// end at a second step would sit behind a borrow that an object outside the end
+// holds, and only the door or its arm can store such a borrow, and with each
+// result.  So a walk of a second step would close no route that the store does
+// not leave open, and it would read the whole graph behind a Ref.
+struct ReachesPart {
+    static constexpr WalkRegion owned = WalkRegion::first;
+
+    std::meta::info ends{};
+
+    // True when an object of the type can be a part of an end: void or a
+    // byte, which can name each object, an incomplete class, which the walk
+    // cannot read, or a part of an end at a depth (HoldsPart).  A pointer of a
+    // type names an object of the type, or a base of an object of a class that
+    // derives from it, which is a part of that object too.  A function is no
+    // object.  Complexity: one walk of each end.
+    [[nodiscard]] consteval bool names_part_(std::meta::info target) const {
+        namespace refl = ::foundation::reflect;
+        std::meta::info const type = part_type_(target);
+        if (std::meta::is_function_type(type)) return false;
+        if (std::meta::is_void_type(type) || is_byte_type_(type)) return true;
+        if (is_class_or_union_(type) && !std::meta::is_complete_type(type)) return true;
+        for (refl::TypeNode const& end : refl::argument_components_of(refl::TypeNode{ends, false})) {
+            if (part_type_(end.type) == type || run_walk_(HoldsPart{type}, end.type, WalkRegion::first)) return true;
+        }
+        return false;
+    }
+
+    // Lists each held part of the class of the node, and tests the referent of
+    // each reference member.
+    [[nodiscard]] consteval bool names_held_part_(TypeWalk& walk, WalkNode const& node) const {
+        HeldRun const held = walk.held_parts(node);
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            TypePart const part = held[index];
+            if (part.has(PartFact::was_reference)) {
+                if (names_part_(part.type)) return true;
+            } else {
+                walk.push_held(part, node.region);
+            }
+        }
+        return false;
+    }
+
+    // Lists each type argument of an owner, and tests the referent of each
+    // reference argument.  An incomplete class is a tag, which holds no value.
+    [[nodiscard]] consteval bool names_owned_part_(TypeWalk& walk, TypeParts const& parts) const {
+        PartRun const run = parts.run();
+        for (std::size_t index = 0; index < parts.argument_count; ++index) {
+            TypePart const argument = run[index];
+            if (argument.has(PartFact::was_reference)) {
+                if (names_part_(argument.type)) return true;
+                continue;
+            }
+            WalkNode const reached = reached_node_(argument.type, owned);
+            if (!is_class_or_union_(reached.type) || reached.may_read) walk.push(reached);
+        }
+        return false;
+    }
+
+    // Lists each payload of a sum, and tests the referent of each reference
+    // payload.
+    [[nodiscard]] consteval bool names_payload_part_(TypeWalk& walk, WalkNode const& node) const {
+        namespace refl = ::foundation::reflect;
+        for (refl::TypeNode const& payload : refl::argument_components_of(refl::TypeNode{node.type, false})) {
+            if (payload.is_value_argument) continue;
+            if (!payload.was_reference) {
+                walk.push_reached(payload.type, node.region);
+            } else if (names_part_(payload.type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A plain class holds no borrow.
+    [[nodiscard]] static consteval bool is_free(WalkNode const& node) {
+        return is_class_or_union_(node.type) && node.may_read && !is_closure_class_(node.type)
+            && is_plain_class_(node.type);
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        std::meta::info const type = node.type;
+        if (std::meta::is_pointer_type(type)) return names_part_(std::meta::remove_pointer(type));
+        if (std::meta::is_member_pointer_type(type)) return false;
+        if (std::meta::is_array_type(type)) {
+            HoldsBorrow::list_element_(walk, node);
+            return false;
+        }
+        if (!is_class_or_union_(type)) return false;
+        if (HoldsBorrow::is_sum_(type)) return names_payload_part_(walk, node);
+        if (is_closure_class_(type)) return names_held_part_(walk, node);
+        TypeParts const parts = walk.open(node);
+        if (parts.is_borrow && (parts.borrow_target == std::meta::info{} || names_part_(parts.borrow_target))) {
+            return true;
+        }
+        if (parts.is_storage_owner) return names_owned_part_(walk, parts);
+        return names_held_part_(walk, node);
+    }
+};
+
 // The template arguments of a type, by index.  A reader indexes the list, so
 // it makes no static list.
 [[nodiscard]] consteval std::size_t template_argument_count(std::meta::info type) {
@@ -1622,14 +1806,32 @@ concept TakesPayloadByBorrow = detail::takes_payload_by_borrow_<Arm, Payload>();
 template <class Arm, class Payload>
 concept LentArmStoresNoBorrow = TakesPayloadByValue<Arm, Payload> || StoresNoBorrowOutside<Arm>;
 
-// A result of an rvalue match that holds no borrow.  The match ends the
-// payload, so a reference or an address in the result could name an object
-// that ends.  The concept refuses each reference and each address, also an
-// address of an object that the payload does not hold.  An arithmetic value,
-// an enumerator and void pass with no reflection.
+// A value that holds no borrow, such as the result of a body that a door
+// gives a borrow of an object that ends.  A reference or an address in the
+// value could name that object.  The concept refuses each reference and each
+// address, also an address of an object that ends with no door, and
+// BorrowsNoPart below admits a borrow of an object that the door does not
+// end.  An arithmetic value, an enumerator and void pass with no reflection.
 template <class Given>
 concept HoldsNoBorrow =
     std::is_arithmetic_v<Given> || std::is_enum_v<Given> || std::is_void_v<Given> || !detail::holds_borrow_(^^Given);
+
+// A result of a door that borrows no part of an object that the door ends,
+// such as the payload of an rvalue match and its arms (the ends).  A borrow of
+// such a part would dangle.  A result that holds no borrow passes with no
+// walk.  For each other result, the walk ReachesPart tests the object that each
+// borrow of the result names, and a reference names its referent.  A borrow
+// whose object can be a part of an end is refused: the object is of the type
+// of a part, of a base of one, or of void or a byte, or the walk cannot read
+// it.  The test is by type, so a borrow of another object of such a type is
+// refused too.  An arm is an end, because a door gets it as a temporary of the
+// full expression of the call, and its captures end with that expression.
+// Complexity: one kept walk of the result, and one walk of each end for each
+// borrow of the result, at compile time only.
+template <class Given, class... Ends>
+concept BorrowsNoPart = HoldsNoBorrow<Given>
+                     || detail::is_clear_named_root_<detail::ReachesPart, detail::EndList<Ends...>>(
+                            ^^detail::borrow_root_t<Given>, detail::ReachesPart::owned);
 
 // A result of the body of a frame door (foundation/core/Frame.h): void, or a
 // value that holds no borrow, names no brand of the frame and fits a Record.
@@ -2301,13 +2503,15 @@ public:
     // the two arms give the same type.  A call with one arm does not
     // compile, so no caller forgets the empty case.  The rvalue form moves
     // the payload out first, so the Option is empty when on_some runs.  The
-    // payload then ends in the match, so on_some takes it by value, and the
-    // result holds no borrow: a reference or an address would dangle.
+    // payload then ends in the match, so on_some takes it by value.  The
+    // payload and the two arms end in the match or in its full expression, so
+    // the result borrows no part of them: such a borrow would dangle
+    // (BorrowsNoPart).  A borrow of another object passes.
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T&&> && std::is_invocable_v<OnNone>
               && ArmsHoldNoLinearValue<OnSome, OnNone>
               && std::same_as<std::invoke_result_t<OnSome, T&&>, std::invoke_result_t<OnNone>>
-              && TakesPayloadByValue<OnSome, T> && HoldsNoBorrow<std::invoke_result_t<OnNone>>
+              && TakesPayloadByValue<OnSome, T> && BorrowsNoPart<std::invoke_result_t<OnNone>, T, OnSome, OnNone>
     constexpr std::invoke_result_t<OnNone> match(OnSome&& on_some,
                                                  OnNone&& on_none) && noexcept(std::is_nothrow_invocable_v<OnSome, T&&>
                                                                                && std::is_nothrow_invocable_v<OnNone>) {
@@ -2328,16 +2532,16 @@ public:
         "an arm of the rvalue match takes its payload by value, so it names no object that the match ends: write the "
         "parameter as a value, or name the Option and match its borrow");
 
-    // A result of the rvalue match that holds a borrow binds to this
-    // overload, so the refusal gives its reason.
+    // A result of the rvalue match that can borrow a part of the payload or
+    // of an arm binds to this overload, so the refusal gives its reason.
     template <class OnSome, class OnNone>
         requires ArmsHoldNoLinearValue<OnSome, OnNone> && std::is_invocable_v<OnSome, T&&>
                   && std::is_invocable_v<OnNone>
                   && std::same_as<std::invoke_result_t<OnSome, T&&>, std::invoke_result_t<OnNone>>
-                  && TakesPayloadByValue<OnSome, T> && (!HoldsNoBorrow<std::invoke_result_t<OnNone>>)
+                  && TakesPayloadByValue<OnSome, T> && (!BorrowsNoPart<std::invoke_result_t<OnNone>, T, OnSome, OnNone>)
     void match(OnSome&& on_some, OnNone&& on_none) && = delete(
-        "the result of the rvalue match holds no borrow, because the payload ends in the match: give a value with "
-        "no reference and no address, or name the Option and match its borrow");
+        "the result of the rvalue match borrows no part of the payload, because the payload ends in the match: give "
+        "a value with no borrow of the payload or of a capture of an arm, or name the Option and match its borrow");
 
     // Arms of the rvalue match that hold a linear value by value bind to this
     // overload, so the refusal gives its reason (ArmsHoldNoLinearValue).
@@ -3699,13 +3903,15 @@ public:
     // the two arms give the same type.  A call with one arm does not
     // compile, so no caller forgets the error.  The rvalue form gives up
     // the Result, which is often a temporary, so each arm takes its part by
-    // value, and the result holds no borrow: a reference or an address would
-    // dangle.  A linear part moves into its arm.
+    // value.  The value, the error and the two arms end in the match or in its
+    // full expression, so the result borrows no part of them: such a borrow
+    // would dangle (BorrowsNoPart).  A borrow of another object passes.  A
+    // linear part moves into its arm.
     template <class OnOk, class OnErr>
         requires std::is_invocable_v<OnOk, T&&> && std::is_invocable_v<OnErr, E> && ArmsHoldNoLinearValue<OnOk, OnErr>
               && std::same_as<std::invoke_result_t<OnOk, T&&>, std::invoke_result_t<OnErr, E>>
               && TakesPayloadByValue<OnOk, T> && TakesPayloadByValue<OnErr, E>
-              && HoldsNoBorrow<std::invoke_result_t<OnErr, E>>
+              && BorrowsNoPart<std::invoke_result_t<OnErr, E>, T, E, OnOk, OnErr>
     constexpr std::invoke_result_t<OnErr, E>
     match(OnOk&& on_ok,
           OnErr&& on_err) && noexcept(std::is_nothrow_invocable_v<OnOk, T&&> && std::is_nothrow_invocable_v<OnErr, E>) {
@@ -3723,16 +3929,17 @@ public:
         "an arm of the rvalue match takes its part by value, so it names no object that the match ends: write the "
         "parameter as a value, or name the Result and match its borrow");
 
-    // A result of the rvalue match that holds a borrow binds to this
-    // overload, so the refusal gives its reason.
+    // A result of the rvalue match that can borrow a part of the value, of the
+    // error or of an arm binds to this overload, so the refusal gives its
+    // reason.
     template <class OnOk, class OnErr>
         requires ArmsHoldNoLinearValue<OnOk, OnErr> && std::is_invocable_v<OnOk, T&&> && std::is_invocable_v<OnErr, E>
                   && std::same_as<std::invoke_result_t<OnOk, T&&>, std::invoke_result_t<OnErr, E>>
                   && TakesPayloadByValue<OnOk, T> && TakesPayloadByValue<OnErr, E>
-                  && (!HoldsNoBorrow<std::invoke_result_t<OnErr, E>>)
+                  && (!BorrowsNoPart<std::invoke_result_t<OnErr, E>, T, E, OnOk, OnErr>)
     void match(OnOk&& on_ok, OnErr&& on_err) && = delete(
-        "the result of the rvalue match holds no borrow, because each part ends in its arm: give a value with no "
-        "reference and no address, or name the Result and match its borrow");
+        "the result of the rvalue match borrows no part of the payload, because each part ends in its arm: give a "
+        "value with no borrow of a part or of a capture of an arm, or name the Result and match its borrow");
 
     // Arms of the rvalue match that hold a linear value by value bind to this
     // overload, so the refusal gives its reason (ArmsHoldNoLinearValue).

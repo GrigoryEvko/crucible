@@ -1,7 +1,8 @@
 // An arm of an rvalue match gives a Box of a View.  A Box owns its object, so
-// the borrow walk reads its type argument, and a View is a borrow.  So the
-// result holds a borrow, and the match refuses it (HoldsNoBorrow of
-// foundation/core/Choice.h), as it refuses the View alone.
+// the borrow walk reads its type argument, and a View of int is a borrow of an
+// int, the type of the payload.  So the result can borrow the payload, and the
+// match refuses it (BorrowsNoPart of foundation/core/Choice.h), as it refuses
+// the View alone.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>

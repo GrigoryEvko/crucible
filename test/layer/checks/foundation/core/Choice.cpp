@@ -1086,7 +1086,7 @@ static_assert(borrow_match_takes<Result<Meters, Code>, KeepsPointerTakesCopy, Re
 static_assert(!borrow_match_takes<OneOf<Meters, Code>, KeepsPointer, ReadsCode>);
 static_assert(borrow_match_takes<OneOf<Meters, Code>, KeepsPointerTakesCopy, ReadsCode>);
 
-// The result of an rvalue match holds no borrow: no reference, no address,
+// A value that holds no borrow (HoldsNoBorrow): no reference, no address,
 // and no closure that captures by reference.  A closure that captures by
 // value holds a value, because the sixth GCC patch shows its fields.
 struct HoldsReference {
@@ -1115,6 +1115,91 @@ static_assert(HoldsNoBorrow<Option<Result<int, Code>>> && HoldsNoBorrow<Result<O
         && HoldsNoBorrow<decltype([] noexcept { return 0; })>;
 }
 static_assert(closure_holds_borrow());
+
+// The result of an rvalue match borrows no part of an end: the payload or an
+// arm (BorrowsNoPart).  The walk tests the object that each borrow of the
+// result names, by its type.  A part of an end at each depth, a base of one,
+// void, a byte and an incomplete class are hits.  A borrow of another object
+// passes, and a function is no object.
+struct OutsideObject {
+    int count = 0;
+};
+struct Measured {
+    Meters length{};
+    std::uint64_t observed = 0;
+};
+struct DerivesOutside : OutsideObject {
+    int extra = 0;
+};
+struct NotDefined;
+// A class that holds a pointer and states no ownership can own the object
+// behind it, as a container of std does, so that object is a part.
+template <class Address>
+struct KeepsAddress {
+    Address at{};
+};
+// A borrow names an object that it does not own.
+template <class Target, class Address>
+struct[[= ::foundation::transfer::refers{}]] RefersAt {
+    Address at{};
+};
+static_assert(BorrowsNoPart<int, Measured> && BorrowsNoPart<OutsideObject*, Measured>);
+static_assert(BorrowsNoPart<OutsideObject const&, Measured> && BorrowsNoPart<Option<OutsideObject*>, Measured>);
+static_assert(!BorrowsNoPart<Measured*, Measured> && !BorrowsNoPart<Meters const&, Measured>);
+static_assert(!BorrowsNoPart<std::uint64_t const*, Measured> && !BorrowsNoPart<Option<Meters const*>, Measured>);
+static_assert(!BorrowsNoPart<OutsideObject*, DerivesOutside> && !BorrowsNoPart<int*, DerivesOutside>);
+static_assert(!BorrowsNoPart<std::byte const*, Code> && !BorrowsNoPart<void*, Code>);
+static_assert(!BorrowsNoPart<NotDefined*, Code> && BorrowsNoPart<void (*)(), Code>);
+static_assert(!BorrowsNoPart<OutsideObject*, KeepsAddress<OutsideObject*>>);
+static_assert(BorrowsNoPart<OutsideObject*, RefersAt<OutsideObject, OutsideObject*>>);
+static_assert(!BorrowsNoPart<RefersByNumber<Measured>, Measured>);
+static_assert(BorrowsNoPart<RefersByNumber<OutsideObject>, Measured>);
+static_assert(!BorrowsNoPart<Meters const*, Option<Meters>>
+              && !BorrowsNoPart<Meters const*, Code, Result<Meters, Code>>);
+// An arm is an end: a borrow of a capture by value would dangle at the end of
+// the full expression of the match.  A captured address, such as this, owns no
+// object.
+struct GivesArms {
+    [[nodiscard]] constexpr int count() const noexcept { return 0; }
+    [[nodiscard]] constexpr auto arm() const noexcept {
+        return [this](Measured /*part*/) noexcept { return count(); };
+    }
+};
+using CapturesThis = decltype(GivesArms{}.arm());
+using CapturesMeters = decltype([held = Meters{}](Measured) noexcept { return held.value; });
+static_assert(!BorrowsNoPart<Meters const*, Code, CapturesMeters>);
+static_assert(BorrowsNoPart<GivesArms const&, Code, CapturesThis>);
+static_assert(!BorrowsNoPart<GivesArms const&, Code, KeepsAddress<GivesArms const*>>);
+// The two rvalue matches take a result that borrows another object, and
+// refuse one that borrows a part of the payload.
+template <class Sum, class OnPart, class OnOther>
+constexpr bool rvalue_match_takes = requires(Sum sum, OnPart on_part, OnOther on_other) {
+    static_cast<Sum&&>(sum).match(static_cast<OnPart&&>(on_part), static_cast<OnOther&&>(on_other));
+};
+inline constexpr OutsideObject outside_object{};
+inline constexpr std::uint64_t outside_word = 0;
+struct GivesOutside {
+    [[nodiscard]] constexpr OutsideObject const& operator()(Measured /*part*/) const noexcept { return outside_object; }
+};
+struct GivesOutsideOnEmpty {
+    [[nodiscard]] constexpr OutsideObject const& operator()() const noexcept { return outside_object; }
+};
+struct GivesOutsideOnCode {
+    [[nodiscard]] constexpr OutsideObject const& operator()(Code /*part*/) const noexcept { return outside_object; }
+};
+struct GivesObserved {
+    [[nodiscard]] constexpr std::uint64_t const& operator()(Measured /*part*/) const noexcept { return outside_word; }
+};
+struct GivesObservedOnEmpty {
+    [[nodiscard]] constexpr std::uint64_t const& operator()() const noexcept { return outside_word; }
+};
+struct GivesObservedOnCode {
+    [[nodiscard]] constexpr std::uint64_t const& operator()(Code /*part*/) const noexcept { return outside_word; }
+};
+static_assert(rvalue_match_takes<Option<Measured>, GivesOutside, GivesOutsideOnEmpty>);
+static_assert(!rvalue_match_takes<Option<Measured>, GivesObserved, GivesObservedOnEmpty>);
+static_assert(rvalue_match_takes<Result<Measured, Code>, GivesOutside, GivesOutsideOnCode>);
+static_assert(!rvalue_match_takes<Result<Measured, Code>, GivesObserved, GivesObservedOnCode>);
 
 // The rules in_result and in_bytes of the predicate HoldsBorrow, one row for
 // each node of its table.  holds_borrow_ asks in_result, and holds_address_

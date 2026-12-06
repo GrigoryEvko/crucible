@@ -1,6 +1,7 @@
 // The rvalue match moves the payload into the match, so the payload ends
 // when the match returns.  A reference in the result would dangle when it
-// names the payload, so the match refuses each reference result.
+// names the payload, so the match refuses each reference to an object of the
+// type of the payload, also to an inline variable.
 
 #include <foundation/core/Choice.h>
 

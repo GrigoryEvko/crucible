@@ -2816,13 +2816,13 @@ foundation_neg_compile_test(neg_core_option_match_one_arm
   "candidate expects 2 arguments, 1 provided")
 foundation_neg_compile_test(neg_core_option_match_returns_reference
   "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) && \\[with OnSome = main\\(\\)::<lambda\\(int\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; T = int\\]."
-  "the result of the rvalue match holds no borrow, because the payload ends in the match")
+  "the result of the rvalue match borrows no part of the payload, because the payload ends in the match")
 foundation_neg_compile_test(neg_core_option_match_arm_takes_reference
   "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) && \\[with OnSome = main\\(\\)::<lambda\\(Numbers&&\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; T = foundation::core::FixedArray<int, 4>\\]."
   "an arm of the rvalue match takes its payload by value, so it names no object that the match ends")
 foundation_neg_compile_test(neg_core_result_match_gives_borrow
   "use of deleted function .void foundation::core::Result<T, E>::match\\(OnOk&&, OnErr&&\\) && \\[with OnOk = main\\(\\)::<lambda\\(Numbers\\)>; OnErr = main\\(\\)::<lambda\\(Code\\)>; T = foundation::core::FixedArray<int, 4>; E = Code\\]."
-  "the result of the rvalue match holds no borrow, because each part ends in its arm")
+  "the result of the rvalue match borrows no part of the payload, because each part ends in its arm")
 # An arm of a borrow match takes the payload type, as a value or a const
 # reference, so no implicit constructor reads the payload as another class.
 foundation_neg_compile_test(neg_core_option_borrow_match_converting_arm
@@ -6919,15 +6919,25 @@ foundation_neg_compile_test(neg_core_proof_mark_nested_too_deep
   "static assertion failed: neg_core_proof_mark_nested_too_deep_types::Stash"
   "static assertion failed: neg_core_proof_mark_nested_too_deep_types::Stash::First::Second::Third::Fourth::Fifth")
 # The borrow walk reads an owner of the base by its type arguments, so a Box of
-# a View holds a borrow, and it trusts an owner mark only in the base, so a
-# marked class with a View outside the base holds one too.  An rvalue match
-# refuses each as the result of an arm.
+# a View of int borrows an int, and it trusts an owner mark only in the base,
+# so a marked class with a View of int outside the base borrows one too.  The
+# rvalue match of an Option of int refuses each as the result of an arm.
 foundation_neg_compile_test(neg_core_match_gives_a_box_of_a_view
   "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) &&"
-  "the result of the rvalue match holds no borrow")
+  "the result of the rvalue match borrows no part of the payload")
 foundation_neg_compile_test(neg_core_owner_mark_outside_the_base
   "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) &&"
-  "the result of the rvalue match holds no borrow")
+  "the result of the rvalue match borrows no part of the payload")
+# The rvalue match admits a borrow of an object that it does not end, and it
+# judges that object by its type: a reference of the type of a member of the
+# payload, and a Ref of the type of the object that a Box in the payload owns,
+# are each refused.
+foundation_neg_compile_test(neg_core_match_gives_a_reference_into_the_payload
+  "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) && \\[with OnSome = main\\(\\)::<lambda\\(into_payload::Reading\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; T = into_payload::Reading\\]."
+  "the result of the rvalue match borrows no part of the payload, because the payload ends in the match")
+foundation_neg_compile_test(neg_core_match_gives_a_ref_of_an_owned_object
+  "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) && \\[with OnSome = main\\(\\)::<lambda\\(owned_object::Owned\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; T = foundation::core::Box<owned_object::Length>\\]."
+  "the result of the rvalue match borrows no part of the payload, because the payload ends in the match")
 # The borrow walk cannot read a class that is not empty and that shows no base
 # and no member, such as a class that holds only an unnamed bit-field.  It
 # gives no answer for such a result of an arm: the walk engine stops the build

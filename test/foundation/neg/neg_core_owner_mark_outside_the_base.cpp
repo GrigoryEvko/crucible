@@ -1,9 +1,9 @@
 // A class outside the base states owns_its_storage, the mark of an owner whose
 // members address only its own storage.  The borrow walk trusts the mark only
 // in a class of the base (foundation/core/TypeParts.h), so it reads the
-// members of this class, and its View is a borrow.  An arm of an rvalue match
-// that gives the class out is refused (HoldsNoBorrow of
-// foundation/core/Choice.h).
+// members of this class, and its View of int is a borrow of an int.  An arm of
+// the rvalue match of an Option of int that gives the class out is refused
+// (BorrowsNoPart of foundation/core/Choice.h).
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Owner.h>

@@ -1,9 +1,10 @@
 // An arm of the rvalue match takes its part by value, so the part ends when
 // the arm returns.  A view of the part in the result dangles after the match,
-// so the rvalue match refuses each result that holds a borrow, also a View of
-// an object that outlives the match.  The rule view-escape refuses the return
-// of the view of the part itself in the arm, so the arms here give the View of
-// an inline variable, and the refusal is the refusal of the match alone.
+// so the rvalue match refuses each result with a borrow that can name a part
+// by its type, also a View of an object of the type of an element that
+// outlives the match.  The rule view-escape refuses the return of the view of
+// the part itself in the arm, so the arms here give the View of an inline
+// variable, and the refusal is the refusal of the match alone.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
