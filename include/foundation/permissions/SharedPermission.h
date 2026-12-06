@@ -406,10 +406,14 @@ concept PoolCtx = CtxAdmitsPermission<Tag, Ctx>
 
 // The pool carries the brand of the exclusive it was built from, so its
 // shares are shares of that region and its upgrade hands that region
-// back.  `SharedPermissionPool pool{std::move(exc)};` deduces both.
+// back.  `SharedPermissionPool pool{std::move(exc)};` deduces both.  The
+// pool cannot move, and its end is the named end of the parked exclusive
+// (scope_end_door): the destructor refuses an end while a share is out, and
+// then the end of the pool ends the parked exclusive.
 template <typename Tag, typename Brand>
-class SharedPermissionPool : public ::foundation::Pinned<SharedPermissionPool<Tag, Brand>>,
-                             private detail::SharedPoolState<Tag, Brand> {
+class[[= ::foundation::linear::scope_end_door{}]] SharedPermissionPool
+    : public ::foundation::Pinned<SharedPermissionPool<Tag, Brand>>,
+      private detail::SharedPoolState<Tag, Brand> {
 public:
     using tag_type = Tag;
     using brand_type = Brand;
