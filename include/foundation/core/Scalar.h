@@ -422,7 +422,9 @@ struct HoldsCheckedLeaf {
 // True when each bit of a value of the type is a value bit.  float and
 // double have no padding bit, although std::has_unique_object_representations
 // is false for them: -0 and +0 compare equal.  long double has 80 value bits
-// in 16 bytes on x86_64.  A class has no padding bit when its bases and its
+// in 16 bytes on x86_64.  A reflection has no bytes at run time, so it has no
+// padding bit, and the trait of GCC 16 stops with an internal error on it.
+// A class has no padding bit when its bases and its
 // members have none and fill it, read by their places: an empty base holds
 // no byte (is_empty_base_at of Equatable.h), each other part starts where the
 // part before it ends, and the last one ends at the size of the class.  A sum
@@ -438,7 +440,7 @@ struct HoldsCheckedLeaf {
 [[nodiscard]] consteval bool has_no_padding_bit_at(std::meta::info spelled) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
     if (std::meta::is_array_type(type)) return has_no_padding_bit_at(std::meta::remove_all_extents(type));
-    if (type == ^^float || type == ^^double) return true;
+    if (type == ^^float || type == ^^double || std::meta::is_reflection_type(type)) return true;
     if (!std::meta::is_class_type(type)) return std::meta::has_unique_object_representations(type);
     std::size_t end = 0;
     for (std::size_t index = 0; index < base_count(type); ++index) {

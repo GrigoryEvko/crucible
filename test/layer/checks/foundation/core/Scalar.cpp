@@ -307,6 +307,10 @@ struct FillsTailPadding : BaseWithConstructor {
 };
 static_assert(sizeof(FillsTailPadding) == 8 && !has_no_padding_bit_at(^^FillsTailPadding));
 static_assert(!has_no_padding_bit_at(^^_Float16) && !has_no_padding_bit_at(^^_Float128));
+// A reflection has no bytes at run time, so it has no padding bit.  The trait
+// std::has_unique_object_representations of GCC 16 stops with an internal
+// error on a reflection, so the walk gives the answer before the trait.
+static_assert(has_no_padding_bit_at(^^std::meta::info));
 
 // An empty base holds no byte of its class.  A base of doors, which each code
 // can build, keeps its class plain, and the members fill the class.
