@@ -83,7 +83,9 @@ struct SlotSpec {
     uint32_t death = 0;
     uint64_t nbytes = 0;  // [1, kMaxSlotBytes]
     bool is_external = false;  // ~25% of slots
-    ::fixy::FixedArray<uint8_t, 3> pad{};
+    // The seven bytes after the flag, named, so a set of 64 slots holds no
+    // padding byte (PaddedListFits of foundation/core/Scalar.h).
+    ::fixy::FixedArray<uint8_t, 7> pad{};
 };
 
 struct SlotSet {
