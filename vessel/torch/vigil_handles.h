@@ -410,6 +410,11 @@ private:
     // generation.  A slot that no Vigil took has the free generation of no
     // value.  Only the holder of the slot writes it.
     ::fixy::Atomic<std::uint32_t> generation_{FreeVigilGeneration{}.raw()};
+    // The four bytes after the generation, named so that a slot holds no
+    // padding byte: the table holds 64 slots (PaddedListFits of
+    // foundation/core/Scalar.h).  The member is const, so each part of the
+    // slot stays Synchronized or const (foundation/Transfer.h).
+    const unsigned int pad_after_generation_ = 0;
     // The bits of the cell of the BoxWord of the Vigil of the slot, or 0.
     ::fixy::Atomic<std::uint64_t> owner_{std::uint64_t{0}};
 };
