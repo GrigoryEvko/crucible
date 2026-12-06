@@ -1214,15 +1214,18 @@ public:
     }
 
     // Records the origins of each local that holds a borrow, and the object of
-    // each local reference.  A local can take its origins from a later local,
-    // so the walk runs until no set grows.  A set only grows, and its origins
-    // are objects of the body, so each round but the last adds an origin.
-    // Complexity: one walk of the body for each link of the longest chain of
+    // each local reference, from the nodes NODES of the body
+    // (collect_body_node).  A local can take its origins from a later local, so
+    // the rounds run until no set grows.  A set only grows, and its origins are
+    // objects of the body, so each round but the last adds an origin.
+    // Complexity: one pass of NODES for each link of the longest chain of
     // locals, at most one more than the pairs of a local and an origin.
-    void record_locals(tree body) {
+    void record_locals(const std::vector<tree>& nodes) {
         do {
             is_grown_ = false;
-            cp_walk_tree_without_duplicates(&body, record_node, this);
+            for (tree node : nodes) {
+                record_node(node);
+            }
         } while (is_grown_);
     }
 
@@ -1850,14 +1853,12 @@ public:
     }
 
 private:
-    // The callback of cp_walk_tree of record_locals.
-    static tree record_node(tree* node, int*, void* data) {
-        OriginWalk& walk = *static_cast<OriginWalk*>(data);
-        tree current = *node;
+    // One node of a round of record_locals.
+    void record_node(tree current) {
         if (TREE_CODE(current) == DECL_EXPR) {
             tree decl = DECL_EXPR_DECL(current);
             if (VAR_P(decl) && DECL_INITIAL(decl) != NULL_TREE) {
-                walk.note_value(decl, DECL_INITIAL(decl));
+                note_value(decl, DECL_INITIAL(decl));
             }
         } else if (TREE_CODE(current) == INIT_EXPR || TREE_CODE(current) == MODIFY_EXPR) {
             // An initialization of a member of a local gives its origins to the
@@ -1868,7 +1869,7 @@ private:
                 target = strip_conversions(TREE_OPERAND(target, 0));
             }
             if (target != NULL_TREE && (VAR_P(target) || TREE_CODE(target) == RESULT_DECL)) {
-                walk.note_value(target, TREE_OPERAND(current, 1));
+                note_value(target, TREE_OPERAND(current, 1));
             }
         } else if (TREE_CODE(current) == CALL_EXPR || TREE_CODE(current) == AGGR_INIT_EXPR) {
             // A call that builds a class in place writes its slot, as the
@@ -1876,7 +1877,7 @@ private:
             tree slot =
                 TREE_CODE(current) == AGGR_INIT_EXPR ? strip_conversions(AGGR_INIT_EXPR_SLOT(current)) : NULL_TREE;
             if (slot != NULL_TREE && (VAR_P(slot) || TREE_CODE(slot) == RESULT_DECL)) {
-                walk.note_value(slot, current);
+                note_value(slot, current);
             }
             tree callee = cp_get_callee_fndecl_nofold(current);
             // An assignment operator writes its object, also a member or an
@@ -1896,10 +1897,10 @@ private:
                     }
                 }
                 if (target != NULL_TREE && (VAR_P(target) || TREE_CODE(target) == RESULT_DECL)) {
-                    walk.note_value(target, copy_source(argument_at(current, 1)));
+                    note_value(target, copy_source(argument_at(current, 1)));
                 }
             }
-            walk.note_holder_stores(current, callee);
+            note_holder_stores(current, callee);
             // A constructor that a declaration with a parenthesized or braced
             // initializer calls builds the local in place through its object
             // argument, also a member or a base of the local.  So the local
@@ -1914,11 +1915,10 @@ private:
                     target = strip_conversions(TREE_OPERAND(target, 0));
                 }
                 if (target != NULL_TREE && (VAR_P(target) || TREE_CODE(target) == RESULT_DECL)) {
-                    walk.note_value(target, current);
+                    note_value(target, current);
                 }
             }
         }
-        return NULL_TREE;
     }
 
     // Adds the origins of VALUE to the local DECL: the borrows of a local
@@ -2101,12 +2101,10 @@ bool is_rvalue_parameter(tree decl) {
         && TYPE_REF_IS_RVALUE(TREE_TYPE(decl));
 }
 
-// The callback of cp_walk_tree over the returns of a function (the finding).
-tree check_return(tree* node, int*, void* data) {
-    ReturnWalk& walk = *static_cast<ReturnWalk*>(data);
-    tree current = *node;
+// The check of one node of the body of a function: a return (the finding).
+void check_return(const ReturnWalk& walk, tree current) {
     if (TREE_CODE(current) != RETURN_EXPR || TREE_OPERAND(current, 0) == NULL_TREE) {
-        return NULL_TREE;
+        return;
     }
     std::vector<tree> found;
     walk.origins->add_origins(TREE_OPERAND(current, 0), found, 0);
@@ -2127,7 +2125,6 @@ tree check_return(tree* node, int*, void* data) {
         }
         break;
     }
-    return NULL_TREE;
 }
 
 // One store of a value that holds a borrow into an object that outlives the
@@ -2190,15 +2187,13 @@ tree outer_place_of(tree target, bool is_address) {
     return is_static ? target : NULL_TREE;
 }
 
-// The callback of cp_walk_tree that collects the stores of a body into an
-// object outside the frame, whose type holds a borrow (the stores): an
-// assignment or an initialization, a call of an assignment operator, a call
-// that builds such an object in place, and a call that can store into it (the
-// stores into a holder).  A call that gives a class by value
-// is an AGGR_INIT_EXPR, also the call of an assignment operator.
-tree collect_store(tree* node, int*, void* data) {
-    auto& stores = *static_cast<std::vector<Store>*>(data);
-    tree current = *node;
+// Adds to STORES each store of the node CURRENT of a body into an object
+// outside the frame, whose type holds a borrow (the stores): an assignment or
+// an initialization, a call of an assignment operator, a call that builds such
+// an object in place, and a call that can store into it (the stores into a
+// holder).  A call that gives a class by value is an AGGR_INIT_EXPR, also the
+// call of an assignment operator.
+void collect_store(tree current, std::vector<Store>& stores) {
     location_t const location = EXPR_HAS_LOCATION(current) ? EXPR_LOCATION(current) : UNKNOWN_LOCATION;
     if (TREE_CODE(current) == INIT_EXPR || TREE_CODE(current) == MODIFY_EXPR) {
         tree target = TREE_OPERAND(current, 0);
@@ -2206,7 +2201,7 @@ tree collect_store(tree* node, int*, void* data) {
         if (place != NULL_TREE && can_hold_borrow(TREE_TYPE(target))) {
             stores.push_back(Store{place, TREE_OPERAND(current, 1), false, location});
         }
-        return NULL_TREE;
+        return;
     }
     if (TREE_CODE(current) == AGGR_INIT_EXPR) {
         tree place = outer_place_of(AGGR_INIT_EXPR_SLOT(current), false);
@@ -2214,7 +2209,7 @@ tree collect_store(tree* node, int*, void* data) {
             stores.push_back(Store{place, current, true, location});
         }
     } else if (TREE_CODE(current) != CALL_EXPR) {
-        return NULL_TREE;
+        return;
     }
     tree callee = cp_get_callee_fndecl_nofold(current);
     // A call that takes an object outside the frame by a reference or a
@@ -2228,12 +2223,12 @@ tree collect_store(tree* node, int*, void* data) {
         }
     }
     if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || argument_count(current) < 1) {
-        return NULL_TREE;
+        return;
     }
     bool const is_assignment = DECL_ASSIGNMENT_OPERATOR_P(callee) && argument_count(current) == 2;
     bool const is_construction = TREE_CODE(current) == CALL_EXPR && DECL_CONSTRUCTOR_P(callee);
     if (!is_assignment && !is_construction) {
-        return NULL_TREE;
+        return;
     }
     // The object argument of a member, and the first argument of an operator
     // of namespace scope such as operator^= of std::byte, is the address of
@@ -2241,14 +2236,13 @@ tree collect_store(tree* node, int*, void* data) {
     tree object = argument_at(current, 0);
     tree object_type = object != NULL_TREE ? TREE_TYPE(object) : NULL_TREE;
     if (object_type == NULL_TREE || !POINTER_TYPE_P(object_type)) {
-        return NULL_TREE;
+        return;
     }
     tree place = outer_place_of(object, true);
     if (place != NULL_TREE && can_hold_borrow(TREE_TYPE(object_type))) {
         tree value = is_assignment ? argument_at(current, 1) : current;
         stores.push_back(Store{place, value, is_construction, location, is_assignment});
     }
-    return NULL_TREE;
 }
 
 // The text of the object outside the frame of a store.
@@ -2310,21 +2304,6 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
     }
 }
 
-// The data of the walk of the returns for the borrowed parameters.
-struct ParameterWalk {
-    OriginWalk* origins = nullptr;
-    std::vector<tree>* found = nullptr;
-};
-
-// The callback of cp_walk_tree that adds the origins of each return.
-tree add_return_origins(tree* node, int*, void* data) {
-    ParameterWalk& walk = *static_cast<ParameterWalk*>(data);
-    if (TREE_CODE(*node) == RETURN_EXPR && TREE_OPERAND(*node, 0) != NULL_TREE) {
-        walk.origins->add_origins(TREE_OPERAND(*node, 0), *walk.found, 0);
-    }
-    return NULL_TREE;
-}
-
 // True for a function that no overload set holds: an artificial function, and
 // the call operator and the static thunk of a closure.
 bool is_closure_function(tree function) {
@@ -2362,8 +2341,8 @@ bool is_deduced_lvalue_parameter(tree function, int index) {
 // reads neither.  A parameter whose type holds a borrow lends the objects of
 // its borrows, and an empty class holds nothing to borrow.  A reading that the
 // end of the unit runs again notes none, and a wide reading only tells that it
-// can note one.
-void note_borrowed_parameters(tree function, tree body) {
+// can note one.  NODES are the nodes of the body (collect_body_node).
+void note_borrowed_parameters(tree function, const std::vector<tree>& nodes) {
     tree result = TREE_TYPE(DECL_RESULT(function));
     if (DECL_ASSIGNMENT_OPERATOR_P(function) || is_closure_function(function)
         || (TREE_CODE(result) == REFERENCE_TYPE && TYPE_REF_IS_RVALUE(result))) {
@@ -2371,10 +2350,13 @@ void note_borrowed_parameters(tree function, tree body) {
     }
     OriginWalk origins{function, OutsideRuns::ignore};
     origins.reads_reference_parameters_ = true;
-    origins.record_locals(body);
+    origins.record_locals(nodes);
     std::vector<tree> found;
-    ParameterWalk walk{&origins, &found};
-    cp_walk_tree_without_duplicates(&body, add_return_origins, &walk);
+    for (tree node : nodes) {
+        if (TREE_CODE(node) == RETURN_EXPR && TREE_OPERAND(node, 0) != NULL_TREE) {
+            origins.add_origins(TREE_OPERAND(node, 0), found, 0);
+        }
+    }
     std::vector<std::pair<tree, int>> borrowed;
     int index = 0;
     for (tree parameter = FUNCTION_FIRST_USER_PARM(function); parameter != NULL_TREE;
@@ -2399,6 +2381,32 @@ void note_borrowed_parameters(tree function, tree body) {
     }
 }
 
+// The callback of the one walk of a body.  The rule reads a body only through
+// the nodes of six codes: a declaration, an initialization, an assignment, a
+// call, a call that builds a class in place, and a return.  One walk puts each
+// such node in a list, and each reading of the body passes the list: the
+// stores, each round of record_locals, the returns and the borrowed parameters.
+// No reading sets walk_subtrees, gives back a tree that stops the walk, or
+// changes a tree.  And cp_walk_tree_without_duplicates visits each node one
+// time, in the same order at each walk.  So each reading sees the nodes that a
+// walk of its own gave, in the same order and with the same rule for a node
+// that two places share.  Complexity: linear in the nodes of the body.
+tree collect_body_node(tree* node, int*, void* data) {
+    switch (TREE_CODE(*node)) {
+        case DECL_EXPR:
+        case INIT_EXPR:
+        case MODIFY_EXPR:
+        case CALL_EXPR:
+        case AGGR_INIT_EXPR:
+        case RETURN_EXPR:
+            static_cast<std::vector<tree>*>(data)->push_back(*node);
+            break;
+        default:
+            break;
+    }
+    return NULL_TREE;
+}
+
 // The rule on the body of FUNCTION: the stores, the returns and the borrowed
 // parameters.  The reading of route.cpp has the width of this reading, so a
 // class that a wide reading cannot read names each object.
@@ -2406,8 +2414,12 @@ void read_body(tree function) {
     begin_route_reading(open_answer == OpenAnswer::each);
     tree body = DECL_SAVED_TREE(function);
     bool const returns_borrow = can_hold_borrow(TREE_TYPE(DECL_RESULT(function)));
+    std::vector<tree> nodes;
+    cp_walk_tree_without_duplicates(&body, collect_body_node, &nodes);
     std::vector<Store> stores;
-    cp_walk_tree_without_duplicates(&body, collect_store, &stores);
+    for (tree node : nodes) {
+        collect_store(node, stores);
+    }
     // The walk of the stores reads the runs outside, and the walk of the
     // returns does not, so each one records the locals of its own reading.
     if (!stores.empty()) {
@@ -2416,17 +2428,19 @@ void read_body(tree function) {
         OriginWalk store_origins{function, OutsideRuns::read};
         store_origins.reads_reference_parameters_ = true;
         store_origins.reads_object_parameter_ = true;
-        store_origins.record_locals(body);
+        store_origins.record_locals(nodes);
         check_stores(store_origins, stores, function);
     }
     if (!returns_borrow) {
         return;
     }
     OriginWalk origins{function, OutsideRuns::ignore};
-    origins.record_locals(body);
-    ReturnWalk walk{&origins, function};
-    cp_walk_tree_without_duplicates(&body, check_return, &walk);
-    note_borrowed_parameters(function, body);
+    origins.record_locals(nodes);
+    ReturnWalk const walk{&origins, function};
+    for (tree node : nodes) {
+        check_return(walk, node);
+    }
+    note_borrowed_parameters(function, nodes);
 }
 
 // The wide reading of the body of FUNCTION (BodyReader of plugin.h).  Returns
