@@ -352,6 +352,9 @@ void attack_clock_against_the_causal_order() {
         std::size_t send_event = 0;
         std::size_t to = 0;
         bool in_flight = false;
+        // The seven bytes after the flag, named, so the mailbox holds no
+        // padding byte (PaddedListFits of foundation/core/Scalar.h).
+        ::fixy::FixedArray<unsigned char, 7> pad_after_in_flight{};
     };
     ::fixy::FixedArray<Message, kEvents> mailbox{};
     std::size_t mailbox_used = 0;
