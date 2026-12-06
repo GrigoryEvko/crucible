@@ -1200,6 +1200,44 @@ static_assert(rvalue_match_takes<Option<Measured>, GivesOutside, GivesOutsideOnE
 static_assert(!rvalue_match_takes<Option<Measured>, GivesObserved, GivesObservedOnEmpty>);
 static_assert(rvalue_match_takes<Result<Measured, Code>, GivesOutside, GivesOutsideOnCode>);
 static_assert(!rvalue_match_takes<Result<Measured, Code>, GivesObserved, GivesObservedOnCode>);
+static_assert(rvalue_match_takes<OneOf<Measured, Code>, GivesOutside, GivesOutsideOnCode>);
+static_assert(!rvalue_match_takes<OneOf<Measured, Code>, GivesObserved, GivesObservedOnCode>);
+// A combinator is the rvalue match with one arm fixed, so its function gives a
+// borrow of another object, and no borrow of a part of its part.
+using RefersOutside = RefersAt<OutsideObject, OutsideObject*>;
+using RefersWord = RefersAt<std::uint64_t, std::uint64_t*>;
+template <class Sum, class Fn>
+constexpr bool map_takes = requires(Sum sum, Fn fn) { static_cast<Sum&&>(sum).map(static_cast<Fn&&>(fn)); };
+template <class Sum, class Fn>
+constexpr bool map_err_takes = requires(Sum sum, Fn fn) { static_cast<Sum&&>(sum).map_err(static_cast<Fn&&>(fn)); };
+template <class Sum, class Fn>
+constexpr bool and_then_takes = requires(Sum sum, Fn fn) { static_cast<Sum&&>(sum).and_then(static_cast<Fn&&>(fn)); };
+template <class Sum, class Fn>
+constexpr bool or_else_takes = requires(Sum sum, Fn fn) { static_cast<Sum&&>(sum).or_else(static_cast<Fn&&>(fn)); };
+template <class Given, class Part>
+struct GivesOf {
+    [[nodiscard]] constexpr Given operator()(Part /*part*/) const noexcept { return Given{}; }
+};
+template <class Given, class Part>
+struct GivesSomeOf {
+    [[nodiscard]] constexpr Option<Given> operator()(Part /*part*/) const noexcept { return Option<Given>{none}; }
+};
+template <class Given, class Part>
+struct GivesOkOf {
+    [[nodiscard]] constexpr Result<Given, Code> operator()(Part /*part*/) const noexcept { return Given{}; }
+};
+static_assert(map_takes<Option<Measured>, GivesOf<RefersOutside, Measured>>);
+static_assert(!map_takes<Option<Measured>, GivesOf<RefersWord, Measured>>);
+static_assert(and_then_takes<Option<Measured>, GivesSomeOf<RefersOutside, Measured>>);
+static_assert(!and_then_takes<Option<Measured>, GivesSomeOf<RefersWord, Measured>>);
+static_assert(map_takes<Result<Measured, Code>, GivesOf<RefersOutside, Measured>>);
+static_assert(!map_takes<Result<Measured, Code>, GivesOf<RefersWord, Measured>>);
+static_assert(and_then_takes<Result<Measured, Code>, GivesOkOf<RefersOutside, Measured>>);
+static_assert(!and_then_takes<Result<Measured, Code>, GivesOkOf<RefersWord, Measured>>);
+static_assert(map_err_takes<Result<Code, Measured>, GivesOf<RefersOutside, Measured>>);
+static_assert(!map_err_takes<Result<Code, Measured>, GivesOf<RefersWord, Measured>>);
+static_assert(or_else_takes<Result<RefersOutside, Measured>, GivesOkOf<RefersOutside, Measured>>);
+static_assert(!or_else_takes<Result<RefersWord, Measured>, GivesOkOf<RefersWord, Measured>>);
 
 // The rules in_result and in_bytes of the predicate HoldsBorrow, one row for
 // each node of its table.  holds_borrow_ asks in_result, and holds_address_

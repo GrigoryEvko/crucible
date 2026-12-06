@@ -2372,8 +2372,9 @@ public:
     //   shape of the sum: the absence passes through, so the caller writes
     //   only the arm of the payload.  map, and_then and filter consume the
     //   Option through && and leave it empty, as the rvalue match does.  fn
-    //   takes the payload by value, and its result holds no borrow, by the
-    //   gates of the rvalue match.  A linear payload moves into fn, so map and
+    //   takes the payload by value, and its result borrows no part of the
+    //   payload or of fn, the two ends of the call, by the gates of the rvalue
+    //   match (BorrowsNoPart).  A linear payload moves into fn, so map and
     //   and_then consume it one time.  filter drops a refused payload, so a
     //   linear payload has no filter.  is_some_and and is_none_or only read,
     //   so they take a const reference and consume nothing.  Each body tests
@@ -2385,7 +2386,7 @@ public:
     // The result of fn on the payload, as a full Option, or an empty Option.
     template <class Fn>
         requires std::is_invocable_v<Fn, T&&> && ArmsHoldNoLinearValue<Fn> && TakesPayloadByValue<Fn, T>
-              && ChoicePayload<std::invoke_result_t<Fn, T&&>> && HoldsNoBorrow<std::invoke_result_t<Fn, T&&>>
+              && ChoicePayload<std::invoke_result_t<Fn, T&&>> && BorrowsNoPart<std::invoke_result_t<Fn, T&&>, T, Fn>
     [[nodiscard]] constexpr Option<std::invoke_result_t<Fn, T&&>>
     map(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, T&&>) {
         using Mapped = Option<std::invoke_result_t<Fn, T&&>>;
@@ -2413,7 +2414,7 @@ public:
     // The Option that fn gives for the payload, or an empty Option.
     template <class Fn>
         requires std::is_invocable_v<Fn, T&&> && ArmsHoldNoLinearValue<Fn> && TakesPayloadByValue<Fn, T>
-              && detail::IsOption<std::invoke_result_t<Fn, T&&>> && HoldsNoBorrow<std::invoke_result_t<Fn, T&&>>
+              && detail::IsOption<std::invoke_result_t<Fn, T&&>> && BorrowsNoPart<std::invoke_result_t<Fn, T&&>, T, Fn>
     [[nodiscard]] constexpr std::invoke_result_t<Fn, T&&>
     and_then(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, T&&>) {
         if (!slot_.holds_()) return none;
@@ -3744,8 +3745,9 @@ public:
     //   A combinator is the rvalue match with one arm fixed by the shape of
     //   the sum.  map and and_then pass the error through, and map_err and
     //   or_else pass the value through.  Each consumes the Result through &&,
-    //   fn takes its part by value, and the result of fn holds no borrow, by
-    //   the gates of the rvalue match.  A linear part moves into fn or into the
+    //   fn takes its part by value, and the result of fn borrows no part of
+    //   that part or of fn, the two ends of the call, by the gates of the
+    //   rvalue match (BorrowsNoPart).  A linear part moves into fn or into the
     //   new Result, so no combinator drops a part.  is_ok_and and is_err_and
     //   only read, through a const reference.  Each body tests the error
     //   first, as the match does, and costs the one branch of the match.  fn
@@ -3756,7 +3758,7 @@ public:
     // The result of fn on the value, with the same error, or the error.
     template <class Fn>
         requires std::is_invocable_v<Fn, T&&> && ArmsHoldNoLinearValue<Fn> && TakesPayloadByValue<Fn, T>
-              && ChoicePayload<std::invoke_result_t<Fn, T&&>> && HoldsNoBorrow<std::invoke_result_t<Fn, T&&>>
+              && ChoicePayload<std::invoke_result_t<Fn, T&&>> && BorrowsNoPart<std::invoke_result_t<Fn, T&&>, T, Fn>
     [[nodiscard]] constexpr Result<std::invoke_result_t<Fn, T&&>, E>
     map(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, T&&>) {
         using Mapped = Result<std::invoke_result_t<Fn, T&&>, E>;
@@ -3783,7 +3785,7 @@ public:
     // ErrorValue, so a plain integer is refused, as for each Result.
     template <class Fn>
         requires std::is_invocable_v<Fn, E&&> && ArmsHoldNoLinearValue<Fn> && TakesPayloadByValue<Fn, E>
-              && HoldsNoBorrow<std::invoke_result_t<Fn, E&&>> && ErrorValue<std::invoke_result_t<Fn, E&&>>
+              && BorrowsNoPart<std::invoke_result_t<Fn, E&&>, E, Fn> && ErrorValue<std::invoke_result_t<Fn, E&&>>
     [[nodiscard]] constexpr Result<T, std::invoke_result_t<Fn, E&&>>
     map_err(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, E&&>) {
         using Failed = std::invoke_result_t<Fn, E&&>;
@@ -3808,7 +3810,7 @@ public:
     // converts to the error of that Result as CRUCIBLE_TRY converts it.
     template <class Fn>
         requires std::is_invocable_v<Fn, T&&> && ArmsHoldNoLinearValue<Fn> && TakesPayloadByValue<Fn, T>
-              && detail::IsResult<std::invoke_result_t<Fn, T&&>> && HoldsNoBorrow<std::invoke_result_t<Fn, T&&>>
+              && detail::IsResult<std::invoke_result_t<Fn, T&&>> && BorrowsNoPart<std::invoke_result_t<Fn, T&&>, T, Fn>
               && std::is_nothrow_constructible_v<std::invoke_result_t<Fn, T&&>, Err<E>>
     [[nodiscard]] constexpr std::invoke_result_t<Fn, T&&>
     and_then(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, T&&>) {
@@ -3833,7 +3835,7 @@ public:
     // conversion.
     template <class Fn>
         requires std::is_invocable_v<Fn, E&&> && ArmsHoldNoLinearValue<Fn> && TakesPayloadByValue<Fn, E>
-              && detail::IsResult<std::invoke_result_t<Fn, E&&>> && HoldsNoBorrow<std::invoke_result_t<Fn, E&&>>
+              && detail::IsResult<std::invoke_result_t<Fn, E&&>> && BorrowsNoPart<std::invoke_result_t<Fn, E&&>, E, Fn>
               && std::same_as<detail::result_value_t<std::invoke_result_t<Fn, E&&>>, T>
     [[nodiscard]] constexpr std::invoke_result_t<Fn, E&&>
     or_else(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, E&&>) {

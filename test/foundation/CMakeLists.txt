@@ -3283,10 +3283,10 @@ foundation_neg_compile_test(neg_core_one_of_match_arm_types
   "the expression .\\(same_as<typename std::invoke_result<[A-Za-z_][A-Za-z0-9_]*, [A-Za-z_][A-Za-z0-9_]*&&>::type, typename std::invoke_result<[A-Za-z_][A-Za-z0-9_]* \\.\\.\\.\\[0\\],")
 foundation_neg_compile_test(neg_core_one_of_match_returns_reference
   "use of deleted function .void foundation::core::OneOf<Ts>::match\\(Arms&& \\.\\.\\.\\) && \\[with Arms = \\{main\\(\\)::<lambda\\(int\\)>, main\\(\\)::<lambda\\(Code\\)>\\}; Ts = \\{int, Code\\}\\]."
-  "the result of the rvalue match holds no borrow, because each alternative ends in its arm")
+  "the result of the rvalue match borrows no part of the payload, because each alternative ends in its arm")
 foundation_neg_compile_test(neg_core_one_of_match_gives_borrow
   "use of deleted function .void foundation::core::OneOf<Ts>::match\\(Arms&& \\.\\.\\.\\) && \\[with Arms = \\{main\\(\\)::<lambda\\(int\\)>, main\\(\\)::<lambda\\(Code\\)>\\}; Ts = \\{int, Code\\}\\]."
-  "the result of the rvalue match holds no borrow, because each alternative ends in its arm")
+  "the result of the rvalue match borrows no part of the payload, because each alternative ends in its arm")
 foundation_neg_compile_test(neg_core_one_of_match_arm_takes_reference
   "use of deleted function .void foundation::core::OneOf<Ts>::match\\(Arms&& \\.\\.\\.\\) && \\[with Arms = \\{main\\(\\)::<lambda\\(auto:[0-9]+&&\\)>, main\\(\\)::<lambda\\(Code\\)>\\}; Ts = \\{int, Code\\}\\]."
   "an arm of the rvalue match takes its alternative by value, so it names no object that the match ends")

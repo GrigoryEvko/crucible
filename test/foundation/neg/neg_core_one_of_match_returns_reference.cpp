@@ -1,5 +1,6 @@
 // The rvalue match gives up the OneOf, so a reference in its result would
-// dangle when it names the value.  The match refuses each reference result.
+// dangle when it names the value.  The match refuses each reference to an
+// object of the type of an alternative, also to an inline variable.
 
 #include <foundation/core/OneOf.h>
 

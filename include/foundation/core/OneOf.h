@@ -266,14 +266,17 @@ public:
     // each arm gives the same type.  A call with an arm too many or too few
     // does not compile, so no caller forgets an alternative.  The rvalue form
     // gives up the OneOf, which is often a temporary, so each arm takes its
-    // alternative by value, and the result holds no borrow: a reference or an
-    // address would dangle.  The conjunction reads the arms with the
-    // alternatives only when the counts agree.
+    // alternative by value.  Each alternative and each arm end in the match or
+    // in its full expression, so the result borrows no part of them: such a
+    // borrow would dangle (BorrowsNoPart of foundation/core/Choice.h).  A
+    // borrow of another object passes.  The conjunction reads the arms with
+    // the alternatives only when the counts agree.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts)) && (std::is_invocable_v<Arms, Ts &&> && ...)
              && ArmsHoldNoLinearValue<Arms...>
              && (std::same_as<std::invoke_result_t<Arms, Ts &&>, std::invoke_result_t<Arms...[0], Ts...[0] &&>> && ...)
-             && (TakesPayloadByValue<Arms, Ts> && ...) && HoldsNoBorrow<std::invoke_result_t<Arms...[0], Ts...[0]&&>>
+             && (TakesPayloadByValue<Arms, Ts> && ...)
+             && BorrowsNoPart<std::invoke_result_t<Arms...[0], Ts...[0]&&>, Ts..., Arms...>
     constexpr std::invoke_result_t<Arms...[0], Ts...[0]&&>
     match(Arms&&... arms) && noexcept((std::is_nothrow_invocable_v<Arms, Ts&&> && ...)) {
         using Result = std::invoke_result_t<Arms...[0], Ts...[0]&&>;
@@ -292,18 +295,19 @@ public:
                                            "object that the match ends: write the parameter as a value, or name the "
                                            "OneOf and match its borrow");
 
-    // A result of the rvalue match that holds a borrow binds to this
-    // overload, so the refusal gives its reason.
+    // A result of the rvalue match that can borrow a part of an alternative or
+    // of an arm binds to this overload, so the refusal gives its reason.
     template <class... Arms>
         requires(sizeof...(Arms) == sizeof...(Ts))
                  && ArmsHoldNoLinearValue<Arms...> && (std::is_invocable_v<Arms, Ts &&> && ...)
                  && (std::same_as<std::invoke_result_t<Arms, Ts &&>, std::invoke_result_t<Arms...[0], Ts...[0] &&>>
                      && ...)
                  && (TakesPayloadByValue<Arms, Ts> && ...)
-                 && (!HoldsNoBorrow<std::invoke_result_t<Arms...[0], Ts...[0] &&>>)
-    void match(Arms&&... arms) && = delete("the result of the rvalue match holds no borrow, because each alternative "
-                                           "ends in its arm: give a value with no reference and no address, or name "
-                                           "the OneOf and match its borrow");
+                 && (!BorrowsNoPart<std::invoke_result_t<Arms...[0], Ts...[0] &&>, Ts..., Arms...>)
+    void match(Arms&&... arms) && = delete("the result of the rvalue match borrows no part of the payload, because "
+                                           "each alternative ends in its arm: give a value with no borrow of an "
+                                           "alternative or of a capture of an arm, or name the OneOf and match its "
+                                           "borrow");
 
     // Arms of the rvalue match that hold a linear value by value bind to this
     // overload, so the refusal gives its reason (ArmsHoldNoLinearValue of
