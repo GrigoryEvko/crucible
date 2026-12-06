@@ -32,8 +32,47 @@ struct HoldsToken {
 
 struct DerivedFromToken : Token {};
 
-struct PinnedHolder : ::foundation::Pinned<PinnedHolder> {
+// Two holders that cannot move: the end of the first one is a door, and the
+// end of the part of the second one is a door.
+struct[[= scope_end_door{}]] PinnedHolder : ::foundation::Pinned<PinnedHolder> {
     Token token;
+};
+
+struct[[= linear{}]][[= scope_end_door{}]] EndedToken {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    constexpr EndedToken() noexcept = default;
+    EndedToken(const EndedToken&) = delete("a linear token has one owner");
+    EndedToken& operator=(const EndedToken&) = delete("a linear token has one owner");
+    constexpr EndedToken(EndedToken&&) noexcept = default;
+    constexpr EndedToken& operator=(EndedToken&&) noexcept { return *this; }
+    ~EndedToken() = default;
+};
+
+struct HoldsEndedToken : ::foundation::Pinned<HoldsEndedToken> {
+    EndedToken token;
+};
+
+// A linear class whose destructor is a door.  The trait reads no destructor,
+// so the end of the class and the end of it as a part are no door.
+struct[[= linear{}]] DoorDestructorToken {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    constexpr DoorDestructorToken() noexcept = default;
+    DoorDestructorToken(const DoorDestructorToken&) = delete("a linear token has one owner");
+    DoorDestructorToken& operator=(const DoorDestructorToken&) = delete("a linear token has one owner");
+    constexpr DoorDestructorToken(DoorDestructorToken&&) noexcept = default;
+    constexpr DoorDestructorToken& operator=(DoorDestructorToken&&) noexcept { return *this; }
+    [[= detach_door{}]] ~DoorDestructorToken() {}
+};
+
+// A holder whose copy is a constructor that the instance does not satisfy.
+template <class Held>
+struct ConstrainedCopy {
+    Held held;
+    ConstrainedCopy() = default;
+    ConstrainedCopy(ConstrainedCopy&&) noexcept = default;
+    ConstrainedCopy(const ConstrainedCopy& other) noexcept
+        requires std::is_copy_constructible_v<Held>
+        : held{other.held} {}
 };
 
 struct HoldsReference {
@@ -130,9 +169,24 @@ static_assert(!is_marked_linear(^^lc::HoldsToken));
 static_assert(is_linear_v<lc::DerivedFromToken>);
 static_assert(is_linear_v<lc::Token[3]>);
 
-// A class that cannot move is not linear by its members.
+// A class that cannot move is not linear by its members.  Its end, or the end
+// of each linear part, is a door, or the trait refuses the class (the
+// fixtures neg_linear_pinned_holder_*).
 static_assert(!std::is_move_constructible_v<lc::PinnedHolder>);
-static_assert(!is_linear_v<lc::PinnedHolder>);
+static_assert(!is_linear_v<lc::PinnedHolder> && !is_linear_v<lc::HoldsEndedToken>);
+static_assert(has_scope_door(^^lc::PinnedHolder) && has_scope_door(^^lc::EndedToken));
+static_assert(!has_scope_door(^^lc::Token) && !has_scope_door(^^lc::HoldsEndedToken));
+static_assert(ends_at_scope_door(^^lc::EndedToken) && ends_at_scope_door(^^lc::EndedToken[2]));
+static_assert(!ends_at_scope_door(^^lc::Token) && !ends_at_scope_door(^^lc::HoldsToken));
+static_assert(!has_scope_door(^^lc::DoorDestructorToken) && !ends_at_scope_door(^^lc::DoorDestructorToken));
+
+// A holder of a linear part that can copy stops the build (the fixtures
+// neg_linear_copyable_holder_*).  The traits read the constraints of the
+// instance, so a copy that the instance does not satisfy is no copy.  The
+// trait refuses no holder of the standard library, whose parts keep the copy.
+static_assert(is_linear_v<lc::ConstrainedCopy<lc::Token>> && !has_live_copy(^^lc::ConstrainedCopy<lc::Token>));
+static_assert(!is_linear_v<lc::ConstrainedCopy<int>> && has_live_copy(^^lc::ConstrainedCopy<int>));
+static_assert(is_class_of_the_library(^^std::true_type) && !is_class_of_the_library(^^lc::ConstrainedCopy<int>));
 
 // A reference holds no value.  The checks of foundation/reflect/TypeComponents.h
 // hold the pointer, which the walk reads as a part that is not held by value.

@@ -1551,6 +1551,25 @@ foundation_neg_compile_test(neg_linear_marked_class_without_the_shape
   "uncaught exception of type .std::meta::exception."
   "a class carries the annotation linear and does not have the shape of a linear class"
   "non-constant condition for static assertion")
+# A holder of a linear part that cannot move and whose end is no door pins the
+# part, and a holder that can copy makes a second holder of the part.  The
+# trait refuses the two holders.
+foundation_neg_compile_test(neg_linear_pinned_holder_without_a_door
+  "uncaught exception of type .std::meta::exception."
+  "a class holds a linear part by value, it cannot move, and the end of its scope is no door"
+  "non-constant condition for static assertion")
+foundation_neg_compile_test(neg_linear_pinned_holder_through_a_base
+  "uncaught exception of type .std::meta::exception."
+  "a class holds a linear part by value, it cannot move, and the end of its scope is no door"
+  "non-constant condition for static assertion")
+foundation_neg_compile_test(neg_linear_copyable_holder_by_its_constructor
+  "uncaught exception of type .std::meta::exception."
+  "a class holds a linear part by value and has a copy constructor or a copy assignment that is not deleted"
+  "non-constant condition for static assertion")
+foundation_neg_compile_test(neg_linear_copyable_holder_by_its_assignment
+  "uncaught exception of type .std::meta::exception."
+  "a class holds a linear part by value and has a copy constructor or a copy assignment that is not deleted"
+  "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_drop_of_a_named_value
   "use of deleted function .constexpr void foundation::linear::drop\\(T&\\)"
   "the drop door ends a linear value that the caller gives up.  Pass it with std::move")

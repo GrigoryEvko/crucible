@@ -1,8 +1,8 @@
 // The plugin and the trait is_linear_v of include/foundation/Linear.h give one
 // answer.  Each linear class has a static_assert of the trait and a local that
-// the code drops, and each class that is not linear has a static_assert and a
-// local that gives no line.  The base header fixy/Carriers.h holds the library
-// classes and the union that hold a linear member.
+// the code drops.  Each class that is not linear, such as a holder that cannot
+// move and whose end is a door, has a static_assert and a local that gives no
+// line.  The base header fixy/Carriers.h holds the carriers of a token.
 #include <foundation/Linear.h>
 #include <fixy/Carriers.h>
 
@@ -27,13 +27,13 @@ struct Holder {
     Token token;
 };
 
-struct Pinned {
+struct [[= ::foundation::linear::scope_end_door{}]] Pinned {
     Pinned() = default;
     Pinned(Pinned&&) = delete;
     Token token;
 };
 
-struct Ended {
+struct [[= ::foundation::linear::scope_end_door{}]] Ended {
     ~Ended() {}
     Token token;
 };

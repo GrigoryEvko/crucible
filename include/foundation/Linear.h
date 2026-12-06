@@ -64,6 +64,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstdint>
@@ -212,10 +213,76 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
         && std::meta::is_nothrow_move_constructible_type(bare) && std::meta::is_nothrow_destructible_type(bare);
 }
 
+// True when the end of the scope of a value of the class is a door: the class
+// carries scope_end_door.  A holder that cannot move needs such an end, or a
+// door at the end of each linear part (ends_at_scope_door).  The rule
+// linear-containment of the quarantine plugin also reads a destructor with the
+// annotation drop_door, detach_door or once_door as the door of its class.
+// The trait reads no destructor, because a read of the members of a class
+// reads its namespace for the walk units of the checks.  Complexity: constant.
+[[nodiscard]] consteval bool has_scope_door(std::meta::info type) {
+    const std::meta::info bare = ::foundation::reflect::bare_type(type);
+    return std::meta::is_class_type(bare) && ::foundation::reflect::carries_annotation(bare, ^^scope_end_door);
+}
+
+// True when the class is a class of the standard library: the outermost
+// scope of the class below the global namespace is the namespace std or
+// __gnu_cxx.  The trait refuses no holder of the library: a class of the
+// library keeps its copy and its move in parts of its own, and the rule
+// linear-containment refuses a library class with a linear argument
+// (library-holder).  Complexity: linear in the depth of the scopes of the
+// class.
+[[nodiscard]] consteval bool is_class_of_the_library(std::meta::info bare) {
+    std::meta::info outermost = std::meta::dealias(bare);
+    while (std::meta::has_parent(outermost) && std::meta::parent_of(outermost) != ^^::) {
+        outermost = std::meta::parent_of(outermost);
+    }
+    return std::meta::is_namespace(outermost)
+        && (::foundation::reflect::has_identifier_named(outermost, "std")
+            || ::foundation::reflect::has_identifier_named(outermost, "__gnu_cxx"));
+}
+
+[[nodiscard]] consteval bool is_linear_type(std::meta::info type);
+
+// True when the end of the scope of a linear part is a door: its class carries
+// scope_end_door, or it is linear only by its parts and the end of each linear
+// part is a door.  A class that marks itself linear and carries no
+// scope_end_door ends at no door, also with a door destructor.  The rule
+// linear-containment of the quarantine plugin reads the same test, and it also
+// reads a scope_end_door class that holds a linear sum as no door.
+// Complexity: linear in the parts that the walk reaches by value.
+[[nodiscard]] consteval bool ends_at_scope_door(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    const std::meta::info bare = refl::bare_type(std::meta::remove_all_extents(refl::bare_type(type)));
+    if (!std::meta::is_class_type(bare)) return false;
+    if (refl::carries_annotation(bare, ^^scope_end_door)) return true;
+    if (is_marked_linear(bare)) return false;
+    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{bare, true})) {
+        if (part.is_held_by_value && is_linear_type(part.type) && !ends_at_scope_door(part.type)) return false;
+    }
+    return true;
+}
+
+// True when a value of a class that holds a linear part can copy.  The copy of
+// the part is deleted, so the implicit copy of the class and a defaulted one
+// are deleted too.  A constructor template never wins over the deleted copy
+// for a const argument of the class.  So the traits answer yes only for a
+// user-provided copy that the instance satisfies, from outside the class.
+// Complexity: constant.
+[[nodiscard]] consteval bool has_live_copy(std::meta::info bare) {
+    return std::meta::is_copy_constructible_type(bare) || std::meta::is_copy_assignable_type(bare);
+}
+
 // True when the type is linear, by its annotation or by its parts.  A
 // marked class without the shape of a linear class stops the build here,
-// so no reader of the trait gets an answer for it.  Complexity: linear in
-// the number of bases and members that the type holds by value.
+// so no reader of the trait gets an answer for it.  Two holders of a linear
+// part stop the build here too.  A class that cannot move, and whose end and
+// the end of some linear part are no door, pins that part, so no code can end
+// it.  A class that can copy makes a second holder with no move of its part.
+// A union that cannot move is no holder: its owner picks the active member.
+// The trait refuses no class of the standard library (is_class_of_the_library).
+// Complexity: linear in the number of bases and members that the type holds
+// by value.
 [[nodiscard]] consteval bool is_linear_type(std::meta::info type) {
     const std::meta::info bare = ::foundation::reflect::bare_type(type);
     if (std::meta::is_array_type(bare)) return is_linear_type(std::meta::remove_all_extents(bare));
@@ -230,12 +297,35 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
         }
         return true;
     }
-    if (!std::meta::is_move_constructible_type(bare)) return false;
+    const bool can_move = std::meta::is_move_constructible_type(bare);
+    if (!can_move && std::meta::is_union_type(bare)) return false;
+    bool has_linear_part = false;
+    bool has_part_with_open_end = false;
     for (const ::foundation::reflect::TypeNode& part :
          ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
-        if (part.is_held_by_value && is_linear_type(part.type)) return true;
+        if (!part.is_held_by_value || !is_linear_type(part.type)) continue;
+        has_linear_part = true;
+        if (can_move) break;
+        has_part_with_open_end = has_part_with_open_end || !ends_at_scope_door(part.type);
     }
-    return false;
+    if (!has_linear_part) return false;
+    const bool is_judged_holder = !is_class_of_the_library(bare);
+    if (!can_move) {
+        if (is_judged_holder && has_part_with_open_end && !has_scope_door(bare)) {
+            throw std::meta::exception(u8"linear: a class holds a linear part by value, it cannot move, and the end "
+                                       u8"of its scope is no door, so no code can end that part.  Give the class a "
+                                       u8"move constructor or the annotation scope_end_door.",
+                                       bare);
+        }
+        return false;
+    }
+    if (is_judged_holder && has_live_copy(bare)) {
+        throw std::meta::exception(u8"linear: a class holds a linear part by value and has a copy constructor or a "
+                                   u8"copy assignment that is not deleted.  The copy makes a second holder with no "
+                                   u8"move of the linear part.  Delete the copy.",
+                                   bare);
+    }
+    return true;
 }
 
 // True when T is linear.  The trait reads the type with its cv-qualifiers

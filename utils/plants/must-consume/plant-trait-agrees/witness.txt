@@ -2,7 +2,8 @@
 # annotation linear, an instance of linear_when<true>, and a class that can
 # move and holds a linear member.  An instance of linear_when<false>, a class
 # that cannot move and a class with a user-provided destructor and no move
-# constructor are not linear.  A union, std::optional, std::expected, std::pair
+# constructor are not linear.  The end of each of the two holders is a door
+# (scope_end_door), or the trait refuses it.  A union, std::optional, std::expected, std::pair
 # and std::tuple with a linear member are linear.  The static_asserts of the
 # unit hold, and each local of a linear class gives a line.
 
