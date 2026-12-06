@@ -2720,6 +2720,21 @@ static_assert(each_unsigned_byte.holds(), each_unsigned_byte.report());
 constexpr auto each_signed_byte = for_each_value<std::int8_t, holds_each_byte<std::int8_t>>();
 static_assert(each_signed_byte.holds(), each_signed_byte.report());
 
+// names_brand compares bare types: a gate that gives an alias of the brand
+// names the brand, also through a template parameter, and a different brand
+// is not named.
+template <class Brand>
+struct NamesBrandHolder {
+    using brand_type = Brand;
+};
+using NamedBrand = decltype([] {});
+using NamedBrandAlias = NamedBrand;
+using OtherBrand = decltype([] {});
+static_assert(names_brand(^^NamesBrandHolder<NamedBrand>, ^^NamedBrand));
+static_assert(names_brand(^^NamesBrandHolder<NamedBrand>, ^^NamedBrandAlias));
+static_assert(names_brand(^^NamesBrandHolder<NamedBrandAlias>, ^^NamedBrand));
+static_assert(!names_brand(^^NamesBrandHolder<NamedBrand>, ^^OtherBrand));
+
 }  // namespace detail::choice_checks
 
 }  // namespace foundation::core

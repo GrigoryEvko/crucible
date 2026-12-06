@@ -1578,13 +1578,15 @@ struct HoldsBorrow {
 
 // True when the type is the brand, or names the brand at a depth of its
 // template arguments: the walk of the predicate NamesBrand of
-// foundation/core/TypeWalk.h from the bare type.  The walk names each type
-// argument and completes no class.  The function is not a template, so no
-// unit can specialize it and change what a gate admits.  Complexity: linear
-// in the distinct type arguments at each depth, at compile time only.
+// foundation/core/TypeWalk.h from the bare type.  The walk compares bare
+// types, so a gate that gives an alias of the brand names the brand.  The walk
+// names each type argument and completes no class.  The function is not a
+// template, so no unit can specialize it and change what a gate admits.
+// Complexity: linear in the distinct type arguments at each depth, at compile
+// time only.
 [[nodiscard]] consteval bool names_brand(std::meta::info type, std::meta::info brand) {
     WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
-    return ::foundation::core::detail::run_walk_from_(NamesBrand{brand}, root);
+    return ::foundation::core::detail::run_walk_from_(NamesBrand{::foundation::reflect::bare_type(brand)}, root);
 }
 
 }  // namespace detail
