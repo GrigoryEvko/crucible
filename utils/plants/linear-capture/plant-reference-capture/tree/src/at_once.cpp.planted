@@ -1,0 +1,71 @@
+// The captures by reference that the rule linear-capture still reports when
+// must-consume runs: a closure that is not called at once, and a closure
+// called at once whose body the summary cannot stand for (the closures called
+// at once of linear.cpp).
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_over_bytes{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+    [[nodiscard]] constexpr int value() const noexcept { return 1; }
+};
+
+struct Pair {
+    Token first;
+    Token second;
+};
+
+struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_over_bytes{}]] Spender {
+    constexpr Spender() noexcept = default;
+    constexpr Spender(Spender&&) noexcept = default;
+    Spender(const Spender&) = delete;
+    void spend() && noexcept;
+    void spend() const&& noexcept;
+};
+
+void take(Token&& token) noexcept;
+
+// A named closure, and a closure with an explicit object parameter.
+void not_called_at_once() {
+    Token named;
+    Token explicit_object;
+    auto const consume = [&named] { take(static_cast<Token&&>(named)); };
+    consume();
+    [&explicit_object](this auto const&) { take(static_cast<Token&&>(explicit_object)); }();
+}
+
+// The body assigns its capture, the body lets a named closure capture it, and
+// the capture names a member.
+void summary_stands_for_no_body() {
+    Token assigned;
+    Token inner;
+    Pair pair;
+    take(static_cast<Token&&>(assigned));
+    [&assigned] { assigned = Token{}; }();
+    take(static_cast<Token&&>(assigned));
+    [&inner] {
+        auto const consume = [&inner] { take(static_cast<Token&&>(inner)); };
+        consume();
+    }();
+    [&first = pair.first] { take(static_cast<Token&&>(first)); }();
+    take(static_cast<Token&&>(pair.second));
+}
+
+// A linear sum, and a class that consumes through a const object.
+void sum_and_const_spender() {
+    ::foundation::core::Option<Token> held{};
+    Spender spender;
+    Spender const& fixed = spender;
+    static_cast<void>([&held] { return held.is_none(); }());
+    [&fixed] { static_cast<Spender const&&>(fixed).spend(); }();
+    static_cast<Spender&&>(spender).spend();
+    static_cast<::foundation::core::Option<Token>&&>(held).expect_none("the option holds no token");
+}
+
+}  // namespace planted

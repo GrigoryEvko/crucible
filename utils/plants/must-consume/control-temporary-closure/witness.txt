@@ -4,6 +4,18 @@
 # token, a call of a temporary closure that consumes its token, and a call of
 # a temporary closure that gives its token out.  The directory src/ has the
 # enforce mode error, and the unit compiles with no line of the rule.
+#
+# In the unit at_once one full expression builds each closure and calls it one
+# time (the closures called at once of linear.cpp), and each linear value of the
+# caller ends one time: a closure that consumes the token by its name and by the
+# default capture, a closure that reads the token before the caller consumes
+# it, a generic closure, a closure called at once in the body of one, a closure
+# that consumes one member of a pair, a closure that gives the token out by
+# value, and a closure that names no capture.
 compile temporaries src/temporaries.cpp must-consume=on
 flag temporaries -freflection
 exit temporaries pass
+
+compile at_once src/at_once.cpp must-consume=on
+flag at_once -freflection
+exit at_once pass

@@ -2,7 +2,12 @@
 # in a member, in a static object, in a container of the library and in a
 # function pointer type.  In the unit escape_match a function with no template
 # argument makes a fresh brand, and the arms of a match give a value of it out:
-# the match, the function and each arm let it escape.
+# the match, the function and each arm let it escape.  In the unit at_once a
+# closure gives a value of a brand out of its call operator, and no full
+# expression of its function builds it and calls it once (the closures called
+# at once of linear.cpp): a named closure (line 17), a closure with no capture,
+# which a different expression can build again (19), and a closure called at
+# once whose body makes its own brand (20).
 
 compile escapes src/escapes.cpp linear-shapes=on
 flag escapes -freflection
@@ -23,3 +28,11 @@ finding escape_match brand-escape escaped-return src/escape_match.cpp:19:10 | pl
 finding escape_match brand-escape escaped-return src/escape_match.cpp:27:6 | planted::escape_through_a_match: the brand of src/escape_match.cpp:28
 finding escape_match brand-escape escaped-return src/escape_match.cpp:29:23 | planted::escape_through_a_match::(lambda)::operator(): the brand of src/escape_match.cpp:28
 finding escape_match brand-escape escaped-return src/escape_match.cpp:30:23 | planted::escape_through_a_match::(lambda)::operator(): the brand of src/escape_match.cpp:28
+
+compile at_once src/at_once.cpp linear-shapes=on
+flag at_once -freflection
+exit at_once pass
+judge at_once
+finding at_once brand-escape escaped-return src/at_once.cpp:17:23 | planted::not_called_at_once::(lambda)::operator(): the brand of src/at_once.cpp:15
+finding at_once brand-escape escaped-return src/at_once.cpp:19:36 | planted::not_called_at_once::(lambda)::operator(): the brand of src/at_once.cpp:15
+finding at_once brand-escape escaped-return src/at_once.cpp:20:21 | planted::not_called_at_once::(lambda)::operator(): the brand of src/at_once.cpp:21

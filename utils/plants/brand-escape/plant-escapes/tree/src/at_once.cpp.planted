@@ -1,0 +1,27 @@
+// A closure whose result holds a brand of its function and that its function
+// does not build and call at once (the closures called at once of linear.cpp):
+// a named closure and a closure with no capture, and a closure called at once
+// whose body makes the brand.
+
+namespace planted {
+
+template <class Brand>
+struct Mark {
+    using brand_type = Brand;
+    int value = 0;
+};
+
+int not_called_at_once() {
+    using Fresh = decltype([] {});
+    Mark<Fresh> mark{1};
+    auto const make = [&mark] { return Mark<Fresh>{mark.value + 1}; };
+    Mark<Fresh> const named = make();
+    Mark<Fresh> const no_capture = [] { return Mark<Fresh>{2}; }();
+    int const own = [&mark] {
+        using Own = decltype([] {});
+        return Mark<Own>{mark.value};
+    }().value;
+    return named.value + no_capture.value + own;
+}
+
+}  // namespace planted

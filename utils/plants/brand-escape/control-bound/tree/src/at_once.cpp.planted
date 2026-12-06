@@ -1,0 +1,32 @@
+// The result of a closure called at once stays in a full expression of its
+// function, so the function binds each brand of the result that the body of
+// the closure did not make (the closures called at once of linear.cpp): in a
+// function, in an instance of a function template, and in a generic closure.
+
+namespace planted {
+
+template <class Brand>
+struct Mark {
+    using brand_type = Brand;
+    int value = 0;
+};
+
+int in_a_function() {
+    using Fresh = decltype([] {});
+    Mark<Fresh> mark{1};
+    Mark<Fresh> const copy = [&mark] { return Mark<Fresh>{mark.value + 1}; }();
+    Mark<Fresh> const generic = [&mark](auto step) { return Mark<Fresh>{mark.value + step}; }(1);
+    return copy.value + generic.value;
+}
+
+template <class Brand>
+int in_an_instance() {
+    using Fresh = decltype([] {});
+    Mark<Fresh> mark{1};
+    Mark<Fresh> const copy = [&mark] { return Mark<Fresh>{mark.value + 1}; }();
+    return copy.value;
+}
+
+int instances() { return in_an_instance<int>() + in_an_instance<long>(); }
+
+}  // namespace planted

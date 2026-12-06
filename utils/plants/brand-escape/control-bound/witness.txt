@@ -2,7 +2,11 @@
 # give the brand, a local and a lambda with a parameter give no line.  In the
 # unit match_arms the arms of a match are closures with no capture, from a member
 # of a class of the brand and from a function template that takes it, so the
-# match gives the brand back into its scope and no line.
+# match gives the brand back into its scope and no line.  In the unit at_once
+# the result of a closure called at once stays in a full expression of its
+# function, which binds the brand (the closures called at once of linear.cpp):
+# in a function, in a generic closure, and in two instances of a function
+# template.
 
 compile bound src/bound.cpp linear-shapes=on
 flag bound -freflection
@@ -11,3 +15,7 @@ exit bound pass
 compile match_arms src/match_arms.cpp linear-shapes=on
 flag match_arms -freflection
 exit match_arms pass
+
+compile at_once src/at_once.cpp linear-shapes=on
+flag at_once -freflection
+exit at_once pass

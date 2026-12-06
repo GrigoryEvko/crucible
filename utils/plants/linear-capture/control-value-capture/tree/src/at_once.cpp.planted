@@ -1,0 +1,39 @@
+// The captures by reference that the rule linear-capture admits when
+// must-consume runs: a closure called at once (the closures called at once of
+// linear.cpp), by a name, by the default capture, in a generic closure and in
+// the body of a closure called at once.  Must-consume reads each such capture
+// through the body of the call operator.
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}, = ::foundation::lifetime::no_start_over_bytes{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+    [[nodiscard]] constexpr int value() const noexcept { return 1; }
+};
+
+void take(Token&& token) noexcept;
+
+int called_at_once() {
+    Token named;
+    Token defaulted;
+    Token generic;
+    Token nested;
+    Token read;
+    [&named] { take(static_cast<Token&&>(named)); }();
+    [&] { take(static_cast<Token&&>(defaulted)); }();
+    int const step = [&generic](auto value) {
+        take(static_cast<Token&&>(generic));
+        return value;
+    }(1);
+    [&nested] { [&nested] { take(static_cast<Token&&>(nested)); }(); }();
+    int const value = [&read] { return read.value(); }();
+    take(static_cast<Token&&>(read));
+    return step + value;
+}
+
+}  // namespace planted

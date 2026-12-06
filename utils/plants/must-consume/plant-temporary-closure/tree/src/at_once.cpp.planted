@@ -1,0 +1,87 @@
+// The closures called at once (linear.cpp): one full expression builds each
+// closure below and calls it one time.  So the body of the closure is a part of
+// the body of the caller, and its capture by reference hides no consume.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+    [[nodiscard]] constexpr int value() const noexcept { return 1; }
+};
+
+struct Pair {
+    Token first;
+    Token second;
+};
+
+void take(Token&& token) noexcept;
+bool decide() noexcept;
+
+// The closure only reads the token, so the end of the token drops it.
+int reads_only() {
+    Token token;
+    return [&token] { return token.value(); }();
+}
+
+// The closure consumes the token that the caller consumed.
+void consumes_again() {
+    Token token;
+    take(static_cast<Token&&>(token));
+    [&token] { take(static_cast<Token&&>(token)); }();
+}
+
+// The closure reads the token that the caller consumed.
+int reads_after_consume() {
+    Token token;
+    take(static_cast<Token&&>(token));
+    return [&token] { return token.value(); }();
+}
+
+// The closure consumes the token on one path only.
+void consumes_on_one_path() {
+    Token token;
+    [&token] {
+        if (decide()) {
+            take(static_cast<Token&&>(token));
+        }
+    }();
+}
+
+// The body of the closure consumes its capture two times.
+void consumes_twice_in_the_body() {
+    Token token;
+    [&token] {
+        take(static_cast<Token&&>(token));
+        take(static_cast<Token&&>(token));
+    }();
+}
+
+// A closure called at once in a loop consumes the token in each pass.
+void consumes_in_a_loop() {
+    Token token;
+    for (int round = 0; round < 2; ++round) {
+        [&token] { take(static_cast<Token&&>(token)); }();
+    }
+}
+
+// The closure moves out of a local reference to a member, a place that no
+// frame of the caller owns (the moves through a borrow).
+void moves_through_a_reference() {
+    Pair pair;
+    Token& first = pair.first;
+    [&first] { take(static_cast<Token&&>(first)); }();
+    take(static_cast<Token&&>(pair.first));
+    take(static_cast<Token&&>(pair.second));
+}
+
+// The closure moves out of a parameter that the caller lends, and no path
+// gives the parameter a value again (the lent parameters).
+void moves_a_lent_parameter(Token& lent) {
+    [&lent] { take(static_cast<Token&&>(lent)); }();
+}
+
+}  // namespace planted

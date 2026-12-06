@@ -1,0 +1,71 @@
+// The closures called at once (linear.cpp) that end each linear value of the
+// caller one time: one full expression builds each closure below and calls it
+// one time, so the body of the closure is a part of the body of the caller.
+#include <foundation/Linear.h>
+
+namespace planted {
+
+struct [[= ::foundation::linear::linear{}]] Token {
+    constexpr Token() noexcept = default;
+    constexpr Token(Token&&) noexcept = default;
+    constexpr Token& operator=(Token&&) noexcept { return *this; }
+    Token(const Token&) = delete;
+    [[nodiscard]] constexpr int value() const noexcept { return 1; }
+};
+
+struct Pair {
+    Token first;
+    Token second;
+};
+
+void take(Token&& token) noexcept;
+
+// The closure consumes the token, by its name and by the default capture.
+void consumes() {
+    Token named;
+    Token defaulted;
+    [&named] { take(static_cast<Token&&>(named)); }();
+    [&] { take(static_cast<Token&&>(defaulted)); }();
+}
+
+// The closure reads the token, and the caller consumes it after the call.
+int reads_then_the_caller_consumes() {
+    Token token;
+    int const value = [&token] { return token.value(); }();
+    take(static_cast<Token&&>(token));
+    return value;
+}
+
+// A generic closure, and a closure called at once in the body of a closure
+// called at once.
+int generic_and_nested() {
+    Token generic;
+    Token nested;
+    int const value = [&generic](auto step) {
+        take(static_cast<Token&&>(generic));
+        return step;
+    }(1);
+    [&nested] { [&nested] { take(static_cast<Token&&>(nested)); }(); }();
+    return value;
+}
+
+// The closure consumes one member of the pair, and the caller the other.
+void consumes_one_member() {
+    Pair pair;
+    [&pair] { take(static_cast<Token&&>(pair.first)); }();
+    take(static_cast<Token&&>(pair.second));
+}
+
+// The closure gives the token out by value, and a closure that names no
+// capture leaves the token to the caller.
+void gives_the_token_out() {
+    Token token;
+    Token out = [&token] { return static_cast<Token&&>(token); }();
+    take(static_cast<Token&&>(out));
+    Token kept;
+    int const value = [&kept] { return 1; }();
+    static_cast<void>(value);
+    take(static_cast<Token&&>(kept));
+}
+
+}  // namespace planted

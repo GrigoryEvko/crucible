@@ -84,7 +84,8 @@
 //     part is a use after a consume, as it is a second consume.  The walk of the
 //     findings tracks no capture, and the summary walk gives no line, so a use of
 //     a capture after its consume in the body of a closure gives no line.  The
-//     rule use-after-move refuses that shape in the source.
+//     rule use-after-move refuses that shape in the source.  A closure called at
+//     once gives such a line at the call (the closures called at once).
 //
 // Calls
 //     The front end gives a call as a CALL_EXPR, but a call whose result is a
@@ -430,7 +431,9 @@
 //     object.  The closure hides each later consume, so the object gives no
 //     finding, and the rule linear-capture reports the capture.  A capture by
 //     const reference hides nothing when it cannot consume the object, as the
-//     next lines tell, so the object keeps its findings.  A loan key,
+//     next lines tell, so the object keeps its findings.  The call of a closure
+//     called at once reads the body, so its capture hides nothing either (the
+//     closures called at once).  A loan key,
 //     the class LoanKey of foundation/core/Frame.h with the annotation
 //     loan_key_class_ of foundation/core/LoanKeyTrait.h, owes no consume: the
 //     end of its scope is its door.  A nested frame of two keyed owners
@@ -598,6 +601,36 @@
 //     operator, which a second call can run again, or with no body of its call
 //     operator && in the unit.
 //
+// Closures called at once
+//     A closure called at once is a closure that one full expression builds
+//     and calls one time, as [&token] { ... }() does (read_at_once).  The call
+//     operator has an implicit object parameter, so its body cannot name its
+//     closure.  The object of the call is the temporary of the lambda
+//     expression, and the full expression ends it.  The closure has a capture,
+//     so it has no default constructor and no assignment, and no other
+//     expression builds a value of its type.  So its body runs one time, in the
+//     full expression of the caller, and it is a part of the body of the caller.
+//     The summary walk of the call operator gives the effect of the body on each
+//     linear capture by a reference that is not const: the status of the
+//     capture and of each field slot at the exits, joined over the exits, which
+//     parts a path consumes or uses, and each line of a second consume or a use
+//     after a consume in the body (give_capture_effects).  At the call, the walk
+//     of the caller gives each such effect to the object that the capture
+//     names, and the capture hides no consume (apply_called_at_once).  So a
+//     closure that does not consume the object leaves it live, and its end
+//     gives the kind unconsumed.  A consume or a use of a part that a path of
+//     the caller consumed before the call gives its line at the call.  A
+//     capture of an object that no frame of the caller owns, such as a local
+//     reference to a member, gives borrow-move-out when the body consumes it.
+//     The summary stands for the body only when the walk read each statement,
+//     and each such capture names a variable or a parameter, is no linear sum,
+//     and no path assigns it or lets a closure that is not called at once
+//     capture it.  A capture by const reference of a class that consumes
+//     through a const object stops the reading too.  Each other closure keeps
+//     the reading of the captures above, and the rule linear-capture reports
+//     it.  A generic call operator that the unit instantiates after the body of
+//     the caller has no summary at the walk, so it keeps that reading too.
+//
 // Self-moves
 //     A move assignment whose target and source are one object is the kind
 //     self-move, at the assignment: an operator= that takes an rvalue
@@ -650,9 +683,10 @@
 //                           class is no aggregate, and it is linear by its parts
 //                           or it has a destructor that is not trivial
 //       linear-capture      a capture by reference of a linear object that is
-//                           no loan key.  The rule also reads the closures of
-//                           the original of a fold, as must-consume reads that
-//                           original (the folds)
+//                           no loan key, in a closure that is not called at
+//                           once (the closures called at once).  The rule also
+//                           reads the closures of the original of a fold, as
+//                           must-consume reads that original (the folds)
 //       drop-door          an assignment over a linear object that is no
 //                           tracked object of must-consume, and a destructor
 //                           call or a clobber of such an object.  A door, a
@@ -691,7 +725,15 @@
 //     declaration, or of a class or a function that holds it, holds the brand.
 //     The type of a value argument holds a brand too, such as the parameter of
 //     the function of a stage.  Each other brand came from a mint call or a
-//     decltype in the scope itself.
+//     decltype in the scope itself.  The result of a closure called at once stays
+//     in a full expression of its function (the closures called at once), so
+//     that function binds each brand of the result that the body of the closure
+//     did not make (judge_closure_result).  The front end reads the call
+//     operator before its function, so the line waits for the scan of the body
+//     of the function at its PLUGIN_PRE_GENERICIZE (scan_called_at_once).  A
+//     result whose function the unit does not scan gives its line at the end of
+//     the unit.  A closure with no capture has a default constructor, so a
+//     different expression can build it again, and its result keeps the line.
 //
 // Scope brands
 //     A scope brand names one call of a scope mint, such as mint_branded_scope
@@ -1463,6 +1505,68 @@ bool calls_with_moving_closure(tree call) {
     return false;
 }
 
+// Closures called at once: the closure types that a body builds and calls in
+// one full expression, by their TYPE_UID, and each function whose body the scan
+// of scan_called_at_once read, by its DECL_UID.
+std::unordered_set<unsigned> closure_types_called_at_once;
+std::unordered_set<unsigned> functions_scanned_at_once;
+
+// True when the closure CLOSURE has a capture: a data member.  Complexity:
+// linear in the members of the closure.
+bool has_capture_field(tree closure) {
+    for (tree field = TYPE_FIELDS(TYPE_MAIN_VARIANT(closure)); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Closures called at once: the braced list that builds the closure that CALL
+// calls, when one full expression builds the closure and calls it one time, or
+// null.  The callee is the call operator of a closure with an implicit object
+// parameter, so its body cannot name its closure.  The object of the call is
+// the temporary that the lambda expression builds, and the full expression
+// ends it.  The closure has a capture, so it has no default constructor and no
+// assignment, and no other expression builds a value of its type.  A closure
+// with no capture has a default constructor, and a different expression can
+// build it again.  Complexity: at most kTypeDepth steps.
+tree called_at_once_constructor(tree call) {
+    if (call == NULL_TREE || !is_call_tree(call) || argument_count(call) < 1) {
+        return NULL_TREE;
+    }
+    tree callee = cp_get_callee_fndecl_nofold(call);
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || !LAMBDA_FUNCTION_P(callee)
+        || !DECL_IOBJ_MEMBER_FUNCTION_P(callee)) {
+        return NULL_TREE;
+    }
+    tree closure = TYPE_MAIN_VARIANT(DECL_CONTEXT(callee));
+    if (!has_capture_field(closure)) {
+        return NULL_TREE;
+    }
+    tree object = argument_at(call, 0);
+    for (int depth = 0; object != NULL_TREE && depth < kTypeDepth; ++depth) {
+        object = tree_strip_any_location_wrapper(object);
+        switch (TREE_CODE(object)) {
+            case NOP_EXPR:
+            case CONVERT_EXPR:
+            case NON_LVALUE_EXPR:
+            case VIEW_CONVERT_EXPR:
+            case ADDR_EXPR:
+                object = TREE_OPERAND(object, 0);
+                continue;
+            case TARGET_EXPR:
+                object = TARGET_EXPR_INITIAL(object);
+                continue;
+            case CONSTRUCTOR:
+                return TYPE_MAIN_VARIANT(TREE_TYPE(object)) == closure ? object : NULL_TREE;
+            default:
+                return NULL_TREE;
+        }
+    }
+    return NULL_TREE;
+}
+
 // True when NAME is an object of the frame of the function: a local that is
 // no reference and no capture, or a parameter by value or by an rvalue
 // reference, which the caller gave up.
@@ -2016,6 +2120,13 @@ struct Slot {
     bool leaves_moved_out = false;
     bool leaves_live = false;
     unsigned capture_field_uid = 0;
+    // Closures called at once: the status of a capture, or of one of its field
+    // slots, at the exits of the call operator, joined over the exits, and
+    // whether a path of the body consumed it, used it or assigned it.
+    Status exit_join = Status::dead;
+    bool was_consumed_here = false;
+    bool was_used_here = false;
+    bool was_assigned_here = false;
     // The lent parameters: the object is a parameter that the caller lends,
     // the location of its first consume, and whether a path reaches an exit
     // with the object or one of its fields consumed.
@@ -2169,6 +2280,14 @@ enum class TestBranch : std::uint8_t {
     condition_false,
 };
 
+// How a consume names its value (the moves through a borrow): as the tree
+// writes it, with a cast or std::move for a move, or as a move with no cast,
+// such as a capture by reference that the body of a closure consumes.
+enum class MoveForm : std::uint8_t {
+    as_written,
+    moved,
+};
+
 // True when the special member FUNCTION moves or transfers a linear value by
 // its contract: a move constructor or a move assignment, or a constructor or
 // an assignment of a class that carries the annotation linear (the objects).
@@ -2215,6 +2334,87 @@ bool can_consume_through(tree field) {
     tree type = TREE_TYPE(field);
     tree object = type != NULL_TREE && TYPE_REF_P(type) ? TREE_TYPE(type) : NULL_TREE;
     return object != NULL_TREE && (!TYPE_READONLY(object) || consumes_through_const(TYPE_MAIN_VARIANT(object), 0));
+}
+
+// Closures called at once: what the body of a call operator does with one
+// linear capture by a reference that is not const, from the summary walk.
+// Each part is the whole capture (first) or one of its field slots, by the
+// DECL_UID of the field.  EXIT is the status of the part at the exits of the
+// body, joined over the exits, from a live capture at the entry, or dead when
+// no path reaches an exit.  A part is consumed or used when a path of the body
+// consumes it or uses it.  Each line is a consume or a use of the capture after
+// its consume in the body (the uses after a consume).
+struct CaptureEffect {
+    struct Part {
+        unsigned field_uid = 0;
+        Status exit = Status::dead;
+        bool is_consumed = false;
+        bool is_used = false;
+    };
+    struct Line {
+        Kind kind = Kind::linear_double_consume;
+        location_t location = UNKNOWN_LOCATION;
+    };
+    unsigned capture_uid = 0;
+    std::vector<Part> parts;
+    std::vector<Line> lines;
+};
+
+// Closures called at once: the effect of each call operator on its linear
+// captures by a reference that is not const, by the DECL_UID of the call
+// operator, when the summary walk can give it for each such capture (the
+// closures called at once).
+std::unordered_map<unsigned, std::vector<CaptureEffect>> capture_effects_of;
+
+// Closures called at once: the braced list of the closure that CALL builds and
+// calls in one full expression, when the effects of its call operator stand for
+// its body: the summary walk gave an effect for each linear capture by a
+// reference that is not const, and each such capture names a variable or a
+// parameter.  A capture of a member, an element or an object behind a pointer
+// gives null, so the closure keeps the reading of each other closure.
+tree read_at_once(tree call) {
+    tree constructor = called_at_once_constructor(call);
+    if (constructor == NULL_TREE) {
+        return NULL_TREE;
+    }
+    tree callee = cp_get_callee_fndecl_nofold(call);
+    auto effects = capture_effects_of.find(DECL_UID(callee));
+    if (effects == capture_effects_of.end()) {
+        return NULL_TREE;
+    }
+    vec<constructor_elt, va_gc>* elements = CONSTRUCTOR_ELTS(constructor);
+    for (unsigned index = 0; index < vec_safe_length(elements); ++index) {
+        tree field = (*elements)[index].index;
+        if (field == NULL_TREE || TREE_CODE(field) != FIELD_DECL || !TYPE_REF_P(TREE_TYPE(field))
+            || !is_linear_type(TREE_TYPE(TREE_TYPE(field)))) {
+            continue;
+        }
+        // A capture by const reference of a class that consumes through a
+        // const object has no slot in the summary walk.
+        if (!is_linear_capture(field)) {
+            if (can_consume_through(field)) {
+                return NULL_TREE;
+            }
+            continue;
+        }
+        auto const has_effect = [field](const CaptureEffect& effect) { return effect.capture_uid == DECL_UID(field); };
+        if (std::none_of(effects->second.begin(), effects->second.end(), has_effect)) {
+            return NULL_TREE;
+        }
+        tree value = (*elements)[index].value;
+        for (int depth = 0; value != NULL_TREE && depth < kTypeDepth; ++depth) {
+            value = tree_strip_any_location_wrapper(value);
+            if (TREE_CODE(value) != NOP_EXPR && TREE_CODE(value) != CONVERT_EXPR && TREE_CODE(value) != ADDR_EXPR
+                && TREE_CODE(value) != NON_LVALUE_EXPR) {
+                break;
+            }
+            value = TREE_OPERAND(value, 0);
+        }
+        if (value == NULL_TREE || (TREE_CODE(value) != VAR_DECL && TREE_CODE(value) != PARM_DECL)) {
+            return NULL_TREE;
+        }
+    }
+    return constructor;
 }
 
 // The kinds: the text of the linear type of an object or a temporary in the
@@ -2342,6 +2542,48 @@ public:
     // True when the body has a goto or a label, so the walk did not read it.
     [[nodiscard]] bool is_unanalyzed() const { return is_unanalyzed_; }
 
+    // Closures called at once: the effect of the body of the call operator on
+    // each linear capture by a reference that is not const, in EFFECTS.  The
+    // summary can stand for the body only when the walk read each statement,
+    // and each such capture has a slot, is no linear sum, and no path assigns it
+    // or lets a closure capture it.  Else the result is false.  A sum needs the
+    // facts of its content, which the summary does not give.  Complexity:
+    // linear in the fields of the closure times the slots.
+    [[nodiscard]] bool give_capture_effects(std::vector<CaptureEffect>& effects) const {
+        tree closure = DECL_CONTEXT(function_);
+        if (is_unanalyzed_ || closure == NULL_TREE || !LAMBDA_TYPE_P(closure)) {
+            return false;
+        }
+        for (tree field = TYPE_FIELDS(TYPE_MAIN_VARIANT(closure)); field != NULL_TREE; field = DECL_CHAIN(field)) {
+            if (TREE_CODE(field) != FIELD_DECL || !TYPE_REF_P(TREE_TYPE(field)) || !is_linear_capture(field)) {
+                continue;
+            }
+            auto const names_field = [field](const Slot& entry) {
+                return entry.is_capture_borrow && entry.capture_field_uid == DECL_UID(field);
+            };
+            auto const found = std::find_if(slots_.begin(), slots_.end(), names_field);
+            if (found == slots_.end() || found->is_sum || found->is_escaped || found->was_assigned_here) {
+                return false;
+            }
+            CaptureEffect effect;
+            effect.capture_uid = DECL_UID(field);
+            effect.parts.push_back(
+                CaptureEffect::Part{0, found->exit_join, found->was_consumed_here, found->was_used_here});
+            for (std::size_t part : found->fields) {
+                const Slot& entry = slots_[part];
+                effect.parts.push_back(CaptureEffect::Part{DECL_UID(entry.field), entry.exit_join,
+                                                           entry.was_consumed_here, entry.was_used_here});
+            }
+            for (const auto& [capture, line] : capture_lines_) {
+                if (capture == effect.capture_uid) {
+                    effect.lines.push_back(line);
+                }
+            }
+            effects.push_back(std::move(effect));
+        }
+        return true;
+    }
+
 private:
     tree function_;
     bool is_door_;
@@ -2383,6 +2625,11 @@ private:
     // The closures that move a capture: the body gives a capture of its
     // closure that moves a linear capture out to the once door.
     bool gives_capture_to_once_door_ = false;
+    // Closures called at once: the braced list of each closure whose call the
+    // walk reads at this time, and each line of a capture in the summary walk,
+    // by the DECL_UID of the capture field.
+    std::vector<tree> open_at_once_;
+    std::vector<std::pair<unsigned, CaptureEffect::Line>> capture_lines_;
     // The dropped elements: the original of each dropped element of this
     // body, and the statement that owns its move.
     struct Orphan {
@@ -3227,6 +3474,26 @@ private:
 
     static bool is_used(Status status) { return status == Status::consumed || status == Status::maybe; }
 
+    // The status of a slot over two sets of paths, as join does for one slot.
+    static Status join_status(Status one, Status other) {
+        if (one == other || other == Status::dead) {
+            return one;
+        }
+        return one == Status::dead ? other : Status::maybe;
+    }
+
+    // A line of KIND at LOCATION about the tracked object DECL.  In the summary
+    // walk, a line of a capture goes to the effect of the capture, so the call
+    // of a closure called at once gives it (the closures called at once).
+    void add_object_line(tree decl, Kind kind, location_t location) {
+        const Slot& whole = slots_[slot_of_.at(decl)];
+        if (purpose_ == WalkPurpose::summary && whole.is_capture_borrow) {
+            capture_lines_.emplace_back(whole.capture_field_uid, CaptureEffect::Line{kind, location});
+            return;
+        }
+        add_pending(kind, location, entity_of(decl));
+    }
+
     // A consume of the object DECL, or of its field FIELD (the fields).  A
     // consume of the whole after a consume of a field, or of a field after a
     // consume of the whole, is a second consume.
@@ -3239,6 +3506,9 @@ private:
             return;
         }
         std::size_t whole = slot_of_.at(decl);
+        if (slots_[whole].is_capture_borrow) {
+            slots_[slot].was_consumed_here = true;
+        }
         if (field == NULL_TREE) {
             slots_[whole].is_whole_consumed = true;
         }
@@ -3253,7 +3523,7 @@ private:
         }
         if (was_used && !slots_[whole].was_double_reported && !slots_[whole].is_escaped) {
             slots_[whole].was_double_reported = true;
-            add_pending(Kind::linear_double_consume, location, entity_of(decl));
+            add_object_line(decl, Kind::linear_double_consume, location);
         }
         if (status == Status::dead) {
             return;
@@ -3290,6 +3560,9 @@ private:
     void refill_lent_field(tree decl, tree field, FlowState& state, location_t location) {
         std::size_t whole = slot_of_.at(decl);
         std::size_t slot = slot_for(decl, field);
+        if (slots_[whole].is_capture_borrow && state.is_reachable) {
+            slots_[whole].was_assigned_here = true;
+        }
         if (!slots_[whole].is_lent || slot == kNoParent || !state.is_reachable) {
             return;
         }
@@ -3310,6 +3583,7 @@ private:
             return;
         }
         std::size_t slot = slot_of_.at(decl);
+        slots_[slot].was_assigned_here = slots_[slot].was_assigned_here || slots_[slot].is_capture_borrow;
         Status status = state.get(slot);
         if ((status == Status::live || status == Status::maybe) && !slots_[slot].was_assign_reported
             && !slots_[slot].is_escaped) {
@@ -3380,6 +3654,12 @@ private:
                     slots_[slot].leaves_payload = slots_[slot].leaves_payload || !is_empty_here;
                     slots_[slot].leaves_moved_out = slots_[slot].leaves_moved_out || !is_kept_here;
                     slots_[slot].leaves_live = slots_[slot].leaves_live || !is_empty_here;
+                    // Closures called at once: the status of the capture and of
+                    // each field slot at this exit.
+                    slots_[slot].exit_join = join_status(slots_[slot].exit_join, status);
+                    for (std::size_t part : slots_[slot].fields) {
+                        slots_[part].exit_join = join_status(slots_[part].exit_join, state.get(part));
+                    }
                 } else if (entry.ends_at_scope || (entry.is_escaped && !entry.is_sum)) {
                     // The end of the scope is the door of the object, or a
                     // capture by reference hides the consume (the captures).
@@ -3898,9 +4178,18 @@ private:
         // argument of the same call is the kind two-names of view-escape.
         FlowState const before = state;
         walk_expression(callee_of(call), state);
+        // Closures called at once: the braced list of the closure is the object
+        // of the call, and its captures by reference hide nothing.
+        tree const at_once = read_at_once(call);
+        if (at_once != NULL_TREE) {
+            open_at_once_.push_back(at_once);
+        }
         int count = argument_count(call);
         for (int index = 0; index < count; ++index) {
             walk_expression(argument_at(call, index), state);
+        }
+        if (at_once != NULL_TREE) {
+            open_at_once_.pop_back();
         }
         if (is_std_move_cast(callee)) {
             return;
@@ -3979,6 +4268,9 @@ private:
             } else {
                 note_use(decl, field, before, location);
             }
+        }
+        if (at_once != NULL_TREE) {
+            apply_called_at_once(at_once, callee, location, state);
         }
         if (state.is_reachable) {
             check_closure_calls(call, callee, location);
@@ -4336,6 +4628,109 @@ private:
         }
     }
 
+    // Closures called at once: the call of the call operator CALLEE of the
+    // closure that CONSTRUCTOR builds runs its body one time, in this full
+    // expression.  So the body is a part of this body: the effect of the body
+    // on each linear capture by reference applies to the object that the
+    // capture names (apply_capture_effect).  A capture of an object that no
+    // frame of this function owns, such as a local reference, moves out of a
+    // borrow when the body consumes it (the moves through a borrow).
+    void apply_called_at_once(tree constructor, tree callee, location_t location, FlowState& state) {
+        auto const effects = capture_effects_of.find(DECL_UID(callee));
+        if (!state.is_reachable || effects == capture_effects_of.end()) {
+            return;
+        }
+        vec<constructor_elt, va_gc>* elements = CONSTRUCTOR_ELTS(constructor);
+        for (unsigned index = 0; index < vec_safe_length(elements); ++index) {
+            tree field = (*elements)[index].index;
+            if (field == NULL_TREE || TREE_CODE(field) != FIELD_DECL) {
+                continue;
+            }
+            // Two captures that name one object apply one after the other,
+            // so a consume through one and a consume or a use through the
+            // other give a line.
+            FlowState const entry = state;
+            auto const names_field = [field](const CaptureEffect& effect) {
+                return effect.capture_uid == DECL_UID(field);
+            };
+            auto const effect = std::find_if(effects->second.begin(), effects->second.end(), names_field);
+            if (effect == effects->second.end()) {
+                continue;
+            }
+            tree value = (*elements)[index].value;
+            bool saw_rvalue = false;
+            tree part = NULL_TREE;
+            tree object = strip_to_tracked(value, saw_rvalue, &part);
+            if (object != NULL_TREE) {
+                apply_capture_effect(object, part, *effect, entry, location, state);
+                continue;
+            }
+            auto const is_consumed = [](const CaptureEffect::Part& entry_part) { return entry_part.is_consumed; };
+            if (std::any_of(effect->parts.begin(), effect->parts.end(), is_consumed)) {
+                check_borrow_route(value, location, state, MoveForm::moved);
+            }
+        }
+    }
+
+    // Closures called at once: the effect EFFECT of a body on a capture of the
+    // tracked object OBJECT, or of its field PART, at the call at LOCATION.
+    // ENTRY is the state before the body.  A use or a consume in the body of a
+    // part that a path consumed before gives its line, and so does each line of
+    // the capture in the body.  Each part then takes the status that the body
+    // leaves: consumed on each path, consumed on some paths, or as it was.
+    // Complexity: linear in the parts of the capture.
+    void apply_capture_effect(tree object, tree part, const CaptureEffect& effect, const FlowState& entry,
+                              location_t location, FlowState& state) {
+        for (const CaptureEffect::Line& line : effect.lines) {
+            add_object_line(object, line.kind, line.location);
+        }
+        // A capture of the part PART of OBJECT has no slot for a part of that
+        // part, so the part takes the effect of each part of the capture, and a
+        // consume on some path reads as a consume on some path at least.
+        if (part != NULL_TREE) {
+            CaptureEffect::Part joined = effect.parts.front();
+            for (const CaptureEffect::Part& body_part : effect.parts) {
+                joined.is_consumed = joined.is_consumed || body_part.is_consumed;
+                joined.is_used = joined.is_used || body_part.is_used;
+                if (joined.exit != Status::consumed && is_used(body_part.exit)) {
+                    joined.exit = Status::maybe;
+                }
+            }
+            apply_part_effect(object, part, joined, entry, location, state);
+            return;
+        }
+        for (const CaptureEffect::Part& body_part : effect.parts) {
+            bool const is_whole = body_part.field_uid == 0;
+            tree field = is_whole ? NULL_TREE : field_by_uid(object, static_cast<int>(body_part.field_uid));
+            if (is_whole || field != NULL_TREE) {
+                apply_part_effect(object, field, body_part, entry, location, state);
+            }
+        }
+    }
+
+    // Closures called at once: the effect BODY_PART of a body on the object
+    // DECL, or on its field FIELD (apply_capture_effect).
+    void apply_part_effect(tree decl, tree field, const CaptureEffect::Part& body_part, const FlowState& entry,
+                           location_t location, FlowState& state) {
+        std::size_t const slot = slot_for(decl, field);
+        if (slot == kNoParent) {
+            return;
+        }
+        if (body_part.is_used) {
+            note_use(decl, field, entry, location);
+        }
+        if (body_part.is_consumed) {
+            FlowState consumed = entry;
+            consume(decl, field, consumed, location);
+        }
+        Status const before = entry.get(slot);
+        if (body_part.exit == Status::consumed && before != Status::dead) {
+            state.set(slot, Status::consumed);
+        } else if (body_part.exit == Status::maybe && before == Status::live) {
+            state.set(slot, Status::maybe);
+        }
+    }
+
     // The object argument of a call of a member function: an assignment
     // assigns over it, and a member function with the qualifier && consumes
     // it.
@@ -4394,6 +4789,9 @@ private:
         }
         std::size_t const whole = slot_of_.at(decl);
         Slot& object = slots_[whole];
+        if (object.is_capture_borrow) {
+            slots_[slot].was_used_here = true;
+        }
         tree type = TREE_TYPE(decl);
         type = type != NULL_TREE && TYPE_REF_P(type) ? TREE_TYPE(type) : type;
         if (object.is_escaped || is_linear_sum(type)) {
@@ -4412,7 +4810,7 @@ private:
             return;
         }
         object.used_after_consume.push_back(location);
-        add_pending(Kind::linear_use_after_consume, location, entity_of(decl));
+        add_object_line(decl, Kind::linear_use_after_consume, location);
     }
 
     // An initialization (IS_INIT) or an assignment of TARGET from VALUE.
@@ -4628,10 +5026,12 @@ private:
     // the place, through the casts, std::move, a reference helper, a member,
     // an element, a binding of a structured binding, a local lvalue reference
     // to its initializer, and a call that gives a reference to its object or
-    // to its first argument that refers to a linear class.  Complexity: at
-    // most kTypeDepth steps.
-    std::string borrowed_place(tree value) const {
-        bool saw_rvalue = false;
+    // to its first argument that refers to a linear class.  FORM tells that
+    // the consume moves VALUE with no cast in the tree, as the body of a closure
+    // called at once moves a capture by reference.  Complexity: at most
+    // kTypeDepth steps.
+    std::string borrowed_place(tree value, MoveForm form) const {
+        bool saw_rvalue = form == MoveForm::moved;
         bool is_behind_borrow = false;
         std::string place;
         for (int depth = 0; value != NULL_TREE && depth < kTypeDepth; ++depth) {
@@ -4851,7 +5251,8 @@ private:
     // function owns gives the kind borrow-move-out (borrowed_place).  A
     // transfer function and a function with the annotation moves_own_storage
     // give none, and the body of a door gives none (the doors).
-    void check_borrow_route(tree value, location_t location, const FlowState& state) {
+    void check_borrow_route(tree value, location_t location, const FlowState& state,
+                            MoveForm form = MoveForm::as_written) {
         if (value == NULL_TREE || !state.is_reachable || purpose_ == WalkPurpose::summary || is_exempt_function()
             || moves_own_storage(function_)) {
             return;
@@ -4863,7 +5264,7 @@ private:
         if (type == NULL_TREE || !is_linear_type(type)) {
             return;
         }
-        std::string const place = borrowed_place(value);
+        std::string const place = borrowed_place(value, form);
         if (place.empty()) {
             return;
         }
@@ -4886,12 +5287,16 @@ private:
                 && TYPE_REF_P(TREE_TYPE(field)) && !TYPE_REF_IS_RVALUE(TREE_TYPE(field))) {
                 // The captures: a closure that captures a tracked object by a
                 // reference that can consume it hides each later consume of
-                // it.  A reference member that is not const can fill a
-                // tracked sum (the sums).
+                // it.  The call of a closure called at once reads its body, so
+                // its capture hides nothing (apply_called_at_once).  A
+                // reference member that is not const can fill a tracked sum
+                // (the sums).
                 bool saw_reference = false;
                 tree referred = strip_to_tracked(value, saw_reference);
                 if (referred != NULL_TREE && LAMBDA_TYPE_P(TREE_TYPE(node))) {
-                    if (can_consume_through(field)) {
+                    bool const is_called_at_once =
+                        std::find(open_at_once_.begin(), open_at_once_.end(), node) != open_at_once_.end();
+                    if (can_consume_through(field) && !is_called_at_once) {
                         mark_escaped(referred);
                     }
                     // The summaries: a call of the closure applies its summary
@@ -5108,6 +5513,12 @@ void note_closure_summary(tree function) {
     std::vector<unsigned> emptied = walk.emptied_capture_fields();
     if (!emptied.empty()) {
         closure_empties[DECL_UID(function)] = std::move(emptied);
+    }
+    // Closures called at once: the effect of the body on each linear capture
+    // by reference serves a call that builds the closure and calls it once.
+    std::vector<CaptureEffect> effects;
+    if (DECL_IOBJ_MEMBER_FUNCTION_P(function) && walk.give_capture_effects(effects)) {
+        capture_effects_of[DECL_UID(function)] = std::move(effects);
     }
     if (walk.moves_capture_out() || (captures_moving_closure && walk.is_unanalyzed())) {
         closure_moves_out.insert(DECL_UID(function));
@@ -6201,6 +6612,150 @@ std::vector<tree> fresh_arguments_of(tree function) {
     return fresh;
 }
 
+// Closures called at once: a result of a call operator that holds a brand of
+// the function that holds the lambda, which waits for the scan of that
+// function (scan_called_at_once): the function by its DECL_UID, the closure by
+// its TYPE_UID, and the line that the result gives when no call of the function
+// builds the closure and calls it at once.
+struct WaitingClosureResult {
+    unsigned function = 0;
+    unsigned closure_type = 0;
+    location_t location = UNKNOWN_LOCATION;
+    std::string entity;
+};
+
+std::vector<WaitingClosureResult> waiting_closure_results;
+
+// The closure types whose result line the scan or the end of the unit gave, by
+// their TYPE_UID, so a second reading of the result gives no second line.
+std::unordered_set<unsigned> closure_results_reported;
+
+// True when FUNCTION, or a function in its body, holds the lambda of the brand
+// BRAND (the brands).  Complexity: at most kTypeDepth steps.
+bool is_made_in(tree brand, tree function) {
+    tree decl = TYPE_NAME(TYPE_MAIN_VARIANT(brand));
+    tree scope = decl != NULL_TREE && DECL_P(decl) ? decl_function_context(decl) : NULL_TREE;
+    for (int depth = 0; scope != NULL_TREE && depth < kTypeDepth; ++depth) {
+        if (scope == function) {
+            return true;
+        }
+        scope = decl_function_context(scope);
+    }
+    return false;
+}
+
+// The rule brand-escape for the result of FUNCTION that holds the brand BRAND,
+// which FUNCTION did not get from outside.  The result of a closure that its
+// function builds and calls at once stays in a full expression of that function,
+// so the function binds each brand of it that the body of the closure did not
+// make (the closures called at once).  The scan of the function tells whether a
+// call builds the closure and calls it at once, so the line waits for it.  Each
+// other result gives the kind escaped-return.
+void judge_closure_result(tree function, tree brand, location_t location, const std::string& entity) {
+    tree closure = DECL_CONTEXT(function);
+    bool const can_be_called_at_once = LAMBDA_FUNCTION_P(function) && DECL_IOBJ_MEMBER_FUNCTION_P(function)
+                                    && closure != NULL_TREE && has_capture_field(closure)
+                                    && !is_made_in(brand, function);
+    tree holder = can_be_called_at_once ? decl_function_context(function) : NULL_TREE;
+    if (holder == NULL_TREE) {
+        record_shape(Kind::brand_escaped_return, location, entity);
+        return;
+    }
+    unsigned const closure_type = TYPE_UID(TYPE_MAIN_VARIANT(closure));
+    if (closure_types_called_at_once.count(closure_type) != 0 || closure_results_reported.count(closure_type) != 0) {
+        return;
+    }
+    if (functions_scanned_at_once.count(DECL_UID(holder)) != 0) {
+        record_shape(Kind::brand_escaped_return, location, entity);
+        return;
+    }
+    auto const is_same = [closure_type](const WaitingClosureResult& waiting) {
+        return waiting.closure_type == closure_type;
+    };
+    if (std::none_of(waiting_closure_results.begin(), waiting_closure_results.end(), is_same)) {
+        waiting_closure_results.push_back(WaitingClosureResult{DECL_UID(holder), closure_type, location, entity});
+    }
+}
+
+// Closures called at once: the line of each waiting result of a closure of
+// FUNCTION, or of each function when FUNCTION is null, that no call builds and
+// calls at once.  Complexity: linear in the waiting results.
+void judge_waiting_closure_results(tree function) {
+    auto const is_judged = [function](const WaitingClosureResult& waiting) {
+        if (function != NULL_TREE && waiting.function != DECL_UID(function)) {
+            return false;
+        }
+        if (closure_types_called_at_once.count(waiting.closure_type) == 0) {
+            closure_results_reported.insert(waiting.closure_type);
+            record_shape(Kind::brand_escaped_return, waiting.location, waiting.entity);
+        }
+        return true;
+    };
+    waiting_closure_results.erase(
+        std::remove_if(waiting_closure_results.begin(), waiting_closure_results.end(), is_judged),
+        waiting_closure_results.end());
+}
+
+// The state of scan_called_at_once: the function, and the originals of the
+// folds that the scan reads at this time.  A folded tree can be a part of its
+// original, so the scan does not read an original inside itself.
+struct CalledAtOnceScan {
+    tree function = NULL_TREE;
+    std::vector<tree> open_originals;
+};
+
+// The callback of cp_walk_tree for scan_called_at_once: each closure that a
+// call of the body builds and calls at once, also in the original of a fold of
+// the function.
+tree find_called_at_once(tree* node_pointer, int* walk_subtrees, void* data) {
+    tree node = *node_pointer;
+    if (TYPE_P(node)) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    auto& scan = *static_cast<CalledAtOnceScan*>(data);
+    if (is_call_tree(node)) {
+        if (tree constructor = called_at_once_constructor(node)) {
+            closure_types_called_at_once.insert(TYPE_UID(TYPE_MAIN_VARIANT(TREE_TYPE(constructor))));
+        }
+    }
+    auto const folded = folded_initializers.find(node);
+    if (folded == folded_initializers.end()) {
+        return NULL_TREE;
+    }
+    for (const FoldEntry& entry : folded->second) {
+        tree original = entry.original;
+        bool const is_open =
+            std::find(scan.open_originals.begin(), scan.open_originals.end(), original) != scan.open_originals.end();
+        if (!is_open && is_fold_of_function(entry, node, scan.function)) {
+            scan.open_originals.push_back(original);
+            cp_walk_tree_without_duplicates(&original, find_called_at_once, data);
+            scan.open_originals.pop_back();
+        }
+    }
+    return NULL_TREE;
+}
+
+// Closures called at once: at the PLUGIN_PRE_GENERICIZE of FUNCTION, before
+// cp_genericize lowers its body, the closures that its body builds and calls at
+// once, when a result of a closure of FUNCTION waits for them.  Then each such
+// result gives its line or none.  Complexity: one walk of the body and of the
+// originals of its folds, for such a function only.
+void scan_called_at_once(tree function) {
+    auto const is_of_function = [function](const WaitingClosureResult& waiting) {
+        return waiting.function == DECL_UID(function);
+    };
+    if (std::none_of(waiting_closure_results.begin(), waiting_closure_results.end(), is_of_function)) {
+        return;
+    }
+    tree body = DECL_SAVED_TREE(function);
+    CalledAtOnceScan scan;
+    scan.function = function;
+    cp_walk_tree_without_duplicates(&body, find_called_at_once, &scan);
+    functions_scanned_at_once.insert(DECL_UID(function));
+    judge_waiting_closure_results(function);
+}
+
 // The findings of check_signature for the result RESULT.
 void judge_result(tree function, tree result) {
     std::string name = function_text(function);
@@ -6210,7 +6765,7 @@ void judge_result(tree function, tree result) {
                      name + ": the return value, " + qualified_name(TYPE_MAIN_DECL(holder)));
     }
     if (tree brand = unbound_brand(result, function)) {
-        record_shape(Kind::brand_escaped_return, location, name + ": " + brand_text(brand));
+        judge_closure_result(function, brand, location, name + ": " + brand_text(brand));
     }
     std::vector<tree> held;
     collect_brands(result, held);
@@ -6274,6 +6829,10 @@ struct ShapeWalk {
     // initializes (check_local).
     std::vector<tree> locals;
     std::unordered_set<tree> from_call;
+    // The braced list of each closure that a call of the body builds and calls
+    // at once, whose captures must-consume reads through the body of the call
+    // operator (read_at_once).
+    std::unordered_set<tree> read_at_once;
     hash_set<tree> visited;
 
     location_t location_of(tree node) const {
@@ -6755,7 +7314,7 @@ void walk_fold_originals(tree node, ShapeWalk& walk) {
 }
 
 // The callback of cp_walk_tree for walk_fold_originals: the closures of an
-// original of a fold.
+// original of a fold, and the closures that its calls build and call at once.
 tree walk_folded_captures(tree* node_pointer, int* walk_subtrees, void* data) {
     tree node = *node_pointer;
     auto& walk = *static_cast<ShapeWalk*>(data);
@@ -6763,7 +7322,12 @@ tree walk_folded_captures(tree* node_pointer, int* walk_subtrees, void* data) {
         *walk_subtrees = 0;
         return NULL_TREE;
     }
-    if (TREE_CODE(node) == CONSTRUCTOR && LAMBDA_TYPE_P(TREE_TYPE(node))) {
+    if (is_call_tree(node)) {
+        if (tree constructor = read_at_once(node)) {
+            walk.read_at_once.insert(constructor);
+        }
+    }
+    if (TREE_CODE(node) == CONSTRUCTOR && LAMBDA_TYPE_P(TREE_TYPE(node)) && walk.read_at_once.count(node) == 0) {
         check_captures(node, walk);
     }
     walk_fold_originals(node, walk);
@@ -6836,7 +7400,9 @@ tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
             }
             return NULL_TREE;
         case CONSTRUCTOR:
-            if (LAMBDA_TYPE_P(TREE_TYPE(node))) {
+            // Closures called at once: must-consume reads the captures of such
+            // a closure through the body of its call operator.
+            if (LAMBDA_TYPE_P(TREE_TYPE(node)) && walk.read_at_once.count(node) == 0) {
                 check_captures(node, walk);
             }
             break;
@@ -6847,10 +7413,16 @@ tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
                 && is_call_of_type(node, TREE_TYPE(slot))) {
                 walk.from_call.insert(slot);
             }
+            if (tree constructor = read_at_once(node)) {
+                walk.read_at_once.insert(constructor);
+            }
             check_call(node, walk);
             break;
         }
         case CALL_EXPR:
+            if (tree constructor = read_at_once(node)) {
+                walk.read_at_once.insert(constructor);
+            }
             check_call(node, walk);
             break;
         case MODIFY_EXPR:
@@ -7697,6 +8269,11 @@ void on_pre_genericize_linear(void* gcc_data, void*) {
     if (linear_mode.checks_must_consume) {
         add_instance_folds(function);
     }
+    // Closures called at once: a result of a closure of this function waits
+    // for the scan of its body before cp_genericize lowers it.
+    if (linear_mode.checks_shapes) {
+        scan_called_at_once(function);
+    }
     // The fact of an accessor serves each caller in this unit, also when the
     // rule does not read the body of the accessor here (the accessors).  The
     // questions of the event run in no check, so is_open_question of plugin.h
@@ -8148,6 +8725,11 @@ void finish_linear_rules() {
     if (linear_mode.checks_shapes && !call_graph.was_reported && !seen_error()) {
         call_graph.was_reported = true;
         report_reentries();
+    }
+    // Closures called at once: a result whose function the unit did not scan
+    // gives its line.
+    if (linear_mode.checks_shapes) {
+        judge_waiting_closure_results(NULL_TREE);
     }
 }
 

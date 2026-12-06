@@ -10,6 +10,14 @@
 # The unit folded compiles with must-consume too.  The front end folds an
 # initializer to its value there, and must-consume reads the original of the
 # fold, so the rule reads the capture in that original (line 25).
+#
+# The unit at_once compiles with must-consume too, and no closure there is a
+# closure called at once whose body the summary stands for (the closures called
+# at once of linear.cpp): a named closure (line 38), a closure with an explicit
+# object parameter (40), a body that assigns its capture (50), a body that lets
+# a named closure capture it (52, 53), a capture of a member (56), a capture of
+# a linear sum (65), and a capture by const reference of a class that consumes
+# through a const object (66).
 
 compile capture src/capture.cpp linear-shapes=on
 flag capture -freflection
@@ -30,3 +38,20 @@ exit folded pass
 judge folded
 finding folded must-consume closure-move-out src/folded.cpp:20:16 | planted::through: body (planted::folded()::<lambda()>)
 finding folded linear-capture reference-capture src/folded.cpp:25:28 | planted::folded: token
+
+compile at_once src/at_once.cpp linear-shapes=on must-consume=on
+flag at_once -freflection
+exit at_once pass
+judge at_once
+finding at_once linear-capture reference-capture src/at_once.cpp:38:28 | planted::not_called_at_once: named
+finding at_once must-consume closure-move-out src/at_once.cpp:39:12 | planted::not_called_at_once: consume (planted::not_called_at_once()::<lambda()>)
+finding at_once linear-capture reference-capture src/at_once.cpp:40:7 | planted::not_called_at_once: explicit_object
+finding at_once must-consume unconsumed src/at_once.cpp:48:10 | planted::summary_stands_for_no_body: pair (planted::Pair)
+finding at_once linear-capture reference-capture src/at_once.cpp:50:7 | planted::summary_stands_for_no_body: assigned
+finding at_once drop-door untracked-assignment src/at_once.cpp:50:36 | planted::summary_stands_for_no_body::(lambda)::operator(): an object behind a reference (planted::Token)
+finding at_once linear-capture reference-capture src/at_once.cpp:52:7 | planted::summary_stands_for_no_body: inner
+finding at_once linear-capture reference-capture src/at_once.cpp:53:30 | planted::summary_stands_for_no_body::(lambda)::operator(): inner
+finding at_once must-consume closure-move-out src/at_once.cpp:54:16 | planted::summary_stands_for_no_body::(lambda)::operator(): consume (planted::summary_stands_for_no_body()::<lambda()>::<lambda()>)
+finding at_once linear-capture reference-capture src/at_once.cpp:56:20 | planted::summary_stands_for_no_body: pair
+finding at_once linear-capture reference-capture src/at_once.cpp:65:25 | planted::sum_and_const_spender: held
+finding at_once linear-capture reference-capture src/at_once.cpp:66:5 | planted::sum_and_const_spender: fixed

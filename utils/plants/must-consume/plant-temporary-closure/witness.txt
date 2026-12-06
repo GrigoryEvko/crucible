@@ -4,6 +4,16 @@
 # (line 22), and a call of a temporary closure that only reads its token (27).
 # The directory src/ has the enforce mode error, and the tree holds no ledger
 # of must-consume, so each counted line is a compile error.
+#
+# In the unit at_once one full expression builds each closure and calls it one
+# time (the closures called at once of linear.cpp), so its body is a part of
+# the body of the caller, and its capture by reference hides no consume.  A
+# closure that only reads the token leaves it live (line 26).  A closure
+# consumes a token that the caller consumed (34), and one reads it (41).  A
+# closure consumes the token on one path (46), a body consumes its capture two
+# times (59), and a closure in a loop consumes the token in each pass (65, 67).
+# A closure moves out of a local reference to a member (76) and out of a
+# parameter that the caller lends (84), places that no frame of the caller owns.
 compile temporaries src/temporaries.cpp must-consume=on
 flag temporaries -freflection
 exit temporaries fail
@@ -11,3 +21,25 @@ finding temporaries must-consume discarded-temporary src/temporaries.cpp:22:23 |
 finding temporaries must-consume discarded-temporary src/temporaries.cpp:27:65 | planted::temporary_reads_its_token: temporary (planted::temporary_reads_its_token()::<lambda()>)
 error temporaries src/temporaries.cpp:22 | quarantine: discarded-temporary planted::temporary_discarded: temporary (planted::temporary_discarded()::<lambda()>); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
 error temporaries src/temporaries.cpp:27 | quarantine: discarded-temporary planted::temporary_reads_its_token: temporary (planted::temporary_reads_its_token()::<lambda()>); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+
+compile at_once src/at_once.cpp must-consume=on
+flag at_once -freflection
+exit at_once fail
+finding at_once must-consume unconsumed src/at_once.cpp:26:11 | planted::reads_only: token (planted::Token)
+finding at_once must-consume double-consume src/at_once.cpp:34:52 | planted::consumes_again: token (planted::Token)
+finding at_once must-consume use-after-consume src/at_once.cpp:41:46 | planted::reads_after_consume: token (planted::Token)
+finding at_once must-consume unconsumed-on-path src/at_once.cpp:46:11 | planted::consumes_on_one_path: token (planted::Token)
+finding at_once must-consume double-consume src/at_once.cpp:59:13 | planted::consumes_twice_in_the_body: token (planted::Token)
+finding at_once must-consume unconsumed-on-path src/at_once.cpp:65:11 | planted::consumes_in_a_loop: token (planted::Token)
+finding at_once must-consume double-consume src/at_once.cpp:67:56 | planted::consumes_in_a_loop: token (planted::Token)
+finding at_once must-consume borrow-move-out src/at_once.cpp:76:52 | planted::moves_through_a_reference: first (planted::Token)
+finding at_once must-consume borrow-move-out src/at_once.cpp:84:50 | planted::moves_a_lent_parameter: lent (planted::Token)
+error at_once src/at_once.cpp:26 | quarantine: unconsumed planted::reads_only: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:34 | quarantine: double-consume planted::consumes_again: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:41 | quarantine: use-after-consume planted::reads_after_consume: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:46 | quarantine: unconsumed-on-path planted::consumes_on_one_path: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:59 | quarantine: double-consume planted::consumes_twice_in_the_body: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:65 | quarantine: unconsumed-on-path planted::consumes_in_a_loop: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:67 | quarantine: double-consume planted::consumes_in_a_loop: token (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:76 | quarantine: borrow-move-out planted::moves_through_a_reference: first (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error
+error at_once src/at_once.cpp:84 | quarantine: borrow-move-out planted::moves_a_lent_parameter: lent (planted::Token); the ledger of the rule must-consume counts no line of this kind in src/, whose enforce mode is error

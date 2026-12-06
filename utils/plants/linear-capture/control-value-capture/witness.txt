@@ -1,8 +1,15 @@
 # A move into the closure, a capture by reference of a value that is not
 # linear, the capture of this, a capture by reference of a LoanKey, and a
 # capture by const reference of a token that the body only reads give no
-# line.
+# line.  The unit at_once compiles with must-consume too, and a closure called
+# at once gives no line (the closures called at once of linear.cpp): by a name,
+# by the default capture, a generic closure, a closure in the body of one, and
+# a closure that reads a token before the caller consumes it.
 
 compile capture src/capture.cpp linear-shapes=on
 flag capture -freflection
 exit capture pass
+
+compile at_once src/at_once.cpp linear-shapes=on must-consume=on
+flag at_once -freflection
+exit at_once pass
