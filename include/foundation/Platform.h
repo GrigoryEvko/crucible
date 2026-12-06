@@ -177,10 +177,22 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 // reviewer: no function that a body can call ends or replaces that owner while
 // a frame of the owner lends it.  So the rule does not refuse that owner in a
 // marked object, and it still refuses a loan key and a keyed owner there.
+//
+// The marker also gives the entity the annotation foundation::process_wide in
+// each build, so a check of reflection reads the marker with
+// std::meta::annotations_of.  No query reads a vendor attribute.
+namespace foundation {
+
+// The annotation of an object that CRUCIBLE_PROCESS_WIDE marks: an inline
+// variable, or the inline function that holds the object as a static local.
+struct process_wide final {};
+
+}  // namespace foundation
+
 #if defined(CRUCIBLE_QUARANTINE_ACTIVE)
-#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default"), quarantine::process_wide]]
+#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default"), quarantine::process_wide]][[= ::foundation::process_wide{}]]
 #else
-#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default")]]
+#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default")]][[= ::foundation::process_wide{}]]
 #endif
 
 // The pause hint tells the core that the loop it is in is a spin. It changes
@@ -228,9 +240,10 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 
 // The last three of these four expand to nothing, on every build this
 // project produces, and that is stated here rather than left to be
-// discovered.  CRUCIBLE_LIFETIMEBOUND expands to the attribute
-// quarantine::lifetimebound when the build loads the quarantine plugin, and
-// to nothing with no plugin.  No code generator reads that attribute.
+// discovered.  CRUCIBLE_LIFETIMEBOUND expands to the annotation
+// foundation::lifetime_bound in each build, and also to the attribute
+// quarantine::lifetimebound when the build loads the quarantine plugin.  No
+// code generator reads the attribute or the annotation.
 //
 // The previous definition guarded a clang attribute behind
 // `#if defined(__clang__)`, which read as "two compilers, one of them
@@ -254,10 +267,23 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 //
 // The other three have no consumer in this tree and are kept as names
 // so a clang build, if one is ever made, does not fail to compile.
+//
+// The annotation lets a check of reflection read the mark of a parameter
+// with std::meta::annotations_of, because no query reads a vendor
+// attribute.  A parameter collects the annotations of each of its
+// declarations that a unit sees.
+namespace foundation {
+
+// The annotation of a parameter that CRUCIBLE_LIFETIMEBOUND marks: a result
+// of its function borrows the argument of the parameter.
+struct lifetime_bound final {};
+
+}  // namespace foundation
+
 #if defined(CRUCIBLE_QUARANTINE_ACTIVE)
-#define CRUCIBLE_LIFETIMEBOUND [[quarantine::lifetimebound]]
+#define CRUCIBLE_LIFETIMEBOUND [[quarantine::lifetimebound]][[= ::foundation::lifetime_bound{}]]
 #else
-#define CRUCIBLE_LIFETIMEBOUND
+#define CRUCIBLE_LIFETIMEBOUND [[= ::foundation::lifetime_bound{}]]
 #endif
 #define CRUCIBLE_OWNER
 #define CRUCIBLE_POINTER

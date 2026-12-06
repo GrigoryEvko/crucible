@@ -8,5 +8,6 @@ layer low 0 include/foundation/
 allow low <foundation/core/Region.h>
 
 admit foundation::core | the owners, the Record, the View and the mixin whose borrows the planted code reads
+admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 
 quarantine src/

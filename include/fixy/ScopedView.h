@@ -202,16 +202,18 @@ class [[nodiscard]] ScopedView {
 
     // The constraint is repeated here because a friend declaration whose
     // constraints differ from the factory's declares a different
-    // template, and the friendship would then attach to nothing.
+    // template, and the friendship would then attach to nothing.  A
+    // friend declaration that is no definition takes no annotation, so the
+    // mark CRUCIBLE_LIFETIMEBOUND of the parameter stays on the declarations
+    // of the two factories at namespace scope.
     template <typename Tag_, typename... Refused_, typename Carrier_, typename Fresh_>
         requires(sizeof...(Refused_) == 0 && CarrierDeclaresViewState<Carrier_, Tag_>)
-    friend constexpr ScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>>
-    mint_view(Carrier_ const& c CRUCIBLE_LIFETIMEBOUND) noexcept;
+    friend constexpr ScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>> mint_view(Carrier_ const& c) noexcept;
 
     template <typename Tag_, typename... Refused_, typename Carrier_, typename Fresh_>
         requires(sizeof...(Refused_) == 0 && CarrierDeclaresViewState<Carrier_, Tag_>)
     friend constexpr LinearScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>>
-    mint_linear_view(Carrier_ const& c CRUCIBLE_LIFETIMEBOUND) noexcept;
+    mint_linear_view(Carrier_ const& c) noexcept;
 
 public:
     using carrier_type = Carrier;

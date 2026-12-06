@@ -4,4 +4,5 @@
 # that the marked store uses.
 layer low 0 include/fixy/
 admit foundation::core | the Option and the Ref of the marked store
+admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 quarantine twins.cpp

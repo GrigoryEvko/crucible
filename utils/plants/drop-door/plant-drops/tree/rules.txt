@@ -7,4 +7,5 @@ allow floor <foundation/ByteSeal.h>
 allow floor <foundation/Linear.h>
 admit foundation::lifetime | the byte seal, which the planted code names
 admit foundation::linear | the vocabulary of the linear marker, which the planted code names
+admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 quarantine src/

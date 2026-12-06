@@ -4,5 +4,6 @@
 # of the base that the planted code uses.
 
 admit foundation::core | the owners and the View whose borrows the planted code returns
+admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 
 quarantine src/

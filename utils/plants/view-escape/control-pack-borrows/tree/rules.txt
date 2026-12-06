@@ -5,5 +5,6 @@
 
 admit foundation::core | the owners, the OneOf, the Ref and the View whose borrows the planted code holds
 admit foundation::transfer | the mark refers of the planted borrow classes
+admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 
 quarantine src/

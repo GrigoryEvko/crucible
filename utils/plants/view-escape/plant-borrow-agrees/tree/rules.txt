@@ -15,6 +15,7 @@ admit foundation::KeyedBytes | an owner of the lend table
 admit foundation::SoleWriterProof | the writer proof of a live list
 admit foundation::SwissTableBuffer | an owner of the lend table
 admit foundation::UnwrittenBytes | an owner of the lend table
+admit foundation::lifetime_bound | the annotation that CRUCIBLE_LIFETIMEBOUND writes on a parameter
 admit std::as_const | a read through a const reference
 
 quarantine src/
