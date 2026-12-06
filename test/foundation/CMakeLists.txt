@@ -3347,6 +3347,13 @@ foundation_neg_compile_test(neg_core_option_plain_lifetime_start
 foundation_neg_compile_test(neg_core_option_member_lifetime_start
   "no matching function for call to .start_as_array<Record>"
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = Record\\]")
+# A linear class, alone and as a member, has no lifetime start over bytes.
+foundation_neg_compile_test(neg_core_linear_class_lifetime_start
+  "no matching function for call to .start_as_array<Token>"
+  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = Token\\]")
+foundation_neg_compile_test(neg_core_linear_member_lifetime_start
+  "no matching function for call to .start_as_array<Holder>"
+  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = Holder\\]")
 foundation_neg_compile_test(neg_core_bit_cast_into_one_of
   "no matching function for call to .bit_cast<Reading>\\(ForgedReading\\)."
   "required for the satisfaction of .BitValid<To>. \\[with To = foundation::core::OneOf<")

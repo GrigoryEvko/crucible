@@ -40,7 +40,12 @@
 // refuses a class with the mark closed_tag of foundation/ByteSeal.h in the
 // same way: its bytes hold the tag of a sum, and bytes can hold a tag that
 // names no alternative.  So no lifetime start over bytes makes an Option or
-// a Result of the plain form, or a type that holds one.
+// a Result of the plain form, or a type that holds one.  The walk also
+// refuses a class with the annotation linear of foundation/Linear.h, at each
+// depth: a linear value has one owner and ends at one door, and a lifetime
+// start over bytes makes one with no owner.  A linear class can have a
+// trivial move constructor and a trivial destructor, and the trait
+// std::is_implicit_lifetime_v then admits it.
 //
 // start_as_array gives its objects as a View of the base, so it stands in
 // foundation/core/Array.h, which includes this header and the View.  It does
@@ -53,6 +58,7 @@
 // New code uses start_as_array.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -85,6 +91,9 @@ inline constexpr int max_subobject_depth = 64;
         return false;
     }
     if (is_class_or_union && ::foundation::reflect::carries_annotation(type, ^^no_start_over_bytes)) return false;
+    if (is_class_or_union && ::foundation::reflect::carries_annotation(type, ^^::foundation::linear::linear)) {
+        return false;
+    }
     if (is_class_or_union && ::foundation::reflect::carries_annotation(type, ^^::foundation::core::closed_tag)) {
         return false;
     }
