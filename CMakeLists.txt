@@ -915,7 +915,10 @@ target_link_libraries(crucible PUBLIC crucible_cipher)
 # ║   Every type is strong. Every pointer is checked."               ║
 # ╚═══════════════════════════════════════════════════════════════════╝
 
-option(CRUCIBLE_WERROR "Treat warnings as errors" OFF)
+# A configure with no preset also makes each warning an error.  Only a preset
+# turns the option off, and the rule no-warning-off refuses such a preset
+# unless its ledger admits it.
+option(CRUCIBLE_WERROR "Treat warnings as errors" ON)
 option(CRUCIBLE_ANALYZER
   "Enable GCC -fanalyzer for crucible and all targets that consume it (slow, opt-in)" OFF)
 
@@ -1166,7 +1169,17 @@ include(cmake/CodeFlags.cmake)
 # Section 1: Common flags — GCC 16
 #            53 warning flags + the code flags of each build
 # ═══════════════════════════════════════════════════════════════
-target_compile_options(crucible_dialect INTERFACE
+# The warning flags of this section and -Werror are the INTERFACE library
+# crucible_warnings, which crucible_dialect links.  A target that cannot
+# link crucible_dialect, such as a constant-time test of test/ct that takes
+# no sanitizer flag, links crucible_warnings.  So each unit of the tree turns
+# on the warnings that carry a fact for the C++ surface (-Wattributes, the
+# conversion family and the dangling family) and makes them errors.  The
+# rule no-warning-off of the build engine refuses a unit of the tree that
+# does not.
+add_library(crucible_warnings INTERFACE)
+target_link_libraries(crucible_dialect INTERFACE crucible_warnings)
+target_compile_options(crucible_warnings INTERFACE
   # ── 1.1  Baseline (3) ──────────────────────────────────────
   -Wall                                #   1
   -Wextra                              #   2
@@ -1239,16 +1252,18 @@ target_compile_options(crucible_dialect INTERFACE
   -Wmissing-include-dirs               #  48  -I dir doesn't exist
   -Wwrite-strings                      #  49  string literal → char*
   -Wpacked                             #  50  packed struct issues
-
+  -fdiagnostics-show-option            #  65  show -W flag in diagnostic
+)
+target_compile_options(crucible_dialect INTERFACE
   # ── 1.10  Hardening — all builds ───────────────────────────
   ${CRUCIBLE_CODE_FLAGS}               #  53-64, 194, 195, 198, 203, 229  cmake/CodeFlags.cmake
-  -fdiagnostics-show-option            #  65  show -W flag in diagnostic
 )
 
 if(CRUCIBLE_WERROR)
-  # Each target that consumes the dialect gets -Werror: the library, the
-  # tests, the benches and the tools.  No target has an exception.
-  target_compile_options(crucible_dialect INTERFACE -Werror)
+  # Each target that consumes the dialect or crucible_warnings gets -Werror:
+  # the library, the tests, the benches, the tools and the constant-time
+  # tests.  No target has an exception.
+  target_compile_options(crucible_warnings INTERFACE -Werror)
 endif()
 
 # ═══════════════════════════════════════════════════════════════

@@ -10,9 +10,11 @@
 # what turns arithmetic into a branch.  They build for x86-64-v3, the
 # widest ISA that valgrind decodes: valgrind 3.27 stops on AVX-512 with an
 # illegal opcode.  The rule codegen-shapes covers the x86-64-v4 code
-# instead.  The tests link no library from the tree: the code under test is
-# header-only, and a sanitizer flag inherited from a library target would
-# stop valgrind.  -fno-sanitize=all removes a sanitizer flag that a preset
+# instead.  The tests link no library from the tree that compiles code: the
+# code under test is header-only, and a sanitizer flag inherited from a
+# library target would stop valgrind.  They link the INTERFACE library
+# crucible_warnings, which gives the warning flags of the tree and -Werror
+# and no code flag.  -fno-sanitize=all removes a sanitizer flag that a preset
 # puts in CMAKE_CXX_FLAGS.
 #
 # crucible_release_code_target() of cmake/CodeFlags.cmake gives each test
@@ -59,6 +61,7 @@ target_compile_options(ct_dudect PRIVATE
   -O3 -march=native -DNDEBUG -fno-sanitize=all
   -freflection -fcontracts -fannotations-on-definition-only -fcontract-evaluation-semantic=observe)
 crucible_release_code_target(ct_dudect)
+target_link_libraries(ct_dudect PRIVATE crucible_warnings)
 target_link_options(ct_dudect PRIVATE -fno-sanitize=all)
 
 # Registers the check of the code flags of TARGETS and its self-test.  The
@@ -111,9 +114,14 @@ function(ct_taint_test source opt)
   set(name ${source}_${opt})
   add_executable(${name} ${source}.cpp ${CMAKE_SOURCE_DIR}/src/fixy/check/Check.cpp
                  ${CMAKE_SOURCE_DIR}/src/fixy/os/ExitHooks.cpp ${CRUCIBLE_HANDLER_SOURCES})
-  target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/include ${CRUCIBLE_VALGRIND_INCLUDE})
+  # valgrind.h comes from outside the tree, and its client-request macros
+  # hold casts of C, so its directory is a system directory: the warnings of
+  # crucible_warnings stop at that header, as at each header of the toolchain.
+  target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+  target_include_directories(${name} SYSTEM PRIVATE ${CRUCIBLE_VALGRIND_INCLUDE})
   target_compile_options(${name} PRIVATE -${opt} ${CRUCIBLE_CT_TAINT_FLAGS})
   crucible_release_code_target(${name})
+  target_link_libraries(${name} PRIVATE crucible_warnings)
   target_link_options(${name} PRIVATE -fno-sanitize=all)
   set(_valgrind ${CRUCIBLE_VALGRIND} --tool=memcheck -q)
   crucible_script_test(NAME ${name}
