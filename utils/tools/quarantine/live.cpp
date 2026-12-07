@@ -2392,13 +2392,12 @@ private:
         // object of it (can_own_object), so such a result keeps the loan.  A
         // linear object that a consuming call takes by an rvalue reference ends
         // in the call, so its place holds no object that the result can borrow.
-        // But a result whose target can be the linear class itself, as a Ref of
-        // the argument, reads the consumed object, so it keeps the loan of the
-        // place.
+        // But a result whose target can be the linear class itself or a base of
+        // it, as a Ref of the argument or a View of its base part, reads the
+        // consumed object, so it keeps the loan of the place.
         tree const linear = is_consuming_call && is_linear_class(held) ? element_class(held) : NULL_TREE;
         bool const is_linear_consumed =
-            linear != NULL_TREE
-            && !can_name_one_object(types_named_by(result), TypeSet{static_cast<unsigned>(TYPE_UID(linear))});
+            linear != NULL_TREE && !can_name_one_object(types_named_by(result), class_ids(linear));
         if ((is_consumed && !is_indirect_type(result))
             || (is_rvalue_reference(parameter) && (can_own_object(result, held) || is_linear_consumed))) {
             return loans_in(argument);

@@ -1,0 +1,187 @@
+// The two engines of "two targets meet" give one answer: targets_meet_ of
+// foundation/core/CaptureStore.h, which the static_asserts state, and
+// can_name_one_object of route.cpp over the targets of a borrow, with the
+// erased targets of is_erased_type.  A door takes a linear object of the class
+// L by an rvalue reference and gives a View of T.  The result keeps the loan
+// of the place of the object only when T can name an object of L, and then a
+// read after the end of the scope of the object is a stale borrow.  So the
+// lines name the pairs that meet, and a pair whose two answers differ adds or
+// drops a line.
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/core/CaptureStore.h>
+#include <foundation/core/Region.h>
+
+#include <cstddef>
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Base {
+    int value{};
+};
+struct Bits {
+    unsigned : 4;
+    unsigned : 4;
+};
+enum class Small : unsigned char { zero };
+
+template <class T>
+struct [[= ::foundation::linear::linear{}]] Holds {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+    T part{};
+    constexpr Holds() noexcept = default;
+    constexpr Holds(Holds&&) noexcept = default;
+    constexpr Holds& operator=(Holds&&) noexcept = default;
+    Holds(const Holds&) = delete;
+};
+
+struct [[= ::foundation::linear::linear{}]] Derived : Base {
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+    int more{};
+    constexpr Derived() noexcept = default;
+    constexpr Derived(Derived&&) noexcept = default;
+    constexpr Derived& operator=(Derived&&) noexcept = default;
+    Derived(const Derived&) = delete;
+};
+
+// Meet: an erased target, the class itself and a base of the class.
+static_assert(fc::detail::targets_meet_(^^char, ^^Holds<char>));
+static_assert(fc::detail::targets_meet_(^^signed char, ^^Holds<signed char>));
+static_assert(fc::detail::targets_meet_(^^unsigned char, ^^Holds<unsigned char>));
+static_assert(fc::detail::targets_meet_(^^std::byte, ^^Holds<std::byte>));
+static_assert(fc::detail::targets_meet_(^^Base, ^^Derived) && fc::detail::targets_meet_(^^Derived, ^^Base));
+static_assert(fc::detail::targets_meet_(^^Holds<int>, ^^Holds<int>) && fc::detail::targets_meet_(^^Derived, ^^Derived));
+// No meet: typed targets of other types, and char8_t, which has no licence to
+// name the bytes of an object.
+static_assert(!fc::detail::targets_meet_(^^int, ^^Holds<int>));
+static_assert(!fc::detail::targets_meet_(^^char8_t, ^^Holds<char8_t>));
+static_assert(!fc::detail::targets_meet_(^^Small, ^^Holds<Small>));
+static_assert(!fc::detail::targets_meet_(^^bool, ^^Holds<bool>));
+// The known difference: the base reads a class with no readable member as an
+// erased target, and the plugin reads its fields as a typed target.
+static_assert(fc::detail::targets_meet_(^^Bits, ^^Holds<Bits>));
+
+fc::View<int const> int_door(Holds<int>&& object) noexcept;
+unsigned long int_view() noexcept {
+    fc::View<int const> view{};
+    {
+        Holds<int> object{};
+        view = int_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<char const> char_door(Holds<char>&& object) noexcept;
+unsigned long char_view() noexcept {
+    fc::View<char const> view{};
+    {
+        Holds<char> object{};
+        view = char_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<signed char const> signed_char_door(Holds<signed char>&& object) noexcept;
+unsigned long signed_char_view() noexcept {
+    fc::View<signed char const> view{};
+    {
+        Holds<signed char> object{};
+        view = signed_char_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<unsigned char const> unsigned_char_door(Holds<unsigned char>&& object) noexcept;
+unsigned long unsigned_char_view() noexcept {
+    fc::View<unsigned char const> view{};
+    {
+        Holds<unsigned char> object{};
+        view = unsigned_char_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<char8_t const> char8_door(Holds<char8_t>&& object) noexcept;
+unsigned long char8_view() noexcept {
+    fc::View<char8_t const> view{};
+    {
+        Holds<char8_t> object{};
+        view = char8_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<std::byte const> byte_door(Holds<std::byte>&& object) noexcept;
+unsigned long byte_view() noexcept {
+    fc::View<std::byte const> view{};
+    {
+        Holds<std::byte> object{};
+        view = byte_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<Small const> small_door(Holds<Small>&& object) noexcept;
+unsigned long small_view() noexcept {
+    fc::View<Small const> view{};
+    {
+        Holds<Small> object{};
+        view = small_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<bool const> bool_door(Holds<bool>&& object) noexcept;
+unsigned long bool_view() noexcept {
+    fc::View<bool const> view{};
+    {
+        Holds<bool> object{};
+        view = bool_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<Bits const> bits_door(Holds<Bits>&& object) noexcept;
+unsigned long bits_view() noexcept {
+    fc::View<Bits const> view{};
+    {
+        Holds<Bits> object{};
+        view = bits_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<Base const> base_door(Derived&& object) noexcept;
+unsigned long base_view() noexcept {
+    fc::View<Base const> view{};
+    {
+        Derived object{};
+        view = base_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<Holds<int> const> self_door(Holds<int>&& object) noexcept;
+unsigned long self_view() noexcept {
+    fc::View<Holds<int> const> view{};
+    {
+        Holds<int> object{};
+        view = self_door(std::move(object));
+    }
+    return view.size();
+}
+
+fc::View<Derived const> derived_door(Derived&& object) noexcept;
+unsigned long derived_view() noexcept {
+    fc::View<Derived const> view{};
+    {
+        Derived object{};
+        view = derived_door(std::move(object));
+    }
+    return view.size();
+}
+
+}  // namespace planted

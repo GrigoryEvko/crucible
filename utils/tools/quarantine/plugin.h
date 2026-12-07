@@ -2314,6 +2314,10 @@ const BorrowRoute& borrow_route(tree result, tree held);
 // lives until the next begin_route_reading().
 const TargetSet& borrow_targets(tree type);
 const TypeSet& types_named_by(tree type);
+// The TYPE_UID of the class of TYPE and of each base of it at each depth
+// (route.cpp), as the ids of a target of that class hold them.  An object of
+// the class meets a borrow of a base and of the class.
+TypeSet class_ids(tree type);
 // True when a borrow of the types NAMED and a borrow of the types LENT can name one
 // object.  A set that holds ~0U meets each set that is not empty.
 bool can_name_one_object(const TypeSet& named, const TypeSet& lent);

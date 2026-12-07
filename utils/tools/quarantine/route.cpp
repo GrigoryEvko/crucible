@@ -19,7 +19,9 @@
 //     The targets of a result are the types that its pointers name, also in the
 //     fields and in the arguments of an owner, in each type argument of an owner of
 //     its storage, and in the statement of a refers mark.  A pointer to void, to a
-//     character or to std::byte can name each object.  A pointer of a class of the
+//     character or to std::byte can name each object, and char8_t is a typed
+//     target.  The target of a class meets each target of its bases, in each
+//     direction, as targets_meet_ of foundation/core/CaptureStore.h reads them.  A pointer of a class of the
 //     base that states its storage (states_its_storage) names that storage, so a
 //     target of one byte there is a typed target.  A pointer to void of such a
 //     class, and of a class of the base that states names_data_bytes{}
@@ -423,10 +425,14 @@ bool is_byte_enumeration(tree type) {
         && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(TYPE_NAME(type))), "byte") == 0 && is_std_scope(TYPE_NAME(type));
 }
 
-// True for void, a type of one byte and std::byte.
+// True for void, an integer type of one byte and std::byte: char, signed char
+// and unsigned char can name the bytes of each object.  char8_t has no such
+// licence in C++, so it is a typed target, as is_erased_target_ of
+// foundation/core/CaptureStore.h reads it.
 bool is_erased_type(tree type) {
-    return VOID_TYPE_P(type) || (TREE_CODE(type) == INTEGER_TYPE && TYPE_PRECISION(type) == BITS_PER_UNIT)
-        || is_byte_enumeration(type);
+    bool const is_one_byte_integer = TREE_CODE(type) == INTEGER_TYPE && TYPE_PRECISION(type) == BITS_PER_UNIT
+                                  && TYPE_MAIN_VARIANT(type) != char8_type_node;
+    return VOID_TYPE_P(type) || is_one_byte_integer || is_byte_enumeration(type);
 }
 
 // True for a class whose values own the storage that its pointers name.
@@ -506,6 +512,30 @@ enum class ByteTarget : std::uint8_t {
     data_bytes,
 };
 
+// Adds the TYPE_UID of each base of the class TYPE, at each depth, to SET.  A
+// borrow of a class can name the part of a base in it, and a cast down gives a
+// borrow of the class from a borrow of a base, so the targets of a class and of
+// its bases meet, as targets_meet_ of foundation/core/CaptureStore.h reads them.
+// An incomplete class adds no base.  It counts no unread part either: a
+// target of an incomplete class is common, and an open answer would keep each
+// body that reads it waiting for the end of the unit, where an error of the
+// unit stops the judgment.  So a borrow of a class that the unit completes
+// after an answer was kept meets no base of it until the end of the unit.
+// Complexity: linear in the bases of the class.
+void add_base_ids(tree type, TypeSet& set) {
+    if (!CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type)) {
+        return;
+    }
+    tree const binfo = TYPE_BINFO(type);
+    for (unsigned index = 0; binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+        tree const base = TYPE_MAIN_VARIANT(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)));
+        if (!has_id(set, TYPE_UID(base))) {
+            add_id(set, TYPE_UID(base));
+            add_base_ids(base, set);
+        }
+    }
+}
+
 // Adds the target of a pointer to SET.  POINTEE is the type of the object of the
 // pointer with its qualifiers.  A pointer to const void names each object.  A
 // pointer to void with no const names each object that the code can write
@@ -534,6 +564,7 @@ void add_target(tree pointee, TargetSet& set, ByteTarget bytes) {
     }
     if (!is_one_byte_type(target) || bytes == ByteTarget::own_storage) {
         add_id(set.ids, TYPE_UID(target));
+        add_base_ids(target, set.ids);
         add_typed(set, target);
         return;
     }
@@ -1239,6 +1270,17 @@ const TargetSet& borrow_targets(tree type) {
 }
 
 const TypeSet& types_named_by(tree type) { return borrow_targets(type).ids; }
+
+TypeSet class_ids(tree type) {
+    TypeSet set;
+    tree const object = element_class(type);
+    if (object == NULL_TREE) {
+        return set;
+    }
+    add_id(set, TYPE_UID(object));
+    add_base_ids(object, set);
+    return set;
+}
 
 bool can_name_one_object(const TypeSet& named, const TypeSet& lent) {
     bool const is_erased = has_id(named, kErasedType) || has_id(lent, kErasedType);

@@ -1,0 +1,42 @@
+# The two engines of "two targets meet" give one answer for each pair of the
+# table: targets_meet_ of foundation/core/CaptureStore.h, which the
+# static_asserts of the unit table state, and can_name_one_object of route.cpp
+# over the targets of a borrow, with the erased targets of is_erased_type.  A
+# door takes a linear object by an rvalue reference and gives a View, and a
+# read of the View after the end of the scope of the object is a stale borrow
+# only when the target of the View can name an object of the linear class.
+# So the lines name the pairs that meet: char (84), signed char (94),
+# unsigned char (104), std::byte (124), a base of the class (164), the class
+# itself (174) and a derived class itself (184).  int (74), char8_t (114), an
+# enumeration of unsigned char (134) and bool (144) give no line.  The class
+# of unnamed bit-fields (154) is the known difference: the base reads a class
+# with no readable member as an erased target, which meets each target, and
+# the plugin reads its fields as a typed target.  The plugin of main read
+# char8_t as an erased target (a line at 114) and read no base of a class
+# (no line at 164), so the View of the base part of a linear object was read
+# after the end of the object with no line.  The names of std::byte are lines
+# of the rule quarantine.
+
+compile table src/table.cpp must-consume=on
+flag table -freflection
+exit table fail
+finding table quarantine std-entity src/table.cpp:54:48 | std::byte
+finding table quarantine std-entity src/table.cpp:54:67 | std::byte
+finding table view-escape stale-borrow src/table.cpp:84:12 | borrow of object in view after the end of the scope of object
+finding table view-escape stale-borrow src/table.cpp:94:12 | borrow of object in view after the end of the scope of object
+finding table view-escape stale-borrow src/table.cpp:104:12 | borrow of object in view after the end of the scope of object
+finding table quarantine std-object src/table.cpp:117:27 | std::byte
+finding table quarantine std-object src/table.cpp:117:56 | std::byte
+finding table quarantine std-object src/table.cpp:119:31 | std::byte
+finding table quarantine std-object src/table.cpp:121:26 | std::byte
+finding table view-escape stale-borrow src/table.cpp:124:12 | borrow of object in view after the end of the scope of object
+finding table view-escape stale-borrow src/table.cpp:164:12 | borrow of object in view after the end of the scope of object
+finding table view-escape stale-borrow src/table.cpp:174:12 | borrow of object in view after the end of the scope of object
+finding table view-escape stale-borrow src/table.cpp:184:12 | borrow of object in view after the end of the scope of object
+error table src/table.cpp:84 | this use reads a borrow of object in view after the end of the scope of object
+error table src/table.cpp:94 | this use reads a borrow of object in view after the end of the scope of object
+error table src/table.cpp:104 | this use reads a borrow of object in view after the end of the scope of object
+error table src/table.cpp:124 | this use reads a borrow of object in view after the end of the scope of object
+error table src/table.cpp:164 | this use reads a borrow of object in view after the end of the scope of object
+error table src/table.cpp:174 | this use reads a borrow of object in view after the end of the scope of object
+error table src/table.cpp:184 | this use reads a borrow of object in view after the end of the scope of object
