@@ -5,6 +5,7 @@
 #include <foundation/Brand.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/List.h>
@@ -444,3 +445,71 @@ static_assert(!core::detail::type_parts_v<NamedOutside<int const, long>>.is_borr
 static_assert(core::detail::type_parts_v<OwnerOutside>.borrow_target == std::meta::info{});
 
 }  // namespace type_parts_outside_checks
+
+// The member check of a named class (check_member_brands_) passes each class
+// that holds its brands as the rules state, and held_brands_v names the brands
+// that a value of a class holds.  The fixtures neg_core_member_* of
+// test/foundation/neg give each refusal.
+namespace member_brand_checks {
+
+namespace core = ::foundation::core;
+
+template <class Brand>
+struct Stamp {
+    int value = 0;
+};
+
+template <class Value>
+struct Holding {
+    Value value;
+};
+
+// The one member arena of a member tag that the class nests.
+struct Owner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
+    core::EpochArena<Scratch> scratch =
+        core::mint_epoch_arena<Scratch>(core::Quantity<core::unit::Byte, std::size_t>{4096});
+    core::BumpArena<Bump> bump = core::mint_bump_arena<Bump>(core::Quantity<core::unit::Byte, std::size_t>{4096});
+};
+
+using ScratchEpoch = core::EpochOf<Owner::Scratch>;
+
+// A carrier of the epoch brand holds the brand in its members, also through a
+// public base.
+struct Carrier {
+    using brand_type = ScratchEpoch;
+    Stamp<ScratchEpoch> stamp{};
+};
+struct DerivedCarrier : Carrier {
+    core::Option<Stamp<ScratchEpoch>> more{};
+};
+
+// A member that names an arena by a borrow names an arena that a different
+// object holds, so it takes no member tag.
+struct Viewer {
+    core::Option<core::Ref<Holding<core::EpochArena<Owner::Scratch>>>> scratch{};
+};
+
+// Each read of the kept parts below runs the member check of its class.  A
+// class that is no specialization lists its members from the start.
+static_assert(core::detail::type_parts_v<Owner>.member_start == 0);
+static_assert(core::detail::type_parts_v<Carrier>.member_start == 0);
+static_assert(core::detail::type_parts_v<DerivedCarrier>.member_start == 0);
+static_assert(core::detail::type_parts_v<Viewer>.member_start == 0);
+
+using core::detail::bit_of_;
+using core::detail::held_brands_v;
+using core::detail::HeldBrand;
+static_assert(held_brands_v<ScratchEpoch> == bit_of_(HeldBrand::epoch));
+static_assert(held_brands_v<Stamp<ScratchEpoch>> == bit_of_(HeldBrand::epoch));
+static_assert(held_brands_v<Carrier> == bit_of_(HeldBrand::epoch));
+static_assert(held_brands_v<DerivedCarrier> == bit_of_(HeldBrand::epoch));
+static_assert(held_brands_v<core::EpochArena<Owner::Scratch>> == bit_of_(HeldBrand::member_arena));
+static_assert(held_brands_v<Holding<Holding<core::BumpArena<Owner::Bump>>>> == bit_of_(HeldBrand::member_arena));
+static_assert(held_brands_v<core::Ref<Holding<core::EpochArena<Owner::Scratch>>>> == 0);
+static_assert(held_brands_v<Stamp<CRUCIBLE_SCOPE_BRAND>> == bit_of_(HeldBrand::scope));
+static_assert(held_brands_v<Owner> == 0);
+static_assert(held_brands_v<int> == 0);
+
+}  // namespace member_brand_checks

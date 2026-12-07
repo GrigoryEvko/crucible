@@ -1118,6 +1118,422 @@ consteval void list_family_members_(PartList<Room>& list, std::meta::info type) 
     }
 }
 
+// The brands that a value of one class holds, one bit each, for the member
+// check of a named class (check_member_brands_): an epoch brand, an arena of a
+// member tag that the value holds as an owner, and a scope brand.
+enum class HeldBrand : unsigned char {
+    epoch = 1,
+    member_arena = 2,
+    scope = 4,
+};
+
+[[nodiscard]] consteval unsigned char bit_of_(HeldBrand brand) { return static_cast<unsigned char>(brand); }
+
+// True for an epoch brand: a class with the mark epoch_brand of
+// foundation/Brand.h, the class template EpochOf of
+// foundation/core/BumpArena.h.  A specialization of a defined template shows
+// the mark of its template also when no code instantiates it.
+[[nodiscard]] consteval bool is_epoch_brand_(std::meta::info type) {
+    return std::meta::is_class_type(type)
+        && ::foundation::reflect::carries_annotation(type, ^^::foundation::brand::epoch_brand);
+}
+
+// The epoch brand that the class states as its member brand_type, also
+// through a public base: the class is a carrier of that brand.  Null for each
+// other class, and for a class that is not complete at the first read, which
+// the read does not complete.
+template <class Class>
+consteval std::meta::info read_named_epoch_brand_() {
+    if constexpr (std::meta::is_complete_type(^^Class)) {
+        if constexpr (requires { typename Class::brand_type; }) {
+            std::meta::info const brand = std::meta::dealias(std::meta::remove_cv(^^typename Class::brand_type));
+            if (is_epoch_brand_(brand)) return brand;
+        }
+    }
+    return std::meta::info{};
+}
+
+template <class Class>
+inline constexpr std::meta::info named_epoch_brand_v = read_named_epoch_brand_<Class>();
+
+// The epoch brand that the class names as its member brand_type.
+[[nodiscard]] consteval std::meta::info named_epoch_brand_of_(std::meta::info type) {
+    std::meta::info const arguments[] = {type};
+    return std::meta::extract<std::meta::info>(std::meta::substitute(^^named_epoch_brand_v, arguments));
+}
+
+// True for a class whose members the read of the brands of a value walks: a
+// class with no name, such as a closure, or a class inside a function body.
+[[nodiscard]] consteval bool walks_fields_of_(std::meta::info type) {
+    if (!std::meta::has_identifier(type)) return true;
+    std::meta::info scope = type;
+    while (std::meta::has_parent(scope)) {
+        scope = std::meta::parent_of(scope);
+        if (std::meta::is_function(scope)) return true;
+        if (std::meta::is_namespace(scope)) return false;
+    }
+    return false;
+}
+
+// The depth of the walk of the epoch brands of a type.  A deeper type holds no
+// brand for the walk.
+inline constexpr int brand_walk_depth = 64;
+
+// Adds each epoch brand that a value of the type holds to the list, one time
+// each: an epoch brand, a brand in a type argument at each depth, through a
+// reference, a pointer and an array, the brand that a carrier names, and a
+// brand in a field of a closure or of a class inside a function body.  seen
+// holds each class that the walk entered.  Complexity: linear in the distinct
+// classes of the walk, each with its type arguments and the fields that it
+// walks.
+consteval void collect_epoch_brands_(std::meta::info spelled, std::vector<std::meta::info>& brands,
+                                     std::vector<std::meta::info>& seen, int depth) {
+    std::meta::info type = std::meta::dealias(std::meta::remove_cvref(std::meta::dealias(spelled)));
+    while (std::meta::is_pointer_type(type) || std::meta::is_array_type(type)) {
+        type = std::meta::is_pointer_type(type) ? std::meta::remove_pointer(type) : std::meta::remove_all_extents(type);
+        type = std::meta::dealias(std::meta::remove_cv(type));
+    }
+    if (depth > brand_walk_depth || !std::meta::is_class_type(type)) return;
+    if (is_epoch_brand_(type)) {
+        for (std::size_t index = 0; index < brands.size(); ++index) {
+            if (brands[index] == type) return;
+        }
+        brands.push_back(type);
+        return;
+    }
+    for (std::size_t index = 0; index < seen.size(); ++index) {
+        if (seen[index] == type) return;
+    }
+    seen.push_back(type);
+    if (std::meta::has_template_arguments(type)) {
+        std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            if (std::meta::is_type(arguments[index])) collect_epoch_brands_(arguments[index], brands, seen, depth + 1);
+        }
+    }
+    std::meta::info const named = named_epoch_brand_of_(type);
+    if (named != std::meta::info{}) collect_epoch_brands_(named, brands, seen, depth + 1);
+    if (!walks_fields_of_(type) || !std::meta::is_complete_type(type)) return;
+    std::vector<std::meta::info> const fields =
+        std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked());
+    for (std::size_t index = 0; index < fields.size(); ++index) {
+        collect_epoch_brands_(std::meta::type_of(fields[index]), brands, seen, depth + 1);
+    }
+}
+
+// True for a borrow class: a class that states refers{}, refers_unique{} or
+// refers_deep{} of foundation/Transfer.h.
+[[nodiscard]] consteval bool states_borrow_(std::vector<std::meta::info> const& annotations) {
+    namespace tr = ::foundation::transfer;
+    for (std::size_t index = 0; index < annotations.size(); ++index) {
+        std::meta::info const mark = std::meta::dealias(std::meta::remove_cv(std::meta::type_of(annotations[index])));
+        if (mark == ^^tr::refers || mark == ^^tr::refers_unique || mark == ^^tr::refers_deep) return true;
+    }
+    return false;
+}
+
+// The member tag of an owner of a member tag: a class with the mark
+// branded_arena of foundation/Brand.h and a type argument with the mark
+// arena_member_brand, such as the first argument of an arena and the brand of
+// a SlotMap.  The first such argument is the tag.  Null for each other class.
+[[nodiscard]] consteval std::meta::info member_arena_tag_(std::meta::info type) {
+    if (!std::meta::has_template_arguments(type)
+        || !::foundation::reflect::carries_annotation(type, ^^::foundation::brand::branded_arena)) {
+        return std::meta::info{};
+    }
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        if (!std::meta::is_type(arguments[index])) continue;
+        std::meta::info const tag = std::meta::dealias(std::meta::remove_cv(arguments[index]));
+        if (std::meta::is_class_type(tag)
+            && ::foundation::reflect::carries_annotation(tag, ^^::foundation::brand::arena_member_brand)) {
+            return tag;
+        }
+    }
+    return std::meta::info{};
+}
+
+// The class that a value of the part holds by value: the element of an array,
+// with its const and its volatile removed.  Null for a reference, a pointer
+// and each type that is no class.
+[[nodiscard]] consteval std::meta::info held_class_(std::meta::info spelled) {
+    std::meta::info const type =
+        std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(std::meta::dealias(spelled))));
+    return std::meta::is_class_type(type) ? type : std::meta::info{};
+}
+
+// The class that a value of the part names at its end: the part with each
+// reference, pointer and array removed, with its const and its volatile
+// removed.  Null for each type that is no class or union.
+[[nodiscard]] consteval std::meta::info named_class_(std::meta::info spelled) {
+    std::meta::info type = std::meta::dealias(std::meta::remove_cvref(std::meta::dealias(spelled)));
+    while (std::meta::is_pointer_type(type) || std::meta::is_array_type(type)) {
+        type = std::meta::is_pointer_type(type) ? std::meta::remove_pointer(type) : std::meta::remove_all_extents(type);
+        type = std::meta::dealias(std::meta::remove_cv(type));
+    }
+    return is_class_or_union_(type) ? type : std::meta::info{};
+}
+
+template <class Class>
+consteval unsigned char read_held_brands_();
+
+// The kept answer of the brands that a value of one class holds.
+template <class Class>
+inline constexpr unsigned char held_brands_v = read_held_brands_<Class>();
+
+// The classes that a pointer to a class that holds a brand converts to, and a
+// pointer to no other class: a brand of each kind, an epoch brand, and an arena
+// of a member tag by value.
+struct HeldBrandTest final {
+    template <class Class>
+        requires(held_brands_v<Class> != 0)
+    consteval HeldBrandTest(Class*) noexcept {}
+};
+
+struct HeldEpochTest final {
+    template <class Class>
+        requires((held_brands_v<Class> & bit_of_(HeldBrand::epoch)) != 0)
+    consteval HeldEpochTest(Class*) noexcept {}
+};
+
+struct HeldMemberArenaTest final {
+    template <class Class>
+        requires((held_brands_v<Class> & bit_of_(HeldBrand::member_arena)) != 0)
+    consteval HeldMemberArenaTest(Class*) noexcept {}
+};
+
+// True when a value of the class holds a brand that the test reads.
+[[nodiscard]] consteval bool holds_brand_(std::meta::info type, std::meta::info test) {
+    return std::meta::is_convertible_type(std::meta::add_pointer(type), test);
+}
+
+// The brands that a value of the class holds.  An epoch brand as for
+// collect_epoch_brands_.  An arena of a member tag that the value holds as an
+// owner: the class itself, and a type argument of a class that states no
+// borrow, at each depth, such as the payload of an Option or of a Box.  A
+// reference, a pointer and a borrow name an arena that a different object
+// holds.  A scope brand as for is_scope_brand_.  A class that is not complete
+// at the first read holds the brands of its type arguments alone.  The reads
+// of the type arguments ask the kept answers of their classes.  The fields of
+// a closure and of a class inside a function body take the walk of
+// collect_epoch_brands_, which asks no kept answer, so no kept answer waits on
+// itself.  Complexity: linear in the type arguments of the class.
+template <class Class>
+consteval unsigned char read_held_brands_() {
+    constexpr std::meta::info type = ^^Class;
+    unsigned char bits = is_scope_brand_(type) ? bit_of_(HeldBrand::scope) : 0;
+    if (is_epoch_brand_(type)) return static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
+    if (named_epoch_brand_v<Class> != std::meta::info{}) {
+        bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
+    }
+    if (std::meta::has_template_arguments(type)) {
+        if (member_arena_tag_(type) != std::meta::info{}) {
+            bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::member_arena));
+        }
+        bool const holds_arguments = !states_borrow_(std::meta::annotations_of(type));
+        std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            if (!std::meta::is_type(arguments[index])) continue;
+            std::meta::info const named = named_class_(arguments[index]);
+            if (named != std::meta::info{} && holds_brand_(named, ^^HeldEpochTest)) {
+                bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
+            }
+            std::meta::info const held = held_class_(arguments[index]);
+            if (holds_arguments && held != std::meta::info{} && !std::meta::is_reference_type(arguments[index])
+                && holds_brand_(held, ^^HeldMemberArenaTest)) {
+                bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::member_arena));
+            }
+        }
+    } else if (walks_fields_of_(type) && std::meta::is_complete_type(type)) {
+        std::vector<std::meta::info> brands;
+        std::vector<std::meta::info> seen;
+        collect_epoch_brands_(type, brands, seen, 0);
+        if (!brands.empty()) bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
+    }
+    return bits;
+}
+
+// The first arena of a member tag that a value of the part holds as an owner
+// (read_held_brands_), or null.  Complexity: linear in the type arguments at
+// each depth that holds such an arena.
+[[nodiscard]] consteval std::meta::info held_member_arena_(std::meta::info spelled) {
+    if (std::meta::is_reference_type(std::meta::dealias(spelled))) return std::meta::info{};
+    std::meta::info const type = held_class_(spelled);
+    if (type == std::meta::info{} || !holds_brand_(type, ^^HeldMemberArenaTest)) return std::meta::info{};
+    if (member_arena_tag_(type) != std::meta::info{}) return type;
+    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        if (!std::meta::is_type(arguments[index])) continue;
+        std::meta::info const arena = held_member_arena_(arguments[index]);
+        if (arena != std::meta::info{}) return arena;
+    }
+    return std::meta::info{};
+}
+
+// The refusals of the member check of a named class.  The check reads a
+// specialization of a variable below, which stops the build.  The two messages
+// of each give the rule and the member.
+//
+// A carrier of an epoch brand, a class that names the brand as its member
+// brand_type, holds the brand.  So a member whose type is a carrier stops the
+// build in a class that does not name the same brand, as the kind
+// epoch-member of the quarantine plugin reads it.
+template <std::meta::info Member>
+consteval bool refuse_epoch_member_() {
+    static_assert(Member == std::meta::info{},
+                  "brand: a member of this class holds an epoch brand (EpochOf of foundation/core/BumpArena.h), and "
+                  "the class does not name that brand as its member brand_type.  The end of an epoch ends each byte of "
+                  "the brand, so the member would outlive them: keep the value inside the body of with_epoch, or state "
+                  "using brand_type = the brand in the class or a public base.  The next message names the member");
+    static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
+    return false;
+}
+
+template <std::meta::info Member>
+inline constexpr bool epoch_member_refusal_ = refuse_epoch_member_<Member>();
+
+template <std::meta::info Member>
+consteval bool refuse_wrapped_arena_member_() {
+    static_assert(Member == std::meta::info{},
+                  "brand: a member of this class holds an arena of a member tag inside a different type, such as an "
+                  "Option, a Box or an array of it.  The member tag names the one arena that the class holds as a "
+                  "member of the arena type itself (arena_member_brand of foundation/Brand.h): hold the arena as the "
+                  "member, or give the arena a family tag.  The next message names the member");
+    static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
+    return false;
+}
+
+template <std::meta::info Member>
+inline constexpr bool wrapped_arena_member_refusal_ = refuse_wrapped_arena_member_<Member>();
+
+template <std::meta::info Member>
+consteval bool refuse_foreign_arena_tag_() {
+    static_assert(Member == std::meta::info{},
+                  "brand: a member of this class is an arena of a member tag that is no nested class of the class.  A "
+                  "member tag names the one arena of the class that nests it (arena_member_brand of "
+                  "foundation/Brand.h): declare the tag inside this class, or give the arena a family tag.  The next "
+                  "message names the member");
+    static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
+    return false;
+}
+
+template <std::meta::info Member>
+inline constexpr bool foreign_arena_tag_refusal_ = refuse_foreign_arena_tag_<Member>();
+
+template <std::meta::info Member>
+consteval bool refuse_second_arena_member_() {
+    static_assert(Member == std::meta::info{},
+                  "brand: two members of this class hold an arena of one member tag, so the two arenas share the "
+                  "brand, and a Ref of one fits a field that names the other (arena_member_brand of "
+                  "foundation/Brand.h): give each arena its own nested member tag.  The next message names the second "
+                  "member");
+    static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
+    return false;
+}
+
+template <std::meta::info Member>
+inline constexpr bool second_arena_member_refusal_ = refuse_second_arena_member_<Member>();
+
+template <std::meta::info Tag>
+consteval bool refuse_unnamed_arena_tag_() {
+    static_assert(Tag == std::meta::info{},
+                  "brand: this class nests a member tag (arena_member_brand of foundation/Brand.h), and no member of "
+                  "the class is an arena of the tag.  A member tag names the one arena that the class holds as a "
+                  "member: add the member arena, or remove the tag.  The next message names the tag");
+    static_assert(Tag == std::meta::info{}, std::meta::display_string_of(Tag));
+    return false;
+}
+
+template <std::meta::info Tag>
+inline constexpr bool unnamed_arena_tag_refusal_ = refuse_unnamed_arena_tag_<Tag>();
+
+template <std::meta::info Member>
+consteval bool refuse_scope_member_() {
+    static_assert(Member == std::meta::info{},
+                  "brand: a member of this named class holds a scope brand (CRUCIBLE_SCOPE_BRAND of "
+                  "foundation/Brand.h), such as a borrow of a frame.  A scope brand names one call of its mint, and an "
+                  "object of a named class can outlive that call: keep the value a local of the body of the mint.  The "
+                  "next message names the member");
+    static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
+    return false;
+}
+
+template <std::meta::info Member>
+inline constexpr bool scope_member_refusal_ = refuse_scope_member_<Member>();
+
+// Stops the build with the refusal for the member.
+consteval void stop_at_member_(std::meta::info refusal, std::meta::info member) {
+    std::meta::info const arguments[] = {std::meta::reflect_constant(member)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(refusal, arguments)));
+}
+
+// Stops the build when a data member of the named class holds a brand that a
+// member of the class cannot hold: a scope brand, an epoch brand that the class
+// does not name as its member brand_type, and an arena of a member tag that is
+// no member of the arena type itself, whose tag is no nested class of the
+// class, or whose tag a second member names.  Each nested member tag of the
+// class names one member.  The check reads the members that list_parts_ read,
+// one test of a kept answer for each member that names a class, and the
+// members of the class for its nested tags.  The kinds scope-static,
+// arena-member and epoch-member of the quarantine plugin read the rest: a
+// static and a local object, a specialization, a class with no name, and a
+// class that no walk reads.  Complexity: linear in the members of the class,
+// and in the type arguments of each member that holds a brand.
+consteval void check_member_brands_(std::meta::info type, std::vector<std::meta::info> const& members) {
+    std::vector<std::meta::info> named_tags;
+    std::meta::info carried{};
+    bool has_carried = false;
+    for (std::size_t index = 0; index < members.size(); ++index) {
+        std::meta::info const member = members[index];
+        std::meta::info const declared = std::meta::dealias(std::meta::type_of(member));
+        if (std::meta::is_arithmetic_type(declared) || std::meta::is_enum_type(declared)) continue;
+        std::meta::info const named = named_class_(declared);
+        if (named == std::meta::info{} || !holds_brand_(named, ^^HeldBrandTest)) continue;
+        if (is_scope_brand_(named)) stop_at_member_(^^scope_member_refusal_, member);
+        if (holds_brand_(named, ^^HeldEpochTest)) {
+            if (!has_carried) {
+                carried = named_epoch_brand_of_(type);
+                has_carried = true;
+            }
+            std::vector<std::meta::info> brands;
+            std::vector<std::meta::info> seen;
+            collect_epoch_brands_(declared, brands, seen, 0);
+            for (std::size_t brand = 0; brand < brands.size(); ++brand) {
+                if (brands[brand] != carried) {
+                    stop_at_member_(^^epoch_member_refusal_, member);
+                    break;
+                }
+            }
+        }
+        std::meta::info const arena = held_member_arena_(declared);
+        if (arena == std::meta::info{}) continue;
+        std::meta::info const tag = member_arena_tag_(arena);
+        bool is_named_again = false;
+        for (std::size_t seen_tag = 0; seen_tag < named_tags.size(); ++seen_tag) {
+            is_named_again = is_named_again || named_tags[seen_tag] == tag;
+        }
+        if (std::meta::dealias(std::meta::remove_cv(declared)) != arena) {
+            stop_at_member_(^^wrapped_arena_member_refusal_, member);
+        } else if (std::meta::parent_of(tag) != type) {
+            stop_at_member_(^^foreign_arena_tag_refusal_, member);
+        } else if (is_named_again) {
+            stop_at_member_(^^second_arena_member_refusal_, member);
+        }
+        if (!is_named_again) named_tags.push_back(tag);
+    }
+    std::vector<std::meta::info> const nested = std::meta::members_of(type, std::meta::access_context::unchecked());
+    for (std::size_t index = 0; index < nested.size(); ++index) {
+        std::meta::info const tag = nested[index];
+        if (!std::meta::is_type(tag) || std::meta::is_type_alias(tag) || !std::meta::is_class_type(tag)) continue;
+        if (!::foundation::reflect::carries_annotation(tag, ^^::foundation::brand::arena_member_brand)) continue;
+        bool is_named = false;
+        for (std::size_t seen_tag = 0; seen_tag < named_tags.size(); ++seen_tag) {
+            is_named = is_named || named_tags[seen_tag] == tag;
+        }
+        if (!is_named) stop_at_member_(^^unnamed_arena_tag_refusal_, tag);
+    }
+}
+
 // Lists the parts of the class, and reads its facts.  The class is complete.
 // For the read of each part, a borrow and an owner that are specializations
 // give their arguments and no member, because a walk that asks for their parts
@@ -1150,6 +1566,12 @@ consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::in
     if (parts.hides_members && !lists_held_alone) return;
     bool const has_plain_bases = list_bases_(list, bases);
     bool const has_plain_members = list_members_(parts, list, members);
+    // The read of each part checks the member brands of a named class.  The
+    // held read checks them for a borrow and an owner, whose read of each part
+    // ends before their members.
+    if (!is_specialization && std::meta::has_identifier(type) && (!lists_held_alone || parts.hides_members)) {
+        check_member_brands_(type, members);
+    }
     if (parts.states_class_family) list_family_members_(list, type);
     for (std::size_t index = 0; index < bases.size() && !parts.holds_raw_words; ++index) {
         parts.holds_raw_words = holds_raw_words_(::foundation::reflect::bare_type(std::meta::type_of(bases[index])));

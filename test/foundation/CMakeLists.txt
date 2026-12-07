@@ -5332,6 +5332,45 @@ foundation_neg_compile_test(neg_transfer_number_borrow_names_no_resource
   "static assertion failed: transfer: a class states refers\\{\\}, refers_unique\\{\\} or refers_deep\\{\\}, and it holds no pointer and no reference"
   "static assertion failed: NoResourceRef"
   "this borrow class names no object by a pointer: NoResourceRef")
+# The read of the parts of a named class checks the brands of its members
+# (check_member_brands_ of foundation/core/TypeParts.h).  Each refusal gives
+# its rule and then the member.
+foundation_neg_compile_test(neg_core_member_holds_a_scope_brand
+  "static assertion failed: brand: a member of this named class holds a scope brand"
+  "static assertion failed: Holder::stamp")
+foundation_neg_compile_test(neg_core_member_holds_a_nested_scope_brand
+  "static assertion failed: brand: a member of this named class holds a scope brand"
+  "static assertion failed: Holder::stamp")
+foundation_neg_compile_test(neg_core_member_holds_an_unstated_epoch_brand
+  "static assertion failed: brand: a member of this class holds an epoch brand"
+  "static assertion failed: Holder::stamp")
+foundation_neg_compile_test(neg_core_member_holds_a_second_epoch_brand
+  "static assertion failed: brand: a member of this class holds an epoch brand"
+  "static assertion failed: Holder::second")
+foundation_neg_compile_test(neg_core_member_arena_in_a_wrapper
+  "static assertion failed: brand: a member of this class holds an arena of a member tag inside a different type"
+  "static assertion failed: Holder::scratch")
+foundation_neg_compile_test(neg_core_member_arena_in_a_nested_wrapper
+  "static assertion failed: brand: a member of this class holds an arena of a member tag inside a different type"
+  "static assertion failed: Holder::scratch")
+foundation_neg_compile_test(neg_core_member_arena_of_a_foreign_tag
+  "static assertion failed: brand: a member of this class is an arena of a member tag that is no nested class"
+  "static assertion failed: Holder::scratch")
+foundation_neg_compile_test(neg_core_member_arena_of_a_namespace_tag
+  "static assertion failed: brand: a member of this class is an arena of a member tag that is no nested class"
+  "static assertion failed: Holder::scratch")
+foundation_neg_compile_test(neg_core_member_arenas_share_a_tag
+  "static assertion failed: brand: two members of this class hold an arena of one member tag"
+  "static assertion failed: Holder::second")
+foundation_neg_compile_test(neg_core_member_arenas_of_two_kinds_share_a_tag
+  "static assertion failed: brand: two members of this class hold an arena of one member tag"
+  "static assertion failed: Holder::epochs")
+foundation_neg_compile_test(neg_core_member_tag_names_no_member
+  "static assertion failed: brand: this class nests a member tag"
+  "static assertion failed: Holder::Scratch")
+foundation_neg_compile_test(neg_core_member_second_tag_names_no_member
+  "static assertion failed: brand: this class nests a member tag"
+  "static assertion failed: Holder::Spare")
 foundation_neg_compile_test(neg_core_store_borrow_names_a_writable_target
   "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
