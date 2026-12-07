@@ -7,7 +7,11 @@
 # shows the refusal.  The call outside the door directory is the kind
 # outside-door.  Three helpers NAME_sys
 # issue the primitive.  The helper of a different system call and the helper
-# of an argument that names no enumerator are the kind wrong-helper.
+# of an argument that names no enumerator are the kind wrong-helper.  Two
+# helpers take the call from a key: the read evaluates an immediate
+# invocation, and a constexpr function that is not immediate gives the read
+# no constant, so its helper is the kind wrong-helper.  The empty class Key
+# of the base is the kind unrostered-witness.
 
 compile sentinel src/use.cpp sentinel=include/fixy/os/Raw.h stage=c
 exit sentinel pass
@@ -19,5 +23,9 @@ finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:25:64 | planted::clo
 finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:25:64 | planted::clone3_sys(long int): raw_syscall(write)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:27:75 | planted::chosen_sys(planted::Call, long int): raw_syscall(?)
 finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:27:75 | planted::chosen_sys(planted::Call, long int): raw_syscall(?)
+finding sentinel witness-roster unrostered-witness include/fixy/os/Raw.h:33:8 | planted::Key
+finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:45:85 | planted::write_sys(planted::Key<planted::Call::write>, long int): raw_syscall(write)
+finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:47:87 | planted::clone3_sys(planted::Key<planted::Call::clone3>, long int): raw_syscall(?)
+finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:47:87 | planted::clone3_sys(planted::Key<planted::Call::clone3>, long int): raw_syscall(?)
 finding sentinel syscalls outside-door src/use.cpp:7:45 | planted::outside(long int): planted::raw_syscall
 finding sentinel syscalls raw-syscall src/use.cpp:7:45 | planted::outside(long int): raw_syscall(write)

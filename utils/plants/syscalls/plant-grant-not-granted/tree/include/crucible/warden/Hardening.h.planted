@@ -23,7 +23,7 @@ inline long mlockall_sys(int flags) noexcept {
 }
 
 inline void apply(int cpu) noexcept {
-    (void)::fixy::sched::open_door(cpu);
+    (void)::fixy::sched::open_door({}, {}, cpu);
     (void)::madvise(nullptr, 0, MADV_NORMAL);
     (void)mlock2_sys(0);
     (void)::mlock(nullptr, 0);

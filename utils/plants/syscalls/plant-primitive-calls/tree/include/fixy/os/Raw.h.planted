@@ -26,4 +26,24 @@ inline long clone3_sys(long word) noexcept { return raw_syscall(Call::write, wor
 
 inline long chosen_sys(Call call, long word) noexcept { return raw_syscall(call, word); }
 
+// Two helpers that take the call from a key.  An immediate invocation gives
+// the read its enumerator.  A constexpr function that is not immediate gives
+// the read no constant, so its call names no enumerator.
+template <Call Called>
+struct Key {};
+
+template <Call Called>
+consteval Call called_by(Key<Called>) noexcept {
+    return Called;
+}
+
+template <Call Called>
+constexpr Call computed_by(Key<Called>) noexcept {
+    return Called;
+}
+
+inline long write_sys(Key<Call::write> key, long word) noexcept { return raw_syscall(called_by(key), word); }
+
+inline long clone3_sys(Key<Call::clone3> key, long word) noexcept { return raw_syscall(computed_by(key), word); }
+
 }  // namespace planted

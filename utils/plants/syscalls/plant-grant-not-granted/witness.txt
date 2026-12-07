@@ -1,6 +1,7 @@
 # The grant file issues seven system calls that its alias does not grant,
 # each through a different shape.  Each one is a finding of the kind
-# not-granted at its first site.
+# not-granted at its first site.  A helper NAME_sys of the grant file issues
+# the call of its body, so the site of mlockall is the syscall() of its helper.
 
 compile uses src/uses.cpp rules=utils/rule-table.txt stage=c
 exit uses pass
@@ -21,6 +22,6 @@ finding uses syscalls not-granted include/crucible/warden/Hardening.h:30:18 | mu
 finding uses syscalls not-granted include/crucible/warden/Hardening.h:31:20 | prctl
 finding uses syscalls not-granted include/crucible/warden/Hardening.h:33:21 | close
 finding uses syscalls not-granted include/crucible/warden/Hardening.h:35:20 | ptrace
-finding uses syscalls not-granted include/crucible/warden/Hardening.h:36:23 | mlockall
+finding uses syscalls not-granted include/crucible/warden/Hardening.h:22:21 | mlockall
 finding uses syscalls not-granted include/crucible/warden/Hardening.h:38:4 | munlockall
 finding uses syscalls compared include/crucible/warden/Hardening.h:43:7 | 11 issued, 4 granted

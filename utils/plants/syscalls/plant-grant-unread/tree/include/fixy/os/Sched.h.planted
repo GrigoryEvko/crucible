@@ -1,14 +1,25 @@
 // A planted door: it reads the affinity of the thread, and pins it through
-// the door of fixy/os/CpuPinned.h.
+// the door of fixy/os/CpuPinned.h.  It takes the grant key of each of its two
+// system calls, as each door of fixy/os does, and a grant reads the calls of
+// the door from its keys.
 #pragma once
 
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/CpuPinned.h>
 
 #include <sched.h>
 
+namespace fixy {
+
+template <::fixy::atom::syscall::SyscallId S>
+struct GrantKey {};
+
+}  // namespace fixy
+
 namespace fixy::sched {
 
-inline int open_door(int cpu) noexcept {
+inline int open_door(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
+                     ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity>, int cpu) noexcept {
     cpu_set_t prior;
     CPU_ZERO(&prior);
     if (::sched_getaffinity(0, sizeof(prior), &prior) != 0) {
