@@ -1,10 +1,9 @@
 // A door of a part names its part, so one part of a product type given to two
 // parameters that can write it is one object under two names: a part of a
-// std::tuple, and a part of a Record.
+// std::tuple, and a part at a door of the base with the mark gives_indexed_part.
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
-#include <foundation/core/Index.h>
-#include <foundation/core/Record.h>
+#include <foundation/PlantedParts.h>
 
 #include <tuple>
 
@@ -26,8 +25,8 @@ void same_part_of_a_tuple(std::tuple<Token, Token>& tuple) noexcept {
     write_two(std::get<0>(tuple), std::get<0>(tuple));
 }
 
-void same_part_of_a_record(fc::Record<Token, Token>& parts) noexcept {
-    write_two(parts.at(fc::index<1>()), parts.at(fc::index<1>()));
+void same_part_of_a_product(fc::IndexedParts<Token>& parts) noexcept {
+    write_two(parts.at<1>(), parts.at<1>());
 }
 
 }  // namespace planted

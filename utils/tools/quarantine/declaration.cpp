@@ -2059,14 +2059,21 @@ bool is_null_pointer_constant(tree node) {
 // kObjectPart for the object of a member function, an argument position from
 // 0, or kNoPart when FUNCTION carries no such mark.  A mark on a declaration
 // outside the base, and a mark with a position on a function with an object,
-// give kNoPart.
+// give kNoPart.  The mark gives_indexed_part on a function with an object
+// states a part of that object too.
 constexpr int kNoPart = -2;
 constexpr int kObjectPart = -1;
 
 int marked_part_of(tree function) {
     static tree const name = get_identifier("gives_part");
+    static tree const indexed = get_identifier("gives_indexed_part");
     static tree const transfer = get_identifier("transfer");
     tree const annotation = function_base_annotation(function, name, transfer);
+    bool const has_object = DECL_LANG_SPECIFIC(function) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(function);
+    if (annotation == NULL_TREE && has_object && function_carries_base_annotation(function, indexed, transfer)
+        && in_base_file(function)) {
+        return kObjectPart;
+    }
     if (annotation == NULL_TREE || !in_base_file(function)) {
         return kNoPart;
     }
@@ -2074,7 +2081,6 @@ int marked_part_of(tree function) {
     tree const arguments = info != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(TI_ARGS(info)) : NULL_TREE;
     tree const pack = arguments != NULL_TREE && TREE_VEC_LENGTH(arguments) > 0 ? TREE_VEC_ELT(arguments, 0) : NULL_TREE;
     tree const values = pack != NULL_TREE && ARGUMENT_PACK_P(pack) ? ARGUMENT_PACK_ARGS(pack) : NULL_TREE;
-    bool const has_object = DECL_LANG_SPECIFIC(function) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(function);
     if (values == NULL_TREE || TREE_VEC_LENGTH(values) == 0) {
         return has_object ? kObjectPart : kNoPart;
     }

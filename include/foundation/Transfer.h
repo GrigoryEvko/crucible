@@ -465,6 +465,17 @@ struct refers_by_number final {};
 template <std::size_t... Position>
     requires(sizeof...(Position) <= 1 && ((Position < 64) && ...))
 struct gives_part final {};
+// A member function template whose result names the part of its own object at
+// the constant index of its first template argument, as the at of a Record
+// gives an element of the Record.  The parts at two indices have storage of
+// their own: a product type, never the alternatives of a sum.  Only the
+// quarantine plugin reads the mark, and only on a function of the base: the
+// borrow checks read a call as a loan of that one part, so a change of a
+// different part ends no borrow of it.  The rule escape-doors reads the mark
+// as gives_part with no position.  A mark on a member of a class with the mark
+// sum of foundation/Linear.h, or with a first template argument that is no
+// constant index, states no part.
+struct gives_indexed_part final {};
 
 // A statement of the facts of a class that is only declared, and the seal of
 // a registry of such statements (the opaque types).  is_synchronized states

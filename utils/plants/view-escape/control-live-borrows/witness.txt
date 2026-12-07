@@ -36,7 +36,8 @@
 # unit static_texts a value that holds a StaticText comes from a call with a local,
 # and lives on past the end of the scope of the local (29) and past a change of it
 # (36): a class of the base that states refers_static{} holds no borrow.  In the
-# unit parts a change of a different part leaves a borrow of a part alone: a Record,
+# unit parts a change of a different part leaves a borrow of a part alone: a class
+# of the planted header with the mark gives_indexed_part, which stands for a Record,
 # a std::tuple, a std::pair and a std::array.  In the unit linear_moves a Ref of a
 # linear object reads it before its move.  A View of the heap block of a member of a
 # linear object lives past the move, and a View of an inline array is read before

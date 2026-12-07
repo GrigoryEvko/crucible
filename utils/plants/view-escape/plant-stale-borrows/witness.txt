@@ -132,10 +132,15 @@
 # when the assignment copies the temporary of a call (160).
 #
 # In the unit parts a door of a part lends one part of a product type.  A borrow of a
-# part is stale after an assignment of the same part of a Record (28), after an
-# assignment of the whole Record (35), and after a change of the same part of a
-# std::tuple (42) and of a std::array (49).  The alternatives of a std::variant share
-# storage, so a change of a different alternative ends the borrow (56).
+# part is stale after an assignment of the same part at a door of the base with the
+# mark gives_indexed_part, which stands for Record::at (29), after an assignment of
+# the whole object (36), and after a change of the same part of a std::tuple (43)
+# and of a std::array (50).  The alternatives of a std::variant share storage, so a
+# change of a different alternative ends the borrow (57).  A door of the base that
+# states no part by the mark gives_indexed_part lends the whole object, so a change
+# of a different part ends the borrow: a door with the mark gives_part only (64), a
+# door with the mark gives_indexed_part on a class with the mark sum (71), and a
+# door whose first template argument is a type (78).
 #
 # In the unit linear_moves a move of an object of a linear class leaves it empty, so
 # a Ref of the object from to() is stale after the move (28).  The move changes the
@@ -673,16 +678,22 @@ error numbers src/numbers.cpp:160 | this use reads a borrow of owner in kept aft
 compile parts src/parts.cpp
 flag parts -freflection
 exit parts fail
-finding parts view-escape stale-borrow src/parts.cpp:28:12 | borrow of parts in view after an assignment of parts
-finding parts view-escape stale-borrow src/parts.cpp:35:12 | borrow of parts in view after an assignment of parts
-finding parts view-escape stale-borrow src/parts.cpp:42:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
-finding parts view-escape stale-borrow src/parts.cpp:49:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
-finding parts view-escape stale-borrow src/parts.cpp:56:12 | borrow of sum in view after a call of planted::change with sum, which reaches a function with no body in this unit
-error parts src/parts.cpp:28 | this use reads a borrow of parts in view after an assignment of parts
-error parts src/parts.cpp:35 | this use reads a borrow of parts in view after an assignment of parts
-error parts src/parts.cpp:42 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
-error parts src/parts.cpp:49 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
-error parts src/parts.cpp:56 | this use reads a borrow of sum in view after a call of planted::change with sum, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:29:12 | borrow of parts in view after an assignment of parts
+finding parts view-escape stale-borrow src/parts.cpp:36:12 | borrow of parts in view after an assignment of parts
+finding parts view-escape stale-borrow src/parts.cpp:43:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:50:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:57:12 | borrow of sum in view after a call of planted::change with sum, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:64:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:71:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:78:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+error parts src/parts.cpp:29 | this use reads a borrow of parts in view after an assignment of parts
+error parts src/parts.cpp:36 | this use reads a borrow of parts in view after an assignment of parts
+error parts src/parts.cpp:43 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+error parts src/parts.cpp:50 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+error parts src/parts.cpp:57 | this use reads a borrow of sum in view after a call of planted::change with sum, which reaches a function with no body in this unit
+error parts src/parts.cpp:64 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+error parts src/parts.cpp:71 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+error parts src/parts.cpp:78 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
 
 compile linear_moves src/linear_moves.cpp must-consume=on
 flag linear_moves -freflection

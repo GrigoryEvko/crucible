@@ -149,15 +149,18 @@ struct[[= equal_parts{}]] Record : detail::RecordCells<std::index_sequence_for<T
     // The part at the constant index I, as a member access.  The result
     // types are deduced, because a Record of no part cannot name a part type
     // in a declaration.  The two rvalue forms are deleted, so a reference
-    // into a temporary Record and a move of one part do not compile.
+    // into a temporary Record and a move of one part do not compile.  Each
+    // part is a cell of its own, so a part at one index shares no storage
+    // with a part at a different index (gives_indexed_part).
     template <std::size_t I>
         requires(I < sizeof...(Ts))
-    [[nodiscard]] constexpr auto& at(StaticIndex<I>) & noexcept {
+    [[= ::foundation::transfer::gives_indexed_part{}]] [[nodiscard]] constexpr auto& at(StaticIndex<I>) & noexcept {
         return static_cast<detail::RecordCell<I, Ts...[I]>&>(*this).part;
     }
     template <std::size_t I>
         requires(I < sizeof...(Ts))
-    [[nodiscard]] constexpr auto const& at(StaticIndex<I>) const& noexcept {
+    [[= ::foundation::transfer::gives_indexed_part{}]] [[nodiscard]] constexpr auto const&
+        at(StaticIndex<I>) const& noexcept {
         return static_cast<detail::RecordCell<I, Ts...[I]> const&>(*this).part;
     }
     template <std::size_t I>

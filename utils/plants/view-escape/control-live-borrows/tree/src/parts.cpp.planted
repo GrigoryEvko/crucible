@@ -1,9 +1,10 @@
 // A door of a part lends one part of a product type, so a change of a different
-// part leaves a borrow of the first part alone: Record::at, and std::get of a
-// std::tuple, a std::pair and a std::array.
+// part leaves a borrow of the first part alone: a door of the base with the mark
+// gives_indexed_part, as Record::at carries it, and std::get of a std::tuple, a
+// std::pair and a std::array.  The Record of the repository is outside the root of
+// the control, so a class of the planted header with the mark stands for it.
+#include <foundation/PlantedParts.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/Index.h>
-#include <foundation/core/Record.h>
 
 #include <array>
 #include <tuple>
@@ -12,16 +13,15 @@
 namespace planted {
 
 using ::foundation::core::HeapArray;
-using ::foundation::core::index;
 using Items = HeapArray<int>;
 
 void change(Items& items) noexcept;
 
-unsigned long other_part_of_a_record() noexcept {
-    ::foundation::core::Record<Items, Items> parts{};
-    auto const view = parts.at(index<0>()).view();
-    parts.at(index<1>()) = Items{};
-    change(parts.at(index<1>()));
+unsigned long other_part_of_a_product() noexcept {
+    ::foundation::core::IndexedParts<Items> parts{};
+    auto const view = parts.at<0>().view();
+    parts.at<1>() = Items{};
+    change(parts.at<1>());
     return view.size();
 }
 

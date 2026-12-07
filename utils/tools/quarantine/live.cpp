@@ -62,17 +62,22 @@
 // Parts
 //     A door of a part gives a reference to one part of a product type at the
 //     constant index of its first template argument: std::get of a std::tuple, a
-//     std::pair and a std::array, and Record::at (kPartDoors).  FixedArray::at
-//     gives only a const reference, and each change of an element goes through a
-//     door of the whole array, so a part of it would change no finding.  The loan
+//     std::pair and a std::array (kPartClasses), and a member function that a
+//     base file declares with the mark gives_indexed_part of
+//     foundation/Transfer.h, as Record::at carries it (states_indexed_part).  The
+//     mark states no part on a class with the mark sum of foundation/Linear.h,
+//     and a door whose first template argument is no constant index gives a
+//     loan of its whole object.  FixedArray::at gives only a const reference,
+//     and each change of an element goes through a door of the whole array,
+//     so a part of it would change no finding.  The loan
 //     of a door of a part, and its name as an argument, is the part at that
 //     index, a step with the index.  Two parts of different indices are two
 //     objects.  A part overlaps an element of no index and each field of its
 //     object, because the walk does not map an index to a field.  So a move of
 //     one of them gives the loans of the other one to the new owner too, and the
 //     loans also stay on their place (fail closed).  A sum type, such
-//     as a std::variant or a OneOf, has no row: its alternatives share storage.  A
-//     door with no row gives a loan of its whole object.  An element of an array at
+//     as a std::variant or a OneOf, states no part: its alternatives share
+//     storage.  Each other door gives a loan of its whole object.  An element of an array at
 //     a constant index that is not negative is the part at that index too, so two
 //     constant indices name two objects, and an index that the unit does not know
 //     matches each of them (fail closed).
@@ -1370,42 +1375,40 @@ bool is_placement_address(const std::vector<tree>& operands, std::size_t index) 
 
 // ── The parts ──
 
-// A door that gives a reference to one part of a product type at the constant
-// index of its first template argument: the name of the door, and the namespace
-// and the name of the class of its receiver (the parts).  A row is only for a
-// product type, whose parts have storage of their own.  The alternatives of a sum
-// type, such as a std::variant or a OneOf, share storage, so a door of a sum type
-// is no row, and each door with no row gives a loan of its whole object.
-struct PartDoor {
-    const char* door = nullptr;
-    const char* space = nullptr;  // std, or core for foundation::core
-    const char* receiver = nullptr;
-};
+// The class of the standard library whose get gives a reference to one part at
+// the constant index of its first template argument (the parts).  A row is only
+// for a product type, whose parts have storage of their own.  The alternatives of
+// a sum type, such as a std::variant, share storage, so a door of a sum type is
+// no row, and each door with no row gives a loan of its whole object.  A door of
+// the base states its part by the mark gives_indexed_part (states_indexed_part).
+constexpr const char* kPartClasses[] = {"tuple", "pair", "array"};
 
-constexpr PartDoor kPartDoors[] = {
-    {"get", "std", "tuple"},
-    {"get", "std", "pair"},
-    {"get", "std", "array"},
-    {"at", "core", "Record"},
-};
-
-// True when the class TYPE has the name NAME in the namespace SPACE: std or a
-// namespace inside it, or foundation::core.
-bool is_class_of(tree type, const char* space, const char* name) {
+// True when the class TYPE of the namespace std, or of a namespace inside it,
+// has the name NAME.
+bool is_std_class_of(tree type, const char* name) {
     tree const decl = type != NULL_TREE && CLASS_TYPE_P(type) ? TYPE_NAME(TYPE_MAIN_VARIANT(type)) : NULL_TREE;
-    if (decl == NULL_TREE || DECL_NAME(decl) == NULL_TREE
-        || std::strcmp(IDENTIFIER_POINTER(DECL_NAME(decl)), name) != 0) {
+    return decl != NULL_TREE && DECL_NAME(decl) != NULL_TREE
+        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(decl)), name) == 0 && is_std_scope(decl);
+}
+
+// True when FUNCTION, a member function of the class RECEIVER that a base file
+// declares, carries the mark gives_indexed_part of foundation/Transfer.h, and
+// RECEIVER carries no mark sum of foundation/Linear.h (the parts).  The rule
+// trusts the mark only in a base file.  The alternatives of a sum share storage,
+// so a mark on a door of a sum states no part.
+bool states_indexed_part(tree function, tree receiver) {
+    static tree const transfer = get_identifier("transfer");
+    static tree const mark = get_identifier("gives_indexed_part");
+    static tree const linear = get_identifier("linear");
+    static tree const sum = get_identifier("sum");
+    tree const context = DECL_CONTEXT(function);
+    if (receiver == NULL_TREE || DECL_LANG_SPECIFIC(function) == nullptr || !DECL_OBJECT_MEMBER_FUNCTION_P(function)
+        || context == NULL_TREE || !TYPE_P(context) || TYPE_MAIN_VARIANT(context) != receiver
+        || !function_carries_base_annotation(function, mark, transfer)
+        || carries_base_annotation(TYPE_ATTRIBUTES(receiver), sum, linear)) {
         return false;
     }
-    if (std::strcmp(space, "std") == 0) {
-        return is_std_scope(decl);
-    }
-    tree const core = CP_DECL_CONTEXT(decl);
-    tree const foundation = core != NULL_TREE && TREE_CODE(core) == NAMESPACE_DECL ? CP_DECL_CONTEXT(core) : NULL_TREE;
-    return foundation != NULL_TREE && TREE_CODE(foundation) == NAMESPACE_DECL && DECL_NAME(core) != NULL_TREE
-        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(core)), space) == 0 && DECL_NAME(foundation) != NULL_TREE
-        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(foundation)), "foundation") == 0
-        && CP_DECL_CONTEXT(foundation) == global_namespace;
+    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
 }
 
 // The value of the first template argument of the instance FUNCTION of a function
@@ -1423,10 +1426,12 @@ long template_index_of(tree function) {
              : -1;
 }
 
-// The constant index of the part that a call of CALLEE gives a reference to, when
-// a row of kPartDoors names the door, or -1 (the parts).  The receiver is the
-// object of the first parameter.
+// The constant index of the part that a call of CALLEE gives a reference to, or
+// -1 (the parts): get of the standard library on a class of kPartClasses, or a
+// member function of the base that states its part (states_indexed_part).  The
+// receiver is the object of the first parameter.
 long part_index_of(tree callee) {
+    static tree const get = get_identifier("get");
     tree const type = callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL ? TREE_TYPE(callee) : NULL_TREE;
     if (type == NULL_TREE || TREE_CODE(TREE_TYPE(type)) != REFERENCE_TYPE || TYPE_ARG_TYPES(type) == NULL_TREE
         || DECL_NAME(callee) == NULL_TREE) {
@@ -1434,14 +1439,14 @@ long part_index_of(tree callee) {
     }
     tree const first = TREE_VALUE(TYPE_ARG_TYPES(type));
     tree const receiver = first != NULL_TREE && is_indirect_type(first) ? element_class(TREE_TYPE(first)) : NULL_TREE;
-    bool const is_of_std = is_std_scope(callee);
-    for (const PartDoor& row : kPartDoors) {
-        bool const is_std = std::strcmp(row.space, "std") == 0;
-        bool const is_door = std::strcmp(IDENTIFIER_POINTER(DECL_NAME(callee)), row.door) == 0
-                          && (is_std ? is_of_std
-                                     : DECL_CONTEXT(callee) != NULL_TREE && TYPE_P(DECL_CONTEXT(callee))
-                                           && TYPE_MAIN_VARIANT(DECL_CONTEXT(callee)) == receiver);
-        if (is_door && is_class_of(receiver, row.space, row.receiver)) {
+    if (states_indexed_part(callee, receiver)) {
+        return template_index_of(callee);
+    }
+    if (DECL_NAME(callee) != get || !is_std_scope(callee)) {
+        return -1;
+    }
+    for (const char* name : kPartClasses) {
+        if (is_std_class_of(receiver, name)) {
             return template_index_of(callee);
         }
     }

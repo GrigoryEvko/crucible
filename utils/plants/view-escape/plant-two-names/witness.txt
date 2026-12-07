@@ -11,7 +11,8 @@
 # A door of a holder gives a reference to its token beside the token itself, in
 # a body with no other borrow (68).  In
 # the unit parts a door of a part names its part, so one part given two times is
-# two names: a part of a std::tuple (26) and a part of a Record (30).  In the unit
+# two names: a part of a std::tuple (25) and a part at a door of the planted header
+# with the mark gives_indexed_part, which stands for Record::at (29).  In the unit
 # consumed a try_ door takes a linear handle by an rvalue reference, and it keeps
 # the handle when it fails.  So its successor borrows the handle at its place, and
 # a door that takes the successor beside the whole object that holds the handle
@@ -48,10 +49,10 @@ error hidden src/hidden.cpp:68 | this call gives one object to two parameters: a
 compile parts src/parts.cpp must-consume=on
 flag parts -freflection
 exit parts fail
-finding parts view-escape two-names src/parts.cpp:26:14 | argument 0 and argument 1 of planted::write_two name tuple, a linear planted::Token
-finding parts view-escape two-names src/parts.cpp:30:14 | argument 0 and argument 1 of planted::write_two name parts, a linear planted::Token
-error parts src/parts.cpp:26 | this call gives one object to two parameters: argument 0 and argument 1 of planted::write_two name tuple, a linear planted::Token
-error parts src/parts.cpp:30 | this call gives one object to two parameters: argument 0 and argument 1 of planted::write_two name parts, a linear planted::Token
+finding parts view-escape two-names src/parts.cpp:25:14 | argument 0 and argument 1 of planted::write_two name tuple, a linear planted::Token
+finding parts view-escape two-names src/parts.cpp:29:14 | argument 0 and argument 1 of planted::write_two name parts, a linear planted::Token
+error parts src/parts.cpp:25 | this call gives one object to two parameters: argument 0 and argument 1 of planted::write_two name tuple, a linear planted::Token
+error parts src/parts.cpp:29 | this call gives one object to two parameters: argument 0 and argument 1 of planted::write_two name parts, a linear planted::Token
 
 compile consumed src/consumed.cpp must-consume=on
 flag consumed -freflection

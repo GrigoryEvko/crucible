@@ -1,0 +1,90 @@
+// Classes of the base with a door of a part.  IndexedParts states its part at a
+// constant index by the mark gives_indexed_part, as Record::at does.  Each other
+// door states no part to the borrow checks, so it lends the whole object: a door
+// with the mark gives_part and no mark gives_indexed_part, a door with the mark
+// gives_indexed_part on a class with the mark sum, and a door whose first
+// template argument is a type.
+#pragma once
+
+#include <foundation/Linear.h>
+#include <foundation/Transfer.h>
+
+namespace foundation::core {
+
+template <class Part>
+class IndexedParts {
+public:
+    template <unsigned long I>
+    [[= ::foundation::transfer::gives_indexed_part{}]] constexpr Part& at() noexcept {
+        if constexpr (I == 0) {
+            return first_;
+        } else {
+            return second_;
+        }
+    }
+
+private:
+    Part first_{};
+    Part second_{};
+};
+
+template <class Part>
+class StatedParts {
+public:
+    template <unsigned long I>
+    [[= ::foundation::transfer::gives_part{}]] constexpr Part& at() noexcept {
+        if constexpr (I == 0) {
+            return first_;
+        } else {
+            return second_;
+        }
+    }
+
+private:
+    Part first_{};
+    Part second_{};
+};
+
+template <class Part>
+class [[= ::foundation::linear::sum{}]] SumParts {
+public:
+    template <unsigned long I>
+    [[= ::foundation::transfer::gives_indexed_part{}]] constexpr Part& at() noexcept {
+        if constexpr (I == 0) {
+            return first_;
+        } else {
+            return second_;
+        }
+    }
+
+private:
+    Part first_{};
+    Part second_{};
+};
+
+struct FirstPart {
+    static constexpr int value = 0;
+};
+
+struct SecondPart {
+    static constexpr int value = 1;
+};
+
+template <class Part>
+class TypedParts {
+public:
+    template <class Which>
+    [[= ::foundation::transfer::gives_indexed_part{}]] constexpr Part& at() noexcept {
+        if constexpr (Which::value == 0) {
+            return first_;
+        } else {
+            return second_;
+        }
+    }
+
+private:
+    Part first_{};
+    Part second_{};
+};
+
+}  // namespace foundation::core

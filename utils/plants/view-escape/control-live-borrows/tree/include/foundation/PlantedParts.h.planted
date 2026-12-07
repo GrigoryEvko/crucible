@@ -1,0 +1,28 @@
+// A class of the base whose door states a part at a constant index by the mark
+// gives_indexed_part, as Record::at does: each part has storage of its own.  The
+// control uses it in place of the Record of the repository, which is outside the
+// root of the control and so no file of the base.
+#pragma once
+
+#include <foundation/Transfer.h>
+
+namespace foundation::core {
+
+template <class Part>
+class IndexedParts {
+public:
+    template <unsigned long I>
+    [[= ::foundation::transfer::gives_indexed_part{}]] constexpr Part& at() noexcept {
+        if constexpr (I == 0) {
+            return first_;
+        } else {
+            return second_;
+        }
+    }
+
+private:
+    Part first_{};
+    Part second_{};
+};
+
+}  // namespace foundation::core
