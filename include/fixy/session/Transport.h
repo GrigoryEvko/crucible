@@ -187,21 +187,43 @@ wait_for_arrival(Transport& transport, Resource& resource,
     }
 }
 
-// Retries a trying write until it takes the value, as wait_for_arrival
-// retries a read.
-template <typename Transport, typename Resource, typename T>
-[[gnu::cold, gnu::noinline]] void
-wait_for_room(Transport& transport, Resource& resource, T& value,
-              watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&>) {
+// The stop test of a send that has none.  It never reports.  A wait with it
+// has no stop test and gives nothing.
+struct no_write_stop {
+    [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
+};
+
+// Retries a trying write until it takes the value or `stop` reports, as
+// wait_for_arrival retries a read.  It tests `stop` before each try.  The
+// result holds the value when `stop` reported, and no value when the
+// transport took it.  With no_write_stop the wait has no test of `stop` and
+// no result.
+template <typename Transport, typename Stop, typename Resource, typename T>
+[[gnu::cold, gnu::noinline]] auto
+wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, watch::endpoint_id endpoint) noexcept(
+    std::is_nothrow_invocable_v<Transport&, Resource&, T&> && std::is_nothrow_invocable_v<Stop&>
+    && (std::is_same_v<Stop, no_write_stop> || std::is_nothrow_move_constructible_v<T>)) {
+    constexpr bool can_stop = !std::is_same_v<Stop, no_write_stop>;
     watch::wait_scope wait{endpoint};
-    while (!::foundation::linear::call_lent(transport, resource, value))
+    for (;;) {
+        if constexpr (can_stop) {
+            if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>::some(std::move(value));
+        }
+        if (::foundation::linear::call_lent(transport, resource, value)) {
+            if constexpr (can_stop) {
+                return ::fixy::Option<T>{};
+            } else {
+                return;
+            }
+        }
         wait.poll();
+    }
 }
 
 // The same for a trying write of a linear payload, which the write gave
-// back at the first try.  Each try moves the value in again, until the write
-// takes it.  The first retry comes before the first pause, as in each other
-// wait, so room that came while the scope opened costs no pause.
+// back at the first try.  Each try moves the value in again.  The first
+// retry comes before the first pause, as in each other wait, so room that
+// came while the scope opened costs no pause.
 //
 // `back` holds the value at each try: the wait fills it before the first
 // try, and a try that the write refuses fills it again with the value that
@@ -210,65 +232,31 @@ wait_for_room(Transport& transport, Resource& resource, T& value,
 // flat, so the take, the expect and the fill inline into it, and the fill
 // stands in view of the expect of the next try.  The compiler then folds the
 // check of the expect.  A cold function inlines a shared member only so.
-template <typename Transport, typename Resource, typename T>
-[[gnu::cold, gnu::noinline, gnu::flatten]] void
-wait_for_room_moved(Transport& transport, Resource& resource, T value,
+// `back` is returned at one return only, so it is no return slot that the
+// stop test can reach, and the compiler keeps its fill in view.
+template <typename Transport, typename Stop, typename Resource, typename T>
+[[gnu::cold, gnu::noinline, gnu::flatten]] auto
+wait_for_room_moved(Transport& transport, Stop& stop, Resource& resource, T value,
                     watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&&>
+                                                          && std::is_nothrow_invocable_v<Stop&>
                                                           && std::is_nothrow_move_constructible_v<T>) {
+    constexpr bool can_stop = !std::is_same_v<Stop, no_write_stop>;
     watch::wait_scope wait{endpoint};
     ::fixy::Option<T> back = ::fixy::Option<T>::some(static_cast<T&&>(value));
     for (;;) {
-        CRUCIBLE_LET_ELSE(
-            again,
-            ::foundation::linear::call_lent(transport, resource, back.take().expect("the wait holds the value")), );
-        back.fill(static_cast<T&&>(again));
-        wait.poll();
-    }
-}
-
-// The stop test of a send that has none.  It never reports.
-struct no_write_stop {
-    [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
-};
-
-// Retries a trying write until it takes the value or `stop` reports, as
-// wait_for_room retries a write.  It tests `stop` before each try.  The
-// result holds the value when `stop` reported, and no value when the
-// transport took it.
-template <typename Transport, typename Stop, typename Resource, typename T>
-[[gnu::cold, gnu::noinline]] ::fixy::Option<T>
-wait_for_room_unless(Transport& transport, Stop& stop, Resource& resource, T& value,
-                     watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&>
-                                                           && std::is_nothrow_invocable_v<Stop&>
-                                                           && std::is_nothrow_move_constructible_v<T>) {
-    watch::wait_scope wait{endpoint};
-    for (;;) {
-        if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>::some(std::move(value));
-        if (::foundation::linear::call_lent(transport, resource, value)) return ::fixy::none;
-        wait.poll();
-    }
-}
-
-// The same for a trying write of a linear payload, which the write gave
-// back at the first try.  The result holds the value when `stop` reported,
-// and no value when the transport took it.  `back` holds the value at each
-// try, and the wait is flat, as in wait_for_room_moved.  The two returns
-// name two objects, so `back` is no return slot that the stop test can
-// reach, and the compiler keeps its fill in view.
-template <typename Transport, typename Stop, typename Resource, typename T>
-[[gnu::cold, gnu::noinline, gnu::flatten]] ::fixy::Option<T>
-wait_for_room_unless_moved(Transport& transport, Stop& stop, Resource& resource, T value,
-                           watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&&>
-                                                                 && std::is_nothrow_invocable_v<Stop&>
-                                                                 && std::is_nothrow_move_constructible_v<T>) {
-    watch::wait_scope wait{endpoint};
-    ::fixy::Option<T> back = ::fixy::Option<T>::some(static_cast<T&&>(value));
-    for (;;) {
-        if (::foundation::linear::call_lent(stop)) return back;
-        CRUCIBLE_LET_ELSE(
-            again, ::foundation::linear::call_lent(transport, resource, back.take().expect("the wait holds the value")),
-            ::fixy::Option<T>{});
-        back.fill(static_cast<T&&>(again));
+        if constexpr (can_stop) {
+            if (::foundation::linear::call_lent(stop)) return back;
+        }
+        ::fixy::Option<T> returned =
+            ::foundation::linear::call_lent(transport, resource, back.take().expect("the wait holds the value"));
+        if (returned.is_none()) {
+            if constexpr (can_stop) {
+                return ::fixy::Option<T>{};
+            } else {
+                return;
+            }
+        }
+        back.fill(std::move(returned).expect("the write gave the value back"));
         wait.poll();
     }
 }
@@ -292,12 +280,12 @@ write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
         ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
         if (back.is_none()) [[likely]]
             return back;
-        return ::fixy::session::detail::wait_for_room_unless_moved(
+        return ::fixy::session::detail::wait_for_room_moved(
             transport, stop, resource, std::move(back).expect("the write gave the value back"), endpoint);
     } else {
         if (::foundation::linear::call_lent(transport, resource, value)) [[likely]]
             return ::fixy::none;
-        return wait_for_room_unless(transport, stop, resource, value, endpoint);
+        return wait_for_room(transport, stop, resource, value, endpoint);
     }
 }
 
@@ -314,12 +302,16 @@ constexpr void write_through(Transport& transport, Resource& resource, T&& value
         // reads no open template.  The expect stands right after the test of
         // the same Option, so the compiler folds its check.
         ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
-        if (back.is_some()) [[unlikely]]
+        if (back.is_some()) [[unlikely]] {
+            no_write_stop never{};
             ::fixy::session::detail::wait_for_room_moved(
-                transport, resource, std::move(back).expect("the write gave the value back"), endpoint);
+                transport, never, resource, std::move(back).expect("the write gave the value back"), endpoint);
+        }
     } else if constexpr (TryWrite<Transport, Resource, T>) {
-        if (!::foundation::linear::call_lent(transport, resource, value)) [[unlikely]]
-            wait_for_room(transport, resource, value, endpoint);
+        if (!::foundation::linear::call_lent(transport, resource, value)) [[unlikely]] {
+            no_write_stop never{};
+            wait_for_room(transport, never, resource, value, endpoint);
+        }
     } else {
         watch::wait_scope wait{endpoint};
         ::foundation::linear::call_lent(transport, resource, std::move(value), wait);
