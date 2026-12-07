@@ -141,7 +141,11 @@
 //   the order of the parts wins.  A local part of the result keeps the value
 //   of the default constructor of T.  Decodable refuses a class with a const
 //   member and a class that carries the annotation no_start_over_bytes,
-//   whose values only its own constructors make.
+//   whose values only its own constructors make.  decode calls no constructor
+//   of a class, so it also refuses a class with a part that is not public or
+//   with a user-provided constructor, unless the class carries the annotation
+//   decodes_each_image: the statement that each image that passes the checks
+//   of its parts is a value of the class.
 //
 // Format
 //   format writes `{name = value, name = value}`, with the parts of each base
@@ -218,8 +222,9 @@ enum class DecodeRefusal : std::uint8_t {
 // member is a float, so it agrees with equal of the family, and a unit that
 // includes this header instantiates no walk for it.  Its pad is two named
 // members and no array, so a function that holds a fault on its stack gets
-// no stack canary.
-class[[= derive_protocol{}]] DecodeFault final {
+// no stack canary.  Each refusal that names an enumerator and each offset make
+// a fault, so decode builds one from each image (decodes_each_image).
+class[[= derive_protocol{}]][[= decodes_each_image{}]] DecodeFault final {
 public:
     constexpr DecodeFault(DecodeRefusal refusal, std::uint32_t offset) noexcept : offset_{offset}, refusal_{refusal} {}
 
@@ -339,9 +344,39 @@ namespace detail {
     return true;
 }
 
+// True when decode can write the parts of a class over each image: the class
+// carries the annotation decodes_each_image, or no door of its own can hold a
+// claim.  A part of the image that is not public, a base or a member, and a
+// user-provided constructor or constructor template, are such doors.  decode
+// calls no constructor of the class, so it would build a value that no door
+// of the class builds.  The rule fails closed: such a class states the mark,
+// or decode refuses it.  A local part holds no byte of the image, so it plays
+// no part.  Complexity: one pass over the bases and the members of the class.
+[[nodiscard]] consteval bool decodes_each_image_at(std::meta::info type) {
+    if (!std::meta::annotations_of_with_type(type, ^^decodes_each_image).empty()) return true;
+    std::meta::access_context const each = std::meta::access_context::unchecked();
+    std::size_t const bases = base_count(type);
+    for (std::size_t index = 0; index < bases; ++index) {
+        if (!std::meta::is_public(std::meta::bases_of(type, each)[index])) return false;
+    }
+    std::size_t const members = member_count(type);
+    for (std::size_t index = 0; index < members; ++index) {
+        if (member_carries_at(type, index, ^^local_part)) continue;
+        if (!std::meta::is_public(std::meta::nonstatic_data_members_of(type, each)[index])) return false;
+    }
+    std::size_t const declared = std::meta::members_of(type, each).size();
+    for (std::size_t index = 0; index < declared; ++index) {
+        std::meta::info const member = std::meta::members_of(type, each)[index];
+        if (std::meta::is_constructor_template(member)) return false;
+        if (std::meta::is_constructor(member) && std::meta::is_user_provided(member)) return false;
+    }
+    return true;
+}
+
 // True when decode can write each part of the image in place: no member that
-// the image holds is const, and no class carries the annotation
-// no_start_over_bytes.  The caller makes sure that the type has an image.
+// the image holds is const, no class carries the annotation
+// no_start_over_bytes, and each class decodes each image
+// (decodes_each_image_at).  The caller makes sure that the type has an image.
 [[nodiscard]] consteval bool decodes_at(std::meta::info spelled) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
     if (std::meta::is_array_type(type)) return decodes_at(std::meta::remove_all_extents(type));
@@ -363,6 +398,7 @@ namespace detail {
     if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()) {
         return false;
     }
+    if (!decodes_each_image_at(type)) return false;
     std::size_t const bases = base_count(type);
     std::size_t const members = member_count(type);
     for (std::size_t index = 0; index < bases; ++index) {
@@ -593,8 +629,9 @@ inline constexpr std::size_t heap_count_bytes = 8;
 
 // True when decode can build each heap part and write each other part of a
 // type with an image of run-time size: an element of a HeapArray has a
-// default constructor with no throw, a decode and no linear marker, and no
-// class carries a const member or the annotation no_start_over_bytes.
+// default constructor with no throw, a decode and no linear marker, no class
+// carries a const member or the annotation no_start_over_bytes, and each
+// class decodes each image (decodes_each_image_at).
 [[nodiscard]] consteval bool heap_decodes_at(std::meta::info spelled) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
     if (is_heap_text_at(type)) return true;
@@ -607,6 +644,7 @@ inline constexpr std::size_t heap_count_bytes = 8;
     if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()) {
         return false;
     }
+    if (!decodes_each_image_at(type)) return false;
     std::size_t const bases = base_count(type);
     std::size_t const members = member_count(type);
     for (std::size_t index = 0; index < bases; ++index) {
@@ -1880,8 +1918,9 @@ concept Encodable = detail::derives_protocol_at(^^T) && detail::has_image_at(^^T
                  && detail::image_bytes_at(^^T) <= detail::max_image_bytes;
 
 // An Encodable class that decode builds: it has a default constructor, no
-// member of its image is const, and no class of it carries the annotation
-// no_start_over_bytes.
+// member of its image is const, no class of it carries the annotation
+// no_start_over_bytes, and each class of it decodes each image
+// (decodes_each_image_at).
 template <class T>
 concept Decodable = Encodable<T> && std::is_nothrow_default_constructible_v<T> && detail::decodes_at(^^T);
 
@@ -1948,8 +1987,9 @@ concept HeapEncodable = detail::derives_protocol_at(^^T) && detail::has_heap_ima
 
 // A HeapEncodable class that decode builds: it has a default constructor
 // with no throw, an element of each HeapArray has one too and is not linear,
-// and no class of it carries a const member or the annotation
-// no_start_over_bytes.
+// no class of it carries a const member or the annotation
+// no_start_over_bytes, and each class of it decodes each image
+// (decodes_each_image_at).
 template <class T>
 concept HeapDecodable = HeapEncodable<T> && std::is_nothrow_default_constructible_v<T> && detail::heap_decodes_at(^^T);
 

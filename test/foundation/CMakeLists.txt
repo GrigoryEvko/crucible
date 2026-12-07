@@ -3611,6 +3611,12 @@ foundation_neg_compile_test(neg_core_protocol_encode_unmarked_part
 foundation_neg_compile_test(neg_core_protocol_decode_const_member
   "no matching function for call to .decode<HoldsConst>\\(foundation::core::View<const std::byte, 4>\\)."
   "required for the satisfaction of .Decodable<T>. \\[with T = HoldsConst\\]")
+foundation_neg_compile_test(neg_core_protocol_decode_private_member
+  "no matching function for call to .decode<LowFlags>\\(foundation::core::View<const std::byte, 1>\\)."
+  "required for the satisfaction of .Decodable<T>. \\[with T = LowFlags\\]")
+foundation_neg_compile_test(neg_core_protocol_decode_user_constructor
+  "no matching function for call to .decode<SmallCount>\\(foundation::core::View<const std::byte, 1>\\)."
+  "required for the satisfaction of .Decodable<T>. \\[with T = SmallCount\\]")
 foundation_neg_compile_test(neg_core_protocol_heap_decode_without_budget
   "no matching function for call to .decode<HoldsWords>\\(foundation::core::Alloc, foundation::core::View<const std::byte>\\)."
   "decode\\(Marker, Quantity<unit::Byte, long unsigned int>, View<const std::byte>\\)"
