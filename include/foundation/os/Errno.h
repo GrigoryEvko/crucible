@@ -213,8 +213,8 @@ template <class Call>
     requires(!::foundation::linear::HoldsNoLinearValue<Call>)
 void result_of_restarted(Call call) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-// The error number of the kernel, as the int of a std::error_code.  A door
-// that gives a std::error_code to its caller reads the number here.
+// The error number of the kernel as an int, for a report or for an error value
+// that keeps the number.
 [[nodiscard]] constexpr int error_number(Errno error) noexcept { return static_cast<int>(error); }
 
 // The error number of the kernel in a result of a door, or 0 for a value.

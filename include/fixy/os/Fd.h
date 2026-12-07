@@ -4,10 +4,10 @@
 // a file, the doors of the open, the close and the query of a descriptor,
 // and the context gate CtxAdmitsFs of the file calls.
 //
-// fixy/os/Fs.h holds the file calls, and its path type includes
-// <filesystem>.  A header that only needs these words, or only asks for
-// the gate, includes this header and does not pay for that parse.  The
-// owner of a descriptor is the Handle of fixy/os/Handle.h.
+// fixy/os/Fs.h holds the file calls.  A header that only needs these words,
+// or only asks for the gate, includes this header and does not pay for the
+// parse of Fs.h.  The owner of a descriptor is the Handle of
+// fixy/os/Handle.h.
 //
 // The door file src/fixy/os/Fd.cpp holds the open, the close and the query
 // of a descriptor, the read of the type of an opened file, and the generation
