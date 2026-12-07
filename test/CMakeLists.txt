@@ -6040,6 +6040,12 @@ crucible_script_test(NAME assay_core_test_kinds
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.core.test_kinds)
 set_tests_properties(assay_core_test_kinds PROPERTIES LABELS "ci_guard;meta"
   ENVIRONMENT "ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+# The check file of foundation/os/Syscall.h refuses an enumerator with the name
+# of a call of a deny row of the rule table, from its own list of the names.
+# The test compares that list with the deny rows, so the two cannot differ.
+crucible_script_test(NAME assay_guard_test_denied_syscalls
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.test_denied_syscalls)
+set_tests_properties(assay_guard_test_denied_syscalls PROPERTIES LABELS "ci_guard;meta")
 # The test of the tracer traces planted tests, so the launcher does not trace it.
 crucible_script_test(NAME assay_loop_test_tracer TRACE never
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.test_tracer)

@@ -24,8 +24,10 @@
 //   The deny rows of the rule table hold each system call that the base does
 //   not issue raw, because the C library owns its state: the signal calls, the
 //   thread and process starts, the thread and TLS state, the credentials, the
-//   program break and the exits.  The enumeration names none of them, and the
-//   rule syscalls refuses a raw call of one (denied-syscall).  The one
+//   program break and the exits.  The enumeration names none of them: the
+//   check file of this header refuses an enumerator with the name of one, so
+//   no door of raw_syscall issues one.  The rule syscalls refuses a call of
+//   syscall() with the number of one (denied-syscall).  The one
 //   exception is the block of SIGPIPE of foundation/os/PipeSignal.h: the door
 //   file issues rt_sigprocmask and rt_sigtimedwait with a set that holds only
 //   SIGPIPE, and with no enumerator.
