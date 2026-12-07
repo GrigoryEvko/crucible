@@ -2697,6 +2697,18 @@ inline std::string first_enumerator_name(tree call) {
     if (argument == NULL_TREE) {
         return {};
     }
+    // An immediate invocation, such as granted_call(key) of fixy/os/GrantKey.h,
+    // becomes its constant only when the front end lowers the body, after the
+    // walks of the plugin.  So the read evaluates it here.
+    if (TREE_CODE(argument) == CALL_EXPR && processing_template_decl == 0) {
+        tree callee = get_callee_fndecl(argument);
+        if (callee != NULL_TREE && DECL_IMMEDIATE_FUNCTION_P(callee)) {
+            tree folded = cxx_constant_value(argument, tf_none);
+            if (folded != NULL_TREE && TREE_CODE(folded) == INTEGER_CST) {
+                argument = folded;
+            }
+        }
+    }
     if (TREE_CODE(argument) == CONST_DECL && DECL_NAME(argument) != NULL_TREE) {
         return IDENTIFIER_POINTER(DECL_NAME(argument));
     }
