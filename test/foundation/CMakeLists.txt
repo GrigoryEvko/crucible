@@ -1558,6 +1558,16 @@ foundation_neg_compile_test(neg_lent_permission_forged_by_start_lifetime_as
   "static assertion failed"
   "foundation::permissions::LentPermission<.*Region.*. is not an implicit-lifetime type")
 
+# The marker CRUCIBLE_PROCESS_WIDE of foundation/Platform.h states the
+# attribute visibility default.  GCC refuses that attribute on a declaration
+# with internal linkage, a static variable and a static function that holds a
+# static local, and each warning is an error.
+foundation_neg_compile_test(neg_process_wide_static_variable
+  "neg_process_wide_static_variable\\.cpp:[0-9]+:[0-9]+: error:"
+  ".visibility. attribute ignored")
+foundation_neg_compile_test(neg_process_wide_static_function
+  "neg_process_wide_static_function\\.cpp:[0-9]+:[0-9]+: error:"
+  ".visibility. attribute ignored")
 # The linear marker of foundation/Linear.h.  A class that carries the
 # annotation linear has the shape of a linear class, or the trait refuses
 # it.  The drop door takes only a value that the caller gives up.
