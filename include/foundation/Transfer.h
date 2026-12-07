@@ -408,6 +408,7 @@
 // in the number of distinct types that the walk reaches, times the cost of the
 // scan of the visited list.
 
+#include <foundation/BorrowStatement.h>
 #include <foundation/Linear.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
@@ -428,18 +429,8 @@ struct not_shareable final {};
 template <std::size_t... Positions>
     requires((Positions < 64) && ...)
 struct by_arguments final {};
-// The three statements of a borrow.  target is the target of the borrow, such
-// as ^^T of a Ref<T, Brand>, or a null reflection when the statement names no
-// target (the annotations).  borrow_target_of below reads it.
-struct refers final {
-    std::meta::info target{};
-};
-struct refers_unique final {
-    std::meta::info target{};
-};
-struct refers_deep final {
-    std::meta::info target{};
-};
+// The three statements of a borrow, refers, refers_unique and refers_deep,
+// and their reader borrow_target_of are in foundation/BorrowStatement.h.
 // A borrow class whose doors name one object, as a Ref does, and no run of
 // objects, as a View does.  Only the quarantine plugin reads the mark, and only
 // on a class of the base: a move through such a door is a move of that object.
@@ -689,59 +680,6 @@ private:
 // True when the type states by_arguments, with each form of the positions.
 [[nodiscard]] consteval bool states_by_arguments(std::meta::info type) {
     return ::foundation::reflect::template_annotations_of(type, ^^by_arguments).count != 0;
-}
-
-// Each function below has no constant definition.  A call to one stops the
-// constant evaluation, and the diagnostic names the fault of a statement of
-// refers_deep.
-void a_class_has_two_statements_of_a_borrow() noexcept;
-void a_statement_of_a_borrow_names_no_type() noexcept;
-
-// The target of a borrow (rule 1): the node of the target, and whether the
-// statement names it.  is_found is false for a class that states no borrow,
-// and for a borrow that names no target and takes no type argument.
-struct BorrowTarget {
-    ::foundation::reflect::TypeNode node{};
-    bool is_stated = false;
-    bool is_found = false;
-};
-
-// The target that a statement of the mark names on the class, or a null
-// reflection.  count counts the statements of each borrow mark.
-template <class Mark>
-[[nodiscard]] consteval std::meta::info named_borrow_target(std::meta::info type, std::size_t& count) {
-    const ::foundation::reflect::TypedAnnotations statements =
-        ::foundation::reflect::typed_annotations_of(type, ^^Mark);
-    count += statements.count;
-    if (statements.count == 0) return std::meta::info{};
-    return std::meta::extract<Mark>(statements.first).target;
-}
-
-// The target of a borrow of the class that states refers{}, refers_unique{}
-// or refers_deep{}: the type that the statement names, or else the first type
-// argument.  It is the one reader of the target of a borrow: rule 1, the
-// check of synchronized{}, TypeParts of foundation/core/TypeParts.h and the
-// walks of an array of foundation/core/Array.h read the target here.  Two
-// statements of a borrow on one class, and a named target that is no type,
-// stop the build.  Complexity: linear in the annotations and the template
-// arguments of the class.
-[[nodiscard]] consteval BorrowTarget borrow_target_of(std::meta::info type) {
-    namespace refl = ::foundation::reflect;
-    std::size_t count = 0;
-    std::meta::info target = named_borrow_target<refers>(type, count);
-    const std::meta::info unique = named_borrow_target<refers_unique>(type, count);
-    const std::meta::info deep = named_borrow_target<refers_deep>(type, count);
-    if (count == 0) return BorrowTarget{};
-    if (count > 1) a_class_has_two_statements_of_a_borrow();
-    if (target == std::meta::info{}) target = unique != std::meta::info{} ? unique : deep;
-    if (target != std::meta::info{}) {
-        if (!std::meta::is_type(target)) a_statement_of_a_borrow_names_no_type();
-        return BorrowTarget{refl::node_reached_indirectly(target), true, true};
-    }
-    if (!std::meta::has_template_arguments(type)) return BorrowTarget{};
-    const refl::TypeNodeList arguments = refl::argument_components_of(refl::TypeNode{type, true});
-    if (arguments.empty() || arguments.begin()->is_value_argument) return BorrowTarget{};
-    return BorrowTarget{*arguments.begin(), false, true};
 }
 
 // The annotations of one complete class.  A walk asks for some of them, and a
