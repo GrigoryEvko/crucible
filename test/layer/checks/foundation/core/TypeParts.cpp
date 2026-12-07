@@ -487,8 +487,9 @@ struct DerivedCarrier : Carrier {
 
 // A member that names an arena by a borrow names an arena that a different
 // object holds, so it takes no member tag.
+struct ViewerBrand {};
 struct Viewer {
-    core::Option<core::Ref<Holding<core::EpochArena<Owner::Scratch>>>> scratch{};
+    core::Option<core::Ref<Holding<core::EpochArena<Owner::Scratch>>, ViewerBrand>> scratch{};
 };
 
 // Each read of the kept parts below runs the member check of its class.  A
@@ -507,7 +508,7 @@ static_assert(held_brands_v<Carrier> == bit_of_(HeldBrand::epoch));
 static_assert(held_brands_v<DerivedCarrier> == bit_of_(HeldBrand::epoch));
 static_assert(held_brands_v<core::EpochArena<Owner::Scratch>> == bit_of_(HeldBrand::member_arena));
 static_assert(held_brands_v<Holding<Holding<core::BumpArena<Owner::Bump>>>> == bit_of_(HeldBrand::member_arena));
-static_assert(held_brands_v<core::Ref<Holding<core::EpochArena<Owner::Scratch>>>> == 0);
+static_assert(held_brands_v<core::Ref<Holding<core::EpochArena<Owner::Scratch>>, ViewerBrand>> == 0);
 static_assert(held_brands_v<Stamp<CRUCIBLE_SCOPE_BRAND>> == bit_of_(HeldBrand::scope));
 static_assert(held_brands_v<Owner> == 0);
 static_assert(held_brands_v<int> == 0);

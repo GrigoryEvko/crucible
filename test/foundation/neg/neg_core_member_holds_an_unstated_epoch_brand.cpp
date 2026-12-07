@@ -7,9 +7,7 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 
-struct Owner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
-};
+struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
 
 template <class Brand>
 struct Stamp {
@@ -17,7 +15,7 @@ struct Stamp {
 };
 
 struct Holder {
-    Stamp<::foundation::core::EpochOf<Owner::Scratch>> stamp{};
+    Stamp<::foundation::core::EpochOf<Scratch>> stamp{};
 };
 
 int main() { return ::foundation::core::HoldsNoBorrow<Holder> ? 1 : 0; }

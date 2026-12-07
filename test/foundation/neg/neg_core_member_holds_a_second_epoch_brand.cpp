@@ -6,10 +6,8 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 
-struct Owner {
-    struct[[= ::foundation::brand::arena_member_brand{}]] First final {};
-    struct[[= ::foundation::brand::arena_member_brand{}]] Second final {};
-};
+struct[[= ::foundation::brand::arena_member_brand{}]] First final {};
+struct[[= ::foundation::brand::arena_member_brand{}]] Second final {};
 
 template <class Brand>
 struct Stamp {
@@ -17,9 +15,9 @@ struct Stamp {
 };
 
 struct Holder {
-    using brand_type = ::foundation::core::EpochOf<Owner::First>;
-    Stamp<::foundation::core::EpochOf<Owner::First>> first{};
-    ::foundation::core::Option<Stamp<::foundation::core::EpochOf<Owner::Second>>> second{};
+    using brand_type = ::foundation::core::EpochOf<First>;
+    Stamp<::foundation::core::EpochOf<First>> first{};
+    ::foundation::core::Option<Stamp<::foundation::core::EpochOf<Second>>> second{};
 };
 
 int main() { return ::foundation::core::HoldsNoBorrow<Holder> ? 1 : 0; }

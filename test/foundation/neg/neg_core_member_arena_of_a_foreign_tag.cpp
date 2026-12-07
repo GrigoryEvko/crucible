@@ -11,6 +11,8 @@
 
 struct Other {
     struct[[= ::foundation::brand::arena_member_brand{}]] Scratch final {};
+    ::foundation::core::EpochArena<Scratch> scratch = ::foundation::core::mint_epoch_arena<Scratch>(
+        ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
 };
 
 struct Holder {
