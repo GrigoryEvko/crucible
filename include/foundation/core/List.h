@@ -367,6 +367,11 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     detail::ListSlots<T, N> slots_{};
     detail::IndexWord<N> count_ = 0;
 
+    static_assert(PaddedListFits<detail::ListSlots<T, N>, 1>,
+                  "FixedList<T, N> holds a list of more than padded_list_limit (63) elements with a padding bit that "
+                  "GCC clears.  The member of bytes of ListSlots must fill the union, so GCC clears no bit of the "
+                  "slots");
+
     // The first slot.  A constant evaluation reads no slot of an empty list,
     // because the union starts no element, so it forms no pointer into it.
     [[nodiscard]] constexpr T* first_() noexcept { return slots_.slot(0); }

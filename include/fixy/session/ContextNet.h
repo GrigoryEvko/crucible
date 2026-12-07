@@ -115,6 +115,7 @@
 
 #include <fixy/session/Projection.h>
 #include <foundation/algebra/net/Priority.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/reflect/Anchor.h>
 
 #include <cstddef>
@@ -243,6 +244,11 @@ class bounded_run {
     Element first_past_{};
     std::uint32_t count_ = 0;
     std::uint32_t pushed_ = 0;
+
+    static_assert(::foundation::core::PaddedListFits<Element, Bound>,
+                  "bounded_run<Element, Id, Bound> holds a list of more than padded_list_limit (63) elements with a "
+                  "padding bit.  GCC clears each padding hole with a store of its own.  Make each padding byte a named "
+                  "member of the element");
 
 public:
     // The id guards memory, so its check holds under each contract semantic.

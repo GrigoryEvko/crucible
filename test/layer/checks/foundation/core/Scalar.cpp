@@ -626,6 +626,178 @@ static_assert(!FieldWalkable<TaggedUnnamedBitField<int>> && !FieldWalkable<Decla
 static_assert(!BitValid<HoldsOnlyAnUnnamedBitField> && !BitValid<TaggedUnnamedBitField<int>>);
 static_assert(!BitValid<DeclaredOnly> && !BitValid<HidesStateInABase>);
 
+// ── Padded lists ──────────────────────────────────────────────────────
+
+// The bits that the clear of padding of GCC writes (has_no_cleared_padding_at)
+// and the bits of one representation (has_no_padding_bit_at).  Each class of
+// the table gives the answer of __builtin_clear_padding of GCC, or a padded
+// answer where GCC clears no bit, which is safe.
+namespace padding_table {
+struct Empty {};
+struct OtherEmpty {};
+struct Exact {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+};
+struct NamedPad {
+    std::int32_t value = 0;
+    bool is_set = false;
+    std::uint8_t pad_low = 0;
+    std::uint16_t pad_high = 0;
+};
+struct EmptyBase : Empty {
+    std::int32_t value = 0;
+};
+struct TwoEmptyBases : Empty, OtherEmpty {
+    std::int32_t value = 0;
+};
+struct IntBool {
+    std::int32_t value = 0;
+    bool is_set = false;
+};
+struct BoolInt {
+    bool is_set = false;
+    std::int32_t value = 0;
+};
+struct EmptyMember {
+    Empty empty{};
+    std::int32_t value = 0;
+};
+struct EmptyTwice : Empty {
+    Empty again{};
+    std::int32_t value = 0;
+};
+struct SharesEmpty {
+    [[no_unique_address]] Empty empty{};
+    std::int32_t value = 0;
+};
+struct HoldsPadded {
+    IntBool first{};
+    IntBool second{};
+};
+struct alignas(16) Aligned {
+    std::int32_t value = 0;
+};
+struct HoldsNull {
+    std::uint64_t head = 0;
+    decltype(nullptr) value = nullptr;
+};
+struct FullBits {
+    std::uint32_t low : 16 = 0;
+    std::uint32_t high : 16 = 0;
+};
+union Short {
+    std::uint64_t wide = 0;
+    std::uint8_t narrow;
+};
+union Crossed {
+    IntBool pair{};
+    BoolInt other;
+};
+union BothPadded {
+    IntBool pair{};
+    IntBool other;
+};
+union WordOverPadded {
+    IntBool pair{};
+    std::uint64_t word;
+};
+// A class template, whose specialization the search of the lists reads.
+template <class First, class Second>
+struct Pair {
+    First first{};
+    Second second{};
+};
+// The array types, by name, so a reflection names the whole type.
+template <class T, std::size_t Count>
+using Cells = T[Count];
+template <class T, std::size_t Rows, std::size_t Columns>
+using Grid = T[Rows][Columns];
+// An owner of one word, so its Option and its Result take the owning form,
+// whose slot names the bytes after its tag.
+struct OwnedWord {
+    std::uint64_t handle = 0;
+    constexpr explicit OwnedWord(std::uint64_t value) noexcept : handle{value} {}
+    constexpr OwnedWord(OwnedWord&& other) noexcept : handle{other.handle} { other.handle = 0; }
+    OwnedWord(OwnedWord const&) = delete;
+    OwnedWord& operator=(OwnedWord const&) = delete;
+    OwnedWord& operator=(OwnedWord&&) = delete;
+    constexpr ~OwnedWord() {}
+};
+enum class Lost : std::uint8_t {
+    lost
+};
+}  // namespace padding_table
+
+// No bit to clear.  A union with a member that fills it and an empty member
+// that shares the place of a value hold no such bit, and each value of the
+// two has more than one representation.  A reflection has no bytes at run
+// time.
+static_assert(has_no_cleared_padding_at(^^padding_table::Exact)
+              && has_no_cleared_padding_at(^^padding_table::NamedPad));
+static_assert(has_no_cleared_padding_at(^^padding_table::EmptyBase));
+static_assert(has_no_cleared_padding_at(^^padding_table::TwoEmptyBases));
+static_assert(has_no_cleared_padding_at(^^unsigned long) && has_no_cleared_padding_at(^^bool));
+static_assert(has_no_cleared_padding_at(^^padding_table::Short) && !has_no_padding_bit_at(^^padding_table::Short));
+static_assert(has_no_cleared_padding_at(^^padding_table::WordOverPadded));
+static_assert(!has_no_padding_bit_at(^^padding_table::WordOverPadded));
+static_assert(has_no_cleared_padding_at(^^padding_table::SharesEmpty));
+static_assert(!has_no_padding_bit_at(^^padding_table::SharesEmpty));
+static_assert(has_no_cleared_padding_at(^^Option<std::uint64_t>) && !has_no_padding_bit_at(^^Option<std::uint64_t>));
+static_assert(has_no_cleared_padding_at(^^Record<std::uint64_t, std::uint64_t>));
+static_assert(has_no_cleared_padding_at(^^std::meta::info));
+static_assert(has_no_cleared_padding_at(^^Option<padding_table::OwnedWord>));
+static_assert(has_no_cleared_padding_at(^^Result<padding_table::OwnedWord, padding_table::Lost>));
+// A bit to clear: a gap, a tail, an empty member or class with its own byte,
+// an alignment, a std::nullptr_t, and a union whose two members leave the
+// same bits.
+static_assert(!has_no_cleared_padding_at(^^padding_table::Empty)
+              && !has_no_cleared_padding_at(^^padding_table::IntBool));
+static_assert(!has_no_cleared_padding_at(^^padding_table::BoolInt));
+static_assert(!has_no_cleared_padding_at(^^padding_table::EmptyMember));
+static_assert(!has_no_cleared_padding_at(^^padding_table::EmptyTwice));
+static_assert(!has_no_cleared_padding_at(^^padding_table::HoldsPadded));
+static_assert(!has_no_cleared_padding_at(^^padding_table::Aligned) && !has_no_cleared_padding_at(^^long double));
+static_assert(!has_no_cleared_padding_at(^^padding_table::HoldsNull));
+static_assert(!has_no_cleared_padding_at(^^padding_table::BothPadded));
+static_assert(!has_no_cleared_padding_at(^^Option<std::int32_t>)
+              && !has_no_cleared_padding_at(^^Record<std::int32_t, char>));
+// A padded answer where GCC clears no bit, which is safe: a bit-field, a
+// float other than float and double, and a union whose members fill it
+// together and not one alone.
+static_assert(!has_no_cleared_padding_at(^^padding_table::FullBits) && !has_no_cleared_padding_at(^^_Float16));
+static_assert(!has_no_cleared_padding_at(^^padding_table::Crossed));
+
+// The longest padded list: the product of the counts of an array of arrays,
+// and of a list in an element of a list, at each depth of a specialization of
+// a class template.  A class with a name holds no list of its own, and two
+// lists of one class give the longer one.
+static_assert(count_padded_list_at(^^padding_table::Cells<padding_table::IntBool, 64>) == 64);
+static_assert(count_padded_list_at(^^padding_table::Grid<padding_table::IntBool, 8, 8>) == 64);
+static_assert(count_padded_list_at(^^padding_table::Cells<padding_table::Exact, 100>) == 0);
+static_assert(count_padded_list_at(^^padding_table::HoldsPadded) == 0);
+static_assert(count_padded_list_at(^^padding_table::Cells<padding_table::HoldsPadded, 40>) == 40);
+static_assert(count_padded_list_at(^^padding_table::Pair<padding_table::Cells<padding_table::IntBool, 30>,
+                                                         padding_table::Cells<padding_table::IntBool, 40>>)
+              == 40);
+static_assert(count_padded_list_at(^^padding_table::Cells<padding_table::WordOverPadded, 100>) == 0);
+static_assert(count_padded_list_at(^^padding_table::Cells<long double, 100>) == 0);
+static_assert(count_padded_elements_at(^^padding_table::IntBool, 3) == 3);
+static_assert(
+    count_padded_elements_at(^^padding_table::Pair<padding_table::Cells<padding_table::IntBool, 30>, std::uint32_t>, 3)
+    == 90);
+static_assert(count_padded_elements_at(^^padding_table::IntBool, ~std::size_t{0}) == ~std::size_t{0});
+
+// A list with more padded elements than the limit does not fit.  An element
+// with no bit to clear fits at each count.
+static_assert(PaddedListFits<padding_table::IntBool, padded_list_limit>);
+static_assert(!PaddedListFits<padding_table::IntBool, padded_list_limit + 1>);
+static_assert(PaddedListFits<padding_table::Cells<padding_table::IntBool, 7>, 9>);
+static_assert(!PaddedListFits<padding_table::Cells<padding_table::IntBool, 8>, 8>);
+static_assert(PaddedListFits<padding_table::Exact, 100000> && PaddedListFits<std::meta::info, 1000>);
+static_assert(PaddedListFits<Option<std::uint64_t>, 1000> && !PaddedListFits<Option<std::int32_t>, 64>);
+static_assert(PaddedListFits<Option<padding_table::OwnedWord>, 1000>);
+
 // ── The closed surface ────────────────────────────────────────────────
 
 // The family list of plan section 11.7: each name of the API table and of
@@ -633,7 +805,7 @@ static_assert(!BitValid<DeclaredOnly> && !BitValid<HidesStateInABase>);
 // high of WideProduct, which the design of the unit gives.
 inline constexpr TextView scalar_names{
     "Integer SignedInteger UnsignedInteger Float Arithmetic Enumerated OpenEnumeration ClosedEnumeration "
-    "DecodableFrom BitValid FieldWalkable "
+    "DecodableFrom BitValid FieldWalkable PaddedListFits padded_list_limit "
     "Exchangeable "
     "FitsEachValue max_of min_of bits_of value_bits_of min_normal_of min_subnormal_of epsilon_of infinity_of "
     "quiet_nan_of "

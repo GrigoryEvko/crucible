@@ -30,6 +30,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -63,6 +64,11 @@ template <RingCellValue T, std::size_t Capacity>
     requires IndexCount<Capacity>
 class RingCells : ::foundation::Pinned<RingCells<T, Capacity>> {
     T cells_[Capacity]{};
+
+    static_assert(PaddedListFits<T, Capacity>,
+                  "RingCells<T, Capacity> holds a list of more than padded_list_limit (63) elements with a padding "
+                  "bit.  GCC clears each padding hole with a store of its own.  Make each padding byte a named member "
+                  "of the element");
 
     // The count of the cells from first to the end of the cells.
     [[nodiscard]] static constexpr std::size_t room_to_end_(Index<Capacity> first) noexcept {

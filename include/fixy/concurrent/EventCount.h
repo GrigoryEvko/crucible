@@ -87,6 +87,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
@@ -284,6 +285,11 @@ public:
 
 private:
     EventCount events_[Count]{};
+
+    static_assert(::foundation::core::PaddedListFits<EventCount, Count>,
+                  "EventCountRow<Count> holds a list of more than padded_list_limit (63) event counts with a padding "
+                  "bit.  GCC clears each padding hole with a store of its own.  Make each padding byte of EventCount a "
+                  "named member");
 };
 
 // The wait policy that spins and never parks (the policy).

@@ -260,6 +260,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Instance.h>
 
@@ -665,6 +666,11 @@ protected:
     // Value-initialized for the default constructor.  The list constructor
     // initializes each element itself.
     T elements_[N]{};
+
+    static_assert(PaddedListFits<T, N>,
+                  "FixedArray<T, N> holds a list of more than padded_list_limit (63) elements with a padding bit.  GCC "
+                  "clears each padding hole with a store of its own.  Make each padding byte a named member of the "
+                  "element");
 
     // Each element value-initialized: an integer is zero.  The default
     // constructor of FixedArray holds the constraint.  A constraint here is

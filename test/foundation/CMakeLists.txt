@@ -5089,6 +5089,14 @@ foundation_neg_compile_test(neg_core_decode_size_mismatch
 foundation_neg_compile_test(neg_core_decode_padded_source
   "no matching function for call to .decode<uint64_t>\\(Padded\\)."
   "the expression .has_no_padding_bit_at\\(.*\\(\\^\\^ From\\) \\[with From = Padded\\]. evaluated to .false.")
+# A fixed list of more than padded_list_limit elements with a padding bit, as
+# one array and as an array of arrays, is refused in the body of the array.
+foundation_neg_compile_test(neg_core_fixed_array_of_padded_elements
+  "In instantiation of .class foundation::core::detail::ArrayStorage<Padded, 64"
+  "static assertion failed: FixedArray<T, N> holds a list of more than padded_list_limit \\(63\\) elements with a padding bit")
+foundation_neg_compile_test(neg_core_fixed_array_of_padded_lists
+  "In instantiation of .class foundation::core::detail::ArrayStorage<foundation::core::FixedArray<Padded, 8>, 8"
+  "static assertion failed: FixedArray<T, N> holds a list of more than padded_list_limit \\(63\\) elements with a padding bit")
 foundation_neg_compile_test(neg_core_scalar_bit_cast_bool
   "no matching function for call to .bit_cast<bool>\\(uint8_t\\)."
   "the expression .!has_checked_leaf_at\\(.*\\(\\^\\^ T\\) \\[with T = bool\\]. evaluated to .false.")

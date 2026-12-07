@@ -161,6 +161,12 @@ struct SmallListState {
     static constexpr bool runs_element_code = false;
 
     SmallSlots<T, Inline> slots{};
+
+    static_assert(PaddedListFits<SmallSlots<T, Inline>, 1>,
+                  "SmallList<T, Inline> holds a list of more than padded_list_limit (63) elements with a padding bit "
+                  "that GCC clears.  The member of bytes of SmallSlots must fill the union, so GCC clears no bit of "
+                  "the slots");
+
     T* heap = nullptr;
     std::size_t count = 0;
     std::size_t capacity = 0;

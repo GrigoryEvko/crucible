@@ -20,6 +20,11 @@
 //                        visit(base) for each direct base subobject of a
 //                        FieldWalkable class, in the order of the
 //                        declarations
+//   PaddedListFits<T, Count>
+//                        a list of Count elements of T holds no list of more
+//                        than padded_list_limit elements with a padding bit
+//                        that GCC clears, at each depth.  Each list template
+//                        of the base checks it in its body
 //
 // A part that declares a niche (Choice.h) has an empty value that no valid
 // value holds, such as the reserved value of an id.  decode gives no value
@@ -422,6 +427,23 @@ struct HoldsCheckedLeaf {
     consteval void on_unreadable(WalkNode const& /*node*/) const noexcept {}
 };
 
+// The rule of a walk of the padding bits for a union and for an empty member.
+enum class PaddingRule : std::uint8_t {
+    // Each value has one representation, as std::has_unique_object_representations
+    // asks.  A union gives the answer of that trait: false when a member is shorter
+    // than the union or has a padding bit.  So a copy of the bytes of a union cannot
+    // read a padding bit of its active member.  An empty member holds one byte of
+    // padding.
+    one_representation,
+    // The bits that the clear of padding of GCC writes (__builtin_clear_padding,
+    // -ftrivial-auto-var-init=zero).  A bit of a union is padding only when it is
+    // padding in each member: a union has no such bit when one member that is no
+    // bit-field fills it and has none.  Each other union counts as padded, which is
+    // safe.  An empty member holds no value bit, and a byte that no other part holds
+    // is a gap of the class.
+    cleared_bits,
+};
+
 // True when each bit of a value of the type is a value bit.  float and
 // double have no padding bit, although std::has_unique_object_representations
 // is false for them: -0 and +0 compare equal.  long double has 80 value bits
@@ -432,33 +454,125 @@ struct HoldsCheckedLeaf {
 // no byte (is_empty_base_at of Equatable.h), each other part starts where the
 // part before it ends, and the last one ends at the size of the class.  A sum
 // of sizes would count one byte for each empty base.  A bit-field member
-// gives false, because it holds fewer bits than its declared type.  The
+// gives false, because it holds fewer bits than its declared type.  A union
+// and an empty member obey RULE (PaddingRule).  The
 // answer is false, which is safe, for some types with no padding bit: each
 // floating type other than float and double, such as _Float16, __bf16,
-// _Float128 and _Complex double, a class with an empty member that has the
-// attribute no_unique_address, and a class with a part in the tail padding
+// _Float128 and _Complex double, a class with a part in the tail padding
 // of the part before it, such as a member of a class that derives from a
-// class that is no POD.
+// class that is no POD, and under PaddingRule::one_representation a class
+// with an empty member that has the attribute no_unique_address.
 // Linear in the number of subobject declarations that the walk reaches.
-[[nodiscard]] consteval bool has_no_padding_bit_at(std::meta::info spelled) {
+[[nodiscard]] consteval bool has_no_padding_bit_at(std::meta::info spelled, PaddingRule rule) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    if (std::meta::is_array_type(type)) return has_no_padding_bit_at(std::meta::remove_all_extents(type));
+    if (std::meta::is_array_type(type)) return has_no_padding_bit_at(std::meta::remove_all_extents(type), rule);
     if (type == ^^float || type == ^^double || std::meta::is_reflection_type(type)) return true;
+    if (rule == PaddingRule::cleared_bits && std::meta::is_union_type(type)) {
+        for (std::size_t index = 0; index < member_count(type); ++index) {
+            std::meta::info const part = member_type_at(type, index);
+            if (!member_is_bit_field_at(type, index) && std::meta::size_of(part) == std::meta::size_of(type)
+                && has_no_padding_bit_at(part, rule)) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (!std::meta::is_class_type(type)) return std::meta::has_unique_object_representations(type);
     std::size_t end = 0;
     for (std::size_t index = 0; index < base_count(type); ++index) {
         if (is_empty_base_at(type, index)) continue;
         std::meta::info const part = base_type_at(type, index);
-        if (base_offset_at(type, index) != end || !has_no_padding_bit_at(part)) return false;
+        if (base_offset_at(type, index) != end || !has_no_padding_bit_at(part, rule)) return false;
         end += std::meta::size_of(part);
     }
     for (std::size_t index = 0; index < member_count(type); ++index) {
         if (member_is_bit_field_at(type, index)) return false;
         std::meta::info const part = member_type_at(type, index);
-        if (member_offset_at(type, index) != end || !has_no_padding_bit_at(part)) return false;
+        if (rule == PaddingRule::cleared_bits && std::meta::is_empty_type(part)) continue;
+        if (member_offset_at(type, index) != end || !has_no_padding_bit_at(part, rule)) return false;
         end += std::meta::size_of(part);
     }
     return end == std::meta::size_of(type);
+}
+
+// True when each bit of a value of the type is a value bit, and each value
+// has one representation (PaddingRule::one_representation).  The gates of
+// decode and bit_cast read it.
+[[nodiscard]] consteval bool has_no_padding_bit_at(std::meta::info spelled) {
+    return has_no_padding_bit_at(spelled, PaddingRule::one_representation);
+}
+
+// True when the clear of padding of GCC writes no bit of a value of the
+// type (PaddingRule::cleared_bits).  A union with a member of bytes that
+// fills it holds no such bit, such as the slots of a FixedList (List.h), and
+// so does a class whose empty member shares the place of a value, such as
+// the grade of a Tagged.
+[[nodiscard]] consteval bool has_no_cleared_padding_at(std::meta::info spelled) {
+    return has_no_padding_bit_at(spelled, PaddingRule::cleared_bits);
+}
+
+// The product of two counts, or the largest count when the product does not
+// fit.  A list that large is past each limit, so the overflow fails closed.
+[[nodiscard]] consteval std::size_t saturated_count_product_(std::size_t left, std::size_t right) {
+    std::size_t product = 0;
+    return __builtin_mul_overflow(left, right, &product) ? ~std::size_t{0} : product;
+}
+
+// True when a search of the padded lists reads the parts of the class: a
+// specialization of a class template, such as a FixedArray, or a class with
+// no name.  A class with a name of its own is one element where an array
+// holds it.  The list templates of the base check the lists of its members
+// where the class names them.
+[[nodiscard]] consteval bool holds_padded_lists_at(std::meta::info type) {
+    return std::meta::has_template_arguments(type) || !std::meta::has_identifier(type);
+}
+
+[[nodiscard]] consteval std::size_t count_padded_list_at(std::meta::info spelled);
+
+// The longest padded list of a list of COUNT elements of the type: COUNT
+// times the elements of each array of the type, when the element at the end
+// is a class or a union with a padding bit that GCC clears.  A list in that
+// element is a list of the product of the counts.  An element that is no
+// class gives 0, as does an element with no such padding bit.
+[[nodiscard]] consteval std::size_t count_padded_elements_at(std::meta::info spelled, std::size_t count) {
+    std::size_t total = count;
+    std::meta::info leaf = std::meta::remove_cv(std::meta::dealias(spelled));
+    for (; std::meta::is_array_type(leaf);
+         leaf = std::meta::remove_cv(std::meta::dealias(std::meta::remove_extent(leaf)))) {
+        total = saturated_count_product_(total, std::meta::extent(leaf));
+    }
+    if (!std::meta::is_class_type(leaf) && !std::meta::is_union_type(leaf)) return 0;
+    if (has_no_cleared_padding_at(leaf)) return 0;
+    std::size_t const inner = count_padded_list_at(leaf);
+    return saturated_count_product_(total, inner == 0 ? 1 : inner);
+}
+
+// The count of the elements of the longest fixed list in a value of the type
+// whose element is a class or a union with a padding bit that GCC clears, at
+// each depth, or 0.  An array of arrays is one list of the product of the
+// counts, and a list in an element of a list is a list of the product of the
+// two counts.  Two lists of one class give the count of the longer one.  The
+// search reads an array, and the bases and the members of a class that
+// holds_padded_lists_at reads.  A type that GCC clears no bit of holds no
+// such list, also when a member of its union holds one, and a reference holds
+// none.  Linear in the subobject declarations that the walk reaches.
+[[nodiscard]] consteval std::size_t count_padded_list_at(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
+    if (std::meta::is_array_type(type)) return count_padded_elements_at(type, 1);
+    if (!std::meta::is_class_type(type) && !std::meta::is_union_type(type)) return 0;
+    if (!holds_padded_lists_at(type) || has_no_cleared_padding_at(type)) return 0;
+    std::size_t longest = 0;
+    for (std::size_t index = 0; index < base_count(type); ++index) {
+        if (is_empty_base_at(type, index)) continue;
+        std::size_t const inner = count_padded_list_at(base_type_at(type, index));
+        longest = inner > longest ? inner : longest;
+    }
+    for (std::size_t index = 0; index < member_count(type); ++index) {
+        if (member_is_bit_field_at(type, index)) continue;
+        std::size_t const inner = count_padded_list_at(member_type_at(type, index));
+        longest = inner > longest ? inner : longest;
+    }
+    return longest;
 }
 
 // True when a value of the type can hold a byte that names no value: the
@@ -597,6 +711,21 @@ template <class T, std::size_t Size>
 }
 
 }  // namespace detail
+
+// The most elements of a fixed list whose element holds a padding bit that
+// GCC clears.  With -ftrivial-auto-var-init=zero, GCC clears each padding
+// hole of each element of such a list in an automatic object with a store of
+// its own, and it makes no loop of the stores.  Make each padding byte a
+// named member of the element, and the list then gets no such store.
+inline constexpr std::size_t padded_list_limit = 63;
+
+// A fixed list of Count elements of T whose longest padded list holds
+// padded_list_limit elements or fewer (detail::count_padded_elements_at).
+// An element with no padding bit that GCC clears passes at each count.  Each
+// list template of the base checks it in its body, so each list that a unit
+// completes passes it.
+template <class T, std::size_t Count>
+concept PaddedListFits = detail::count_padded_elements_at(^^T, Count) <= padded_list_limit;
 
 // An enumeration that enum_from can decode: it has at least one enumerator.
 template <class E>
