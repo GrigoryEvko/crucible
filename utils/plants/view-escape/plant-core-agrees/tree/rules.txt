@@ -1,0 +1,14 @@
+# The rule table of the plant plant-core-agrees of the rule view-escape.  The
+# unit of src/ is quarantined, and the planted header of include/foundation/ is
+# a base file.  The headers of the repository are outside the root of the
+# plant, so the table admits the names of the base that the planted code uses.
+
+layer low 0 include/foundation/
+allow low <foundation/Platform.h>
+allow low <foundation/core/Owner.h>
+allow low <foundation/core/Region.h>
+allow low <cstddef>
+
+admit foundation::core | the owners on the core, their states, the door run_of, the View of a run and the read of TypeParts
+
+quarantine src/

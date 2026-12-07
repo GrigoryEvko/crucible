@@ -1,0 +1,24 @@
+# The two engines of "the end of a core is trivial" give one answer for each
+# state of the table: the concept ReleasesNothing of foundation/core/Owner.h,
+# which releases_nothing_ of foundation/core/TypeParts.h reads too, and which
+# the static_asserts of the unit table state, and outside_run_core of the
+# plugin, which reads the trivial end of the core.  A constructor that takes
+# an owner by value and keeps the run of the marked door run_of stores a borrow
+# of the parameter only when the core of the owner releases its storage.  So
+# the three lines name the states that release: the state that states
+# releases_nothing as false (42), the state with a private member (47) and the
+# state with no member (52).  The state that states the member (32) and the
+# state that inherits it (37) give no line.  A state whose two answers differ
+# adds or drops a line, or fails its static_assert.  The read of TypeParts.h
+# before it read the concept took the direct public members of a state only,
+# so the static_assert of the inherited state failed.
+
+compile table src/table.cpp
+flag table -freflection
+exit table fail
+finding table view-escape stored-borrow src/table.cpp:42:81 | borrow of the parameter owner into the object of the member function
+finding table view-escape stored-borrow src/table.cpp:47:79 | borrow of the parameter owner into the object of the member function
+finding table view-escape stored-borrow src/table.cpp:52:77 | borrow of the parameter owner into the object of the member function
+error table src/table.cpp:42 | this function stores a borrow of the parameter owner into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error table src/table.cpp:47 | this function stores a borrow of the parameter owner into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error table src/table.cpp:52 | this function stores a borrow of the parameter owner into the object of the member function, and the borrowed object can end before the object that keeps the borrow

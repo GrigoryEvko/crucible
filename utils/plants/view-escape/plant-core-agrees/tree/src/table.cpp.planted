@@ -1,0 +1,55 @@
+// The two engines of "the end of a core is trivial" give one answer: the
+// concept ReleasesNothing of foundation/core/Owner.h, which selects the end of
+// the core and which releases_nothing_ of foundation/core/TypeParts.h reads,
+// and outside_run_core of the plugin, which reads the trivial end of the core.
+// The static_assert of a state states the answer of the base, and its sizeof
+// completes the owner for the plugin.  A constructor takes an owner by value
+// and keeps the run that the marked door run_of gives.  The plugin reads the
+// run of an owner whose core releases nothing as storage outside the owner,
+// so the store keeps no borrow of the parameter.  So the lines name the states
+// that release, and a state whose two answers differ adds or drops a line.
+#include <foundation/PlantedCores.h>
+#include <foundation/core/TypeParts.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+template <class Kind>
+consteval bool releases_nothing() {
+    using State = typename Kind::State;
+    static_assert(sizeof(fc::PlantedOwner<Kind>) != 0);
+    static_assert(fc::ReleasesNothing<State> == fc::detail::releases_nothing_(^^State));
+    return fc::ReleasesNothing<State>;
+}
+
+static_assert(releases_nothing<fc::NothingKind>() && releases_nothing<fc::InheritedKind>());
+static_assert(!releases_nothing<fc::ReleasesKind>() && !releases_nothing<fc::PrivateKind>());
+static_assert(!releases_nothing<fc::SilentKind>());
+
+struct KeepsNothing {
+    fc::View<int const> run{};
+    explicit KeepsNothing(fc::PlantedOwner<fc::NothingKind> owner) noexcept : run{fc::run_of(owner)} {}
+};
+
+struct KeepsInherited {
+    fc::View<int const> run{};
+    explicit KeepsInherited(fc::PlantedOwner<fc::InheritedKind> owner) noexcept : run{fc::run_of(owner)} {}
+};
+
+struct KeepsReleases {
+    fc::View<int const> run{};
+    explicit KeepsReleases(fc::PlantedOwner<fc::ReleasesKind> owner) noexcept : run{fc::run_of(owner)} {}
+};
+
+struct KeepsPrivate {
+    fc::View<int const> run{};
+    explicit KeepsPrivate(fc::PlantedOwner<fc::PrivateKind> owner) noexcept : run{fc::run_of(owner)} {}
+};
+
+struct KeepsSilent {
+    fc::View<int const> run{};
+    explicit KeepsSilent(fc::PlantedOwner<fc::SilentKind> owner) noexcept : run{fc::run_of(owner)} {}
+};
+
+}  // namespace planted

@@ -1,0 +1,98 @@
+// Owners of the base on the core of foundation/core/Owner.h, one for each
+// state: a state that states releases_nothing as true, one that inherits it,
+// one that states it false, one with a private member and one with no member.
+// A kind tag names the state, so no type argument of an owner holds a borrow,
+// and the door run_of gives the run of an owner under the mark of its
+// parameter.
+#pragma once
+
+#include <foundation/Platform.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Region.h>
+
+#include <cstddef>
+
+namespace foundation::core {
+
+struct StatesNothing {
+    static constexpr bool releases_nothing = true;
+};
+
+struct NothingState {
+    using owner_state_mark = OwnerStateMark;
+    static constexpr bool releases_nothing = true;
+    int* base = nullptr;
+    std::size_t count = 0;
+    [[nodiscard]] static constexpr NothingState emptied(NothingState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(NothingState const& /*state*/) noexcept {}
+};
+
+struct InheritedState : StatesNothing {
+    using owner_state_mark = OwnerStateMark;
+    int* base = nullptr;
+    std::size_t count = 0;
+    [[nodiscard]] static constexpr InheritedState emptied(InheritedState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(InheritedState const& /*state*/) noexcept {}
+};
+
+struct ReleasesState {
+    using owner_state_mark = OwnerStateMark;
+    static constexpr bool releases_nothing = false;
+    int* base = nullptr;
+    std::size_t count = 0;
+    [[nodiscard]] static constexpr ReleasesState emptied(ReleasesState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(ReleasesState const& /*state*/) noexcept {}
+};
+
+struct PrivateState {
+    using owner_state_mark = OwnerStateMark;
+    int* base = nullptr;
+    std::size_t count = 0;
+    [[nodiscard]] static constexpr PrivateState emptied(PrivateState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(PrivateState const& /*state*/) noexcept {}
+
+private:
+    static constexpr bool releases_nothing = true;
+};
+
+struct SilentState {
+    using owner_state_mark = OwnerStateMark;
+    int* base = nullptr;
+    std::size_t count = 0;
+    [[nodiscard]] static constexpr SilentState emptied(SilentState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(SilentState const& /*state*/) noexcept {}
+};
+
+struct NothingKind {
+    using State = NothingState;
+};
+struct InheritedKind {
+    using State = InheritedState;
+};
+struct ReleasesKind {
+    using State = ReleasesState;
+};
+struct PrivateKind {
+    using State = PrivateState;
+};
+struct SilentKind {
+    using State = SilentState;
+};
+
+template <class Kind>
+class [[= owns_its_storage{}]] PlantedOwner : public OwnerCore<typename Kind::State, PlantedOwner<Kind>> {
+public:
+    constexpr PlantedOwner() noexcept = default;
+    constexpr PlantedOwner(PlantedOwner&&) noexcept = default;
+
+    [[nodiscard]] constexpr View<int const> run() const noexcept {
+        return View<int const>{PlantedOwner::run_key_(), this->state_.base, this->state_.count};
+    }
+};
+
+template <class Kind>
+[[nodiscard]] constexpr View<int const> run_of(PlantedOwner<Kind> const& owner CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return owner.run();
+}
+
+}  // namespace foundation::core
