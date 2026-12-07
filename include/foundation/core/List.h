@@ -410,7 +410,8 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // evaluation of an empty list gives the empty View, because the union
     // starts no element, and the evaluation forms no pointer into it.
     // The key RunReadKey of the base opens the two reads to its verbs alone.
-    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/, FixedList const& list) noexcept {
+    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/,
+                                                           FixedList const& list CRUCIBLE_LIFETIMEBOUND) noexcept {
         if consteval {
             if (list.count_ == 0) {
                 return View<T const>{};
@@ -424,7 +425,8 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // The first slot, which get() of the base reads with size().  A constant
     // evaluation of an empty list gives no pointer, and get then reads no
     // element, because the position is at or past the count.
-    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/, FixedList const& list) noexcept {
+    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/,
+                                                        FixedList const& list CRUCIBLE_LIFETIMEBOUND) noexcept {
         if consteval {
             if (list.count_ == 0) {
                 return nullptr;

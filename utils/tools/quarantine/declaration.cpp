@@ -3789,15 +3789,42 @@ bool refuses_temporary(tree candidate, const ParameterClaim& claim) {
         || same_type_ignoring_top_level_qualifiers_p(referred, claim.core_type);
 }
 
+// True when a deleted overload refuses a temporary at the index of CLAIM: an
+// overload in the scope of its function, or a friend of the same name of the
+// class that defines the function as a friend.  A hidden friend of a class
+// template has no binding in its namespace, so only the friend list of the
+// class names its twin.  Complexity: O(overloads plus friends).
+bool has_twin(const ParameterClaim& claim) {
+    for (ovl_iterator candidate(overload_set(claim.function), true); candidate; ++candidate) {
+        if (refuses_temporary(*candidate, claim)) {
+            return true;
+        }
+    }
+    tree function = STRIP_TEMPLATE(claim.function);
+    tree befriending =
+        function != NULL_TREE && DECL_LANG_SPECIFIC(function) != nullptr ? DECL_FRIEND_CONTEXT(function) : NULL_TREE;
+    if (befriending == NULL_TREE || !CLASS_TYPE_P(befriending)) {
+        return false;
+    }
+    for (tree entry = DECL_FRIENDLIST(TYPE_MAIN_DECL(befriending)); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
+        if (FRIEND_NAME(entry) != DECL_NAME(function)) {
+            continue;
+        }
+        for (tree item = FRIEND_DECLS(entry); item != NULL_TREE; item = TREE_CHAIN(item)) {
+            if (refuses_temporary(TREE_VALUE(item), claim)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // One finding for each claim with no deleted overload that refuses a
 // temporary, in the sequence of the places.  Complexity: O(claims times
 // overloads).
 void report_lifetime_claims() {
     for (const ParameterClaim* claim : claims_by_place(lifetime_claims)) {
-        bool is_refused = false;
-        for (ovl_iterator candidate(overload_set(claim->function), true); candidate && !is_refused; ++candidate) {
-            is_refused = refuses_temporary(*candidate, *claim);
-        }
+        bool is_refused = has_twin(*claim);
         if (!is_refused) {
             record_property(Kind::missing_twin, claim->place, claim->entity);
         }

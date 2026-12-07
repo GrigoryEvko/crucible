@@ -291,7 +291,8 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText 
     // operation of the text ends what the TextView borrows.  The GrowText that
     // gave the characters bounds the count at __PTRDIFF_MAX__, so the TextView
     // comes through the door of the two texts, with no check.
-    [[nodiscard]] friend constexpr TextView read_run_(RunReadKey const& /*key*/, HeapText const& text) noexcept {
+    [[nodiscard]] friend constexpr TextView read_run_(RunReadKey const& /*key*/,
+                                                      HeapText const& text CRUCIBLE_LIFETIMEBOUND) noexcept {
         return GrowTextDoor::text_(text.state_.first, text.state_.size);
     }
     friend void read_run_(RunReadKey const& key, HeapText const&& text) =

@@ -159,8 +159,8 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArra
     // key RunReadKey that only the base builds.  A write takes with_element
     // for one element, or a door of a holder Keyed for the run, so no two
     // Views of one array write the same elements.
-    [[nodiscard]] friend constexpr View<T const, N> read_run_(RunReadKey const& /*key*/,
-                                                              FixedHeapArray const& array) noexcept {
+    [[nodiscard]] friend constexpr View<T const, N> read_run_(RunReadKey const& /*key*/, FixedHeapArray const& array
+                                                              CRUCIBLE_LIFETIMEBOUND) noexcept {
         return FixedHeapArrayCountDoor::held_run_<N>(array.first_());
     }
     friend void read_run_(RunReadKey const& key, FixedHeapArray const&& array) =

@@ -1522,14 +1522,15 @@ class[[= equal_parts{}]] FixedArray final : public RunReadVerbs<FixedArray<T, N>
     // one array write the same elements.  Each call names N: GCC 16 deduces the
     // bound of an array of 2^34 - 1 bytes as the largest size_t.
     [[nodiscard]] friend constexpr View<T const, N> read_run_(RunReadKey const& /*key*/,
-                                                              FixedArray const& array) noexcept {
+                                                              FixedArray const& array CRUCIBLE_LIFETIMEBOUND) noexcept {
         return detail::view_of_array_<T const, N>(array.elements_);
     }
     friend void read_run_(RunReadKey const& key, FixedArray const&& array) =
         delete("the run of a temporary array ends with the full expression: name the array first");
 
     // The first of the N elements, which get() of the base reads.
-    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/, FixedArray const& array) noexcept {
+    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/,
+                                                        FixedArray const& array CRUCIBLE_LIFETIMEBOUND) noexcept {
         return &array.elements_[0];
     }
     friend void read_first_(RunReadKey const& key, FixedArray const&& array) =
@@ -2389,14 +2390,16 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // heap_array_sum two checks and a spill to the stack.  A write takes
     // with_element for one element, or the frame door with_mut for the run, so
     // no two Views of one array write the same elements.
-    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/, HeapArray const& array) noexcept {
+    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/,
+                                                           HeapArray const& array CRUCIBLE_LIFETIMEBOUND) noexcept {
         return View<T const>{array.run_key_(), array.state_.first, array.state_.count};
     }
     friend void read_run_(RunReadKey const& key, HeapArray const&& array) =
         delete("the run of a temporary array ends with the full expression: name the array first");
 
     // The first element, which get() of the base reads with size().
-    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/, HeapArray const& array) noexcept {
+    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/,
+                                                        HeapArray const& array CRUCIBLE_LIFETIMEBOUND) noexcept {
         return array.state_.first;
     }
     friend void read_first_(RunReadKey const& key, HeapArray const&& array) =
@@ -2993,7 +2996,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // takes with_masked for one element, or the frame door with_mut for the
     // run.
     [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/,
-                                                           MaskedArray const& array) noexcept {
+                                                           MaskedArray const& array CRUCIBLE_LIFETIMEBOUND) noexcept {
         return View<T const>{array.run_key_(), array.state_.first, array.state_.count};
     }
     friend void read_run_(RunReadKey const& key, MaskedArray const&& array) =

@@ -8,8 +8,9 @@
 # mark-mismatch, because a caller with no body reads the marks of the
 # declaration that it sees.  A definition in a different file that spells the
 # mark of its declaration makes no claim of its own, so a missing twin gives
-# one line, at the declaration (55).  In the mode error each finding is an
-# error.
+# one line, at the declaration (55).  A hidden friend of a class template
+# finds its twin among the friends of the class: read_twinned_ has one, and
+# read_untwinned_ has none (64).  In the mode error each finding is an error.
 compile report twins.cpp
 flag report -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Twins.h
 exit report pass
@@ -26,6 +27,7 @@ finding report lifetime-twin missing-twin include/fixy/Twins.h:50:34 | plant::de
 finding report lifetime-twin mark-mismatch include/fixy/Twins.h:51:41 | plant::defined_later() parameter 1
 finding report lifetime-twin missing-twin include/fixy/Twins.h:53:39 | plant::twin_in_other_file(const plant::Carrier&) parameter 1
 finding report lifetime-twin missing-twin include/fixy/Twins.h:55:40 | plant::defined_in_the_unit(const plant::Carrier&) parameter 1
+finding report lifetime-twin missing-twin include/fixy/Twins.h:64:59 | plant::read_untwinned_(const plant::HeldInTemplate<T0_0>&) parameter 1
 finding report lifetime-twin missing-twin twins.cpp:9:18 | quarantined::plant(quarantined::Arena&) parameter 1
 compile error twins.cpp mode=error findings=report
 flag error -fplugin-arg-crucible_quarantine-sentinel=include/fixy/Twins.h
@@ -43,4 +45,5 @@ error error include/fixy/Twins.h:50 | quarantine: missing-twin plant::defined_la
 error error include/fixy/Twins.h:51 | quarantine: mark-mismatch plant::defined_later() parameter 1;
 error error include/fixy/Twins.h:53 | quarantine: missing-twin plant::twin_in_other_file(const plant::Carrier&) parameter 1;
 error error include/fixy/Twins.h:55 | quarantine: missing-twin plant::defined_in_the_unit(const plant::Carrier&) parameter 1;
+error error include/fixy/Twins.h:64 | quarantine: missing-twin plant::read_untwinned_(const plant::HeldInTemplate<T0_0>&) parameter 1;
 error error twins.cpp:9 | quarantine: missing-twin quarantined::plant(quarantined::Arena&) parameter 1;

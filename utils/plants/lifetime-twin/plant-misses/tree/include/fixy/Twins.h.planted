@@ -54,4 +54,16 @@ int twin_in_other_file(Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept;
 
 int defined_in_the_unit(Carrier const& carrier CRUCIBLE_LIFETIMEBOUND) noexcept;
 
+template <class T>
+struct HeldInTemplate {
+    T held{};
+    friend T const& read_twinned_(HeldInTemplate const& holder CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return holder.held;
+    }
+    friend void read_twinned_(HeldInTemplate const&&) = delete;
+    friend T const& read_untwinned_(HeldInTemplate const& holder CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return holder.held;
+    }
+};
+
 }  // namespace plant
