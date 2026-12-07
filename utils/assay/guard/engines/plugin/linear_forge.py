@@ -8,14 +8,13 @@ Rule
     class that is not trivially copyable, and -Werror=class-memaccess refuses a
     byte copy into a class with an assignment that is not trivial.  The rule
     owners refuses std::start_lifetime_as outside foundation/Lifetime.h.  The
-    quarantine plugin of utils/tools/quarantine/ reads the two routes that stay
-    (linear.cpp, the shapes):
+    checked lifetime start (ImplicitLifetimeThroughout) refuses a class with
+    the annotation linear at each depth.  The quarantine plugin of
+    utils/tools/quarantine/ reads the one route that stays (linear.cpp, the
+    shapes):
       sealed-union       a union that holds a sealed type.  A read of the
                          inactive member forges a value (probe E3 of
                          misc/12_10_2026_linear.md)
-      unsealed-lifetime  a class with the annotation linear that the checked
-                         lifetime start admits, because neither the class nor a
-                         part of it carries no_start_over_bytes
 
 Ledger, write
     assay.guard.engines.plugin.linear_family.
@@ -36,8 +35,6 @@ REFUSED_KINDS = linear_family.REFUSED_KINDS
 ACTIONS = {
     "sealed-union": "the union holds a sealed value, and a read of its inactive member forges one.  Hold the value "
     "with a tag in the Choice family",
-    "unsealed-lifetime": "the checked lifetime start admits the linear class, so a start over bytes forges a value.  "
-    "Give the class the annotation no_start_over_bytes or a byte_seal member",
 }
 
 

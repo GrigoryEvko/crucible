@@ -636,8 +636,6 @@ CRUCIBLE_KIND(linear_untracked_assignment, "untracked-assignment", drop_door, by
 CRUCIBLE_KIND(linear_destroy, "destroy", drop_door, by_rule, entity, directory, no_owner)
 // The rule linear-forge: a union that holds a sealed type.
 CRUCIBLE_KIND(linear_sealed_union, "sealed-union", linear_forge, by_rule, entity, directory, no_owner)
-// A linear class that the checked lifetime start admits.
-CRUCIBLE_KIND(linear_unsealed_lifetime, "unsealed-lifetime", linear_forge, by_rule, entity, directory, no_owner)
 // The rule brand-escape: a fresh brand that leaves its scope, through a
 // return, a member, a static, a container, a function pointer or an alias.
 CRUCIBLE_KIND(brand_escaped_return, "escaped-return", brand_escape, by_rule, entity, directory, no_owner)

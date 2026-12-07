@@ -2,6 +2,7 @@
 
 #include <foundation/Lifetime.h>
 
+#include <foundation/Linear.h>
 #include <foundation/core/Array.h>
 
 namespace foundation::lifetime {
@@ -128,6 +129,33 @@ static_assert(std::is_empty_v<SealedWitness> && !std::is_trivially_copyable_v<Se
               "a pinned class that holds only a seal stays empty, and the trait stops calling it trivially copyable");
 static_assert(!std::is_trivially_copyable_v<HoldsSealedView> && !ImplicitLifetimeThroughout<HoldsSealedView>,
               "a class that holds a sealed member is sealed through it");
+
+// A class with the annotation linear is refused at each depth, with no seal of
+// its own: alone, as a member, as an element and as a base.  The fixtures
+// neg_core_linear_*_lifetime_start show the refusal at the door.  A class whose
+// condition of linear_when is false carries no mark.
+struct[[= ::foundation::linear::linear{}]] LinearToken {
+    constexpr LinearToken() noexcept = default;
+    LinearToken(const LinearToken&) = delete("a linear token has one owner");
+    LinearToken& operator=(const LinearToken&) = delete("a linear token has one owner");
+    constexpr LinearToken(LinearToken&&) noexcept = default;
+    constexpr LinearToken& operator=(LinearToken&&) noexcept { return *this; }
+    ~LinearToken() = default;
+};
+struct HoldsLinearToken {
+    LinearToken token;
+};
+struct DerivesLinearToken : LinearToken {};
+template <bool IsLinear>
+struct[[= ::foundation::linear::linear_when<IsLinear>]] MaybeLinear {
+    int count = 0;
+};
+static_assert(!ImplicitLifetimeThroughout<LinearToken> && !ImplicitLifetimeThroughout<HoldsLinearToken>,
+              "a linear class has one owner, and a start over bytes would forge one");
+static_assert(!ImplicitLifetimeThroughout<LinearToken[2]> && !ImplicitLifetimeThroughout<DerivesLinearToken>,
+              "an element and a base are subobjects");
+static_assert(ImplicitLifetimeThroughout<MaybeLinear<false>>,
+              "an instance whose condition is false is no linear class");
 
 }  // namespace detail::lifetime_self_test
 

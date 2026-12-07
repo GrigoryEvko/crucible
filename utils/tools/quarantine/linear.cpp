@@ -6521,9 +6521,6 @@ void judge_class(tree type, const std::string& name) {
             record_shape(Kind::linear_copyable_holder, location, name);
         }
     }
-    if (facts.linearity == Linearity::direct && !refuses_lifetime(type)) {
-        record_shape(Kind::linear_unsealed_lifetime, location, name);
-    }
     check_member_brands(type, name);
     bool is_union = TREE_CODE(type) == UNION_TYPE;
     for (tree member = TYPE_FIELDS(type); member != NULL_TREE; member = DECL_CHAIN(member)) {
