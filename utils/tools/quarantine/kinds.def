@@ -647,18 +647,24 @@ CRUCIBLE_KIND(brand_escaped_container, "escaped-container", brand_escape, by_rul
 CRUCIBLE_KIND(brand_escaped_function_pointer, "escaped-function-pointer", brand_escape, by_rule, entity, directory, no_owner)
 CRUCIBLE_KIND(brand_escaped_alias, "escaped-alias", brand_escape, by_rule, entity, directory, no_owner)
 // A value of a scope brand that outlives the call of its mint (the scope
-// brands of linear.cpp).  Each scope mint of the base states a result gate, so
+// brands of linear.cpp).  check_member_brands_ of foundation/core/TypeParts.h
+// refuses such a member of a named class that a walk reads, so scope-static
+// keeps the static objects.  Each scope mint of the base states a result gate, so
 // scope-return refuses a new mint that forgets its gate.  Each finding of the
 // two kinds is an error in each mode.
 CRUCIBLE_KIND(brand_scope_static, "scope-static", brand_escape, each_mode, entity, directory, no_owner)
 CRUCIBLE_KIND(brand_scope_return, "scope-return", brand_escape, each_mode, entity, directory, no_owner)
 // A member arena tag that does not name exactly one member of the class that
-// nests it.
+// nests it, and a local or static arena of a member tag.  check_member_brands_
+// of foundation/core/TypeParts.h refuses the members of a named class that a
+// walk reads, and the kind keeps the rest.
 CRUCIBLE_KIND(brand_arena_member, "arena-member", brand_escape, each_mode, entity, directory, no_owner)
 // An epoch brand in a member of a class that does not state the brand
 // (epoch-member), and in an object of static or thread storage duration
-// (epoch-static) (the arena brands of linear.cpp).  Each finding of
-// arena-member and of the two epoch kinds is an error in each mode.
+// (epoch-static) (the arena brands of linear.cpp).  check_member_brands_ of
+// foundation/core/TypeParts.h refuses such a member of a named class that a
+// walk reads, and epoch-member keeps the rest.  Each finding of arena-member
+// and of the two epoch kinds is an error in each mode.
 CRUCIBLE_KIND(brand_epoch_member, "epoch-member", brand_escape, each_mode, entity, directory, no_owner)
 CRUCIBLE_KIND(brand_epoch_static, "epoch-static", brand_escape, each_mode, entity, directory, no_owner)
 // The rule brand-reentry: a branded value in a call that can reach the
