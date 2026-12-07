@@ -2686,4 +2686,57 @@ inline bool syscall_number_of(tree call, long long& number) {
     return true;
 }
 
+// The name of the enumerator that the first argument of the call CALL names,
+// through its location wrappers and conversions, or "" when the argument is
+// no enumerator: a value that no enumerator has, or an argument that is not a
+// constant.  Complexity: O(enumerators of the enumeration).
+inline std::string first_enumerator_name(tree call) {
+    if (argument_count(call) == 0) {
+        return {};
+    }
+    tree argument = argument_at(call, 0);
+    for (int depth = 0; argument != NULL_TREE && depth < kTypeDepth; ++depth) {
+        argument = tree_strip_any_location_wrapper(argument);
+        if (TREE_CODE(argument) != NOP_EXPR && TREE_CODE(argument) != CONVERT_EXPR
+            && TREE_CODE(argument) != NON_LVALUE_EXPR) {
+            break;
+        }
+        argument = TREE_OPERAND(argument, 0);
+    }
+    if (argument == NULL_TREE) {
+        return {};
+    }
+    if (TREE_CODE(argument) == CONST_DECL && DECL_NAME(argument) != NULL_TREE) {
+        return IDENTIFIER_POINTER(DECL_NAME(argument));
+    }
+    tree type = TREE_TYPE(argument);
+    if (TREE_CODE(argument) != INTEGER_CST || type == NULL_TREE || TREE_CODE(type) != ENUMERAL_TYPE) {
+        return {};
+    }
+    for (tree value = TYPE_VALUES(TYPE_MAIN_VARIANT(type)); value != NULL_TREE; value = TREE_CHAIN(value)) {
+        tree enumerator = TREE_VALUE(value);
+        tree initial = TREE_CODE(enumerator) == CONST_DECL ? DECL_INITIAL(enumerator) : enumerator;
+        if (initial != NULL_TREE && TREE_CODE(initial) == INTEGER_CST && tree_int_cst_equal(initial, argument)) {
+            return IDENTIFIER_POINTER(TREE_PURPOSE(value));
+        }
+    }
+    return {};
+}
+
+// True when the function FUNCTION is the function of a primitive row.
+// LAST_NAMES holds the last name of the function of each primitive row, so a
+// function with a different last name costs one test of a set.
+inline bool is_primitive_row_function(tree function, const std::unordered_set<tree>& last_names) {
+    if (DECL_NAME(function) == NULL_TREE || last_names.count(DECL_NAME(function)) == 0) {
+        return false;
+    }
+    std::string name = qualified_name(function);
+    for (const std::string& primitive : state.table.primitives) {
+        if (primitive == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace crucible_plugin

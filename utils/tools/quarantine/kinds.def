@@ -466,7 +466,8 @@ CRUCIBLE_KIND(grant_not_granted, "not-granted", syscalls, by_rule, entity, direc
 // A system call that the grant alias names and that the grant file does not
 // issue.
 CRUCIBLE_KIND(grant_not_issued, "not-issued", syscalls, by_rule, entity, directory, no_owner)
-// A helper NAME_sys whose syscall() number is not SYS_NAME.
+// A helper NAME_sys whose syscall() number is not SYS_NAME, or whose call of
+// the raw system call primitive names an enumerator that is not NAME.
 CRUCIBLE_KIND(grant_wrong_helper, "wrong-helper", syscalls, by_rule, entity, directory, no_owner)
 // A grant file whose alias, enumeration, grants or calls the plugin cannot
 // read.

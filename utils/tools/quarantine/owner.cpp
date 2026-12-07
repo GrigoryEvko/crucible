@@ -714,20 +714,9 @@ void build_owner_index() {
     owner_index.denied_names.insert(state.table.denied_syscalls.begin(), state.table.denied_syscalls.end());
 }
 
-// True when the function FUNCTION is the function of a primitive row.  A
-// function whose last name is no last name of a primitive costs one test of
-// a set.
+// True when the function FUNCTION is the function of a primitive row.
 bool is_primitive_function(tree function) {
-    if (DECL_NAME(function) == NULL_TREE || owner_index.primitive_last_names.count(DECL_NAME(function)) == 0) {
-        return false;
-    }
-    std::string name = qualified_name(function);
-    for (const std::string& primitive : state.table.primitives) {
-        if (primitive == name) {
-            return true;
-        }
-    }
-    return false;
+    return is_primitive_row_function(function, owner_index.primitive_last_names);
 }
 
 // True when the claim trees hold the file RELATIVE (the claims).
@@ -1026,43 +1015,6 @@ std::string raw_syscall_shape(tree call, std::string& name) {
                         : "syscall(" + std::string(kSyscallMacroPrefix) + name + ")";
 }
 
-// The name of the enumerator that the first argument of the call CALL names,
-// through its location wrappers and conversions, or "" when the argument is
-// no enumerator: a value that no enumerator has, or an argument that is not a
-// constant.  Complexity: O(enumerators of the enumeration).
-std::string first_enumerator_name(tree call) {
-    if (argument_count(call) == 0) {
-        return {};
-    }
-    tree argument = argument_at(call, 0);
-    for (int depth = 0; argument != NULL_TREE && depth < kTypeDepth; ++depth) {
-        argument = tree_strip_any_location_wrapper(argument);
-        if (TREE_CODE(argument) != NOP_EXPR && TREE_CODE(argument) != CONVERT_EXPR
-            && TREE_CODE(argument) != NON_LVALUE_EXPR) {
-            break;
-        }
-        argument = TREE_OPERAND(argument, 0);
-    }
-    if (argument == NULL_TREE) {
-        return {};
-    }
-    if (TREE_CODE(argument) == CONST_DECL && DECL_NAME(argument) != NULL_TREE) {
-        return IDENTIFIER_POINTER(DECL_NAME(argument));
-    }
-    tree type = TREE_TYPE(argument);
-    if (TREE_CODE(argument) != INTEGER_CST || type == NULL_TREE || TREE_CODE(type) != ENUMERAL_TYPE) {
-        return {};
-    }
-    for (tree value = TYPE_VALUES(TYPE_MAIN_VARIANT(type)); value != NULL_TREE; value = TREE_CHAIN(value)) {
-        tree enumerator = TREE_VALUE(value);
-        tree initial = TREE_CODE(enumerator) == CONST_DECL ? DECL_INITIAL(enumerator) : enumerator;
-        if (initial != NULL_TREE && TREE_CODE(initial) == INTEGER_CST && tree_int_cst_equal(initial, argument)) {
-            return IDENTIFIER_POINTER(TREE_PURPOSE(value));
-        }
-    }
-    return {};
-}
-
 // A finding of the kind denied-syscall for a raw call of the system call NAME
 // at LOCATION in the body of FUNCTION, when a deny row names NAME (the denied
 // calls).
@@ -1073,6 +1025,27 @@ void check_denied_call(const std::string& name, const std::string& shape, locati
     Place place = owned_place(location);
     if (place.file != nullptr) {
         add_finding(Kind::denied_syscall, nullptr, place, holder_text(function, location) + ": " + shape);
+    }
+}
+
+// A finding of the kind wrong-helper for a call of the primitive at LOCATION
+// in the body of FUNCTION, when FUNCTION is a helper NAME_sys and the call
+// does not name the enumerator NAME (the claims).  A grant reads the system
+// call of a helper from its name, so a call of a different system call, or of
+// an argument that names no enumerator, hides a call from the grant.
+void check_helper_call(const std::string& name, const std::string& shape, location_t location, tree function) {
+    constexpr std::string_view kHelperSuffix = "_sys";
+    if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_NAME(function) == NULL_TREE) {
+        return;
+    }
+    std::string_view const helper = IDENTIFIER_POINTER(DECL_NAME(function));
+    if (helper.size() <= kHelperSuffix.size() || helper.substr(helper.size() - kHelperSuffix.size()) != kHelperSuffix
+        || (!name.empty() && helper.substr(0, helper.size() - kHelperSuffix.size()) == name)) {
+        return;
+    }
+    Place place = owned_place(location);
+    if (place.file != nullptr) {
+        add_finding(Kind::grant_wrong_helper, nullptr, place, holder_text(function, location) + ": " + shape);
     }
 }
 
@@ -1136,6 +1109,7 @@ void check_owned_call(tree call, location_t location, tree function) {
             check_owner_rows(name, shape, location, function);
         }
         check_denied_call(name, shape, location, function);
+        check_helper_call(name, shape, location, function);
     }
     Place place = owned_place(location);
     if (place.file != nullptr && is_claim_file(place.file->relative)) {

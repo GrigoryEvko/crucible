@@ -17,4 +17,13 @@ inline long write_one(long word) noexcept { return raw_syscall(Call::write, word
 
 inline long start_thread(long word) noexcept { return raw_syscall(Call::clone3, word); }
 
+// Three helpers NAME_sys.  The first issues its own system call.  The second
+// issues a different one, and the third issues a call that no enumerator in
+// the source names, so a grant that reads the name of each one misses a call.
+inline long write_sys(long word) noexcept { return raw_syscall(Call::write, word); }
+
+inline long clone3_sys(long word) noexcept { return raw_syscall(Call::write, word); }
+
+inline long chosen_sys(Call call, long word) noexcept { return raw_syscall(call, word); }
+
 }  // namespace planted

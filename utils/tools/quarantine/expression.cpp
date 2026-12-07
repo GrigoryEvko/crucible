@@ -309,9 +309,11 @@
 //       * a call or the address of the function NAME of the global namespace
 //         of a library header
 //       * a call of a function NAME_sys
-//       * a call of syscall() with the number of the macro SYS_NAME, outside a
-//         function NAME2_sys.  Inside such a helper, a number that is not
-//         SYS_NAME2 is the finding wrong-helper
+//       * a call of syscall() with the number of the macro SYS_NAME, or a call
+//         of the function of a primitive row whose first argument is the
+//         enumerator NAME, outside a function NAME2_sys.  Inside such a
+//         helper, a number that is not SYS_NAME2 and an enumerator that is not
+//         NAME2 are the finding wrong-helper
 //       * a call of a function of a door file, which stands for each system
 //         call that its body issues, also through each function of a door
 //         file that it calls.  The plugin keeps the facts of the body of each
@@ -407,6 +409,9 @@ struct Names {
     // The last name of each size-door row, which a call compares before it
     // makes a qualified name (the raw sizes).
     std::unordered_set<tree> size_door_last_names;
+    // The last name of the function of each primitive row, which a call
+    // compares before it makes a qualified name (the grants).
+    std::unordered_set<tree> primitive_last_names;
 };
 
 Names names;
@@ -2244,17 +2249,20 @@ struct NamedFunction {
     bool is_library = false;  // a function of the global namespace of a library header
 };
 
-// One call of syscall(): its number when the first argument is a constant,
-// the place, and the helper NAME_sys that holds it, or "".
+// One call of syscall() or of the raw system call primitive: the number of
+// syscall() when its first argument is a constant, the enumerator of the
+// primitive, the place, and the helper NAME_sys that holds it, or "".
 struct SyscallCall {
     bool has_number = false;
     long long number = 0;
+    std::string enumerator;  // the enumerator of a call of the primitive, or ""
     location_t location = UNKNOWN_LOCATION;
     std::string helper;
 };
 
 // The facts of the code of one body: the functions that it names, its calls
-// of syscall() and the functions of a door file that it calls.
+// of syscall() and of the primitive, and the functions of a door file that it
+// calls.
 struct BodyFacts {
     std::vector<NamedFunction> named;
     std::vector<SyscallCall> syscalls;
@@ -2343,12 +2351,18 @@ tree collect_body_facts(tree* node_pointer, int* walk_subtrees, void* data) {
             return NULL_TREE;
         case CALL_EXPR: {
             bool is_syscall = false;
+            bool is_primitive = false;
             for_each_function(callee_of(node), [&](tree function) {
                 is_syscall = is_syscall || is_library_function(function, names.syscall);
+                is_primitive = is_primitive || is_primitive_row_function(function, names.primitive_last_names);
             });
-            if (is_syscall) {
+            if (is_syscall || is_primitive) {
                 SyscallCall call;
-                call.has_number = syscall_number_of(node, call.number);
+                if (is_primitive) {
+                    call.enumerator = first_enumerator_name(node);
+                } else {
+                    call.has_number = syscall_number_of(node, call.number);
+                }
                 call.location = EXPR_HAS_LOCATION(node) ? EXPR_LOCATION(node) : walk.last;
                 call.helper = walk.helper;
                 walk.facts->syscalls.push_back(std::move(call));
@@ -3379,6 +3393,36 @@ void finish_grant(const GrantRow& row, GrantUnit& unit) {
             issued.emplace_back(name, location);
         }
     };
+    // The system call of a call of syscall() or of the primitive, and its
+    // spelling in a finding, or "" for a number that no macro SYS_NAME has and
+    // for an argument that names no enumerator.
+    auto call_name = [&](const SyscallCall& call, std::string& shape) -> std::string {
+        if (!call.enumerator.empty()) {
+            shape = "Syscall::" + call.enumerator;
+            return call.enumerator;
+        }
+        auto named = call.has_number ? numbers.find(call.number) : numbers.end();
+        if (named == numbers.end()) {
+            return {};
+        }
+        shape = "SYS_" + named->second;
+        return named->second;
+    };
+    // A finding of the kind wrong-helper for the call CALL of syscall() in the
+    // helper NAME_sys when it issues a system call that is not NAME, at a
+    // place of a file that IS_FILE_OF_ROW admits.  The owner rules give the
+    // finding of a call of the primitive in each unit (owner.cpp, the claims).
+    auto check_helper = [&](const SyscallCall& call, auto is_file_of_row) {
+        std::string shape;
+        std::string name = call_name(call, shape);
+        if (!call.enumerator.empty() || name.empty() || call.helper.empty() || call.helper == name + "_sys") {
+            return;
+        }
+        Place place = place_of(call.location, Scope::quarantine);
+        if (place.file != nullptr && is_file_of_row(*place.file)) {
+            add_finding(Kind::grant_wrong_helper, nullptr, place, call.helper + ": " + shape);
+        }
+    };
     auto read_facts = [&](const BodyFacts& facts, location_t at, bool is_own) {
         for (const NamedFunction& named : facts.named) {
             if (named.is_library && catalog.count(named.name) != 0) {
@@ -3391,18 +3435,12 @@ void finish_grant(const GrantRow& row, GrantUnit& unit) {
             }
         }
         for (const SyscallCall& call : facts.syscalls) {
-            auto named = call.has_number ? numbers.find(call.number) : numbers.end();
-            if (named == numbers.end()) {
-                continue;
+            std::string shape;
+            std::string name = call_name(call, shape);
+            if (call.helper.empty() && catalog.count(name) != 0) {
+                issue(name, is_own ? call.location : at);
             }
-            if (call.helper.empty()) {
-                issue(named->second, is_own ? call.location : at);
-            } else if (call.helper != named->second + "_sys") {
-                Place place = place_of(call.location, Scope::quarantine);
-                if (place.file != nullptr && (place.file->grant == &row || place.file->grant_door == &row)) {
-                    add_finding(Kind::grant_wrong_helper, nullptr, place, call.helper + ": SYS_" + named->second);
-                }
-            }
+            check_helper(call, [&](const FileEntry& file) { return file.grant == &row || file.grant_door == &row; });
         }
     };
     read_facts(unit.facts, UNKNOWN_LOCATION, true);
@@ -3426,13 +3464,7 @@ void finish_grant(const GrantRow& row, GrantUnit& unit) {
     // The wrong helpers of each function of a door file of the row.
     for (const auto& [uid, facts] : door_facts) {
         for (const SyscallCall& call : facts.syscalls) {
-            auto named = call.has_number ? numbers.find(call.number) : numbers.end();
-            if (named != numbers.end() && !call.helper.empty() && call.helper != named->second + "_sys") {
-                Place place = place_of(call.location, Scope::quarantine);
-                if (place.file != nullptr && place.file->grant_door == &row) {
-                    add_finding(Kind::grant_wrong_helper, nullptr, place, call.helper + ": SYS_" + named->second);
-                }
-            }
+            check_helper(call, [&](const FileEntry& file) { return file.grant_door == &row; });
         }
     }
     if (granted.empty() || issued.empty()) {
@@ -3691,6 +3723,11 @@ void register_expressions(const char* plugin_name) {
         std::size_t last = row.function.rfind("::");
         names.size_door_last_names.insert(
             get_identifier(last == std::string::npos ? row.function.c_str() : row.function.c_str() + last + 2));
+    }
+    for (const std::string& primitive : state.table.primitives) {
+        std::size_t last = primitive.rfind("::");
+        names.primitive_last_names.insert(
+            get_identifier(last == std::string::npos ? primitive.c_str() : primitive.c_str() + last + 2));
     }
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize, nullptr);
     register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_route_type, nullptr);
