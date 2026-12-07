@@ -9,6 +9,7 @@ reason test/ | the tests mint the root of a channel in a helper, name a branded 
 bench/ | escaped-alias | 5 | - | -
 bench/ | escaped-return | 8 | - | -
 include/fixy/session/ | escaped-return | 1 | - | -
+include/foundation/ | escaped-return | 1 | - | the lent door returns the result of a body inside the scope of the door that made the brand, and the door returns it under its own brand, where the rule reads the escape
 src/ | escaped-alias | 4 | - | -
 src/ | escaped-return | 4 | - | -
 test/ | escaped-alias | 5 | - | -
