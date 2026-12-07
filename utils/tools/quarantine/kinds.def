@@ -465,7 +465,10 @@ CRUCIBLE_KIND(padded_parameter, "padded-parameter", padded_list, by_rule, entity
 // a precondition that tests again the predicate of a refined parameter.
 CRUCIBLE_KIND(refined_retest, "retest", refined_pre_subsumption, by_rule, entity, directory, no_owner)
 // The rule syscalls (expression.cpp, the grants): a system call that the
-// grant file issues and that its grant alias does not name.
+// grant file issues and that its grant alias does not name.  A door call
+// issues the call of each grant key among its parameters, and the mint of a
+// key refuses a call of no grant set (fixy/os/GrantKey.h), so this kind
+// catches the key of a second grant set and a call of the code itself.
 CRUCIBLE_KIND(grant_not_granted, "not-granted", syscalls, by_rule, entity, directory, no_owner)
 // A system call that the grant alias names and that the grant file does not
 // issue.

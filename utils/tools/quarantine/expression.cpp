@@ -313,17 +313,19 @@
 //     system calls, each one an enumerator NAME of the enumeration:
 //       * a call or the address of the function NAME of the global namespace
 //         of a library header
-//       * a call of a function NAME_sys
 //       * a call of syscall() with the number of the macro SYS_NAME, or a call
 //         of the function of a primitive row whose first argument is the
-//         enumerator NAME, outside a function NAME2_sys.  Inside such a
-//         helper, a number that is not SYS_NAME2 and an enumerator that is not
-//         NAME2 are the finding wrong-helper
-//       * a call of a function of a door file, which stands for each system
-//         call that its body issues, also through each function of a door
-//         file that it calls.  The plugin keeps the facts of the body of each
-//         function of a door file that is not a template at
-//         PLUGIN_PRE_GENERICIZE, and it reads the pattern of a template
+//         enumerator NAME, also in a helper NAME2_sys of the grant file.  In
+//         such a helper, a number that is not SYS_NAME2 and an enumerator
+//         that is not NAME2 are the finding wrong-helper
+//       * a call of a function of a door file, which stands for the system
+//         call of each grant key GrantKey<NAME> among the types of its
+//         parameters (fixy/os/GrantKey.h).  A door issues only the calls of
+//         its keys, and the grant file makes each key from its alias, so the
+//         plugin reads no body of a door.  A key whose call a template
+//         parameter gives names no call.  The plugin keeps the facts of the
+//         body of each function of a door file that is not a template at
+//         PLUGIN_PRE_GENERICIZE for the finding wrong-helper
 //     At the end of the parse the unit compares that set with the enumerators
 //     that the type of the alias names.  A system call that one set does not
 //     hold is the finding not-granted or not-issued, and the line compared
@@ -3386,29 +3388,40 @@ void collect_granted(tree type, tree enumeration, std::unordered_map<std::string
     }
 }
 
-// The facts of a function of a door file: its facts of PLUGIN_PRE_GENERICIZE,
-// or the facts of its pattern.  The memo holds each function one time.
-const BodyFacts& facts_of_door(tree function, std::unordered_map<unsigned, BodyFacts>& patterns) {
-    auto stored = door_facts.find(DECL_UID(function));
-    if (stored != door_facts.end()) {
-        return stored->second;
+// True when TYPE is a grant key: a specialization of the class template
+// GrantKey of the namespace fixy (fixy/os/GrantKey.h).
+bool is_grant_key_type(tree type) {
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(TYPE_MAIN_VARIANT(type)) == NULL_TREE) {
+        return false;
     }
-    auto read = patterns.find(DECL_UID(function));
-    if (read != patterns.end()) {
-        return read->second;
+    tree key_template = CLASSTYPE_TI_TEMPLATE(TYPE_MAIN_VARIANT(type));
+    tree scope = CP_DECL_CONTEXT(key_template);
+    return DECL_NAME(key_template) != NULL_TREE
+        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(key_template)), "GrantKey") == 0
+        && TREE_CODE(scope) == NAMESPACE_DECL && DECL_NAME(scope) != NULL_TREE
+        && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(scope)), "fixy") == 0 && CP_DECL_CONTEXT(scope) == global_namespace;
+}
+
+// Calls VISIT with the system call of each grant key among the types of the
+// parameters of FUNCTION, an enumerator of ENUMERATION.  A key whose call a
+// template parameter gives names no enumerator.  Complexity: O(parameters).
+template <class Visit>
+void for_each_key_call(tree function, tree enumeration, Visit&& visit) {
+    if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL) {
+        return;
     }
-    BodyFacts& facts = patterns[DECL_UID(function)];
-    tree pattern = function;
-    if (DECL_LANG_SPECIFIC(function) != nullptr && DECL_TEMPLATE_INFO(function) != NULL_TREE
-        && TREE_CODE(DECL_TI_TEMPLATE(function)) == TEMPLATE_DECL) {
-        tree general = most_general_template(DECL_TI_TEMPLATE(function));
-        pattern = general != NULL_TREE ? DECL_TEMPLATE_RESULT(general) : function;
+    for (tree parameter = TYPE_ARG_TYPES(TREE_TYPE(function)); parameter != NULL_TREE && parameter != void_list_node;
+         parameter = TREE_CHAIN(parameter)) {
+        tree type = non_reference(TREE_VALUE(parameter));
+        if (!is_grant_key_type(type)) {
+            continue;
+        }
+        std::unordered_map<std::string, bool> named;
+        collect_granted(type, enumeration, named, 0);
+        for (const auto& [name, unused] : named) {
+            visit(name);
+        }
     }
-    if (pattern != NULL_TREE && TREE_CODE(pattern) == FUNCTION_DECL && DECL_SAVED_TREE(pattern) != NULL_TREE) {
-        tree body = DECL_SAVED_TREE(pattern);
-        collect_facts(&body, pattern, DECL_SOURCE_LOCATION(pattern), facts);
-    }
-    return facts;
 }
 
 // The comparison of one grant row in a unit that read its grant file.
@@ -3495,43 +3508,26 @@ void finish_grant(const GrantRow& row, GrantUnit& unit) {
             add_finding(Kind::grant_wrong_helper, nullptr, place, call.helper + ": " + shape);
         }
     };
-    auto read_facts = [&](const BodyFacts& facts, location_t at, bool is_own) {
-        for (const NamedFunction& named : facts.named) {
-            if (named.is_library && catalog.count(named.name) != 0) {
-                issue(named.name, is_own ? named.location : at);
-            }
-            std::string base = named.name.size() > 4 ? named.name.substr(0, named.name.size() - 4) : std::string{};
-            if (!base.empty() && named.name.compare(named.name.size() - 4, 4, "_sys") == 0
-                && catalog.count(base) != 0) {
-                issue(base, is_own ? named.location : at);
-            }
+    // The calls of the code of the grant file itself: a function of the C
+    // library, syscall() and the primitive, also in a helper NAME_sys of the
+    // grant file.
+    for (const NamedFunction& named : unit.facts.named) {
+        if (named.is_library && catalog.count(named.name) != 0) {
+            issue(named.name, named.location);
         }
-        for (const SyscallCall& call : facts.syscalls) {
-            std::string shape;
-            std::string name = call_name(call, shape);
-            if (call.helper.empty() && catalog.count(name) != 0) {
-                issue(name, is_own ? call.location : at);
-            }
-            check_helper(call, [&](const FileEntry& file) { return file.grant == &row || file.grant_door == &row; });
+    }
+    for (const SyscallCall& call : unit.facts.syscalls) {
+        std::string shape;
+        std::string name = call_name(call, shape);
+        if (catalog.count(name) != 0) {
+            issue(name, call.location);
         }
-    };
-    read_facts(unit.facts, UNKNOWN_LOCATION, true);
-    // The closure of the functions of the door files, from each call of the
-    // grant file: each call stands for each system call of its function and
-    // of each function of a door file that the function calls.
-    std::unordered_map<unsigned, BodyFacts> patterns;
+        check_helper(call, [&](const FileEntry& file) { return file.grant == &row || file.grant_door == &row; });
+    }
+    // Each call of a function of a door file from the grant file issues the
+    // system call of each grant key among the types of its parameters.
     for (const auto& [door, location] : unit.facts.doors) {
-        std::vector<tree> pending{door};
-        std::unordered_set<unsigned> seen{DECL_UID(door)};
-        for (std::size_t index = 0; index < pending.size(); ++index) {
-            const BodyFacts& facts = facts_of_door(pending[index], patterns);
-            read_facts(facts, location, false);
-            for (const auto& [callee, unused] : facts.doors) {
-                if (seen.insert(DECL_UID(callee)).second) {
-                    pending.push_back(callee);
-                }
-            }
-        }
+        for_each_key_call(door, enumeration, [&](const std::string& name) { issue(name, location); });
     }
     // The wrong helpers of each function of a door file of the row.
     for (const auto& [uid, facts] : door_facts) {

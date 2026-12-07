@@ -41,13 +41,17 @@ Grants
     A grant row of the rule table names a grant file, its grant alias, the
     enumeration of the system calls and the door files.  The plugin reads
     each unit that reads the grant file.  It finds the system calls of the
-    code of the grant file, also through the functions of the door files.  It
-    compares them with the enumerators that the alias grants
-    (utils/tools/quarantine/expression.cpp, the grants).  The kinds are:
-      `not-granted`   a system call of the code that the alias does not grant
+    code of the grant file, and the call of each grant key GrantKey<NAME> of
+    fixy/os/GrantKey.h among the parameters of each door function that the
+    code calls.  It compares them with the enumerators that the alias grants
+    (utils/tools/quarantine/expression.cpp, the grants).  The mint of a key
+    refuses a call that its grant set does not hold, so a key from the alias
+    names a granted call.  The kinds are:
+      `not-granted`   a system call of the code that the alias does not grant,
+                      such as the key of a second grant set
       `not-issued`    a grant of the alias that the code does not issue
-      `wrong-helper`  a call of syscall() with the number of a different call
-                      in a helper NAME_sys
+      `wrong-helper`  a call of syscall() or of the primitive with a different
+                      call in a helper NAME_sys
       `unread-grant`  an alias, an enumeration, a grant set or a call set
                       that the unit cannot read
       `compared`      the line of each unit that compared the two sets.  It
