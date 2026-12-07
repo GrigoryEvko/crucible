@@ -394,6 +394,8 @@ crucible_bench(bench_schema_table)
 crucible_bench(bench_serialize)
 crucible_bench(bench_simd)
 crucible_bench(bench_smoke)
+# One write_full of one byte on a regular file.
+crucible_bench(bench_file_doors)
 # One getsockopt through the borrow of a socket Handle and through its shared
 # ref, which a table of cntp stores.
 crucible_bench(bench_socket_doors)
