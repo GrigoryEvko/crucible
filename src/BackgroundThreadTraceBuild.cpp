@@ -110,14 +110,24 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     bool has_overflow = false;
     bool has_unrecorded_nest = false;
     bool has_meta_out_of_order = false;
+    bool has_data_slot_past_the_slots = false;
+    bool has_port_past_the_bound = false;
     const auto scan_op = [trace_data, meta_data, &max_meta_end, &first_meta, &total_inputs, &total_outputs,
-                          &total_scalars, &has_overflow, &has_unrecorded_nest,
-                          &has_meta_out_of_order](auto index) noexcept {
+                          &total_scalars, &has_overflow, &has_unrecorded_nest, &has_meta_out_of_order,
+                          &has_data_slot_past_the_slots, &has_port_past_the_bound](auto index) noexcept {
         MetaIndex ms = meta_data.at(index);
         const TraceRing::Entry& re = trace_data.at(index);
         // An overflow is an op that has tensors and no metadata index.
         has_overflow |= !ms.is_valid() && (re.num_inputs + re.num_outputs) > 0;
         has_unrecorded_nest |= re.schema_hash == kUnrecordedNestSchema;
+        // The trust ladder refuses each of these two shapes for each entry of
+        // the record path (entry_is_well_formed of crucible/ValidatedOp.h).
+        // A raw entry of the ring, a test or a trace file skips the ladder, so
+        // the scan refuses them too.  The fill then reads the data slots of
+        // each op (scalar_kinds of TraceRing.h), and writes the position of
+        // each input and each output in a port of at most Edge::kMaxPort.
+        has_data_slot_past_the_slots |= re.data_slots().is_none();
+        has_port_past_the_bound |= re.num_inputs > Edge::kMaxPort + 1 || re.num_outputs > Edge::kMaxPort + 1;
         if (ms.is_valid()) {
             if (!first_meta.is_valid()) {
                 first_meta = ms;
@@ -153,6 +163,12 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     }
     if (has_meta_out_of_order) {
         return ::fixy::err(BuildRefusal::MetaOutOfOrder);
+    }
+    if (has_data_slot_past_the_slots) {
+        return ::fixy::err(BuildRefusal::DataSlotPastTheSlots);
+    }
+    if (has_port_past_the_bound) {
+        return ::fixy::err(BuildRefusal::PortPastTheBound);
     }
 
     state.ensure_scratch_buffers(a, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
@@ -482,7 +498,9 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                         // output, and the check of the element ends the process
                         // in each build when the count reaches its end.  The
                         // check does not depend on the contract evaluation
-                        // semantic, which is a per-target build option.
+                        // semantic, which is a per-target build option.  The
+                        // scan refused an op with more ports than an edge holds,
+                        // so each port of j fits Edge::kMaxPort.
                         *local_edges.get(num_edges).expect(
                             "the edge scratch holds an edge for each input and each output") =
                             Edge{.src = OpIndex{entry.op_index.raw()},

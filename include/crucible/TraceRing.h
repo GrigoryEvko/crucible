@@ -416,9 +416,11 @@ struct alignas(crucible::warden::kHugePageBytes) CRUCIBLE_OWNER TraceRing {
         constexpr void set_data_slots(const DataSlots& data) noexcept { data_slot_bits = data.bits(); }
 
         // The tags and the data slots of the stored slots, in the word that
-        // an op of a region keeps.  The bits of a slot past the count go.  An
-        // entry of the ring passed the checks of its recording path, so its
-        // word of the data slots names only inline slots.
+        // an op of a region keeps.  The bits of a slot past the count go.  The
+        // trust ladder admits no word of the data slots that names a slot
+        // past the inline slots, and the scan of the trace build refuses such
+        // a raw entry (DataSlotPastTheSlots), so the build reads the kinds
+        // only of an entry whose word names inline slots.
         [[nodiscard, gnu::pure]] constexpr ScalarSlotKinds scalar_kinds() const noexcept {
             const ScalarCount stored = ScalarCount::check(::fixy::min(uint32_t{num_scalar_args}, kScalarSlots))
                                            .expect("the minimum is a count");
@@ -551,7 +553,9 @@ public:
     // Appends one entry, or returns false when the ring is full.  A caller
     // that names no depth records an op that no recorded op runs.  A raw
     // entry skips the trust ladder, and the build of a trace refuses a trace
-    // with an entry with more scalars than the slots of an entry.
+    // with an entry that the ladder refuses: more scalars than the slots of
+    // an entry, a data slot past those slots, or more inputs or outputs than
+    // the ports of an edge.
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static bool
     try_append(Producer& producer, const Entry& e, MetaIndex meta_start = MetaIndex::none(), ScopeHash scope_hash = {},
                CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept CRUCIBLE_NO_THREAD_SAFETY {

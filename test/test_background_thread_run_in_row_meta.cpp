@@ -461,6 +461,53 @@ void test_scalars_past_the_slots_refuse_the_build() {
     ::fixy::check::pass(kTest, "  scalars_past_the_slots_refuse_the_build:   PASSED\n");
 }
 
+// Two raw entries that the trust ladder refuses: a word of the data slots
+// that names slot 7, and an op of 300 inputs.  The build of the first ended
+// the process at scalar_kinds before, and the build of the second wrote the
+// port of each input in a byte, so two ports aliased.  The scan refuses each.
+template <class Stopped>
+static void check_raw_entries_past_the_ladder_refuse_the_build(crucible::test::RigLog& metalog,
+                                                               Stopped& stopped) noexcept {
+    using namespace meta_rig;
+    const auto test = ::foundation::effects::testing::test();
+    crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+    const crucible::MetaLogConsumerView log = metalog.view();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
+    TraceRing::Entry data_past_the_slots = Work::scalar_entry(0, 1, 2);
+    data_past_the_slots.data_slot_bits = 0x80;
+    Work data_work;
+    data_work.push_row(data_past_the_slots, MetaIndex::none(), crucible::OpDepth{});
+    TraceRing::Entry wide = Work::output_entry(1);
+    wide.num_outputs = 0;
+    wide.num_inputs = 300;
+    Work wide_work;
+    wide_work.push_row(wide, MetaIndex{0}, crucible::OpDepth{});
+
+    const auto build = [&data_work, &wide_work, log, numerics, &test, &scratch](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&data_work, &wide_work, &state, log, numerics,
+                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            const BackgroundThread::TraceBuild data_refused = data_work.build(state, log, numerics, alloc, epoch);
+            CRUCIBLE_TEST_ASSERT(kTest, data_refused.err().expect("a data slot past the slots refuses the build")
+                                            == BackgroundThread::BuildRefusal::DataSlotPastTheSlots);
+            const BackgroundThread::TraceBuild wide_refused = wide_work.build(state, log, numerics, alloc, epoch);
+            CRUCIBLE_TEST_ASSERT(kTest, wide_refused.err().expect("an op of 300 inputs refuses the build")
+                                            == BackgroundThread::BuildRefusal::PortPastTheBound);
+        });
+    };
+    stopped.with_trace_build_state(build);
+}
+
+void test_raw_entries_past_the_ladder_refuse_the_build() {
+    meta_rig::seal_global_tables();
+    crucible::test::RigLog metalog{};
+    meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   check_raw_entries_past_the_ladder_refuse_the_build(log, stopped);
+                               });
+
+    ::fixy::check::pass(kTest, "  raw_entries_past_the_ladder_refuse_the_build: PASSED\n");
+}
+
 // The order that the pipeline permits: the build stage builds a graph and
 // then meets an overflow in the next work, before the publish stage publishes
 // the graph.  The publish moves no tail.  Each release moves the tail to a
