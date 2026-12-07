@@ -177,6 +177,19 @@ static_assert(shared_state_of(^^kind::PtpClock) == SharedState::none);
 static_assert(shared_state_of(^^kind::PerfEvent) == SharedState::owned
               && shared_state_of(^^kind::IoRing) == SharedState::owned);
 
+// The write of a socket can raise SIGPIPE, so a door of a write blocks the
+// signal for it.  The write of each other kind raises none.  A row that
+// states no answer can raise the signal, so a new kind keeps the block.
+static_assert(pipe_signal_of_(^^AnySocket) == PipeSignal::can_raise);
+static_assert(pipe_signal_of_(^^kind::File) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::CharacterDevice) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::PtpClock) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::Directory) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::PerfEvent) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::IoRing) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::SealedMemory) == PipeSignal::raises_none);
+static_assert(KindRow{}.pipe_signal == PipeSignal::can_raise);
+
 // A duplicate of a message socket and of a PTP clock holds each right of its
 // borrow.  A duplicate of a stream socket holds no direction (the shape of a
 // socket kind): AnySocket has a tag of the base with no statement.

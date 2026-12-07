@@ -108,8 +108,11 @@ inline constexpr std::uint32_t ring_setup_defer_taskrun = 1U << 13;
 // error of the kernel.
 
 // sendfile from source_offset of source to the file position of destination.
+// For a destination whose write can_raise SIGPIPE, the signal is blocked for
+// the call.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-send_file_(int destination, int source, std::int64_t source_offset, std::size_t length) noexcept;
+send_file_(int destination, int source, std::int64_t source_offset, std::size_t length,
+           ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // copy_file_range from source_offset of source to destination_offset of
 // destination.
@@ -546,9 +549,10 @@ mint_io_uring_ring(Ctx const&) noexcept {
 // sendfile writes at the file position of the destination and moves it,
 // so this form takes no destination offset.  It reads the source from
 // source_offset and does not move the file position of the source.  The
-// destination is a file or a socket.  A sendfile to a socket or a pipe with no
-// reader gives epipe, and the thread gets no SIGPIPE (the pipe signal of
-// foundation/os/PipeSignal.h).
+// destination is a file or a socket.  A sendfile to a socket with no reader
+// gives epipe, and the thread gets no SIGPIPE (the pipe signal of
+// foundation/os/PipeSignal.h).  A sendfile to a regular file takes no block of
+// the signal.
 template <typename... Atoms, ::fixy::os::RightSet SourceRights, class DestinationKind,
           ::fixy::os::RightSet DestinationRights, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsSendfileTransfer<Ctx, Atoms...> && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
@@ -562,7 +566,8 @@ zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, Sour
     if (from < 0 || to < 0) {
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
-    return detail::send_file_(to, from, source_offset.value().raw(), length);
+    return detail::send_file_(to, from, source_offset.value().raw(), length,
+                              ::fixy::os::detail::pipe_signal_of_(^^DestinationKind));
 }
 
 // copy_file_range reads from source_offset and writes at

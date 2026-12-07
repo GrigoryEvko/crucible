@@ -190,16 +190,20 @@ void RingMaps::unmap_() noexcept {
 namespace detail {
 
 core::Result<std::size_t, os::Errno> send_file_(int destination, int source, std::int64_t source_offset,
-                                                std::size_t length) noexcept {
+                                                std::size_t length, ::fixy::os::detail::PipeSignal signal) noexcept {
     std::int64_t offset = source_offset;
-    // The destination can be a socket or a pipe with no reader, and sendfile
-    // has no MSG_NOSIGNAL.  The block of the signal holds for the whole loop
-    // (the pipe signal of foundation/os/PipeSignal.h), as in write_full_.
-    os::PipeSignalBlock block = os::PipeSignalBlock::block_calling_thread();
-    core::Result<std::size_t, os::Errno> moved = transfer(length, [&](std::size_t rest) -> Step {
+    auto const step = [&](std::size_t rest) -> Step {
         return os::result_of(
             os::raw_syscall(os::Syscall::sendfile, destination, source, static_cast<void const*>(&offset), rest));
-    });
+    };
+    if (signal == ::fixy::os::detail::PipeSignal::raises_none) {
+        return transfer(length, step);
+    }
+    // The destination can be a socket with no reader, and sendfile has no
+    // MSG_NOSIGNAL.  The block of the signal holds for the whole loop (the pipe
+    // signal of foundation/os/PipeSignal.h), as in write_full_.
+    os::PipeSignalBlock block = os::PipeSignalBlock::block_calling_thread();
+    core::Result<std::size_t, os::Errno> moved = transfer(length, step);
     if (moved.err().value_or(os::Errno{}) == os::Errno::epipe) {
         block.mark_broken_pipe();
     }

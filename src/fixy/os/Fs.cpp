@@ -490,22 +490,38 @@ core::Result<std::size_t, os::Errno> read_full_(int descriptor, void* first, std
     });
 }
 
-UnitResult write_full_(int descriptor, void const* first, std::size_t count) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
+namespace {
+
+// The loop of write_full_steps_ with STEP.  A write to a pipe or a socket with
+// no reader raises SIGPIPE, and write(2) has no MSG_NOSIGNAL.  So for a kind
+// whose write can_raise the signal, the block of the signal holds for the
+// whole loop (the pipe signal of foundation/os/PipeSignal.h).  A kind whose
+// write raises_none takes no block, and so no system call of the block.
+template <class Step>
+[[nodiscard]] UnitResult write_steps_under(::fixy::os::detail::PipeSignal signal, std::size_t count,
+                                           Step step) noexcept {
+    if (signal == ::fixy::os::detail::PipeSignal::raises_none) {
+        return write_full_steps_(count, step);
     }
-    char const* const bytes = static_cast<char const*>(first);
-    // A write to a pipe or a socket with no reader raises SIGPIPE, and
-    // write(2) has no MSG_NOSIGNAL.  The block of the signal holds for the
-    // whole loop (the pipe signal of foundation/os/PipeSignal.h).
     os::PipeSignalBlock block = os::PipeSignalBlock::block_calling_thread();
-    UnitResult written = write_full_steps_(count, [descriptor, bytes](std::size_t offset, std::size_t remaining) {
-        return os::result_of(os::raw_syscall(os::Syscall::write, descriptor, bytes + offset, remaining));
-    });
+    UnitResult written = write_full_steps_(count, step);
     if (written.err().value_or(os::Errno{}) == os::Errno::epipe) {
         block.mark_broken_pipe();
     }
     return written;
+}
+
+}  // namespace
+
+UnitResult write_full_(int descriptor, void const* first, std::size_t count,
+                       ::fixy::os::detail::PipeSignal signal) noexcept {
+    if (is_closed(descriptor)) {
+        return core::err(os::Errno::ebadf);
+    }
+    char const* const bytes = static_cast<char const*>(first);
+    return write_steps_under(signal, count, [descriptor, bytes](std::size_t offset, std::size_t remaining) {
+        return os::result_of(os::raw_syscall(os::Syscall::write, descriptor, bytes + offset, remaining));
+    });
 }
 
 namespace {
@@ -604,20 +620,20 @@ UnitResult take_rename_fault_() noexcept {
     return core::err(cell.failure);
 }
 
-UnitResult write_full_test_(int descriptor, void const* first, std::size_t count) noexcept {
+UnitResult write_full_test_(int descriptor, void const* first, std::size_t count,
+                            ::fixy::os::detail::PipeSignal signal) noexcept {
     if (is_closed(descriptor)) {
         return core::err(os::Errno::ebadf);
     }
     char const* const bytes = static_cast<char const*>(first);
-    // The loop is the loop of write_full_, with its block of SIGPIPE.  It is a
-    // copy, and it does not call write_full_, so the code of write_full_ for a
+    // The loop is the loop of write_full_, with its block of SIGPIPE for a kind
+    // that can raise it.  Its step is a copy, so the step of write_full_ for a
     // product context stays as it is.  With no fault, a step writes as the step
     // of write_full_ does.  Under the fault, a step writes at most the budget,
     // so the write that crosses the budget is a short write, and a step with
     // no budget gives the failure and writes nothing.
-    os::PipeSignalBlock block = os::PipeSignalBlock::block_calling_thread();
-    UnitResult written = write_full_steps_(
-        count,
+    return write_steps_under(
+        signal, count,
         [descriptor, bytes](std::size_t offset, std::size_t remaining) -> core::Result<std::uint64_t, os::Errno> {
             WriteFaultCell& cell = write_fault;
             if (cell.is_armed && cell.budget == 0) {
@@ -632,10 +648,6 @@ UnitResult write_full_test_(int descriptor, void const* first, std::size_t count
                     return taken;
                 });
         });
-    if (written.err().value_or(os::Errno{}) == os::Errno::epipe) {
-        block.mark_broken_pipe();
-    }
-    return written;
 }
 
 core::Result<std::int64_t, os::Errno> file_size_(int descriptor) noexcept {

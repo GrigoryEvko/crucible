@@ -300,28 +300,43 @@ enum class SharedState : std::uint8_t {
     none,
 };
 
+// The answer of a kind to a write whose reader is gone (the pipe signal of
+// foundation/os/PipeSignal.h).
+enum class PipeSignal : std::uint8_t {
+    // The write can raise SIGPIPE, so a door of a write blocks the signal for
+    // its call: a socket, and each kind whose row states no answer.
+    can_raise,
+    // The write of the kind raises no SIGPIPE, so a door of a write makes the
+    // write alone: a regular file, a device, sealed memory, a perf event and a
+    // ring of io_uring.  No kind of the base is a pipe.
+    raises_none,
+};
+
 // One row of the table of the kinds: a kind, or the template of a family of
 // kinds, the type of the opened number of its handles (the opened descriptor
-// of fixy/os/Fd.h), and the state that a duplicate shares.  A row that states
-// no shared state gives no duplicate.
+// of fixy/os/Fd.h), the state that a duplicate shares, and the answer of a
+// write whose reader is gone.  A row that states no shared state gives no
+// duplicate.  A row that states no answer of a write can raise SIGPIPE, so a
+// new kind keeps the block of the signal until its row states otherwise.
 struct KindRow final {
     std::meta::info kind{};
     ::fixy::fs::OpenedType type{};
     SharedState shared = SharedState::owned;
+    PipeSignal pipe_signal = PipeSignal::can_raise;
 };
 
 // The table of the kinds.  A node of /dev/ptpN can be another device, and the
 // kernel refuses each PTP call on one, so the row of a PTP clock states the
 // device and no more.
 inline constexpr KindRow kind_table[] = {
-    {^^kind::File, ::fixy::fs::OpenedType::regular_file, SharedState::position},
-    {^^kind::CharacterDevice, ::fixy::fs::OpenedType::character_device, SharedState::position},
-    {^^kind::PtpClock, ::fixy::fs::OpenedType::character_device, SharedState::none},
-    {^^kind::Directory, ::fixy::fs::OpenedType::of_call, SharedState::position},
-    {^^kind::Socket, ::fixy::fs::OpenedType::of_call, SharedState::socket},
-    {^^kind::PerfEvent, ::fixy::fs::OpenedType::of_call, SharedState::owned},
-    {^^kind::IoRing, ::fixy::fs::OpenedType::of_call, SharedState::owned},
-    {^^kind::SealedMemory, ::fixy::fs::OpenedType::of_call, SharedState::position},
+    {^^kind::File, ::fixy::fs::OpenedType::regular_file, SharedState::position, PipeSignal::raises_none},
+    {^^kind::CharacterDevice, ::fixy::fs::OpenedType::character_device, SharedState::position, PipeSignal::raises_none},
+    {^^kind::PtpClock, ::fixy::fs::OpenedType::character_device, SharedState::none, PipeSignal::raises_none},
+    {^^kind::Directory, ::fixy::fs::OpenedType::of_call, SharedState::position, PipeSignal::raises_none},
+    {^^kind::Socket, ::fixy::fs::OpenedType::of_call, SharedState::socket, PipeSignal::can_raise},
+    {^^kind::PerfEvent, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
+    {^^kind::IoRing, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
+    {^^kind::SealedMemory, ::fixy::fs::OpenedType::of_call, SharedState::position, PipeSignal::raises_none},
 };
 inline constexpr std::size_t kind_count = sizeof kind_table / sizeof kind_table[0];
 
@@ -335,6 +350,13 @@ inline constexpr std::size_t kind_count = sizeof kind_table / sizeof kind_table[
         if (kind_table[row].kind == wanted) return row;
     }
     return kind_count;
+}
+
+// The answer of kind to a write whose reader is gone, from its row.  A function
+// of a reflection and not a template, because a caller can specialize a
+// template for one kind.
+[[nodiscard]] consteval PipeSignal pipe_signal_of_(std::meta::info kind) noexcept {
+    return kind_table[kind_row_of_(kind)].pipe_signal;
 }
 
 }  // namespace detail

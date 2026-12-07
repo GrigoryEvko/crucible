@@ -7442,6 +7442,7 @@ fixy_neg_compile_test(neg_os_sched_apply_affinity_to_mask_test_ctx
 fixy_test(test_os_mmap)
 fixy_test(test_os_stdio)
 fixy_test(test_os_io)
+fixy_test(test_os_write_pipe_signal)
 # A step of a reader of lines that holds a token by value: the linear twin of
 # with_next_line_from_ refuses it at the call with its reason.
 fixy_neg_compile_test(neg_os_line_reader_step_holds_a_linear_value

@@ -412,17 +412,19 @@ read_all_into_(int descriptor, ::foundation::core::Alloc allocation, ::foundatio
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno> read_full_(int descriptor, void* first,
                                                                                           std::size_t count) noexcept;
 
-// Writes the count bytes at first (write_full_steps_).  A write to a pipe or
-// a socket with no reader gives epipe, and the thread gets no SIGPIPE (the
-// pipe signal of foundation/os/PipeSignal.h).
+// Writes the count bytes at first (write_full_steps_).  For a descriptor whose
+// write can_raise SIGPIPE, the signal is blocked for the call: a write to a
+// socket with no reader gives epipe, and the thread gets no SIGPIPE (the pipe
+// signal of foundation/os/PipeSignal.h).  For a descriptor whose write
+// raises_none, the door makes the writes alone.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_(int descriptor, void const* first, std::size_t count) noexcept;
+write_full_(int descriptor, void const* first, std::size_t count, ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // Writes the count bytes at first as write_full_ does, under the write fault
 // of the calling thread when the thread holds one (the write fault of a test).
 // Only the write of write_full for a context of the test source calls it.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_test_(int descriptor, void const* first, std::size_t count) noexcept;
+write_full_test_(int descriptor, void const* first, std::size_t count, ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // Gives the error of the rename fault of the calling thread when the fault is
 // due, and spends the fault, or gives Unit (the rename fault of a test).  Only
@@ -1779,17 +1781,20 @@ read_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle,
 
 namespace detail {
 
-// The write of write_full for a context of the type Ctx: the write under the
-// write fault of a test for a context of the test source, and write_full_
-// for each other context.  The choice is a constant of the type, so a context
-// of each other source compiles write_full_ alone, with no read of the fault.
-template <class Ctx>
+// The write of write_full for a context of the type Ctx on a handle of the kind
+// Kind: the write under the write fault of a test for a context of the test
+// source, and write_full_ for each other context.  The row of the kind states
+// if its write can raise SIGPIPE.  The two choices are constants of the types,
+// so a context of each other source compiles write_full_ alone, with no read
+// of the fault, and a regular file gets no block of the signal.
+template <class Ctx, class Kind>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full_of_(int descriptor, void const* first, std::size_t count) noexcept {
+    constexpr ::fixy::os::detail::PipeSignal signal = ::fixy::os::detail::pipe_signal_of_(^^Kind);
     if constexpr (CtxHasTestSource<Ctx>) {
-        return write_full_test_(descriptor, first, count);
+        return write_full_test_(descriptor, first, count, signal);
     } else {
-        return write_full_(descriptor, first, count);
+        return write_full_(descriptor, first, count, signal);
     }
 }
 
@@ -1800,16 +1805,17 @@ template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle,
            ::foundation::core::View<std::byte const> buffer) noexcept {
-    return detail::write_full_of_<Ctx>(::fixy::os::detail::HandleDoor::descriptor_of(handle),
-                                       first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size());
+    return detail::write_full_of_<Ctx, Kind>(::fixy::os::detail::HandleDoor::descriptor_of(handle),
+                                             first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
+                                             buffer.size());
 }
 
 template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle, ::foundation::core::TextView text) noexcept {
-    return detail::write_full_of_<Ctx>(::fixy::os::detail::HandleDoor::descriptor_of(handle),
-                                       ::foundation::core::detail::text_first_(text), text.size());
+    return detail::write_full_of_<Ctx, Kind>(::fixy::os::detail::HandleDoor::descriptor_of(handle),
+                                             ::foundation::core::detail::text_first_(text), text.size());
 }
 
 // Write fault of a test
