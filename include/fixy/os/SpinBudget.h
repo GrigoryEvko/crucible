@@ -204,24 +204,30 @@ private:
 // runs before each check of the deadline, so a predicate that holds at the
 // start gives true with each deadline.  The spin calls the predicate many
 // times with no consume, so the predicate holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h).  Complexity: one call of the
+// (HoldsNoLinearValue of foundation/Linear.h).  Each object of LENT goes to
+// each call of the predicate by reference.  A predicate that must reach a
+// linear object of its caller takes the object as a parameter there, and the
+// caller keeps the object as its own value.  Complexity: one call of the
 // predicate and one read of the counter for each turn of the arm.
-template <class Predicate>
-    requires std::is_nothrow_invocable_r_v<bool, Predicate&> && ::foundation::linear::HoldsNoLinearValue<Predicate>
-[[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate) noexcept {
+template <class Predicate, class... Lent>
+    requires std::is_nothrow_invocable_r_v<bool, Predicate&, Lent&...>
+          && ::foundation::linear::HoldsNoLinearValue<Predicate>
+[[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
+                              Lent&... lent) noexcept {
     ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
     for (;;) {
-        if (::foundation::linear::call_lent(predicate)) return true;
+        if (::foundation::linear::call_lent(predicate, lent...)) return true;
         if (deadline.has_passed(nondet)) return false;
         ::foundation::os::spin_turn(arm);
     }
 }
 
-// A predicate that holds a linear value by value binds to this overload, so
-// the refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <class Predicate>
-    requires std::is_nothrow_invocable_r_v<bool, Predicate&> && ::foundation::core::LinearBody<Predicate>
-void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline,
-                Predicate&& predicate) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+// A predicate that holds a linear value by value, or a reference that can
+// consume one, binds to this overload, so the refusal gives its reason
+// (LinearBody of foundation/core/DoorGates.h).
+template <class Predicate, class... Lent>
+    requires std::is_nothrow_invocable_r_v<bool, Predicate&, Lent&...> && ::foundation::core::LinearBody<Predicate>
+void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
+                Lent&... lent) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 }  // namespace fixy::time

@@ -367,6 +367,51 @@ template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+// A condition of a wait that borrows one object of its caller: a call with
+// a reference to a LENT object that gives a bool and does not throw.
+template <class Condition, class Lent>
+concept LentWaitCondition = std::is_nothrow_invocable_r_v<bool, Condition&, Lent&>;
+
+// Waits by POLICY until CONDITION holds, as the form above, and gives LENT
+// to each call of the condition.  A condition that must reach a linear
+// object of its caller, such as the handle of a channel, takes the object
+// as a parameter here.  The body gate refuses a condition that captures
+// such an object, and the caller keeps the object as its own value.  The
+// spin is spin_until of fixy/os/SpinBudget.h with the object.
+template <class Policy, class Ctx, class Lent, class Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && LentWaitCondition<Condition, Lent>
+          && ::foundation::linear::HoldsNoLinearValue<Condition>
+void wait_for(Ctx const& ctx, EventCount& events, Lent& lent, Condition&& condition) noexcept {
+    if constexpr (!Policy::should_park) {
+        static_cast<void>(ctx);
+        static_cast<void>(events);
+        ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
+        while (!::foundation::linear::call_lent(condition, lent)) {
+            ::foundation::os::spin_turn(arm);
+        }
+    } else {
+        ::foundation::effects::cap::Nondet const nondet =
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
+        if (::fixy::time::spin_until(nondet, ::fixy::time::SpinDeadline::after(nondet, Policy::budget), condition,
+                                     lent)) {
+            return;
+        }
+        for (;;) {
+            EventWait const entry = events.prepare_wait();
+            if (::foundation::linear::call_lent(condition, lent)) return;
+            static_cast<void>(entry.commit_wait(ctx, ::foundation::core::none));
+        }
+    }
+}
+
+// A condition that holds a linear value by value, or a reference that can
+// consume one, binds to this overload, so the refusal gives its reason.
+template <class Policy, class Ctx, class Lent, class Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && LentWaitCondition<Condition, Lent>
+              && ::foundation::core::LinearBody<Condition>
+void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
+              Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
 // Waits by POLICY until CONDITION holds or DEADLINE passes.  A deadline needs
 // the park, so POLICY parks.  The result is notified when the condition
 // holds.  The condition holds no linear value by value, as above.

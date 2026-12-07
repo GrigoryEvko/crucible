@@ -2910,6 +2910,9 @@ foundation_neg_compile_test(neg_core_option_match_linear_arm
 foundation_neg_compile_test(neg_core_option_match_arm_borrows_a_linear
   "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) &&"
   "A capture by a reference that is not const holds the value too")
+foundation_neg_compile_test(neg_core_option_match_arm_borrows_a_linear_by_ref
+  "use of deleted function .void foundation::core::Option<T>::match\\(OnSome&&, OnNone&&\\) &&"
+  "A capture by a reference that is not const holds the value too")
 foundation_neg_compile_test(neg_core_result_match_linear_arm
   "use of deleted function .void foundation::core::Result<T, E>::match\\(OnOk&&, OnErr&&\\) const &"
   "the body holds a linear value by value, and the door calls it with no consume")

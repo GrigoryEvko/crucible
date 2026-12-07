@@ -145,6 +145,34 @@ void test_a_condition_that_holds_ends_each_wait(::fixy::BgLoadCtx const& ctx) {
     CRUCIBLE_FATAL_INVARIANT(!has_waiters(ctx, events));
 }
 
+// The object that a wait lends to its condition.  Each call counts one turn.
+struct Turns {
+    std::uint32_t count = 0;
+};
+
+// Gives true at the second call with the same lent object.  A policy that
+// parks at once calls the condition one time in its spin and one time after
+// the entry of the park, so no wait parks.
+struct HoldsAtTheSecondTurn {
+    [[nodiscard]] bool operator()(Turns& turns) const noexcept { return ++turns.count == 2U; }
+};
+
+// A wait gives the lent object to each call of its condition, and it ends
+// when the condition holds, with each policy.
+void test_a_lent_object_reaches_each_call(::fixy::BgLoadCtx const& ctx) {
+    EventCount events{};
+    Turns spun{};
+    cc::wait_for<cc::Spin>(eff::testing::foreground(), events, spun, HoldsAtTheSecondTurn{});
+    CRUCIBLE_FATAL_INVARIANT(spun.count == 2U);
+    Turns parked{};
+    cc::wait_for<ParkAtOnce>(ctx, events, parked, HoldsAtTheSecondTurn{});
+    CRUCIBLE_FATAL_INVARIANT(parked.count == 2U);
+    Turns spun_first{};
+    cc::wait_for<SpinFirst>(ctx, events, spun_first, HoldsAtTheSecondTurn{});
+    CRUCIBLE_FATAL_INVARIANT(spun_first.count == 2U);
+    CRUCIBLE_FATAL_INVARIANT(!has_waiters(ctx, events));
+}
+
 // A condition that never holds ends a wait with a deadline at the deadline.
 void test_a_wait_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx) {
     EventCount events{};
@@ -237,6 +265,7 @@ int main() {
     test_a_notify_and_a_deadline_end_the_wait(ctx);
     test_each_index_of_a_row_is_its_own_count(ctx);
     test_a_condition_that_holds_ends_each_wait(ctx);
+    test_a_lent_object_reaches_each_call(ctx);
     test_a_wait_ends_at_its_deadline(ctx);
     expect_no_lost_wake<ParkAtOnce>(ctx, 0xE7E47C0U);
     expect_no_lost_wake<SpinFirst>(ctx, 0xE7E47C1U);

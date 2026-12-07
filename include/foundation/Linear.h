@@ -65,6 +65,7 @@
 // What the trait does not see, stated rather than implied: a value behind
 // type erasure.
 
+#include <foundation/BorrowStatement.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/reflect/Annotation.h>
@@ -440,21 +441,53 @@ inline constexpr bool consumes_through_const_v = consumes_through_const(^^T);
     return std::meta::extract<bool>(std::meta::substitute(^^is_linear_v, {object})) && !is_loan_key_class(object);
 }
 
-// True when a reference member of the class of a body borrows a linear object
-// that the body can consume (can_consume_borrowed).  A capture by reference
-// of a lambda is such a member (the sixth GCC patch).  The rule
-// linear-capture of the quarantine plugin reads the same test at the place of
-// each closure.  The test judges only a complete class.  Complexity: linear
-// in the members of the class, and one walk of each new target type.
+// True when the class PART states a borrow of an object that a holder of a
+// PART can consume (can_consume_borrowed).  The target comes from the
+// statement of the borrow (borrow_target_of of foundation/BorrowStatement.h).
+// A class of the standard library states no borrow of the base.
+// Complexity: linear in the annotations and the template arguments of the
+// class.
+[[nodiscard]] consteval bool is_consumable_borrow(std::meta::info part) {
+    if (!std::meta::is_complete_type(part) || !::foundation::reflect::has_annotations(part)
+        || is_class_of_the_library(part))
+        return false;
+    const ::foundation::transfer::detail::BorrowTarget borrow = ::foundation::transfer::detail::borrow_target_of(part);
+    return borrow.is_found
+        && can_consume_borrowed(
+               std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(borrow.node.type))),
+               borrow.node.was_const);
+}
+
+// The answer of is_consumable_borrow for one class, so each class of a member
+// by value costs one read in a unit.  A member by value has a complete class.
+template <class Part>
+inline constexpr bool is_consumable_borrow_v = is_consumable_borrow(^^Part);
+
+// True when a member of the class of a body borrows a linear object that the
+// body can consume (can_consume_borrowed).  Two members borrow an object: a
+// reference, as a capture by reference of a lambda (the sixth GCC patch), and
+// a member by value whose class states a borrow, as a Ref or a View that is
+// not const.  The target of such a class comes from its statement
+// (borrow_target_of of foundation/BorrowStatement.h).  The rule
+// linear-capture of the quarantine plugin reads the test of a reference at
+// the place of each closure.  The test judges only a complete class.  It
+// reads no raw pointer member: the rule quarantine refuses a raw pointer
+// outside the base, and the base owns each pointer inside it.  Complexity:
+// linear in the members and the annotations of the class, and one walk of
+// each new target type.
 [[nodiscard]] consteval bool borrows_linear_to_consume(std::meta::info body) {
     const std::meta::info bare = ::foundation::reflect::bare_type(body);
     if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return false;
     for (const ::foundation::reflect::TypeNode& part :
          ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
-        if (!part.was_reference) continue;
-        if (can_consume_borrowed(std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(part.type))),
-                                 part.was_const))
+        const std::meta::info object =
+            std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(part.type)));
+        if (part.was_reference) {
+            if (can_consume_borrowed(object, part.was_const)) return true;
+        } else if (std::meta::is_class_type(object)
+                   && std::meta::extract<bool>(std::meta::substitute(^^is_consumable_borrow_v, {object}))) {
             return true;
+        }
     }
     return false;
 }

@@ -2441,10 +2441,9 @@ template <WaitPolicy Policy, class Ctx, class Producer>
     requires CtxFitsWaitPolicy<Ctx, Policy> && ValueProducer<Producer>
 void push_waiting(Ctx const& ctx, Producer& producer, EventCount& room,
                   typename Producer::row_payload const& item) noexcept {
-    // The closure borrows the handle through a Ref, so the handle stays the
+    // The wait lends the handle to the condition, so the handle stays the
     // linear value of its caller.
-    wait_for<Policy>(ctx, room,
-                     [handle = ::foundation::core::to(producer), &item]() noexcept { return handle->try_push(item); });
+    wait_for<Policy>(ctx, room, producer, [&item](Producer& handle) noexcept { return handle.try_push(item); });
 }
 
 // Whether the parts of a lanes channel gave the first set of its lane tokens.
