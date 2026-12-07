@@ -693,10 +693,6 @@
 //                           as the alternatives of a sum, names its place and
 //                           no type (is_base_union_member): the owner of the
 //                           union owes the end of each alternative
-//       linear-forge        a union that holds a sealed type, a linear type or
-//                           a type that the checked lifetime start of
-//                           include/foundation/Lifetime.h refuses, and a class
-//                           with the annotation linear that it admits
 //       brand-escape        a fresh brand, the closure type of a lambda with no
 //                           capture and no parameter in a template argument,
 //                           that leaves its scope: a return type, a member, a
@@ -812,8 +808,6 @@ struct TypeFacts {
 // The identifiers that the family compares, interned one time.
 struct LinearNames {
     tree linear = NULL_TREE;  // the namespace foundation::linear and its class linear
-    tree lifetime = NULL_TREE;  // the namespace foundation::lifetime
-    tree no_start_over_bytes = NULL_TREE;
     tree brand_type = NULL_TREE;
     tree brand = NULL_TREE;  // the namespace foundation::brand
     tree scope_brand = NULL_TREE;
@@ -5570,10 +5564,8 @@ using BrandSets = std::unordered_map<tree, std::vector<tree>>;
 // The facts of the rules of the shapes, keyed by the main variant of a type.
 // The walks keep a fact only when it is final (TypePath).  A collection can
 // free a tree and reuse its address, so each collection clears the facts that
-// hold a tree.  The key of refuses_lifetime is the TYPE_UID, which no
-// collection reuses.
+// hold a tree.
 struct ShapeCaches {
-    std::unordered_map<unsigned, bool> refuses_lifetime;
     std::unordered_map<tree, tree> library_holder;
     BrandSets brands;
     BrandSets epoch_brands;
@@ -5627,40 +5619,6 @@ bool is_reported_for(tree entity) {
     }
     return is_walked_file(place);
 }
-
-// True when TYPE carries the annotation no_start_over_bytes of
-// include/foundation/ByteSeal.h, or holds a part that carries it, or holds a
-// reference member: the checked lifetime start of include/foundation/Lifetime.h
-// refuses it.  The walk reads bases and members by value only, so it meets no
-// class again on its path, and each part is complete when the class is.
-// Complexity: the walk visits each class one time.
-bool refuses_lifetime(tree type, int depth = 0) {
-    type = TYPE_MAIN_VARIANT(element_type_of(type));
-    if (!CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || depth > kTypeDepth) {
-        return false;
-    }
-    auto found = shape_caches.refuses_lifetime.find(TYPE_UID(type));
-    if (found != shape_caches.refuses_lifetime.end()) {
-        return found->second;
-    }
-    bool result = carries_annotation(TYPE_ATTRIBUTES(type), linear_names.no_start_over_bytes, linear_names.lifetime);
-    if (tree binfo = TYPE_BINFO(type); binfo != NULL_TREE && !result) {
-        for (unsigned index = 0; index < BINFO_N_BASE_BINFOS(binfo) && !result; ++index) {
-            result = refuses_lifetime(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), depth + 1);
-        }
-    }
-    for (tree field = TYPE_FIELDS(type); field != NULL_TREE && !result; field = DECL_CHAIN(field)) {
-        if (TREE_CODE(field) == FIELD_DECL && TREE_TYPE(field) != NULL_TREE) {
-            result = TYPE_REF_P(TREE_TYPE(field)) || refuses_lifetime(TREE_TYPE(field), depth + 1);
-        }
-    }
-    shape_caches.refuses_lifetime.emplace(TYPE_UID(type), result);
-    return result;
-}
-
-// A sealed type: a linear type, or a type that the checked lifetime start
-// refuses.  No route of bytes can build one.
-bool is_sealed_type(tree type) { return is_linear_type(type) || refuses_lifetime(type); }
 
 // True when TYPE is a class of namespace std.
 bool is_library_class(tree type) {
@@ -6493,7 +6451,8 @@ void judge_class(tree type, const std::string& name) {
     location_t location = DECL_SOURCE_LOCATION(TYPE_MAIN_DECL(type));
     TypeFacts facts = facts_of(type);
     // A union ends no member at its end, and its owner chooses the active
-    // member: the rule linear-forge reads it.
+    // member: the kind union of the rule proof-routes gives each union a
+    // reviewed row.
     LinearParts const parts = TREE_CODE(type) != UNION_TYPE ? linear_parts_of(type) : LinearParts{};
     if (parts.has_part) {
         if (facts.linearity == Linearity::none && !has_scope_door(type) && !parts.each_part_ends) {
@@ -6504,7 +6463,6 @@ void judge_class(tree type, const std::string& name) {
         }
     }
     check_member_brands(type, name);
-    bool is_union = TREE_CODE(type) == UNION_TYPE;
     for (tree member = TYPE_FIELDS(type); member != NULL_TREE; member = DECL_CHAIN(member)) {
         tree member_type = TREE_TYPE(member);
         if (member_type == NULL_TREE || member_type == error_mark_node) {
@@ -6512,9 +6470,6 @@ void judge_class(tree type, const std::string& name) {
         }
         if (TREE_CODE(member) == FIELD_DECL && !DECL_FIELD_IS_BASE(member)) {
             std::string entity = name + ": " + simple_name(member);
-            if (is_union && is_sealed_type(member_type)) {
-                record_shape(Kind::linear_sealed_union, DECL_SOURCE_LOCATION(member), entity);
-            }
             if (tree holder = library_holder_of(member_type)) {
                 record_shape(Kind::linear_library_holder, DECL_SOURCE_LOCATION(member),
                              entity + ", " + qualified_name(TYPE_MAIN_DECL(holder)));
@@ -6532,7 +6487,7 @@ void judge_class(tree type, const std::string& name) {
     }
 }
 
-// The class rules: linear-containment, linear-forge and the members of
+// The class rules: linear-containment and the members of
 // brand-escape, for one complete class that is no pattern (the shapes).  The
 // walk goes on into the class of each base and each field.  A class with a part
 // that reaches an incomplete class waits for the end of the unit (the waiting
@@ -8689,8 +8644,6 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_mode.checks_must_consume = checks_must_consume;
     linear_mode.checks_shapes = checks_shapes;
     linear_names.linear = get_identifier("linear");
-    linear_names.lifetime = get_identifier("lifetime");
-    linear_names.no_start_over_bytes = get_identifier("no_start_over_bytes");
     linear_names.brand_type = get_identifier("brand_type");
     linear_names.brand = get_identifier("brand");
     linear_names.scope_brand = get_identifier("scope_brand");

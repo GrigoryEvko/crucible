@@ -115,7 +115,7 @@
 //     linear-shapes=on
 //                    run the other rules of the family linear (linear.cpp,
 //                    the shapes): linear-containment, linear-capture,
-//                    drop-door, linear-forge, brand-escape and brand-reentry.
+//                    drop-door, brand-escape and brand-reentry.
 //                    Quarantine.cmake gives it to each compile of the tree
 //     specialization-home=on
 //                    run the rule specialization-home of the family

@@ -2,9 +2,9 @@
 
 Family
     The quarantine plugin of utils/tools/quarantine/ holds the family linear
-    (linear.cpp): the rule must-consume, and the six rules of the shapes,
-    linear-containment, linear-capture, drop-door, linear-forge, brand-escape
-    and brand-reentry.  Each rule is in report mode: a line is counted and is no
+    (linear.cpp): the rule must-consume, and the five rules of the shapes,
+    linear-containment, linear-capture, drop-door, brand-escape and
+    brand-reentry.  Each rule is in report mode: a line is counted and is no
     compile error.
 
 Ledger

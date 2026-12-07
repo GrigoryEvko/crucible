@@ -136,7 +136,6 @@ CRUCIBLE_RULE(must_consume, "must-consume", family, counted)
 CRUCIBLE_RULE(linear_containment, "linear-containment", family, counted)
 CRUCIBLE_RULE(linear_capture, "linear-capture", family, counted)
 CRUCIBLE_RULE(drop_door, "drop-door", family, counted)
-CRUCIBLE_RULE(linear_forge, "linear-forge", family, counted)
 CRUCIBLE_RULE(brand_escape, "brand-escape", family, counted)
 CRUCIBLE_RULE(brand_reentry, "brand-reentry", family, counted)
 CRUCIBLE_RULE(specialization_home, "specialization-home", family, uncounted)
@@ -635,8 +634,6 @@ CRUCIBLE_KIND(linear_reference_capture, "reference-capture", linear_capture, by_
 CRUCIBLE_KIND(linear_untracked_assignment, "untracked-assignment", drop_door, by_rule, entity, directory, no_owner)
 // A delete-expression or a destructor call of a linear object outside a door.
 CRUCIBLE_KIND(linear_destroy, "destroy", drop_door, by_rule, entity, directory, no_owner)
-// The rule linear-forge: a union that holds a sealed type.
-CRUCIBLE_KIND(linear_sealed_union, "sealed-union", linear_forge, by_rule, entity, directory, no_owner)
 // The rule brand-escape: a fresh brand that leaves its scope, through a
 // return, a member, a static, a container, a function pointer or an alias.
 CRUCIBLE_KIND(brand_escaped_return, "escaped-return", brand_escape, by_rule, entity, directory, no_owner)

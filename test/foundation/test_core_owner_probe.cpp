@@ -416,8 +416,8 @@ struct ElementArms {
 };
 
 // An element that a holder must not drop.  It moves and does not copy.  The
-// linear marker needs a user-provided move assignment, and the rule
-// linear-forge needs the refusal of a lifetime start over bytes.
+// linear marker needs a user-provided move assignment, and the annotation
+// no_start_over_bytes refuses a lifetime start over bytes.
 struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] LinearElement {
     LinearElement() noexcept = default;
     LinearElement(LinearElement&&) noexcept = default;

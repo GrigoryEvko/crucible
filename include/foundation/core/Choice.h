@@ -3510,8 +3510,8 @@ public:
 // source becomes empty.  A move assignment drops the payload that the slot
 // holds, so a linear payload has none.  The destructor is not trivial, so no
 // lifetime start over bytes builds the slot.  The annotation states that
-// fact to the rule linear-forge, which reads an annotation and not a
-// destructor.  The slot counts its lends (the lend count), and a moved slot
+// fact to the checked lifetime start of foundation/Lifetime.h, which reads an
+// annotation and not a destructor.  The slot counts its lends (the lend count), and a moved slot
 // starts with none.
 //
 // Zero words of an empty slot
