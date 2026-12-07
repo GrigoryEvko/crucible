@@ -30,14 +30,10 @@
 // usable part up to a multiple of kGuardBytes too.
 //
 // The door issues the raw primitive of foundation/os/Syscall.h.  In a build
-// with ThreadSanitizer the primitive gives the map and the unmap to the C
-// library, so that sanitizer resets its shadow of the range (the sanitizers
-// of foundation/os/Syscall.h).  AddressSanitizer does not see the map, so its
-// shadow memory can hold the state of an earlier map at the same addresses.
-// Use the door only for memory that instrumented code does not read or write
-// in a run that continues, such as an alternate signal stack: only the
-// handler of a fatal signal writes to that stack, and the process ends after
-// the handler.
+// with ThreadSanitizer or AddressSanitizer the primitive gives the map and the
+// unmap to the C library, so the sanitizer resets its shadow of the range (the
+// sanitizers of foundation/os/Syscall.h).  mprotect stays raw, and it changes
+// no state of a sanitizer.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door file
 // is src/foundation/os/GuardedRegion.cpp, which issues raw_syscall.

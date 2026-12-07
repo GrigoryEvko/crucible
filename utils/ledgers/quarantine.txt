@@ -221,7 +221,7 @@ include/fixy/fp/ | replace-pending:<cmath> | 1 | - | -
 include/fixy/handle/ | base-std-entity | 2 | - | -
 include/fixy/handle/ | base-std-object | 1 | - | -
 include/fixy/handle/ | replace-pending:<array> | 1 | - | -
-include/fixy/os/ | base-std-entity | 64 | - | -
+include/fixy/os/ | base-std-entity | 61 | - | -
 include/fixy/os/ | base-std-object | 30 | - | -
 include/fixy/os/ | replace-pending:<algorithm> | 1 | - | -
 include/fixy/os/ | replace-pending:<array> | 1 | - | -
