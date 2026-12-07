@@ -287,19 +287,15 @@ void check_ops_without_metas(::fixy::View<const TraceEntry> ops, ::fixy::View<co
 // Builds the trace graph of the recorded trace into the epoch, with the state
 // of the trace build of a BackgroundThread that runs no pipeline
 // (with_trace_build_state).  The build reads the arrays of the trace and does
-// not write them.  Each body of an epoch captures the state, the metadata log
-// by a const reference and the trace by a const reference, and not the
+// not write them.  Each body of an epoch captures the state, the view of the
+// metadata log and the trace by a const reference, and not the
 // BackgroundThread, so it reaches no arena of the BackgroundThread.
-BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state,
-                                            MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state, MetaLogConsumerView meta_log,
                                             const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
                                             FoldableNumericsHash numerics, TraceScratch::Epoch& scratch) {
     return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.ops.view(), numerics);
 }
-BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog&&, const LoadedTrace&,
-                                            FoldableNumericsHash,
-                                            TraceScratch::Epoch&) = delete("a temporary log ends first");
-BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLog const&, LoadedTrace&&,
+BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLogConsumerView, LoadedTrace&&,
                                             FoldableNumericsHash,
                                             TraceScratch::Epoch&) = delete("a temporary trace ends first");
 
@@ -312,7 +308,7 @@ BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, 
 bench::Report run_fullpipeline(BackgroundThread::TraceBuildState& state, crucible::test::OpenLog& meta_log,
                                const LoadedTrace& trace, FoldableNumericsHash numerics) {
     TraceScratch scratch{compute_trace_block(trace)};
-    MetaLog const& log = *meta_log.view();
+    const MetaLogConsumerView log = meta_log.view();
 
     bench::Run r{bench::format_name("build_trace (full pipeline, {} ops)", trace.ops.size())};
     if (const int c = bench::env_core(); c >= 0) (void)r.core(c);
@@ -342,7 +338,7 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
     TraceScratch scratch{arena_block};
     // The sweep of each plan takes its arrays from this scratch.
     PlanScratch plan_scratch{arena_block};
-    MetaLog const& log = *meta_log.view();
+    const MetaLogConsumerView log = meta_log.view();
 
     // Warmup: 5 full pipeline runs to hit the cache.
     for (uint32_t w = 0; w < 5; w++) {
@@ -466,7 +462,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
     // the heap, as build_trace does.  build_trace takes its graph from
     // build_scratch.
     TraceScratch build_scratch{compute_trace_block(trace)};
-    MetaLog const& log = *meta_log.view();
+    const MetaLogConsumerView log = meta_log.view();
 
     uint32_t trace_total_inputs = 0, trace_total_outputs = 0;
     for (const TraceRing::Entry& entry : op_column<0>(trace)) {

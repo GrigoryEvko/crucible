@@ -241,10 +241,9 @@ private:
 // Builds a region of one op with no tensor and two scalar arguments, so each
 // value gives a region of its own content.
 template <class Stopped>
-[[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
-                                       int64_t value) {
+[[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLogConsumerView log, int64_t value) {
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
-    const auto build_in_frame = [&log, numerics, value](BackgroundThread::TraceBuildState& state) noexcept {
+    const auto build_in_frame = [log, numerics, value](BackgroundThread::TraceBuildState& state) noexcept {
         crucible::TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{0x7000ULL};
         entry.shape_hash = crucible::ShapeHash{0x8000ULL};
@@ -261,7 +260,7 @@ template <class Stopped>
         crucible::TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16}};
         ::fixy::Option<BuiltRegion> built{};
         scratch.arena.with_epoch(
-            [&state, &log, &built, &ops, numerics,
+            [&state, log, &built, &ops, numerics,
              alloc = ::foundation::effects::testing::test().alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
                 built = ::fixy::Option<BuiltRegion>::some(
                     BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
@@ -272,8 +271,6 @@ template <class Stopped>
     };
     return stopped.with_trace_build_state(build_in_frame);
 }
-template <class Stopped>
-BuiltRegion build_region(Stopped&, crucible::MetaLog&&, int64_t) = delete("a temporary log ends before the region");
 
 // Publishes the region in a job, through either handle of the thread.
 template <class Handle>
@@ -350,7 +347,7 @@ template <class Handle>
 class BuiltRegions final {
 public:
     template <class Stopped>
-    BuiltRegions(Stopped& stopped, crucible::MetaLog const& log) {
+    BuiltRegions(Stopped& stopped, crucible::MetaLogConsumerView log) {
         for (const ::fixy::Index<BUILT> position : built_.indices())
             static_cast<void>(
                 built_.exchange(position, build_region(stopped, log, static_cast<int64_t>(position.raw()))));
@@ -382,7 +379,7 @@ void with_foreground(crucible::test::RigLog& metalog, Foreground& foreground, cr
          .region_marks = ::fixy::some(::fixy::erase_brand(::fixy::to(marks))),
          .limits = limits},
         [&metalog, &foreground, &check](BackgroundThread const& /*bt*/, auto stopped) noexcept {
-            check(*metalog.view(), foreground, std::move(stopped));
+            check(metalog.view(), foreground, std::move(stopped));
         });
 }
 
@@ -622,8 +619,8 @@ void act_at_random(Stopped& stopped, Foreground& foreground, OwnerKind kind, Wal
 
 // Publishes one region, and compares the store with the walk after it.
 template <class Stopped>
-void publish_and_compare(Stopped& stopped, crucible::MetaLog const& log, Foreground& foreground, WalkOracle& oracle,
-                         uint32_t number, RunCounts& counts) {
+void publish_and_compare(Stopped& stopped, crucible::MetaLogConsumerView log, Foreground& foreground,
+                         WalkOracle& oracle, uint32_t number, RunCounts& counts) {
     BuiltRegion region = build_region(stopped, log, int64_t{number});
     const crucible::ContentHash hash = region.content_hash();
     const crucible::StreamPoint point = crucible::StreamPoint::mark_at(uint64_t{number} + 1);
@@ -643,7 +640,7 @@ void publish_and_compare(Stopped& stopped, crucible::MetaLog const& log, Foregro
 // One random run: PUBLISHES publishes, with random acts before each one.  One
 // publish of four stands inside an open write of the holders.
 template <class Stopped>
-void run_at_random(Stopped& stopped, crucible::MetaLog const& log, Foreground& foreground, OwnerKind kind,
+void run_at_random(Stopped& stopped, crucible::MetaLogConsumerView log, Foreground& foreground, OwnerKind kind,
                    crucible::PipelineLimits const& limits, uint64_t seed, RunCounts& counts) {
     crucible::test::PhiloxStream draws{seed};
     WalkOracle oracle{limits};
@@ -652,7 +649,7 @@ void run_at_random(Stopped& stopped, crucible::MetaLog const& log, Foreground& f
             act_at_random(stopped, foreground, kind, oracle, draws);
         if (kind == OwnerKind::WithForeground && draws.below(4) == 0) {
             ++counts.published_in_a_write;
-            foreground.write([&stopped, &log, &foreground, &oracle, &counts, number](auto store_cell) noexcept {
+            foreground.write([&stopped, log, &foreground, &oracle, &counts, number](auto store_cell) noexcept {
                 store_cell(::fixy::index<0>(), ::fixy::none);
                 publish_and_compare(stopped, log, foreground, oracle, number, counts);
                 store_cell(::fixy::index<1>(), foreground.newest_key());
@@ -763,7 +760,7 @@ static void check_known_regions(Handle& handle, sweep_rig::Foreground& foregroun
 
 void test_sweep_releases_known_regions() {
     using namespace sweep_rig;
-    with_small_store([](crucible::MetaLog const& log, Foreground& foreground, auto stopped) noexcept {
+    with_small_store([](crucible::MetaLogConsumerView log, Foreground& foreground, auto stopped) noexcept {
         BuiltRegions built{stopped, log};
         check_known_regions(stopped, foreground, built);
     });
@@ -772,13 +769,13 @@ void test_sweep_releases_known_regions() {
 
 void test_sweep_waits_for_no_write() {
     using namespace sweep_rig;
-    with_small_store([](crucible::MetaLog const& log, Foreground& foreground, auto stopped) noexcept {
+    with_small_store([](crucible::MetaLogConsumerView log, Foreground& foreground, auto stopped) noexcept {
         BuiltRegions built{stopped, log};
         check_open_write(stopped, foreground, built);
     });
     // The same with the publish stage on its own thread, beside the thread of
     // the test, which is the foreground.
-    with_small_store([](crucible::MetaLog const& log, Foreground& foreground, auto stopped) noexcept {
+    with_small_store([](crucible::MetaLogConsumerView log, Foreground& foreground, auto stopped) noexcept {
         BuiltRegions built{stopped, log};
         auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
         check_open_write(running, foreground, built);
@@ -857,7 +854,7 @@ static void check_queued_region_handed_again(Handle& handle, sweep_rig::Foregrou
 
 void test_region_handed_again_keeps_no_old_mark() {
     using namespace sweep_rig;
-    with_small_store([](crucible::MetaLog const& log, Foreground& foreground, auto stopped) noexcept {
+    with_small_store([](crucible::MetaLogConsumerView log, Foreground& foreground, auto stopped) noexcept {
         BuiltRegions built{stopped, log};
         check_region_handed_again(stopped, foreground, built);
     });
@@ -867,7 +864,7 @@ void test_region_handed_again_keeps_no_old_mark() {
     crucible::test::RigLog metalog{};
     Foreground foreground{};
     with_foreground(metalog, foreground, limits,
-                    [](crucible::MetaLog const& log, Foreground& held, auto stopped) noexcept {
+                    [](crucible::MetaLogConsumerView log, Foreground& held, auto stopped) noexcept {
                         BuiltRegions built{stopped, log};
                         check_queued_region_handed_again(stopped, held, built);
                     });
@@ -904,7 +901,7 @@ static void check_kept_region(Handle& handle, sweep_rig::Foreground& foreground,
 
 void test_kept_region_keeps_no_old_mark() {
     using namespace sweep_rig;
-    with_small_store([](crucible::MetaLog const& log, Foreground& foreground, auto stopped) noexcept {
+    with_small_store([](crucible::MetaLogConsumerView log, Foreground& foreground, auto stopped) noexcept {
         BuiltRegions built{stopped, log};
         check_kept_region(stopped, foreground, built);
     });
@@ -960,7 +957,7 @@ void test_lease_keeps_region_until_its_end() {
     crucible::test::RigLog metalog{};
     Foreground foreground{OwnerKind::WithLeases};
     with_foreground(metalog, foreground, limits,
-                    [](crucible::MetaLog const& log, Foreground& held, auto stopped) noexcept {
+                    [](crucible::MetaLogConsumerView log, Foreground& held, auto stopped) noexcept {
                         BuiltRegions built{stopped, log};
                         check_lease_keeps_region(stopped, held, built);
                     });
@@ -1018,7 +1015,7 @@ void test_second_lease_keeps_region_until_its_end() {
     crucible::test::RigLog metalog{};
     Foreground foreground{OwnerKind::WithLeases};
     with_foreground(metalog, foreground, limits,
-                    [](crucible::MetaLog const& log, Foreground& held, auto stopped) noexcept {
+                    [](crucible::MetaLogConsumerView log, Foreground& held, auto stopped) noexcept {
                         BuiltRegions built{stopped, log};
                         check_second_lease_keeps_region(stopped, held, built);
                     });
@@ -1055,7 +1052,7 @@ void test_sweep_matches_a_walk_of_each_region() {
                     Foreground foreground{kind, on_publish};
                     ++seed;
                     with_foreground(metalog, foreground, limits,
-                                    [&limits, &counts, kind, seed](crucible::MetaLog const& log, Foreground& held,
+                                    [&limits, &counts, kind, seed](crucible::MetaLogConsumerView log, Foreground& held,
                                                                    auto stopped) noexcept {
                                         run_at_random(stopped, log, held, kind, limits, seed, counts);
                                     });

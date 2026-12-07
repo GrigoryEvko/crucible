@@ -303,53 +303,57 @@ public:
         // The reads of the consumer go through the view of the consumer side
         // (owner_view of fixy/concurrent/SpscEnds.h), because a record holds
         // the data pointer of its tensor, and no frame gives such a value
-        // out.  The consumer reads each record between the tail that only it
-        // moves and the head that it acquired, so each read is of a record
-        // that the producer published and that no release freed.  The tail
-        // is the copy of the consumer end (released_), and each release goes
-        // to the position past the records of the read (release_to_).
+        // out.  Each read takes a run of mint_published_run, so each read is
+        // of a record that the producer published and that no release freed.
+        // The tail is the copy of the consumer end (released_), and each
+        // release goes to the position past the records of the read
+        // (release_to_).
         [[nodiscard, gnu::hot]] ::fixy::Option<value_type> try_drain_one() {
-            const auto log = ch_->log_.consumer_side().owner_view();
+            const ::crucible::MetaLogConsumerView log = ch_->log_.consumer_side().owner_view();
             const ::crucible::MetaIndex t = released_();
-            if (t == log->total_produced()) [[unlikely]] {
-                return ::fixy::none;
-            }
-
-            const value_type meta = log->copy_record(t);
-            release_to_(::crucible::MetaIndex{t.raw() + 1});
-            return ::fixy::some(meta);
+            const ::crucible::MetaIndex next{t.raw() + 1};
+            return ::crucible::mint_published_run(log, t, next)
+                .map([this, log, t, next](::crucible::PublishedRun run) noexcept {
+                    const value_type meta = log->copy_record(run, t);
+                    release_to_(next);
+                    return meta;
+                });
         }
 
         template <typename Body>
             requires std::is_invocable_v<Body&, const value_type&>
         [[nodiscard]] std::uint32_t drain(Body&& body, std::uint32_t max_items = ::crucible::MetaLog::CAPACITY) {
-            const auto log = ch_->log_.consumer_side().owner_view();
+            const ::crucible::MetaLogConsumerView log = ch_->log_.consumer_side().owner_view();
             const ::crucible::MetaIndex t = released_();
             const std::uint64_t available = log->total_produced().raw() - t.raw();
             const std::uint32_t count = max_items < available ? max_items : static_cast<std::uint32_t>(available);
+            const ::crucible::PublishedRun run =
+                ::crucible::mint_published_run(log, t, ::crucible::MetaIndex{t.raw() + count})
+                    .expect("the records from the tail to the head are published");
 
             // The body gets a copy of each record, and no reference into a
             // slot that the producer writes again after the release.
             for (std::uint32_t i = 0; i < count; ++i) {
-                const value_type meta = log->copy_record(::crucible::MetaIndex{t.raw() + i});
+                const value_type meta = log->copy_record(run, ::crucible::MetaIndex{t.raw() + i});
                 body(meta);
             }
-            release_to_(::crucible::MetaIndex{t.raw() + count});
+            release_to_(run.end());
             return count;
         }
 
         // Copies the record at index and leaves the tail where it is.  The
         // index must name a record that the log holds, from the tail up to
         // the head.  A record before the tail is free, and the producer can
-        // write a new record into its slot.  The test of the live window
-        // reads two loads, which an assumption cannot hold, so it is a fatal
-        // invariant and checks under each contract semantic.
+        // write a new record into its slot.  The mint of the run of the
+        // record reads the two counters, so the test checks in each build
+        // and under each contract semantic.
         [[nodiscard]] value_type copy_at(::crucible::MetaIndex index) const {
             CRUCIBLE_PRE(index.is_valid());
-            const auto log = ch_->log_.consumer_side().owner_view();
-            CRUCIBLE_FATAL_INVARIANT(::crucible::is_at_or_after(index, log->total_released())
-                                     && ::crucible::is_before(index, log->total_produced()));
-            return log->copy_record(index);
+            const ::crucible::MetaLogConsumerView log = ch_->log_.consumer_side().owner_view();
+            const ::crucible::PublishedRun run =
+                ::crucible::mint_published_run(log, index, ::crucible::MetaIndex{index.raw() + 1})
+                    .expect("copy_at of a record outside the live window of the log");
+            return log->copy_record(run, index);
         }
 
         [[nodiscard]] ::crucible::MetaIndex head_index() const {

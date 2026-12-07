@@ -2304,6 +2304,12 @@ public:
         // corrupt, such as a raw entry with more scalars than its five
         // slots.  The region stays eager.
         RunCountMismatch,
+        // The log does not hold the run of the records of the ops: a record
+        // past the head that the build read, or a record that the consumer
+        // released.  The record path publishes the records of an op before
+        // the op, and the publish stage releases the records of a work only
+        // after its build, so only a raw entry or a wrong release gives it.
+        MetaRunNotPublished,
     };
 
     // A graph and the parts of its region, or the reason that the build
@@ -2358,35 +2364,28 @@ public:
     // work item.  The owner of the columns of ops holds one row for each op,
     // so the five columns have one count.  The metadata start of an op is
     // MetaIndex::none() for an op with no tensor arguments.  The build reads
-    // meta_log and never writes its tail.  The graph and its CSR arrays go
+    // the log through the view of its consumer side, and never writes its
+    // tail.  It mints the run of the records of the ops from that view
+    // (mint_published_run), and refuses the work when the log does not hold
+    // that run.  The graph and its CSR arrays go
     // into scratch.  The ops, their tensor metadata, their side arrays and
     // their slots go into the parts of the region, which own their memory.
     // The content hash of the region folds numerics, the numerics of the
     // stream at the cut of the ops (BgBuildWork::numerics).
-    // The MetaLog is a log of a thread, and the walk of the borrows reads the
-    // runs of the region as borrows, so the parameter is marked and a
-    // temporary MetaLog binds to the deleted twin.
-    [[nodiscard]] static TraceBuild build_trace_from(TraceBuildState& state,
-                                                     MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+    [[nodiscard]] static TraceBuild build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                      ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
                                                      TraceOpView ops, FoldableNumericsHash numerics) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         return build_trace_(state, meta_log, a, scratch, ops, numerics);
     }
-    static TraceBuild build_trace_from(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
-                                       TraceOpView,
-                                       FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
 private:
     // The build of build_trace_from, which the build stage calls on its own
     // thread, in src/BackgroundThreadTraceBuild.cpp.
-    [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+    [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                  ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
                                                  TraceOpView ops, FoldableNumericsHash numerics) noexcept
         CRUCIBLE_NO_THREAD_SAFETY;
-    static TraceBuild build_trace_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc, TraceScratch::Epoch&,
-                                   TraceOpView,
-                                   FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
     // one branded scope over the rows of the ops (fixy::with_rows), so one
@@ -2397,21 +2396,18 @@ private:
     // checks and its arrays.
     template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static TraceBuild
-    build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
-                         ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
-                         MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-                         DepthColumn depth_data, FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
-    template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
-    static TraceBuild build_trace_columns_(TraceBuildState&, MetaLog&&, ::foundation::effects::Alloc,
-                                           TraceScratch::Epoch&, TraceColumn, MetaColumn, ScopeColumn, CallsiteColumn,
-                                           DepthColumn,
-                                           FoldableNumericsHash) = delete("a temporary MetaLog ends before the build");
+    build_trace_columns_(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
+                         TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
+                         ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
+                         FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The totals of the scan of one build, which give the count of each run
     // of its region, and the numerics that the content hash folds.
     struct RegionTotals {
         uint32_t count = 0;
-        MetaIndex first_meta = MetaIndex::none();
+        // The run of the records of the ops, or no value when no op has
+        // records.
+        ::fixy::Option<PublishedRun> meta_records{};
         uint32_t total_metas = 0;
         uint32_t total_scalars = 0;
         uint32_t total_inputs = 0;

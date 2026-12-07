@@ -210,18 +210,47 @@ static void test_counters_pass_two_to_the_32() {
 // child through expect_dies of the Check family.
 static void test_copy_run_refuses_a_run_longer_than_the_buffer(::fixy::TestRunnerCtx const& test) {
     crucible::test::OpenLog log{};
-    ::fixy::HeapArray<TensorMeta> destination = ::fixy::mint_heap_array(
-        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{MetaLog::CAPACITY + 1}, TensorMeta{});
-    auto const& log_read = log;
+    const ::fixy::FixedArray<TensorMeta, 2> records{make_meta(SyntheticAddress{0x5000}),
+                                                    make_meta(SyntheticAddress{0x6000})};
+    CRUCIBLE_TEST_ASSERT(test, log.try_append(mint_meta_run(records.view())) == MetaIndex{0});
+    const MetaLogConsumerView view = log.view();
+    const PublishedRun run =
+        mint_published_run(view, MetaIndex{0}, MetaIndex{2}).expect("the log holds the two records");
+    ::fixy::HeapArray<TensorMeta> destination =
+        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{3}, TensorMeta{});
     ::fixy::check::expect_dies(
         test,
-        [&log_read, &destination] noexcept {
-            destination = ::fixy::with_mut(std::move(destination), [&log_read](auto run) noexcept {
-                log_read.copy_run(MetaIndex{0}, std::move(run));
-            });
+        [view, run, &destination] noexcept {
+            destination = ::fixy::with_mut(std::move(destination),
+                                           [view, run](auto cells) noexcept { view->copy_run(run, std::move(cells)); });
         },
-        ::fixy::TextView{"foundation: contract violation: dst.size() <= CAPACITY"});
+        ::fixy::TextView{"foundation: contract violation: dst.size() == run.count()"});
     ::fixy::check::pass(test, "  test_copy_run_refuses_long_run: PASSED\n");
+}
+
+// mint_published_run gives a run only when the producer published each of
+// its records and the consumer released none.  A read of copy_record past
+// the head of an empty log gave a record with no refusal, and the mint now
+// refuses that run.
+static void test_published_run_holds_only_live_records() {
+    crucible::test::OpenLog log{};
+    const MetaLogConsumerView view = log.view();
+    CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{4096}, MetaIndex{4097}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{0}, MetaIndex{0}).is_some());
+    const ::fixy::FixedArray<TensorMeta, 4> records{
+        make_meta(SyntheticAddress{0x5000}), make_meta(SyntheticAddress{0x6000}), make_meta(SyntheticAddress{0x7000}),
+        make_meta(SyntheticAddress{0x8000})};
+    CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(records.view())) == MetaIndex{0});
+    CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{0}, MetaIndex{5}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{3}, MetaIndex{2}).is_none());
+    log.release_to(MetaIndex{2});
+    CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{1}, MetaIndex{3}).is_none());
+    const PublishedRun live = mint_published_run(view, MetaIndex{2}, MetaIndex{4}).expect("the log holds 2 and 3");
+    CRUCIBLE_TEST_ASSERT(kTest, live.count() == 2 && live.holds(MetaIndex{3}) && !live.holds(MetaIndex{4})
+                                    && !live.holds(MetaIndex{1}));
+    CRUCIBLE_TEST_ASSERT(kTest, view->copy_record(live, MetaIndex{3}).data_ptr
+                                    == make_meta(SyntheticAddress{0x8000}).data_ptr);
+    ::fixy::check::pass(kTest, "  test_published_run_holds_only_live_records: PASSED\n");
 }
 
 // A run of more records than the log holds is no run of an append, so the
@@ -506,6 +535,7 @@ int main() {
     test_checked_meta_run_refuses_more_than_the_capacity(test);
     test_release_to_moves_the_tail_forward_only(test);
     test_empty_state();
+    test_published_run_holds_only_live_records();
     test_single_append_returns_index_zero();
     test_batch_append_and_monotonic();
     test_tail_advance_frees_capacity();
@@ -515,6 +545,6 @@ int main() {
     test_spsc_concurrent_integrity();
     test_try_append_pure();
     test_try_append_pure_concurrent();
-    ::fixy::check::pass(test, "test_meta_log: 12 groups, all passed\n");
+    ::fixy::check::pass(test, "test_meta_log: 13 groups, all passed\n");
     return 0;
 }

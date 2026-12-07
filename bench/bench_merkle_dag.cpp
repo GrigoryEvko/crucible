@@ -471,9 +471,9 @@ int run_bench(::fixy::os::Args const& arguments) {
 
         TraceScratch scratch{Bytes{size_t{1} << 20}};
         // One frame holds the state of the build for each iteration.  The
-        // bodies capture the metadata log by a const reference, and not the
+        // bodies capture the view of the metadata log, and not the
         // BackgroundThread.
-        MetaLog const& log = *meta_log.view();
+        const MetaLogConsumerView log = meta_log.view();
 
         // The first n rows of the five batches as columns of one count, which
         // the build reads.  The copy runs one time, before the measure.
@@ -563,9 +563,9 @@ int run_bench(::fixy::os::Args const& arguments) {
             constexpr ::fixy::ArenaBlockSize kFloor{Bytes{kFloorBytes}};
             const size_t op_bytes = trace.ops.size() * 256;
             TraceScratch scratch{kFloor.plus(Bytes{op_bytes - ::fixy::min(op_bytes, kFloorBytes)})};
-            // The bodies capture the metadata log by a const reference, and
-            // not the BackgroundThread.
-            MetaLog const& log = *meta_log.view();
+            // The bodies capture the view of the metadata log, and not the
+            // BackgroundThread.
+            const MetaLogConsumerView log = meta_log.view();
             bench::Report report{};
             crucible::with_background_thread(
                 test.alloc, sides.ring_side(), sides.log_side(), {},

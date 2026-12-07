@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
 #include <crucible/TensorMeta.h>
@@ -137,6 +138,65 @@ template <std::size_t Extent>
     CRUCIBLE_PRE(records.size() <= kMetaLogCapacity);
     return MetaRun{records};
 }
+
+struct MetaLog;
+
+// The view of a log that only the consumer side of its split gives
+// (owner_view of fixy/concurrent/SpscEnds.h).  The producer side has no such
+// door, and a with_owner frame gives the log as a plain const reference, so
+// a holder of this view holds the consumer side.
+using MetaLogConsumerView = ::fixy::Ref<MetaLog const, ::fixy::concurrent::SpscSplitBrand<MetaLog>>;
+
+// The argument of mint_published_run: the view of the consumer side, and no
+// other reference to a log.
+template <class View>
+concept MetaLogConsumerViewArg = std::is_same_v<View, MetaLogConsumerView>;
+
+// A run of records that the producer published and that the consumer did
+// not release when its mint read the two counters: each position from start
+// up to the end of the run.  Only mint_published_run makes a run, so each
+// door that reads a slot of the log takes one, and no raw index reads a slot
+// past the head or before the tail.  The run holds at most CAPACITY records.
+//
+// The mint reads the tail at one instant.  Only the consumer moves the tail,
+// so the run stays unreleased while the consumer thread holds it.  A stage
+// that holds the consumer side and is not the thread of the releases (the
+// build stage of the background thread) keeps the run unreleased by the
+// order of its stages: the publish stage releases the records of a work only
+// after the build of that work.
+class PublishedRun {
+public:
+    PublishedRun(PublishedRun const&) = default;
+    PublishedRun& operator=(PublishedRun const&) = default;
+
+    // The position of the first record.  O(1).
+    [[nodiscard]] constexpr MetaIndex start() const noexcept { return start_; }
+
+    // The position past the last record.  O(1).
+    [[nodiscard]] constexpr MetaIndex end() const noexcept { return end_; }
+
+    // The count of the records, at most the capacity of the log.  O(1).
+    [[nodiscard]] constexpr uint32_t count() const noexcept {
+        const uint64_t records = end_.raw() - start_.raw();
+        [[assume(records <= kMetaLogCapacity)]];
+        return static_cast<uint32_t>(records);
+    }
+
+    // True when the position names a record of the run.  O(1).
+    [[nodiscard]] constexpr bool holds(MetaIndex position) const noexcept {
+        return !is_before(position, start_) && is_before(position, end_);
+    }
+
+private:
+    constexpr PublishedRun(MetaIndex start, MetaIndex end) noexcept : start_{start}, end_{end} {}
+
+    // The log builds a run only in the body of mint_published_run, its
+    // friend (MetaLog::run_of_).
+    friend struct MetaLog;
+
+    MetaIndex start_{};
+    MetaIndex end_{};
+};
 
 // The side channel for tensor metadata.
 //
@@ -457,18 +517,17 @@ public:
         CRUCIBLE_POST(0, state.own_head.get() == 0);
     }
 
-    // Copies the run of records that starts at the position start into dst,
-    // one record for each element of dst.  A run that passes the end of the
+    // Copies the published run into dst, one record for each element of dst,
+    // so dst holds the count of the run.  A run that passes the end of the
     // buffer takes two copies.  The tail moves past a run when the consumer
     // releases it.  The producer then writes new records over those slots.  A
     // reader that keeps the records after the release keeps this copy, and no
-    // reference into the buffer.  The consumer copies a run before it
-    // releases the run, and the producer writes no slot of that run while the
-    // copy operates.  start is a position of the log, such as the meta start
-    // of an op, so no raw count names a run.
-    void copy_run(MetaIndex start, ::fixy::View<TensorMeta> dst) const CRUCIBLE_NO_THREAD_SAFETY {
-        CRUCIBLE_PRE(dst.size() <= CAPACITY);
+    // reference into the buffer.  The run comes from mint_published_run, so
+    // the producer published each record of it, and no release freed one.
+    void copy_run(PublishedRun run, ::fixy::View<TensorMeta> dst) const CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_PRE(dst.size() == run.count());
         if (dst.size() == 0) return;
+        const MetaIndex start = run.start();
         const uint32_t count = static_cast<uint32_t>(dst.size());
         const ::fixy::View<TensorMeta const> ring = records_.view();
         const uint32_t start_pos = static_cast<uint32_t>(start.raw() & MASK);
@@ -487,9 +546,10 @@ public:
     // the frame, so it is the one writer of the run.  The form above takes
     // the plain View of an arena run, which no frame lends.
     template <class Brand, std::size_t Extent>
-    void copy_run(MetaIndex start, ::fixy::ViewMut<TensorMeta, Brand, Extent> dst) const CRUCIBLE_NO_THREAD_SAFETY {
-        CRUCIBLE_PRE(dst.size() <= CAPACITY);
+    void copy_run(PublishedRun run, ::fixy::ViewMut<TensorMeta, Brand, Extent> dst) const CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_PRE(dst.size() == run.count());
         if (dst.size() == 0) return;
+        const MetaIndex start = run.start();
         const uint32_t count = static_cast<uint32_t>(dst.size());
         const uint32_t start_pos = static_cast<uint32_t>(start.raw() & MASK);
         const uint32_t first_chunk = (count <= CAPACITY - start_pos) ? count : CAPACITY - start_pos;
@@ -510,8 +570,10 @@ public:
                              == record_at_(start.raw() + count - 1));
     }
 
-    // Copies the record at the position index, with the rule of copy_run.
-    [[nodiscard]] TensorMeta copy_record(MetaIndex index) const CRUCIBLE_NO_THREAD_SAFETY {
+    // Copies the record at the position index of the published run, with the
+    // rule of copy_run.
+    [[nodiscard]] TensorMeta copy_record(PublishedRun run, MetaIndex index) const CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_PRE(run.holds(index));
         return record_at_(index.raw());
     }
 
@@ -554,6 +616,15 @@ private:
     [[nodiscard]] static constexpr head_writer prove_head_writer_() noexcept { return {}; }
 
     [[nodiscard]] static constexpr tail_writer prove_tail_writer_() noexcept { return {}; }
+
+    // The run from start up to end, for mint_published_run, which checked it
+    // against the two counters.
+    [[nodiscard]] static constexpr PublishedRun run_of_(MetaIndex start, MetaIndex end) noexcept {
+        return PublishedRun{start, end};
+    }
+    template <class View>
+        requires MetaLogConsumerViewArg<View>
+    friend ::fixy::Option<PublishedRun> mint_published_run(View view, MetaIndex start, MetaIndex end) noexcept;
 
     // Releases the step records after the tail.  The step is at least one
     // record and at most CAPACITY, so the release moves the tail forward with
@@ -670,6 +741,22 @@ private:
             .expect("the two windows of the copy hold the same count");
     }
 };
+
+// The run of the records from start up to end, when the producer published
+// each one and the consumer released none, or no value.  The mint reads the
+// head first and the tail next, each with an acquire.  The head only grows,
+// so each record before the head that it read stays published.  The tail
+// that it reads next is at most the head at that instant, so the run holds
+// at most CAPACITY records.  The two counters move on other threads, so the
+// check runs at run time, one time for each run.  Complexity: O(1).
+template <class View>
+    requires MetaLogConsumerViewArg<View>
+[[nodiscard]] ::fixy::Option<PublishedRun> mint_published_run(View view, MetaIndex start, MetaIndex end) noexcept {
+    const MetaIndex head = view->total_produced();
+    const MetaIndex tail = view->total_released();
+    if (is_before(start, tail) || is_before(end, start) || is_before(head, end)) return ::fixy::none;
+    return ::fixy::some(MetaLog::run_of_(start, end));
+}
 
 // An append count that has already been checked against the capacity. Asking
 // for more records than the buffer holds is not a transient failure that a

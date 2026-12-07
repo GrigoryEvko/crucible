@@ -1132,20 +1132,20 @@ public:
     // takes an end.  Its risk is a read of a part that the producer still
     // writes.  So each read through the view stays at or below the position
     // that the consumer acquired, and the consumer gives the range of each
-    // read from that position.  The users of the view are these:
+    // read from that position.  The metadata log holds that rule in a type:
+    // each door that reads a record takes a PublishedRun, which only
+    // mint_published_run of crucible/MetaLog.h makes, from this view and the
+    // two counters.  A with_owner frame gives the owner as a plain const
+    // reference, which mints no run.  The users of the view are these:
     //   - The build stage of the background thread (crucible/
-    //     BackgroundThread.h).  It calls one const door of the metadata log
-    //     through the view, MetaLog::copy_run, for the records that the meta
-    //     starts of its drained ops name.  The record path appends the records
-    //     of an op and publishes the head of the log before it publishes the
-    //     op in the trace ring, and the drain stage acquired the head of the
-    //     ring, so each such record is published.  The publish stage releases
-    //     a record only after the build of its work.
+    //     BackgroundThread.h).  It mints the run of the records that the meta
+    //     starts of its drained ops name, and copies it with
+    //     MetaLog::copy_run.  The publish stage releases a record only after
+    //     the build of its work, so the run stays unreleased for the copy.
     //   - The consumer handle of crucible/PermissionedMetaLog.h, and the
     //     consumer of a test rig.  A record holds the data pointer of its
     //     tensor, and no frame gives such a value out, so each reads a record
-    //     through the view.  Each reads only records between the tail that
-    //     only it moves and the head that it acquired.
+    //     through the view.  Each mints the run of each read.
     // The constructor, the first start and the flush of the background
     // thread read the counters of the ring and of the log through with_owner
     // frames, and not through a view.

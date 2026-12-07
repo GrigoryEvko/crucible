@@ -129,16 +129,16 @@ struct Work {
     }
 
     // The region of the work.  The bodies of the frame and of the epoch capture
-    // the log by a const reference, and not the thread.
+    // the view of the log, and not the thread.
     template <class Stopped>
-    [[nodiscard]] BuiltRegion build(Stopped& stopped, MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND) const {
+    [[nodiscard]] BuiltRegion build(Stopped& stopped, crucible::MetaLogConsumerView meta_log) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
         return stopped.with_trace_build_state(
-            [this, &meta_log, numerics](BackgroundThread::TraceBuildState& state) noexcept {
+            [this, meta_log, numerics](BackgroundThread::TraceBuildState& state) noexcept {
                 crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
                 ::fixy::Option<BuiltRegion> region{};
                 scratch.arena.with_epoch(
-                    [this, &state, &meta_log, numerics, &region](crucible::TraceScratch::Epoch& epoch) noexcept {
+                    [this, &state, meta_log, numerics, &region](crucible::TraceScratch::Epoch& epoch) noexcept {
                         auto built = BackgroundThread::build_trace_from(
                             state, meta_log, ::foundation::effects::testing::test().alloc, epoch, ops.view(), numerics);
                         region = ::fixy::Option<BuiltRegion>::some(
@@ -147,8 +147,6 @@ struct Work {
                 return std::move(region).expect("the epoch built the region");
             });
     }
-    template <class Stopped>
-    BuiltRegion build(Stopped&, MetaLog&&) const = delete("a temporary log ends before the region");
 };
 
 // The offsets of the three addresses of the tensors.
@@ -185,7 +183,7 @@ private:
             ::foundation::effects::testing::test().alloc, ring.side(), log.side(), {},
             [this, &prepare, &region](BackgroundThread const& /*bt*/, auto stopped) noexcept {
                 prepare(stopped);
-                region = ::fixy::Option<BuiltRegion>::some(work.build(stopped, *log.view()));
+                region = ::fixy::Option<BuiltRegion>::some(work.build(stopped, log.view()));
             });
         return std::move(region).expect("the frame built the region");
     }

@@ -912,8 +912,8 @@ set_tests_properties(
 # TensorMeta side channel.  Covers the permissioned endpoints, a session
 # round trip, and the handle that a session gives back at End.  The second
 # target builds the file with the ignore semantic, where each attack must
-# still end the process: a copy outside the live window of the log is a
-# fatal invariant, and no assumption.
+# still end the process: the mint of a run outside the live window of the
+# log gives no run, and the expect of copy_at ends the process.
 crucible_test(test_metalog_session)
 crucible_test(test_metalog_session_ignore test_metalog_session.cpp)
 crucible_contract_ignore_target(test_metalog_session_ignore)
@@ -5447,14 +5447,23 @@ crucible_neg_compile_test(neg_meta_run_checked_door_of_writable_records
 crucible_neg_compile_test(neg_meta_log_append_of_a_plain_view
     "neg_meta_log_append_of_a_plain_view\\.cpp:[0-9]+:[0-9]+: error: cannot convert .const foundation::core::View<const crucible::TensorMeta>. to .crucible::MetaRun."
     "initializing argument 2 of .static crucible::MetaIndex crucible::MetaLog::try_append\\(Producer&, crucible::MetaRun\\).")
-# copy_run and copy_record take a position of the log, a MetaIndex, and a raw
-# count does not convert to one.
+# copy_run and copy_record read the records of a PublishedRun, and a raw
+# position of the log names no such run.  A read of copy_record past the head
+# of an empty log gave a record with no refusal.
 crucible_neg_compile_test(neg_meta_log_copy_run_raw_start
-    "no matching function for call to .crucible::MetaLog::copy_run\\(uint64_t, "
-    "no known conversion for argument 1 from .uint64_t. .aka .long unsigned int.. to .crucible::MetaIndex.")
+    "no matching function for call to .crucible::MetaLog::copy_run\\(crucible::MetaIndex, "
+    "no known conversion for argument 1 from .crucible::MetaIndex. to .crucible::PublishedRun.")
 crucible_neg_compile_test(neg_meta_log_copy_record_raw_index
-    "neg_meta_log_copy_record_raw_index\\.cpp:[0-9]+:[0-9]+: error: cannot convert .uint64_t. .aka .long unsigned int.. to .crucible::MetaIndex."
-    "initializing argument 1 of .crucible::TensorMeta crucible::MetaLog::copy_record\\(crucible::MetaIndex\\) const.")
+    "no matching function for call to .crucible::MetaLog::copy_record\\(crucible::MetaIndex\\) const."
+    "candidate expects 2 arguments, 1 provided")
+# The mint of a published run takes the view of the consumer side, and no
+# other reference to a log.
+crucible_neg_compile_test(neg_meta_log_published_run_of_a_const_log
+    "no matching function for call to .mint_published_run\\(const crucible::MetaLog&, crucible::MetaIndex, crucible::MetaIndex\\)."
+    "constraints not satisfied")
+crucible_neg_compile_test(neg_meta_log_published_run_of_another_view
+    "no matching function for call to .mint_published_run\\(foundation::core::Ref<const crucible::MetaLog>&, crucible::MetaIndex, crucible::MetaIndex\\)."
+    "constraints not satisfied")
 # The step door of the tail compares nothing with the head, so it is private,
 # and each release from outside goes through release_to.
 crucible_neg_compile_test(neg_meta_log_advance_tail_by_a_step

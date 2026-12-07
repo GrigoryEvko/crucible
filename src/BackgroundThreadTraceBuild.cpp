@@ -67,15 +67,14 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
     }
 }
 
-BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state,
-                                                            MetaLog const& meta_log CRUCIBLE_LIFETIMEBOUND,
+BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                             ::foundation::effects::Alloc a,
                                                             TraceScratch::Epoch& scratch, TraceOpView ops,
                                                             FoldableNumericsHash numerics) noexcept {
     // The five columns take the brand of one scope over the rows of the ops.
     // The owner of the view gave each column the count of the ops, so a row
     // of the scope reads each column with no check.
-    return ::fixy::with_rows(ops, [&state, &meta_log, a, &scratch, numerics](auto rows) noexcept -> TraceBuild {
+    return ::fixy::with_rows(ops, [&state, meta_log, a, &scratch, numerics](auto rows) noexcept -> TraceBuild {
         return build_trace_columns_(state, meta_log, a, scratch, rows.column(::fixy::index<0>()),
                                     rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()),
                                     rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()), numerics);
@@ -83,11 +82,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& sta
 }
 
 template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
-BackgroundThread::TraceBuild
-BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
-                                       TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
-                                       ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
-                                       FoldableNumericsHash numerics) noexcept {
+BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
+    TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
+    TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
+    DepthColumn depth_data, FoldableNumericsHash numerics) noexcept {
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
@@ -167,15 +165,16 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     // no op points into the log.  Each read below reads the copy.
     //
     // The tail stays at or before the first record of a work until the
-    // release of that work.  The log held each record of the run at one
-    // time, and the run is at most CAPACITY records.  The check is armed in
-    // a release build too: the count of the copy has 32 bits, and a longer
-    // run loses its high bits there.
+    // release of that work.  The mint checks that the log holds the run: the
+    // producer published each record, and the consumer released none.  So
+    // the run is at most CAPACITY records, and its count fits 32 bits.
+    ::fixy::Option<PublishedRun> meta_records{};
     uint32_t total_metas = 0;
     if (first_meta.is_valid()) {
-        const uint64_t run_length = max_meta_end - first_meta.raw();
-        CRUCIBLE_FATAL_INVARIANT(run_length <= MetaLog::CAPACITY);
-        total_metas = static_cast<uint32_t>(run_length);
+        CRUCIBLE_LET_ELSE(run, mint_published_run(meta_log, first_meta, MetaIndex{max_meta_end}),
+                          ::fixy::err(BuildRefusal::MetaRunNotPublished));
+        total_metas = run.count();
+        meta_records = ::fixy::some(run);
     }
 
     // The slots of this call: at most slot_cap slots, and at most one slot
@@ -212,7 +211,7 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
     // seals the runs with the arena into the parcel of the region.  The Box
     // moves into the parcel, and a move of a Box moves no byte of the arena.
     const RegionTotals totals{.count = count,
-                              .first_meta = first_meta,
+                              .meta_records = meta_records,
                               .total_metas = total_metas,
                               .total_scalars = total_scalars,
                               .total_inputs = total_inputs,
@@ -221,10 +220,10 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLog const& me
                               .numerics = numerics};
     RegionFill fill{};
     BuiltRegion::Parcel parcel = ::foundation::core::mint_arena_parcel(
-        std::move(region_arena), [&state, &meta_log, a, &scratch, trace_data, meta_data, scope_data, callsite_data,
-                                  depth_data, totals, &plan, local_edges, &fill](auto& frame) noexcept {
-            return fill_region_runs_(frame, state, meta_log, a, scratch, trace_data, meta_data, scope_data,
-                                     callsite_data, depth_data, totals, plan, local_edges, fill);
+        std::move(region_arena), [&state, &log = *meta_log, a, &scratch, trace_data, meta_data, scope_data,
+                                  callsite_data, depth_data, totals, &plan, local_edges, &fill](auto& frame) noexcept {
+            return fill_region_runs_(frame, state, log, a, scratch, trace_data, meta_data, scope_data, callsite_data,
+                                     depth_data, totals, plan, local_edges, fill);
         });
 
     // A refused fill sealed the runs that it made, and the parcel ends here
@@ -256,7 +255,6 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                                     CallsiteColumn callsite_data, DepthColumn depth_data, RegionTotals totals,
                                     Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
     const uint32_t count = totals.count;
-    const MetaIndex first_meta = totals.first_meta;
     const uint32_t total_metas = totals.total_metas;
     const uint32_t total_scalars = totals.total_scalars;
     const uint32_t total_inputs = totals.total_inputs;
@@ -276,9 +274,8 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     auto meta_frame_run = frame.array(a, total_metas, TensorMeta{});
     ::fixy::ArenaRun<TensorMeta, DagArena> meta_arena_run = meta_frame_run.weaken();
     const ::fixy::View<TensorMeta> meta_run = meta_arena_run.view();
-    if (first_meta.is_valid()) {
-        meta_log.copy_run(first_meta, meta_run);
-    }
+    totals.meta_records.match([&meta_log, meta_run](PublishedRun run) noexcept { meta_log.copy_run(run, meta_run); },
+                              [] noexcept {});
 
     // The other runs of the ops: the scalars, the producer of each input,
     // and the slot ids of the inputs and then the outputs of each op.

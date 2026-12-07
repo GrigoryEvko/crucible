@@ -74,26 +74,23 @@ struct Work {
     // build of a thread that runs no pipeline (with_trace_build_state).  The
     // build reads the filled rows.
     [[nodiscard]] BackgroundThread::TraceBuild build(BackgroundThread::TraceBuildState& state,
-                                                     MetaLog const& log CRUCIBLE_LIFETIMEBOUND,
+                                                     crucible::MetaLogConsumerView log,
                                                      crucible::FoldableNumericsHash numerics,
                                                      ::foundation::effects::Alloc alloc,
                                                      crucible::TraceScratch::Epoch& scratch) const {
         return BackgroundThread::build_trace_from(state, log, alloc, scratch, ops.view(), numerics);
     }
-    BackgroundThread::TraceBuild
-    build(BackgroundThread::TraceBuildState&, MetaLog&&, crucible::FoldableNumericsHash, ::foundation::effects::Alloc,
-          crucible::TraceScratch::Epoch&) const = delete("a temporary log ends before the build");
 
     // The region of the work, which the handle of a thread that runs no
     // pipeline builds from the log.
     template <class Stopped>
-    [[nodiscard]] BuiltRegion build_region(Stopped& stopped, MetaLog const& log CRUCIBLE_LIFETIMEBOUND) const {
+    [[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLogConsumerView log) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
-        const auto build_in_frame = [this, &log, numerics](BuildState& state) noexcept {
+        const auto build_in_frame = [this, log, numerics](BuildState& state) noexcept {
             const auto test = ::foundation::effects::testing::test();
             crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
             ::fixy::Option<BuiltRegion> built{};
-            scratch.arena.with_epoch([this, &state, &log, numerics, alloc = test.alloc,
+            scratch.arena.with_epoch([this, &state, log, numerics, alloc = test.alloc,
                                       &built](crucible::TraceScratch::Epoch& epoch) noexcept {
                 built = ::fixy::Option<BuiltRegion>::some(
                     build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region);
@@ -102,8 +99,6 @@ struct Work {
         };
         return stopped.with_trace_build_state(build_in_frame);
     }
-    template <class Stopped>
-    BuiltRegion build_region(Stopped&, MetaLog&&) const = delete("a temporary log ends before the region");
 
     // Puts the row of one op after the last op.  A work of the test holds at
     // most CAPACITY ops.
@@ -202,7 +197,7 @@ auto with_idle_thread(crucible::test::RigLog& metalog, crucible::PipelineLimits 
         metalog, crucible::PipelineLimits{},
         [&work](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
             const auto bg = ::foundation::effects::testing::bg();
-            BuiltRegion region = work.build_region(stopped, *log.view());
+            BuiltRegion region = work.build_region(stopped, log.view());
             PublishedBytes bytes{.built = region.arena_bytes()};
             stopped.run_on_publish_stage([&](BackgroundThread::PublishStageView& owner,
                                              BackgroundThread::PublishStage const& stage) noexcept {
@@ -227,7 +222,7 @@ static void check_overflow_build_leaves_tail(crucible::test::RigLog& metalog, St
     const auto test = ::foundation::effects::testing::test();
     // The bodies of the frames and of the epochs capture the log by a const
     // reference, and not the thread.
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work overflowing;
@@ -236,9 +231,9 @@ static void check_overflow_build_leaves_tail(crucible::test::RigLog& metalog, St
     overflowing.push_op_without_meta(2);
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    const auto expect_overflow = [&log, numerics, &test, &scratch](BuildState& state, Work const& work) noexcept {
+    const auto expect_overflow = [log, numerics, &test, &scratch](BuildState& state, Work const& work) noexcept {
         scratch.arena.with_epoch(
-            [&work, &state, &log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            [&work, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
                 const BackgroundThread::TraceBuild built = work.build(state, log, numerics, alloc, epoch);
                 CRUCIBLE_TEST_ASSERT(kTest, built.err().expect("the overflow refuses the build")
                                                 == BackgroundThread::BuildRefusal::MetaLogOverflow);
@@ -280,7 +275,7 @@ static void check_unrecorded_nest_refuses_the_build(crucible::test::RigLog& meta
     const auto test = ::foundation::effects::testing::test();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     // The build reads no record of this log.
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work raised;
@@ -292,15 +287,15 @@ static void check_unrecorded_nest_refuses_the_build(crucible::test::RigLog& meta
     recorded.push_op_with_scalars(0, 1, 2, crucible::OpDepth{1});
     recorded.push_op_with_scalars(1, 3, 4);
 
-    const auto build = [&raised, &recorded, &log, numerics, &test, &scratch](BuildState& state) noexcept {
+    const auto build = [&raised, &recorded, log, numerics, &test, &scratch](BuildState& state) noexcept {
         scratch.arena.with_epoch(
-            [&raised, &state, &log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            [&raised, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
                 const BackgroundThread::TraceBuild refused = raised.build(state, log, numerics, alloc, epoch);
                 CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("the closing entry refuses the build")
                                                 == BackgroundThread::BuildRefusal::UnrecordedNest);
             });
         scratch.arena.with_epoch(
-            [&recorded, &state, &log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            [&recorded, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
                 CRUCIBLE_TEST_ASSERT(kTest, recorded.build(state, log, numerics, alloc, epoch).is_ok()
                                                 && "the work with no closing entry builds");
             });
@@ -329,7 +324,7 @@ template <class Stopped>
 static void check_meta_out_of_order_refuses_the_build(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work in_order;
@@ -351,8 +346,8 @@ static void check_meta_out_of_order_refuses_the_build(crucible::test::RigLog& me
     (void)with_gap.push_op_with_meta(metalog, 6);
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    const auto build = [&in_order, &swapped, &with_gap, &log, numerics, &test, &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&in_order, &swapped, &with_gap, &state, &log, numerics,
+    const auto build = [&in_order, &swapped, &with_gap, log, numerics, &test, &scratch](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&in_order, &swapped, &with_gap, &state, log, numerics,
                                   alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, in_order.build(state, log, numerics, alloc, epoch).is_ok()
                                             && "the ops in their order build");
@@ -378,6 +373,43 @@ void test_meta_out_of_order_refuses_the_build() {
     ::fixy::check::pass(kTest, "  meta_out_of_order_refuses_the_build:       PASSED\n");
 }
 
+// A work whose op names records past the head of the log refuses the build.
+// The build read such records with no check before, and a raw read past the
+// head of an empty log gave a record.
+template <class Stopped>
+static void check_unpublished_meta_refuses_the_build(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
+    using namespace meta_rig;
+    const auto test = ::foundation::effects::testing::test();
+    const crucible::MetaLogConsumerView log = metalog.view();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
+
+    Work past_the_head;
+    past_the_head.push_row(Work::output_entry(0), MetaIndex{metalog.total_produced().raw() + 4096},
+                           crucible::OpDepth{});
+
+    crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+    const auto build = [&past_the_head, log, numerics, &test, &scratch](BuildState& state) noexcept {
+        scratch.arena.with_epoch(
+            [&past_the_head, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+                const BackgroundThread::TraceBuild refused = past_the_head.build(state, log, numerics, alloc, epoch);
+                CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("records past the head refuse the build")
+                                                == BackgroundThread::BuildRefusal::MetaRunNotPublished);
+            });
+    };
+    stopped.with_trace_build_state(build);
+}
+
+void test_unpublished_meta_refuses_the_build() {
+    meta_rig::seal_global_tables();
+    crucible::test::RigLog metalog{};
+    meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   check_unpublished_meta_refuses_the_build(log, stopped);
+                               });
+
+    ::fixy::check::pass(kTest, "  unpublished_meta_refuses_the_build:        PASSED\n");
+}
+
 // A raw entry with more scalars than the five slots of an entry skips the
 // trust ladder.  Its op takes the slots that the entry holds, so the counts of
 // the ops do not sum to the raw total of the scan, and the build refuses the
@@ -389,7 +421,7 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
     const auto test = ::foundation::effects::testing::test();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     // The ops hold no tensor, so the build reads no record of this log.
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     TraceRing::Entry seven_scalars = Work::scalar_entry(0, 1, 2);
     seven_scalars.num_scalar_args = 7;
@@ -401,9 +433,9 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
     at_the_slots.push_row(five_scalars, MetaIndex::none(), crucible::OpDepth{});
 
     ::fixy::Option<BuiltRegion> built{};
-    const auto build = [&past_the_slots, &at_the_slots, &log, numerics, &test, &scratch,
+    const auto build = [&past_the_slots, &at_the_slots, log, numerics, &test, &scratch,
                         &built](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&past_the_slots, &at_the_slots, &state, &log, numerics, alloc = test.alloc,
+        scratch.arena.with_epoch([&past_the_slots, &at_the_slots, &state, log, numerics, alloc = test.alloc,
                                   &built](crucible::TraceScratch::Epoch& epoch) noexcept {
             const BackgroundThread::TraceBuild refused = past_the_slots.build(state, log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("an entry with seven scalars refuses the build")
@@ -454,18 +486,18 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     // No pipeline runs, so each job runs on this thread, and the caller reads
     // the tail after each one.
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    MetaLog const& read_log = *log.view();
+    const crucible::MetaLogConsumerView read_log = log.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion> first_built{};
-    const auto build = [&first, &overflowing, &read_log, numerics, &test, &scratch,
+    const auto build = [&first, &overflowing, read_log, numerics, &test, &scratch,
                         &first_built](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&first, &state, &read_log, numerics, alloc = test.alloc,
+        scratch.arena.with_epoch([&first, &state, read_log, numerics, alloc = test.alloc,
                                   &first_built](crucible::TraceScratch::Epoch& epoch) noexcept {
             BackgroundThread::TraceBuild built = first.build(state, read_log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, built.is_ok());
             first_built = ::fixy::Option<BuiltRegion>::some(std::move(built).expect("the first work builds").region);
         });
-        scratch.arena.with_epoch([&overflowing, &state, &read_log, numerics,
+        scratch.arena.with_epoch([&overflowing, &state, read_log, numerics,
                                   alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
             const BackgroundThread::TraceBuild overflowed = overflowing.build(state, read_log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, overflowed.is_err());
@@ -595,11 +627,11 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
         (void)work.push_op_with_meta(metalog, op);
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion> built_parts{};
-    const auto build = [&work, &log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&work, &state, &log, numerics, alloc = test.alloc,
+    const auto build = [&work, log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&work, &state, log, numerics, alloc = test.alloc,
                                   &built_parts](crucible::TraceScratch::Epoch& epoch) noexcept {
             auto [graph, region_parts] =
                 work.build(state, log, numerics, alloc, epoch).expect("the work builds a graph");
@@ -611,7 +643,7 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
                          .output_metas()
                          .get(0)
                          .expect("a test reads an element at or past the count of its View");
-                CRUCIBLE_TEST_ASSERT(kTest, !log.holds_record(first_meta)
+                CRUCIBLE_TEST_ASSERT(kTest, !log->holds_record(first_meta)
                                                 && "an op of the graph points into the buffer of the metadata log");
                 CRUCIBLE_TEST_ASSERT(kTest, first_meta.data_ptr == output_meta(op).data_ptr);
                 CRUCIBLE_TEST_ASSERT(kTest, crucible::raw_tensor_dim(first_meta.sizes[0]) == 64);
@@ -675,11 +707,11 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
     CRUCIBLE_TEST_ASSERT(kTest, run_end == uint64_t{BELOW_WRAP} + OPS);
 
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     ::fixy::Option<BuiltRegion> built_parts{};
-    const auto build = [&work, &log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&work, &state, &log, numerics, alloc = test.alloc,
+    const auto build = [&work, log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&work, &state, log, numerics, alloc = test.alloc,
                                   &built_parts](crucible::TraceScratch::Epoch& epoch) noexcept {
             auto [graph, region_parts] =
                 work.build(state, log, numerics, alloc, epoch).expect("the work builds a graph");
@@ -727,7 +759,7 @@ static void check_scalars_of_an_op_with_no_tensors(crucible::test::RigLog& metal
     // The ops have no metadata index, so the build reads no record of the log.
     const auto test = ::foundation::effects::testing::test();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-    MetaLog const& log = *metalog.view();
+    const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
 
     Work five_six;
@@ -736,9 +768,9 @@ static void check_scalars_of_an_op_with_no_tensors(crucible::test::RigLog& metal
     five_seven.push_op_with_scalars(0, 5, 7);
     ::fixy::Option<BuiltRegion> built_a{};
     ::fixy::Option<BuiltRegion> built_b{};
-    const auto build = [&five_six, &five_seven, &log, numerics, &test, &scratch, &built_a,
+    const auto build = [&five_six, &five_seven, log, numerics, &test, &scratch, &built_a,
                         &built_b](BuildState& state) noexcept {
-        scratch.arena.with_epoch([&five_six, &five_seven, &state, &log, numerics, alloc = test.alloc, &built_a,
+        scratch.arena.with_epoch([&five_six, &five_seven, &state, log, numerics, alloc = test.alloc, &built_a,
                                   &built_b](crucible::TraceScratch::Epoch& epoch) noexcept {
             built_a = ::fixy::Option<BuiltRegion>::some(
                 five_six.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region);
@@ -891,7 +923,7 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
     for (const ::fixy::Index<PUBLISHES> publish : hashes.indices()) {
         Work work;
         work.push_op_with_scalars(0, static_cast<int64_t>(publish.raw()), 7);
-        BuiltRegion region = work.build_region(stopped, *metalog.view());
+        BuiltRegion region = work.build_region(stopped, metalog.view());
         hashes.set(publish, region.content_hash());
         const auto publish_and_check = [&](BackgroundThread::PublishStageView& owner,
                                            BackgroundThread::PublishStage const& stage) noexcept {

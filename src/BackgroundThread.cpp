@@ -1103,21 +1103,20 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
         // message, not the region, so the region and the Option of its arena
         // lie only in the heap object of the Box.
         //
-        // The body captures the state of the build, the metadata log by a
-        // const reference and the work, and not the owner, so it reaches no
-        // arena of the owner.  The build reads the log through the view that
-        // the consumer side of the log gives (owner_view of
-        // fixy/concurrent/SpscEnds.h), and it reads only the records that the
-        // meta starts of the drained ops of the work name.  The record path
-        // published each such record before its op, and the publish stage
-        // releases a record only after the build of its work.
+        // The body captures the state of the build, the view of the metadata
+        // log and the work, and not the owner, so it reaches no arena of the
+        // owner.  The build reads the log through the view that the consumer
+        // side of the log gives (owner_view of fixy/concurrent/SpscEnds.h).
+        // It mints the run of the records that the meta starts of the drained
+        // ops of the work name, and refuses the work when the log does not
+        // hold that run.  The record path published each such record before
+        // its op, and the publish stage releases a record only after the
+        // build of its work.
         ::fixy::Option<::fixy::Box<BgGraphPublish>> publish{::fixy::none};
         TraceBuildState& build_state = build.trace;
-        ::fixy::Ref<MetaLog const, ::fixy::concurrent::SpscSplitBrand<MetaLog>> const meta_log_view =
-            owner.meta_log_->owner_view();
-        MetaLog const& meta_log = *meta_log_view;
+        const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        build.scratch.arena.with_epoch([&build_state, &meta_log, alloc, &work,
+        build.scratch.arena.with_epoch([&build_state, meta_log, alloc, &work,
                                         &publish](TraceScratch::Epoch& epoch) noexcept {
             BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.numerics)
                 .match(

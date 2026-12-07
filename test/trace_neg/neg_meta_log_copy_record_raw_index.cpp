@@ -1,18 +1,19 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// copy_record of the MetaLog takes the position of the record as a
-// MetaIndex.  A raw count names no position, and the constructor of a
-// MetaIndex is explicit, so a raw integer does not convert.
+// copy_record of the MetaLog reads a record of a PublishedRun, which only
+// mint_published_run makes from the head and the tail of the log.  A raw
+// index past the head of an empty log gave a record, with no refusal, so
+// copy_record takes no MetaIndex alone.
 //
-// Expected diagnostic: no conversion from the integer to a MetaIndex.
+// Expected diagnostic: no copy_record takes a MetaIndex alone.
 
 #include <crucible/MetaLog.h>
 #include <fixy/Core.h>
 
-[[nodiscard]] ::crucible::TensorMeta copy_at_a_raw_count(::crucible::MetaLog const& log) noexcept;
+[[nodiscard]] ::crucible::TensorMeta copy_past_the_head(::crucible::MetaLog const& log) noexcept;
 
-::crucible::TensorMeta copy_at_a_raw_count(::crucible::MetaLog const& log) noexcept {
-    return log.copy_record(uint64_t{5});
+::crucible::TensorMeta copy_past_the_head(::crucible::MetaLog const& log) noexcept {
+    return log.copy_record(::crucible::MetaIndex{4096});
 }
 
 int main() { return 0; }

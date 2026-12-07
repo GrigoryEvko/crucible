@@ -393,12 +393,18 @@ public:
 
     // A record holds the data pointer of its tensor, and no frame gives such
     // a value out or writes it into a run of the caller, so each copy of a
-    // record goes through the view of the consumer side.
-    [[nodiscard]] TensorMeta copy_record(MetaIndex index) const noexcept { return view_->copy_record(index); }
-    void copy_run(MetaIndex start, ::fixy::View<TensorMeta> dst) const noexcept { view_->copy_run(start, dst); }
+    // record goes through the view of the consumer side.  Each copy mints the
+    // run that it reads, and a run that the log does not hold ends the test.
+    [[nodiscard]] TensorMeta copy_record(MetaIndex index) const noexcept {
+        return view_->copy_record(published_(index, 1), index);
+    }
+    void copy_run(MetaIndex start, ::fixy::View<TensorMeta> dst) const noexcept {
+        view_->copy_run(published_(start, dst.size()), dst);
+    }
     template <class Brand, std::size_t Extent>
     void copy_run(MetaIndex start, ::fixy::ViewMut<TensorMeta, Brand, Extent> dst) const noexcept {
-        view_->copy_run(start, std::move(dst));
+        const PublishedRun run = published_(start, dst.size());
+        view_->copy_run(run, std::move(dst));
     }
     [[nodiscard]] bool holds_record(TensorMeta const& record) const noexcept {
         return local_.with_owner([&record](MetaLog const& log) noexcept { return log.holds_record(record); });
@@ -419,6 +425,12 @@ public:
     }
 
 private:
+    // The run of count records from start, which the log must hold.
+    [[nodiscard]] PublishedRun published_(MetaIndex start, uint64_t count) const noexcept {
+        return mint_published_run(view_, start, MetaIndex{start.raw() + count})
+            .expect("a test reads only records that the log holds");
+    }
+
     Local<MetaLog> local_;
     // The view of the consumer side, which lives as long as local_.  A body
     // of a frame captures the log by a const reference, so the Ref gives no

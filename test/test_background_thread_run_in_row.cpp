@@ -432,6 +432,7 @@ int main() {
     test_overflow_build_leaves_tail();
     test_unrecorded_nest_refuses_the_build();
     test_meta_out_of_order_refuses_the_build();
+    test_unpublished_meta_refuses_the_build();
     test_scalars_past_the_slots_refuse_the_build();
     test_publish_stage_releases_in_order();
     test_pipeline_releases_after_overflow();

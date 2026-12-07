@@ -513,10 +513,8 @@ void test_moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) 
                                ::fixy::TextView{"two live producer handles of one MetaLog"});
     ::fixy::check::expect_dies(test, second_live_consumer,
                                ::fixy::TextView{"two live consumer handles of one MetaLog"});
-    ::fixy::check::expect_dies(
-        test, copy_of_a_released_record,
-        ::fixy::TextView{
-            "foundation: fatal invariant failed: ::crucible::is_at_or_after(index, log->total_released())"});
+    ::fixy::check::expect_dies(test, copy_of_a_released_record,
+                               ::fixy::TextView{"copy_at of a record outside the live window of the log"});
     ::fixy::check::pass(test, "  moved_from_handles_end_the_process ... OK\n");
 }
 
