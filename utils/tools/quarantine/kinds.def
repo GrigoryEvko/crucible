@@ -524,7 +524,9 @@ CRUCIBLE_KIND(raw_syscall, "raw-syscall", syscalls, by_rule, entity, directory, 
 // The rule syscalls: a use of an entity of an owner row of the kind outside
 // the sites of the row.
 CRUCIBLE_KIND(outside_door, "outside-door", syscalls, by_rule, entity, directory, owner_calls)
-// The rule syscalls: a raw call of a system call that a deny row names.
+// The rule syscalls: a call of syscall() with the number of a system call
+// that a deny row names.  The check file of foundation/os/Syscall.h refuses
+// an enumerator of the primitive with the name of one.
 CRUCIBLE_KIND(denied_syscall, "denied-syscall", syscalls, by_rule, entity, directory, no_owner)
 // The rule owners: a name, a friend or a declared type of the owner of the
 // init door or of the background door.

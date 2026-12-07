@@ -37,10 +37,11 @@
 // Denied calls (the rule syscalls)
 //     The rule table names the system calls that the base does not issue raw:
 //         deny NAME... | REASON
-//     A call of syscall() with the number of the macro SYS_NAME, and a call of
-//     a primitive with the enumerator NAME, is the kind denied-syscall in each
-//     base and each quarantined file that a build compiles.  No ledger row
-//     admits it.
+//     A call of syscall() with the number of the macro SYS_NAME is the kind
+//     denied-syscall in each base and each quarantined file that a build
+//     compiles.  No ledger row admits it.  The check file of
+//     foundation/os/Syscall.h refuses an enumerator of the primitive with the
+//     name of a deny row, so a call of the primitive is no such finding.
 //
 // Place and the entity
 //     The place of a use is the place of its expression (place_of), in a base
@@ -1015,9 +1016,12 @@ std::string raw_syscall_shape(tree call, std::string& name) {
                         : "syscall(" + std::string(kSyscallMacroPrefix) + name + ")";
 }
 
-// A finding of the kind denied-syscall for a raw call of the system call NAME
-// at LOCATION in the body of FUNCTION, when a deny row names NAME (the denied
-// calls).
+// A finding of the kind denied-syscall for a call of syscall() with the
+// number of the system call NAME at LOCATION in the body of FUNCTION, when a
+// deny row names NAME (the denied calls).  The check file of
+// foundation/os/Syscall.h refuses an enumerator of Syscall with the name of a
+// deny row, so a call of the primitive issues no denied call and needs no
+// test here.
 void check_denied_call(const std::string& name, const std::string& shape, location_t location, tree function) {
     if (name.empty() || owner_index.denied_names.count(name) == 0) {
         return;
@@ -1108,7 +1112,6 @@ void check_owned_call(tree call, location_t location, tree function) {
         if (!name.empty()) {
             check_owner_rows(name, shape, location, function);
         }
-        check_denied_call(name, shape, location, function);
         check_helper_call(name, shape, location, function);
     }
     Place place = owned_place(location);

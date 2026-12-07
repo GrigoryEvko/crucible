@@ -1,8 +1,11 @@
 # A base header of the door directory issues the primitive of the plant with
 # an admitted call and with a denied call, and a quarantined unit issues it
 # outside the door directory.  Each call is a raw system call with the shape
-# raw_syscall(NAME).  The denied call is the kind denied-syscall, and the call
-# outside the door directory is the kind outside-door.  Three helpers NAME_sys
+# raw_syscall(NAME).  The denied call is no line of the kind denied-syscall:
+# the check file of foundation/os/Syscall.h refuses an enumerator of the
+# primitive of the base with the name of a deny row, and its probe enumeration
+# shows the refusal.  The call outside the door directory is the kind
+# outside-door.  Three helpers NAME_sys
 # issue the primitive.  The helper of a different system call and the helper
 # of an argument that names no enumerator are the kind wrong-helper.
 
@@ -11,7 +14,6 @@ exit sentinel pass
 judge sentinel
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:16:63 | planted::write_one(long int): raw_syscall(write)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:18:66 | planted::start_thread(long int): raw_syscall(clone3)
-finding sentinel syscalls denied-syscall include/fixy/os/Raw.h:18:66 | planted::start_thread(long int): raw_syscall(clone3)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:23:63 | planted::write_sys(long int): raw_syscall(write)
 finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:25:64 | planted::clone3_sys(long int): raw_syscall(write)
 finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:25:64 | planted::clone3_sys(long int): raw_syscall(write)
