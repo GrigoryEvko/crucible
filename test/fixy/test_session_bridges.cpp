@@ -77,6 +77,20 @@ static_assert(std::is_same_v<typename Bridge::state_type, Payload>);
 static_assert(std::is_same_v<typename Bridge::machine_type, ::fixy::Machine<Payload>>);
 static_assert(std::is_same_v<typename Bridge::protocol, Reporting>);
 
+// The bridge lends its machine only as const, so no move, extract or
+// assignment through machine() takes the state of the pinned bridge.
+static_assert(std::is_same_v<decltype(std::declval<Bridge&>().machine()), const ::fixy::Machine<Payload>&>);
+template <typename B>
+concept ExtractsThroughMachine = requires(B& bridge) { std::move(bridge.machine()).extract(); };
+template <typename B>
+concept MovesThroughMachine = requires(B& bridge) { typename B::machine_type{std::move(bridge.machine())}; };
+template <typename B>
+concept AssignsThroughMachine =
+    requires(B& bridge, typename B::machine_type&& other) { bridge.machine() = std::move(other); };
+static_assert(!ExtractsThroughMachine<Bridge>);
+static_assert(!MovesThroughMachine<Bridge>);
+static_assert(!AssignsThroughMachine<Bridge>);
+
 // The Resource of a view is the lease of the machine, never the bridge
 // and never a bare pointer to the machine.  The lease reaches the state
 // and nothing else, so a body cannot reach extract() or a second view

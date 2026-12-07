@@ -134,8 +134,9 @@ public:
 
     ~SessionFromMachine() = default;
 
-    [[nodiscard]] constexpr machine_type& machine() & noexcept { return machine_; }
-
+    // The machine is lent only as const.  A writable reference lets a move,
+    // an extract or a transition through it take the state of a pinned
+    // bridge, and the bridge then holds a machine with no state.
     [[nodiscard]] constexpr const machine_type& machine() const& noexcept { return machine_; }
 
     [[nodiscard]] constexpr const State& state() const& noexcept { return machine_.data(); }
@@ -158,9 +159,9 @@ public:
 
     [[nodiscard]] static constexpr std::string_view protocol_name() noexcept { return type_display_name_v<Proto>; }
 
-    // The bridge cannot be moved, so this is the only way the state
-    // leaves it.  No view lives outside with_view, so no view sees the
-    // bridge after the extract.
+    // The bridge cannot be moved, and machine() lends the machine only as
+    // const, so this is the only way the state leaves it.  No view lives
+    // outside with_view, so no view sees the bridge after the extract.
     [[nodiscard]] constexpr State extract() && noexcept(std::is_nothrow_move_constructible_v<State>) {
         return std::move(machine_).extract();
     }

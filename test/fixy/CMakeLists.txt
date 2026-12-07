@@ -4069,6 +4069,16 @@ fixy_neg_compile_test(neg_sess_machine_extract_during_view
   "required for the satisfaction of .CtxFitsMachineView<Ctx, Proto, fixy::session::MachineLease<State, Edges>, Body>."
   "__is_empty\\(Body\\)")
 
+# The bridge is pinned, and extract() && is the one door that takes its
+# state.  machine() lends the machine only as const, so neither an extract
+# nor a move through it takes the state.
+fixy_neg_compile_test(neg_sess_machine_extract_through_accessor
+  "passing .std::remove_reference<const fixy::Machine<extract_accessor_fixture::Payload,"
+  "as .this. argument discards qualifiers")
+fixy_neg_compile_test(neg_sess_machine_move_through_accessor
+  "no match for call to .\\(const move_accessor_fixture::<lambda\\(fixy::Machine<move_accessor_fixture::Payload>&&\\)>\\)"
+  "binding reference of type .fixy::Machine<move_accessor_fixture::Payload>&&. to .std::remove_reference<const fixy::Machine<move_accessor_fixture::Payload>&>::type. .aka .const fixy::Machine<move_accessor_fixture::Payload>.. discards qualifiers")
+
 # HS14 for mint_vigil_mode_bridge.  The two fixtures separate the two
 # ways to fail the cell clause: an unrelated type, and a cell that
 # satisfies the structural concept and is still refused, which is what
