@@ -6937,6 +6937,12 @@ foundation_neg_compile_test(neg_core_sort_network_less_keeps_an_element
 foundation_neg_compile_test(neg_core_sort_stably_less_keeps_an_element
   "use of deleted function .void foundation::core::sort_stably\\(ViewMut<T, Brand, Extent>, "
   "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_sort_stably_float_less
+  "use of deleted function .void foundation::core::sort_stably\\(ViewMut<T, Brand, Extent>, "
+  "a less function of floats with < puts a NaN in no order")
+foundation_neg_compile_test(neg_core_sort_search_float_less
+  "use of deleted function .void foundation::core::find_lower_bound\\(View<T, Extent>, "
+  "a less function of floats with < puts a NaN in no order")
 foundation_neg_compile_test(neg_core_reduce_combine_keeps_an_operand
   "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
   "a body of a frame door stores no borrow outside the frame")

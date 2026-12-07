@@ -41,9 +41,12 @@
 //   give the same bits too.
 //
 //   A less function that is not a strict weak order, such as < on floats
-//   with a NaN, breaks the precondition of sort_stably.  Each read and each
-//   write of the sort then stays in the run and its scratch, and a merge
-//   that sees such an order ends the process (CRUCIBLE_FATAL_INVARIANT).
+//   with a NaN, breaks the precondition of sort_stably.  A float or a double
+//   element takes only a total order (TotalOrderOf), so < on floats does not
+//   compile.  A record order can still break, such as < of a float key that
+//   holds a NaN.  Each read and each write of the sort then stays in the run
+//   and its scratch, and a merge that sees such an order makes sort_stably
+//   give SortError::order_not_strict.
 //
 //   The network is the bitonic sort of the next power of two P >= N, in the
 //   form in which each comparator puts the minimum at its lower position: the
@@ -127,15 +130,70 @@ struct Ascending {
     }
 };
 
+// The statement of a class of a less function that it orders each float or
+// double by a total order, such as the total order of IEEE 754, so a NaN has
+// one place:
+//
+//   static constexpr total_order_statement states_total_order{};
+//
+// A less function of floats with < puts a NaN in no order, and data of
+// outside can hold a NaN.  So a sort or a search of float or double elements
+// takes only Ascending, an order by a key (KeyOrder, whose keys Ascending
+// orders), or a class that makes this statement.
+struct total_order_statement final {};
+
+// The order by a key (the definitions below), which TotalOrderOf names.
+enum class KeyDirection : std::uint8_t;
+template <class Project, KeyDirection Direction>
+class KeyOrder;
+
+namespace detail {
+
+// True for a KeyOrder of its own projection and direction.
+template <class Less>
+concept IsKeyOrder =
+    requires { requires std::same_as<Less, KeyOrder<typename Less::projection_type, Less::direction>>; };
+
+// True for a class that states the total order of its less function.
+template <class Less>
+concept StatesTotalOrder = requires {
+    { Less::states_total_order } -> std::same_as<total_order_statement const&>;
+};
+
+}  // namespace detail
+
+// True when a less function of elements of T orders them totally by its type
+// (the statement above): T is no float and no double, or the order is
+// Ascending, a KeyOrder, or a class that states a total order.
+template <class Less, class T>
+concept TotalOrderOf = (!std::same_as<T, float> && !std::same_as<T, double>) || std::same_as<Less, Ascending>
+                    || detail::IsKeyOrder<Less> || detail::StatesTotalOrder<Less>;
+
 // A less function of the elements: it takes two elements and gives a bool,
 // with no throw.  It passes the gates of a body (FrameGates of
 // foundation/core/DoorGates.h).  It holds no linear value by value: a sort or
 // a search calls it many times and ends it, and a call is no consume.  It
 // stores no borrow outside the sort: an element that it reads can be a copy
-// in the scratch or on the stack of the sort.
+// in the scratch or on the stack of the sort.  It orders a float or a double
+// totally (TotalOrderOf).
 template <class Less, class T>
-concept StrictOrder = std::is_nothrow_invocable_v<Less&, T const&, T const&>
-                   && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && FrameGates<Less>;
+concept StrictOrder =
+    std::is_nothrow_invocable_v<Less&, T const&, T const&>
+    && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && FrameGates<Less> && TotalOrderOf<Less, T>;
+
+// A less function of float or double elements that states no total order:
+// the deleted twin of each sort and each search binds to it, so the refusal
+// gives its reason.
+template <class Less, class T>
+concept PartialFloatOrder =
+    std::is_nothrow_invocable_v<Less&, T const&, T const&>
+    && std::same_as<std::invoke_result_t<Less&, T const&, T const&>, bool> && !TotalOrderOf<Less, T>;
+
+// The reason of the refusal of a PartialFloatOrder.
+#define CRUCIBLE_PARTIAL_FLOAT_ORDER_REFUSAL                                                                    \
+    "a less function of floats with < puts a NaN in no order, and a NaN of outside data then breaks the sort: " \
+    "use Ascending, the total order of IEEE 754, or order_by_key, or state the total order of the class with "  \
+    "static constexpr total_order_statement states_total_order{}"
 
 // A less function that holds a linear value by value: the deleted twin of
 // each sort and each search binds to it, so the refusal gives its reason.
@@ -430,6 +488,9 @@ void sort_by_network(ViewMut<T, Brand, N> elements, Less less) = delete(CRUCIBLE
 template <std::size_t N, class T, class Brand, class Less>
     requires NetworkCount<N> && SortElement<T> && StoringStrictOrder<Less, T>
 void sort_by_network(ViewMut<T, Brand, N> elements, Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <std::size_t N, class T, class Brand, class Less>
+    requires NetworkCount<N> && SortElement<T> && PartialFloatOrder<Less, T>
+void sort_by_network(ViewMut<T, Brand, N> elements, Less less) = delete(CRUCIBLE_PARTIAL_FLOAT_ORDER_REFUSAL);
 
 // ── The stable sort ─────────────────────────────────────────────────────
 
@@ -498,6 +559,13 @@ struct TreeRuns {
 enum class RunMode : std::uint8_t {
     eager,
     lazy,
+};
+
+// The ends of a merge from the two ends: met, as for each strict weak order,
+// or crossed, when the less function is no strict weak order.
+enum class MergeEnds : std::uint8_t {
+    met,
+    crossed,
 };
 
 // The part of a partition that takes the pivot and the elements equivalent to
@@ -595,12 +663,13 @@ CRUCIBLE_INLINE constexpr void sort_four_(View<T const, 4> source, View<T, 4> ta
 // back takes the larger of the last elements, and the element of the right
 // half on a tie.  Each end takes count / 2 elements, and the front takes the
 // middle element of an odd count, so the result is the stable merge, and the
-// two chains of compares run at the same time.  Each read stays in source for
-// each less function.  A less function that is not a strict weak order can
-// make the two ends take one element two times: the check at the end then
-// ends the process.  Complexity: count - 1 compares at most, and count copies.
+// two chains of compares run at the same time.  Each read stays in source and
+// each write in target for each less function.  A less function that is not
+// a strict weak order can make the two ends take one element two times: the
+// merge then gives false.  Complexity: count - 1 compares at most, and count
+// copies.
 template <class T, class Less>
-constexpr void merge_halves_(View<T const> source, View<T> target, Less& less) noexcept {
+[[nodiscard]] constexpr MergeEnds merge_halves_(View<T const> source, View<T> target, Less& less) noexcept {
     std::size_t const count = source.size();
     std::size_t const half = count / 2;
     T const* const from = first_of_(BaseLayerRead{}, source);
@@ -633,7 +702,7 @@ constexpr void merge_halves_(View<T const> source, View<T> target, Less& less) n
         left += is_left;
         right += 1 - is_left;
     }
-    CRUCIBLE_FATAL_INVARIANT(left == left_end && right == right_end);
+    return left == left_end && right == right_end ? MergeEnds::met : MergeEnds::crossed;
 }
 
 }  // namespace detail
@@ -720,6 +789,10 @@ public:
         sort_runs_(run, run.size() <= 2 * stable_sort_run ? RunMode::eager : RunMode::lazy);
     }
 
+    // True when a merge of the sort saw that the less function is no strict
+    // weak order.  The elements then hold no permutation of the input.
+    [[nodiscard]] constexpr bool has_crossed_merge() const noexcept { return has_crossed_merge_; }
+
 private:
     // The count elements from first, a part of the elements or of the scratch
     // (SortRunDoor).
@@ -734,10 +807,11 @@ private:
     // merge_halves_.  A merge from the front then takes the elements between
     // the two ends, and the rest of one run is a copy.  The result is the
     // stable merge.  A less function that is not a strict weak order can make
-    // the two ends cross: the check after them then ends the process.
-    // Complexity: count - 1 compares at most, and count copies.
-    static constexpr void merge_two_ends_(View<T const> source, ElementCount middle, View<T> target,
-                                          Less& less) noexcept {
+    // the two ends cross: the merge then writes no more and gives false, so
+    // each write stays in target.  Complexity: count - 1 compares at most, and
+    // count copies.
+    [[nodiscard]] static constexpr MergeEnds merge_two_ends_(View<T const> source, ElementCount middle, View<T> target,
+                                                             Less& less) noexcept {
         std::size_t const count = source.size();
         T const* const from = first_of_(BaseLayerRead{}, source);
         T* const to = first_of_(BaseLayerRead{}, target);
@@ -761,7 +835,7 @@ private:
             left_end -= is_left;
             right_end -= 1 - is_left;
         }
-        CRUCIBLE_FATAL_INVARIANT(left <= left_end && right <= right_end);
+        if (left > left_end || right > right_end) return MergeEnds::crossed;
         while (left < left_end && right < right_end) {
             std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
             to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
@@ -774,6 +848,7 @@ private:
         out += left_end - left;
         ElementCount const right_rest{right_end - right};
         copy_run_(run_of_(from + right, right_rest), run_of_(to + out, right_rest));
+        return MergeEnds::met;
     }
 
     // The part of the scratch at the offset of a run of the elements.
@@ -959,7 +1034,14 @@ private:
         }
         View<T> const room = run_of_(scratch_of_(run), ElementCount{count});
         copy_run_(View<T const>{run}, room);
-        merge_two_ends_(View<T const>{room}, middle, run, less_);
+        note_merge_(merge_two_ends_(View<T const>{room}, middle, run, less_));
+    }
+
+    // Records a merge whose two ends did not meet: the less function is no
+    // strict weak order.  The sort goes on in its run and its scratch, and
+    // sort_stably gives the error after it.
+    constexpr void note_merge_(MergeEnds ends) noexcept {
+        has_crossed_merge_ = has_crossed_merge_ || ends == MergeEnds::crossed;
     }
 
     // The stable quicksort of a run, with the budget of its depth.
@@ -1156,7 +1238,7 @@ private:
             scratch[half + length - 1] = first[half + length - 1];
             insert_last_(run_of_(scratch + half, ElementCount{length}), less_);
         }
-        merge_halves_(View<T const>{run_of_(scratch, ElementCount{count})}, run, less_);
+        note_merge_(merge_halves_(View<T const>{run_of_(scratch, ElementCount{count})}, run, less_));
     }
 
     // The stable sort of the eight elements of a run into its scratch: two
@@ -1166,7 +1248,7 @@ private:
         T* const first = first_of_(BaseLayerRead{}, run);
         sort_four_in_place_(SortRunDoor::fixed_run_<4>(first));
         sort_four_in_place_(SortRunDoor::fixed_run_<4>(first + 4));
-        merge_halves_(View<T const>{run}, run_of_(scratch_of_(run), ElementCount{8}), less_);
+        note_merge_(merge_halves_(View<T const>{run}, run_of_(scratch_of_(run), ElementCount{8}), less_));
     }
 
     // The stable sort of four elements in place: a copy of the four, then
@@ -1182,6 +1264,8 @@ private:
     Less& less_;
     // The partitions that the current path of the quicksort can still make.
     std::uint32_t budget_ = 0;
+    // True after a merge whose two ends did not meet (note_merge_).
+    bool has_crossed_merge_ = false;
 };
 
 }  // namespace detail
@@ -1192,6 +1276,13 @@ private:
 // is Ascending.  Below it, driftsort makes fewer steps than the counts of the
 // buckets.
 inline constexpr std::size_t stable_sort_radix_count = 256;
+
+// The error of sort_stably: two counts that differ, or a less function that
+// a merge found to be no strict weak order.
+enum class SortError : std::uint8_t {
+    length_mismatch,
+    order_not_strict,
+};
 
 namespace detail {
 
@@ -1358,8 +1449,11 @@ concept RadixKeyOrder =
 // Sorts the elements by less, and keeps two equivalent elements in their
 // order in the input.  The scratch holds as many elements as the elements,
 // and its values after the call have no meaning.  Two counts that differ give
-// LengthMismatch with no write.  The two are unique borrows, so they share no
-// element.  With the order Ascending, or an order by a key of at most eight
+// SortError::length_mismatch with no write.  A less function that is no strict
+// weak order, such as < over records with a float key that holds a NaN, gives
+// SortError::order_not_strict, and then the elements hold no permutation of
+// the input.  The two are unique borrows, so they share no element.  With the
+// order Ascending, or an order by a key of at most eight
 // bytes (RadixKeyOrder), and at least stable_sort_radix_count elements, the sort
 // is the radix sort of the keys of the elements.  Each other sort is
 // driftsort (detail::StableSort).  The two give the same bits (the order).
@@ -1368,12 +1462,12 @@ concept RadixKeyOrder =
 template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::size_t ScratchExtent,
           class Less = Ascending>
     requires SortElement<T> && StrictOrder<Less, T>
-[[nodiscard]] constexpr Result<Unit, LengthMismatch> sort_stably(ViewMut<T, Brand, Extent> elements,
-                                                                 ViewMut<T, ScratchBrand, ScratchExtent> scratch,
-                                                                 Less less = Less{}) noexcept {
+[[nodiscard]] constexpr Result<Unit, SortError> sort_stably(ViewMut<T, Brand, Extent> elements,
+                                                            ViewMut<T, ScratchBrand, ScratchExtent> scratch,
+                                                            Less less = Less{}) noexcept {
     ::foundation::linear::lend_kept(less);
     std::size_t const count = elements.size();
-    if (scratch.size() != count) return err(LengthMismatch{});
+    if (scratch.size() != count) return err(SortError::length_mismatch);
     View<T> const run{detail::run_of_(elements)};
     auto const room = side_as<side::SortScratch>(View<T>{detail::run_of_(scratch)});
     // The key of the radix sort has at most eight bytes.  A wider integer of a
@@ -1418,6 +1512,7 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
     }
     detail::StableSort<T, Less> sorter{run, room, less};
     sorter.sort(run);
+    if (sorter.has_crossed_merge()) return err(SortError::order_not_strict);
     return Unit{};
 }
 
@@ -1429,6 +1524,10 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
     requires SortElement<T> && StoringStrictOrder<Less, T>
 void sort_stably(ViewMut<T, Brand, Extent> elements, ViewMut<T, ScratchBrand, ScratchExtent> scratch,
                  Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::size_t ScratchExtent, class Less>
+    requires SortElement<T> && PartialFloatOrder<Less, T>
+void sort_stably(ViewMut<T, Brand, Extent> elements, ViewMut<T, ScratchBrand, ScratchExtent> scratch,
+                 Less less) = delete(CRUCIBLE_PARTIAL_FLOAT_ORDER_REFUSAL);
 
 // ── The ordered searches ────────────────────────────────────────────────
 
@@ -1463,6 +1562,10 @@ template <class T, std::size_t Extent, class Less>
     requires SortElement<std::remove_const_t<T>> && StoringStrictOrder<Less, std::remove_const_t<T>>
 void find_lower_bound(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
                       Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, std::size_t Extent, class Less>
+    requires SortElement<std::remove_const_t<T>> && PartialFloatOrder<Less, std::remove_const_t<T>>
+void find_lower_bound(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
+                      Less less) = delete(CRUCIBLE_PARTIAL_FLOAT_ORDER_REFUSAL);
 
 // The first position of an element equivalent to value, by less, in a View in
 // the order of less, or no value.  Complexity: O(log n) compares.
@@ -1485,5 +1588,9 @@ template <class T, std::size_t Extent, class Less>
     requires SortElement<std::remove_const_t<T>> && StoringStrictOrder<Less, std::remove_const_t<T>>
 void find_equivalent(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
                      Less less) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, std::size_t Extent, class Less>
+    requires SortElement<std::remove_const_t<T>> && PartialFloatOrder<Less, std::remove_const_t<T>>
+void find_equivalent(View<T, Extent> sorted, std::type_identity_t<std::remove_const_t<T>> const& value,
+                     Less less) = delete(CRUCIBLE_PARTIAL_FLOAT_ORDER_REFUSAL);
 
 }  // namespace foundation::core

@@ -188,6 +188,8 @@ template <typename Body>
 // The order of Ascending on a float, as a function of the caller, so that a
 // sort takes the path of a comparator of the caller.
 struct FloatTotalOrder {
+    static constexpr ::foundation::core::total_order_statement states_total_order{};
+
     [[nodiscard]] bool operator()(float const& left, float const& right) const noexcept {
         return ::foundation::core::encode_total_order_key(left) < ::foundation::core::encode_total_order_key(right);
     }

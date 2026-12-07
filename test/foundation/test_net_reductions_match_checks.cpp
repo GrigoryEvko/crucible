@@ -645,6 +645,8 @@ static_assert(does_comparator_arm_follow<64>(draw_tickets<64>(0x5EED0102u)));
 // The order of Ascending for a float, as a type of its own, so sort_stably
 // takes the comparator arm for each count.
 struct TotalOrder {
+    static constexpr core::total_order_statement states_total_order{};
+
     template <class T>
     [[nodiscard]] constexpr bool operator()(T const& left, T const& right) const noexcept {
         return core::Ascending{}(left, right);

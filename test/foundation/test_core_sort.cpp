@@ -2,8 +2,8 @@
 // input of zeros and ones, the networks and the stable sort against a naive
 // sort of the total order of IEEE 754, the stability of the stable sort, the
 // paths of driftsort (few keys, runs of the input, the fallback of the
-// quicksort under the adversary of McIlroy), the end of the process on an
-// order that is not a strict weak order, the radix sort and the orders by key
+// quicksort under the adversary of McIlroy), the error of an order that is
+// not a strict weak order, the radix sort and the orders by key
 // against the comparator form, the runs of each sort entry inside buffers of
 // their exact count, and the ordered searches against a scan.
 //
@@ -609,12 +609,22 @@ template <class T>
 // stable_sort_radix_count, and on each side of radix_wide_digit_count, where
 // a key of four bytes takes digits of 11 bits.  The result is the digest of
 // the runs of the radix sort.
+//
+// The order of Ascending as a function of the caller.  It states its total
+// order, so a sort of floats takes it.
+struct AscendingOfCaller {
+    static constexpr ::foundation::core::total_order_statement states_total_order{};
+
+    template <class T>
+    [[nodiscard]] constexpr bool operator()(T const& left, T const& right) const noexcept {
+        return ::foundation::core::Ascending{}(left, right);
+    }
+};
+
 template <class T>
 [[nodiscard]] std::uint64_t check_radix_against_merge(::crucible::test::PhiloxStream& stream) noexcept {
     std::uint64_t digest = kFnvOffset;
-    auto const by_order = [](T const& left, T const& right) noexcept {
-        return ::foundation::core::Ascending{}(left, right);
-    };
+    AscendingOfCaller const by_order{};
     ::fixy::FixedArray<std::size_t, 10> const counts{1, 255, 256, 257, 300, 1000, 4095, 4096, 4097, 20000};
     for (std::size_t const count : counts) {
         HeapArray<T> radix = ::foundation::core::mint_heap_array_with<T>(
@@ -663,33 +673,35 @@ void test_radix_sort_agrees_with_the_comparator_form() {
 
 // A less function of random answers is not a strict weak order, so it breaks
 // the precondition of sort_stably.  The two ends of a merge then take a
-// different count of the elements of one half, and the check of the merge
-// ends the process.  Each sort runs in a child process.  ASan ends a child
-// with no SIGABRT on a read or a write outside the run and its scratch, and
-// then the test fails.  The seed of each count is fixed.
-void test_sort_stably_ends_on_a_random_order(::fixy::TestRunnerCtx const& test) {
+// different count of the elements of one half, and sort_stably gives
+// SortError::order_not_strict.  ASan ends the test on a read or a write
+// outside the run and its scratch.  The seed of each count is fixed.
+void test_sort_stably_refuses_a_random_order(::fixy::TestRunnerCtx const& test) {
     ::fixy::FixedArray<std::size_t, 3> const counts{40, 1000, 65536};
     std::uint32_t seed = 0x50470010u;
     for (std::size_t const count : counts) {
         ::crucible::test::PhiloxStream stream{seed};
-        float next = 0.0f;
-        HeapArray<float> values = ::foundation::core::mint_heap_array_with<float>(
+        std::uint32_t next = 0;
+        HeapArray<std::uint32_t> values = ::foundation::core::mint_heap_array_with<std::uint32_t>(
             test_alloc(), ::foundation::core::ElementCount{count}, [&next](std::size_t) noexcept {
-                float const value = next;
-                next += 1.0f;
+                std::uint32_t const value = next;
+                ++next;
                 return value;
             });
-        HeapArray<float> scratch =
-            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
-        ::fixy::check::expect_dies(
-            test,
-            [&values, &scratch, &stream] noexcept {
-                auto const coin = [&stream](float const& /*left*/, float const& /*right*/) noexcept {
-                    return stream.below(2) == 0;
-                };
-                static_cast<void>(sort_through_frames(values, scratch, coin));
-            },
-            ::foundation::core::TextView{"fatal invariant failed: left"});
+        HeapArray<std::uint32_t> scratch = ::foundation::core::mint_heap_array(
+            test_alloc(), ::foundation::core::ElementCount{count}, std::uint32_t{0});
+        auto const coin = [&stream](std::uint32_t const& /*left*/, std::uint32_t const& /*right*/) noexcept {
+            return stream.below(2) == 0;
+        };
+        ::foundation::core::SortError error = ::foundation::core::SortError::length_mismatch;
+        values = ::foundation::core::with_mut(std::move(values), [&](auto elements) noexcept {
+            scratch = ::foundation::core::with_mut(std::move(scratch), [&](auto room) noexcept {
+                error = ::foundation::core::sort_stably(std::move(elements), std::move(room), coin)
+                            .err()
+                            .value_or(::foundation::core::SortError::length_mismatch);
+            });
+        });
+        CRUCIBLE_TEST_ASSERT(test, error == ::foundation::core::SortError::order_not_strict);
         ++seed;
     }
 }
@@ -828,10 +840,15 @@ enum class RunPattern : std::uint8_t {
 }
 
 // The total order of IEEE 754 as a less function of the caller, so that the
-// stable sort of floats takes the merge tree of StableSort<float>.
-[[nodiscard]] bool is_below_in_total_order(float left, float right) noexcept {
-    return ::foundation::core::encode_total_order_key(left) < ::foundation::core::encode_total_order_key(right);
-}
+// stable sort of floats takes the merge tree of StableSort<float>.  It states
+// its total order, so a sort of floats takes it.
+struct BelowInTotalOrder {
+    static constexpr ::foundation::core::total_order_statement states_total_order{};
+
+    [[nodiscard]] bool operator()(float const& left, float const& right) const noexcept {
+        return ::foundation::core::encode_total_order_key(left) < ::foundation::core::encode_total_order_key(right);
+    }
+};
 
 // Each sort entry over count elements of pattern: the stable sort of records
 // by key, the radix sort of keys of four bytes against the comparator form,
@@ -879,9 +896,7 @@ void check_runs_of_pattern(std::size_t count, RunPattern pattern, ::crucible::te
         ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{values.view()});
     HeapArray<float> value_scratch =
         ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
-    auto const total_order = [](float const& left, float const& right) noexcept {
-        return is_below_in_total_order(left, right);
-    };
+    BelowInTotalOrder const total_order{};
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(values, value_scratch));
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(values_by_order, value_scratch, total_order));
     CRUCIBLE_TEST_ASSERT(kTest, same_bits(View<float const>{values.view()}, View<float const>{values_by_order.view()}));
@@ -1003,7 +1018,7 @@ int main() {
     test_sort_runs_stay_inside_their_buffers();
     test_network_runs_stay_inside_their_buffers();
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    test_sort_stably_ends_on_a_random_order(test);
+    test_sort_stably_refuses_a_random_order(test);
     test_searches_agree_with_a_scan();
     ::fixy::check::pass(kTest, "test_core_sort: all tests passed\n");
     return 0;
