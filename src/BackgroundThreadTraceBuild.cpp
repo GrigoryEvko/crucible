@@ -110,11 +110,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     bool has_overflow = false;
     bool has_unrecorded_nest = false;
     bool has_meta_out_of_order = false;
-    bool has_data_slot_past_the_slots = false;
-    bool has_port_past_the_bound = false;
+    bool has_entry_past_the_ladder = false;
     const auto scan_op = [trace_data, meta_data, &max_meta_end, &first_meta, &total_inputs, &total_outputs,
                           &total_scalars, &has_overflow, &has_unrecorded_nest, &has_meta_out_of_order,
-                          &has_data_slot_past_the_slots, &has_port_past_the_bound](auto index) noexcept {
+                          &has_entry_past_the_ladder](auto index) noexcept {
         MetaIndex ms = meta_data.at(index);
         const TraceRing::Entry& re = trace_data.at(index);
         // An overflow is an op that has tensors and no metadata index.
@@ -126,8 +125,8 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
         // the scan refuses them too.  The fill then reads the data slots of
         // each op (scalar_kinds of TraceRing.h), and writes the position of
         // each input and each output in a port of at most Edge::kMaxPort.
-        has_data_slot_past_the_slots |= re.data_slots().is_none();
-        has_port_past_the_bound |= re.num_inputs > Edge::kMaxPort + 1 || re.num_outputs > Edge::kMaxPort + 1;
+        has_entry_past_the_ladder |=
+            re.data_slots().is_none() || ::fixy::max(re.num_inputs, re.num_outputs) > Edge::kMaxPort + 1;
         if (ms.is_valid()) {
             if (!first_meta.is_valid()) {
                 first_meta = ms;
@@ -164,11 +163,8 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     if (has_meta_out_of_order) {
         return ::fixy::err(BuildRefusal::MetaOutOfOrder);
     }
-    if (has_data_slot_past_the_slots) {
-        return ::fixy::err(BuildRefusal::DataSlotPastTheSlots);
-    }
-    if (has_port_past_the_bound) {
-        return ::fixy::err(BuildRefusal::PortPastTheBound);
+    if (has_entry_past_the_ladder) {
+        return ::fixy::err(BuildRefusal::EntryPastTheLadder);
     }
 
     state.ensure_scratch_buffers(a, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});

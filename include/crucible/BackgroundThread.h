@@ -2310,15 +2310,11 @@ public:
         // the op, and the publish stage releases the records of a work only
         // after its build, so only a raw entry or a wrong release gives it.
         MetaRunNotPublished,
-        // The word of the data slots of an entry names a slot past the five
-        // inline slots.  The trust ladder refuses such an entry, so only a
-        // raw entry gives it.  The region stays eager.
-        DataSlotPastTheSlots,
-        // An op has more inputs or more outputs than the ports of an edge
-        // hold (Edge::kMaxPort of TraceGraph.h).  The trust ladder refuses
-        // such an entry, so only a raw entry gives it.  The region stays
-        // eager.
-        PortPastTheBound,
+        // An entry that the trust ladder refuses: its word of the data slots
+        // names a slot past the five inline slots, or the op has more inputs
+        // or more outputs than the ports of an edge hold (Edge::kMaxPort of
+        // TraceGraph.h).  Only a raw entry gives it.  The region stays eager.
+        EntryPastTheLadder,
     };
 
     // A graph and the parts of its region, or the reason that the build

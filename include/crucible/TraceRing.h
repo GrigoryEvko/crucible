@@ -419,7 +419,7 @@ struct alignas(crucible::warden::kHugePageBytes) CRUCIBLE_OWNER TraceRing {
         // an op of a region keeps.  The bits of a slot past the count go.  The
         // trust ladder admits no word of the data slots that names a slot
         // past the inline slots, and the scan of the trace build refuses such
-        // a raw entry (DataSlotPastTheSlots), so the build reads the kinds
+        // a raw entry (EntryPastTheLadder), so the build reads the kinds
         // only of an entry whose word names inline slots.
         [[nodiscard, gnu::pure]] constexpr ScalarSlotKinds scalar_kinds() const noexcept {
             const ScalarCount stored = ScalarCount::check(::fixy::min(uint32_t{num_scalar_args}, kScalarSlots))

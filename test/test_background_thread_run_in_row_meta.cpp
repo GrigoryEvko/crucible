@@ -488,10 +488,10 @@ static void check_raw_entries_past_the_ladder_refuse_the_build(crucible::test::R
                                   alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
             const BackgroundThread::TraceBuild data_refused = data_work.build(state, log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, data_refused.err().expect("a data slot past the slots refuses the build")
-                                            == BackgroundThread::BuildRefusal::DataSlotPastTheSlots);
+                                            == BackgroundThread::BuildRefusal::EntryPastTheLadder);
             const BackgroundThread::TraceBuild wide_refused = wide_work.build(state, log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, wide_refused.err().expect("an op of 300 inputs refuses the build")
-                                            == BackgroundThread::BuildRefusal::PortPastTheBound);
+                                            == BackgroundThread::BuildRefusal::EntryPastTheLadder);
         });
     };
     stopped.with_trace_build_state(build);
