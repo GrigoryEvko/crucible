@@ -917,27 +917,35 @@ template <typename Tag, typename Ctx, typename Body>
           && ::foundation::linear::HoldsNoLinearValue<Body>
 auto with_singleton_root(Ctx const& ctx, Body&& body) noexcept;
 
+// The four mints of a split and of a combine end each token that they take,
+// by an unnamed parameter, and mint the tokens of the result.  The mark
+// detach_door on the first declaration of each tells the rule must-consume of
+// the quarantine plugin that the call ends each linear value that it takes.
+// GCC joins the attributes of each later declaration of the function to it.
 template <typename L, typename R, typename... Args>
     requires PermissionSplitArgs<L, R, Args...>
-[[nodiscard]] constexpr ::foundation::core::Record<Permission<L, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>,
-                                                   Permission<R, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>>
-mint_permission_split(Args&&...) noexcept;
+[[= ::foundation::linear::detach_door{}]] [[nodiscard]] constexpr ::foundation::core::Record<
+    Permission<L, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>,
+    Permission<R, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>>
+    mint_permission_split(Args&&...) noexcept;
 
 template <typename In, typename... Args>
     requires PermissionCombineArgs<In, Args...>
-[[nodiscard]] constexpr Permission<In, detail::perm_brand_t<Args...[sizeof...(Args) - 2]>>
-mint_permission_combine(Args&&...) noexcept;
+[[= ::foundation::linear::detach_door{}]]
+    [[nodiscard]] constexpr Permission<In, detail::perm_brand_t<Args...[sizeof...(Args) - 2]>>
+        mint_permission_combine(Args&&...) noexcept;
 
 template <typename... Children, typename... Args>
     requires PermissionSplitNArgs<std::tuple<Children...>, Args...>
-[[nodiscard]] constexpr ::foundation::core::Record<
+[[= ::foundation::linear::detach_door{}]] [[nodiscard]] constexpr ::foundation::core::Record<
     Permission<Children, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>...>
-mint_permission_split_n(Args&&...) noexcept;
+    mint_permission_split_n(Args&&...) noexcept;
 
 template <typename Parent, typename... Args>
     requires PermissionCombineNArgs<Parent, Args...>
-[[nodiscard]] constexpr Permission<Parent, detail::first_perm_brand_t<Args...>>
-mint_permission_combine_n(Args&&...) noexcept;
+[[= ::foundation::linear::detach_door{}]]
+    [[nodiscard]] constexpr Permission<Parent, detail::first_perm_brand_t<Args...>>
+        mint_permission_combine_n(Args&&...) noexcept;
 
 // The friendship that gates construction lives on this key rather than
 // inside Permission, for the reason Capability.h gives for cap_mint_key.

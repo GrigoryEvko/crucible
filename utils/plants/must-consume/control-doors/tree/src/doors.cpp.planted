@@ -1,6 +1,6 @@
 // Each exit from linearity is a named door.  A door ends each linear value of
-// its frame: a function with the annotation drop_door or detach_door, a
-// function that a linear-door row names, and the drop door of the marker.  The
+// its frame: a function with the annotation drop_door or detach_door, and the
+// drop door of the marker.  The
 // end of the scope of a value of a class with the annotation scope_end_door is
 // its door, and so is the end of the scope of a class whose linear parts each
 // have such a class.
@@ -39,12 +39,9 @@ constexpr Token mint() noexcept { return Token{}; }
     static_cast<void>(reason);
 }
 
-void ended_by_row(Token&& token) noexcept { static_cast<void>(token); }
-
 void use_doors() {
     ended_by_annotation(mint());
     detached(mint(), 1);
-    ended_by_row(mint());
     ::foundation::linear::drop(mint());
 }
 

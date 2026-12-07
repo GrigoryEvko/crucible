@@ -122,10 +122,15 @@ constexpr void mint_read_loan(Permission<Tag, Brand> const&) =
 // (identity of a loan), so a loan of another mint of the same site ends the
 // process.  It carries the row gate of mint_read_loan, because no loan of
 // another tag exists to end.  Complexity: O(1), one compare of a word.
+// The door ends the loan when it comes back, and it takes the parked token
+// out of its carrier.  The mark detach_door on this first declaration tells
+// the rule must-consume of the quarantine plugin that the call ends the two
+// linear values that it takes, and GCC joins the attributes of the
+// definition to it.
 template <typename Tag, typename Brand>
     requires ReadViewNeedsNoCtx<Tag>
-[[nodiscard]] Permission<Tag, Brand> mint_permission_after_loan(LentPermission<Tag, Brand>&& lent,
-                                                                ReadLoan<Tag, Brand>&& loan) noexcept;
+[[= ::foundation::linear::detach_door{}]] [[nodiscard]] Permission<Tag, Brand>
+    mint_permission_after_loan(LentPermission<Tag, Brand>&& lent, ReadLoan<Tag, Brand>&& loan) noexcept;
 
 namespace detail {
 

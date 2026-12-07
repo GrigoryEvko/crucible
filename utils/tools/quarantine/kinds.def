@@ -573,9 +573,6 @@ CRUCIBLE_KIND(linear_self_move, "self-move", must_consume, each_mode, place, dir
 CRUCIBLE_KIND(linear_discarded_temporary, "discarded-temporary", must_consume, by_rule, entity, directory, no_owner)
 // A function with a goto or a label.
 CRUCIBLE_KIND(linear_unanalyzed, "unanalyzed", must_consume, by_rule, entity, directory, no_owner)
-// No finding: one record of each linear-door row of the rule table that a
-// unit read, for the module of the rule, which refuses a row with no record.
-CRUCIBLE_KIND(linear_door, "door", must_consume, record, entity, directory, no_owner)
 // A linear sum, such as an Option of a linear payload, that can end with its
 // payload (option-unconsumed), and a temporary of one that the code discards
 // (option-discarded) (the sums of linear.cpp).

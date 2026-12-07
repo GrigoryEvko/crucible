@@ -109,12 +109,8 @@ Fields, accessors, captures
 Doors
     A door ends each linear value of its frame (P10 of
     misc/12_10_2026_linear.md).  A function that carries the annotation
-    drop_door or detach_door is a door, and so is each function that a
-    linear-door row of utils/rule-table.txt names.  These rows are the roster
-    of the doors.  The plugin gives the record door for each row whose
-    function a unit read.  A row with no record in the build is stale: the
-    kind stale-door, which no ledger row admits (REFUSED_KINDS).  A tree with
-    no utils/rule-table.txt, such as the tree of a plant, has no stale row.
+    drop_door, detach_door or once_door is a door.  The annotation stands on
+    the declaration, so a reader of the function sees that it is a door.
     No door ends a linear sum, so the body of a door and the end of the scope
     of a class with scope_end_door still give a line for a value that is or
     holds a linear sum and that no consumer took (linear.cpp, the sum
@@ -127,8 +123,8 @@ Ledger
 
 Write
     A write counts the lines of the rule in each build (the write of
-    assay.guard.engines.plugin.linear_family).  A stale linear-door row and a
-    line of a kind of the sums stop the write.
+    assay.guard.engines.plugin.linear_family).  A line of a kind of the sums
+    stops the write.
 
 Usage
     guard check --rule must-consume --build-dir DIR [--warnings-dir DIR]
@@ -138,29 +134,19 @@ Complexity: linear in the lines of the rule, and linear in the rows of the ledge
 """
 
 from collections import Counter
-from pathlib import Path
 
 from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
-from assay.core import ruletable
-from assay.core.paths import REPO_ROOT
 from assay.guard.engines.plugin import linear_family, runner
 
 RULE = "must-consume"
 KINDS = plugin_kinds.tree_table()
-# The record of a linear-door row that a unit read (the doors).
-DOOR_RECORD = KINDS.kind(RULE, "door")
-# The kind of a stale linear-door row.  No ledger row admits it, nor a count row with no reason.  It is a kind of this
-# module, and no kind of the plugin.
-STALE_DOOR_KIND = "stale-door"
 # The kind of a move assignment of an object from itself.  No ledger row admits it, and the plugin gives it as an
 # error in each mode.  The guards of the session handles stay as the run-time backstop of an alias through two names.
 SELF_MOVE_KIND = KINDS.kind(RULE, "self-move")
-REFUSED_KINDS = linear_family.REFUSED_KINDS | {STALE_DOOR_KIND, SELF_MOVE_KIND}
-# The rule table of a tree, relative to its root.
-TABLE = ruletable.TABLE.relative_to(REPO_ROOT)
+REFUSED_KINDS = linear_family.REFUSED_KINDS | {SELF_MOVE_KIND}
 ACTIONS = {
     "unconsumed": "the object leaves its scope with no consume.  Give the value to its consumer, or end it at a "
     "named door",
@@ -206,45 +192,14 @@ ACTIONS = {
 SUM_KINDS = tuple(kind for kind in KINDS.kinds_of(RULE, (plugin_kinds.EACH_MODE,)) if kind != SELF_MOVE_KIND)
 
 
-def stale_doors(root: Path, records: set[str]) -> list[check_report.Finding]:
-    """Give an error for each linear-door row with no record in the build (the doors).
-
-    Raises:
-        BuildError: If the rule table cannot be read
-    """
-    path = root / TABLE
-    if not path.is_file():
-        return []
-    try:
-        table = ruletable.load(path)
-    except (ruletable.TableError, OSError) as problem:
-        raise runner.BuildError(f"the rule table cannot be read: {problem}") from None
-    return [
-        check_report.Finding(
-            "error",
-            str(TABLE),
-            row.line,
-            RULE,
-            f"the linear-door row of {row.function} names a function that no unit of the build read.  The row is "
-            f"stale: remove it, or correct the name of the door",
-            STALE_DOOR_KIND,
-            row.function,
-        )
-        for row in table.linear_doors
-        if row.function not in records
-    ]
-
-
 def findings(context: runner.PluginContext) -> list[check_report.Finding]:
-    """Give an error for each line of the rule, each count row with no reason, each stale door row and each problem.
+    """Give an error for each line of the rule, each count row with no reason and each problem.
 
     Raises:
         NotApplicable: If the rule does not apply to the build
-        BuildError: If the build or the rule table cannot be read
+        BuildError: If the build cannot be read
     """
-    found = linear_family.line_findings(context, RULE, ACTIONS, records=(DOOR_RECORD,))
-    doors = {item.entity for item in context.census().of_rule(RULE) if item.kind == DOOR_RECORD}
-    return found + stale_doors(context.root, doors)
+    return linear_family.line_findings(context, RULE, ACTIONS)
 
 
 def build_counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Counter[rule_ledger.Key]:
@@ -255,9 +210,9 @@ def build_counts(rule: rule_registry.Rule, context: runner.PluginContext) -> Cou
 
     Raises:
         NotApplicable: If the rule does not apply to the build
-        BuildError: If the build cannot be read, or it has a problem or a stale linear-door row
+        BuildError: If the build cannot be read, or it has a problem
     """
-    return linear_family.build_counts(rule, context, problem_kinds=(STALE_DOOR_KIND, *SUM_KINDS))
+    return linear_family.build_counts(rule, context, problem_kinds=SUM_KINDS)
 
 
 def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:

@@ -351,14 +351,14 @@ def mode_cases(expect: testing.Expect) -> None:
         "derived_notes() gives no note for the kind forged-tag of the rule quarantine, which is an error in each mode",
         witness.derived_notes([forged, moved, self_move]) == [],
     )
-    door = sections.Finding("unit.cpp", 28, 1, "must-consume", "door", "planted::end")
+    compared = sections.Finding("unit.cpp", 28, 1, "syscalls", "compared", "planted::clone")
     mint = sections.Finding("a.h", 30, 1, "mint", "mint", "planted::mint_token")
     homed = sections.Finding("a.h", 32, 1, "definition-home", "homed", "planted::Token home a.h")
     expect(
         "derived_errors() gives no error for a record in the mode error",
-        witness.derived_errors([door, mint, homed], True) == [],
+        witness.derived_errors([compared, mint, homed], True) == [],
     )
-    expect("derived_notes() gives no note for a record", witness.derived_notes([door, mint, homed]) == [])
+    expect("derived_notes() gives no note for a record", witness.derived_notes([compared, mint, homed]) == [])
     work, plugin, repo = Path("/w/one"), Path("/r/build/p.so"), Path("/r")
     expect(
         "normalized() writes the paths of the work directory, the plugin and the repository as marks",

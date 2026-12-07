@@ -138,17 +138,13 @@
 // Doors
 //     A door ends each linear value of its frame (P10 of the plan).  A
 //     function that carries the annotation drop_door, detach_door or once_door
-//     is a door, and so is each function that a linear-door row of the rule
-//     table names.  The once door call_once of include/foundation/Linear.h
+//     is a door.  The once door call_once of include/foundation/Linear.h
 //     owns a closure and calls it one time, so a call of the door runs the
 //     summary of the call operator of the closure (the summaries).
 //     The rule gives no finding unconsumed, unconsumed-on-path,
 //     discarded-temporary or borrow-move-out in the body of a door, apart from
 //     the end of a value that is or holds a linear sum (the sum holders).  It
-//     still gives double-consume, use-after-consume and assign-over-live there.  It
-//     gives the record door for
-//     each linear-door row whose function it reads, and the module of the rule
-//     refuses a row with no record (the rule table is the roster of the doors).
+//     still gives double-consume, use-after-consume and assign-over-live there.
 //
 // Bodies
 //     The rule reads each body of a quarantined file in each unit.  It reads a
@@ -183,7 +179,6 @@
 //     unanalyzed           a function with a goto or a label, which the rule
 //                          does not read, or with a loop whose fixed point
 //                          needs more passes than kLoopPasses
-//     door                no finding: a linear-door row that the unit read
 //     option-unconsumed    a linear sum that can end with its alternative, on
 //                          each path or on some paths (the sums)
 //     option-discarded     a temporary of a linear sum that the code discards
@@ -7544,40 +7539,12 @@ bool carries_door_annotation(tree function) {
         || carries_annotation(attributes, linear_names.once_door);
 }
 
-// The linear-door row that names FUNCTION, or null.
-const LinearDoorRow* door_row_of(tree function) {
-    if (state.table.linear_doors.empty()) {
-        return nullptr;
-    }
-    std::string name = qualified_name(function);
-    for (const LinearDoorRow& row : state.table.linear_doors) {
-        if (row.function == name) {
-            return &row;
-        }
-    }
-    return nullptr;
-}
-
-// True when FUNCTION is a door (the doors).  A linear-door row that names
-// FUNCTION gives its record at the place of FUNCTION.
-bool is_door(tree function, const Place& place) {
-    if (carries_door_annotation(function)) {
-        return true;
-    }
-    const LinearDoorRow* row = door_row_of(function);
-    if (row != nullptr) {
-        add_finding(Kind::linear_door, nullptr, place, row->function);
-    }
-    return row != nullptr;
-}
-
 bool has_scope_door(tree type) {
     if (carries_annotation(TYPE_ATTRIBUTES(type), linear_names.scope_end_door)) {
         return true;
     }
     tree destructor = CLASSTYPE_DESTRUCTOR(type);
-    return destructor != NULL_TREE && TREE_CODE(destructor) == FUNCTION_DECL
-        && (carries_door_annotation(destructor) || door_row_of(destructor) != nullptr);
+    return destructor != NULL_TREE && TREE_CODE(destructor) == FUNCTION_DECL && carries_door_annotation(destructor);
 }
 
 // The DECL_UID of the field of *this that the expression NODE names through
@@ -7925,7 +7892,6 @@ bool is_analyzed = false;
 
 // The findings of the rules of the family in the body of FUNCTION.
 void read_body(tree function) {
-    Place place = place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine);
     tree body = DECL_SAVED_TREE(function);
     bool has_linear = has_linear_parameter(function);
     if (linear_mode.checks_shapes) {
@@ -7933,7 +7899,7 @@ void read_body(tree function) {
         ShapeWalk walk;
         walk.function = function;
         walk.name = function_text(function);
-        bool is_door_function = carries_door_annotation(function) || door_row_of(function) != nullptr;
+        bool is_door_function = carries_door_annotation(function);
         walk.is_exempt_from_drops = is_door_function || is_transfer_function(function) || DECL_DESTRUCTOR_P(function);
         cp_walk_tree(&body, walk_shapes, &walk, &walk.visited);
         for (tree local : walk.locals) {
@@ -7945,7 +7911,7 @@ void read_body(tree function) {
     }
     if (linear_mode.checks_must_consume && has_linear) {
         is_analyzed = true;
-        analyze_body(function, is_door(function, place));
+        analyze_body(function, carries_door_annotation(function));
     }
 }
 

@@ -432,12 +432,15 @@ public:
     // This is the only way to recover a parent permission after a split.
     // There is deliberately no nullary rebuild.  One that took no
     // argument would prove nothing, and it could mint a Permission for
-    // any tag from any translation unit.
+    // any tag from any translation unit.  The door ends the receipt and takes
+    // the permission out of each shard, so it carries the mark detach_door:
+    // the rule must-consume of the quarantine plugin reads the call as the
+    // end of each linear value that it takes.
     template <typename SplitName, std::size_t... Is>
-    [[nodiscard]] static OwnedRegion
-    recombine(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
-              ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
-                  shards) noexcept {
+    [[= ::foundation::linear::detach_door{}]] [[nodiscard]] static OwnedRegion
+        recombine(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
+                  ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
+                      shards) noexcept {
         static_assert(sizeof...(Is) > 0, "recombine() needs at least one shard.");
         // The receipt is spent by being taken by rvalue and named here.
         // It carries no bytes, so there is nothing else to consume.

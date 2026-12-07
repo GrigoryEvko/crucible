@@ -78,11 +78,15 @@ concept PermissionShareArgs = detail::MintArgs<1, 1, Args...>
                            && (detail::leading_ctx_count({^^Args...}) == 0
                                || detail::CtxAdmitsEach<Args...[0], detail::perm_tag_t<Args...[1]>>);
 
+// The share ends the exclusive token, which it takes by an unnamed parameter,
+// and mints a share of the region.  The mark detach_door on this first
+// declaration tells the rule must-consume of the quarantine plugin that the
+// call ends the token, and GCC joins the attributes of the definition to it.
 template <typename... Args>
     requires PermissionShareArgs<Args...>
-[[nodiscard]] constexpr SharedPermission<detail::perm_tag_t<Args...[sizeof...(Args) - 1]>,
-                                         detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>
-mint_permission_share(Args&&...) noexcept;
+[[= ::foundation::linear::detach_door{}]] [[nodiscard]] constexpr SharedPermission<
+    detail::perm_tag_t<Args...[sizeof...(Args) - 1]>, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>
+    mint_permission_share(Args&&...) noexcept;
 
 // A share is the authority to read a region, so it carries the annotation
 // authority too.  A copy of a share proves nothing more than the share, so
