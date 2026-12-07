@@ -42,9 +42,9 @@
 //     of a member, is no site: the rules home and specialization-home judge it
 //     (home.cpp and specialization.cpp).  A member that a specialization of
 //     the base declares is a site when a judged file defines it, because no
-//     other rule reads that definition.  So a coherent specialization of a
-//     template with the open mark is the one extension of the base that a file
-//     outside the base can write.  An explicit instantiation is no site, and
+//     other rule reads that definition.  A file outside the base extends the
+//     base with the members of its own types and with an overload beside its
+//     own type.  An explicit instantiation is no site, and
 //     the rule proof-routes reads it.  A friend declaration is no site, because
 //     the class that holds it is the site, or it names an entity that exists.
 //     A member of a class that the same file defines is no site of its own,
@@ -487,8 +487,8 @@ void report_base_namespace(const Finding& finding) {
                    "that the base only declares replaces the code of the base");
             inform(finding.spelling,
                    "declare the entity in a namespace of this file.  A type of this file extends a function of the "
-                   "base through an overload beside its own definition, or through a coherent specialization of a "
-                   "template with the open mark");
+                   "base through an overload beside its own definition, and states its own facts with the members "
+                   "of its definition");
             break;
         case Kind::base_namespace_using_directive:
             error_at(finding.spelling,

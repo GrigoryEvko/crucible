@@ -670,18 +670,11 @@ CRUCIBLE_KIND(brand_reentry, "reentry", brand_reentry, by_rule, entity, director
 // an opt-out region covers it (specialization.cpp, the kinds).
 
 // A specialization of a template of the tree outside the home of the
-// template, when the template has no open mark.
+// template.
 CRUCIBLE_KIND(specialization_outside_home, "specialization", specialization_home, each_mode, entity, directory, no_owner)
-// A specialization of a template with the open mark outside its home, in a
-// file that does not define each of its arguments.
-CRUCIBLE_KIND(specialization_orphan, "orphan", specialization_home, each_mode, entity, directory, no_owner)
 // A variable template that a unit declares with extern before its definition,
 // at that declaration.
 CRUCIBLE_KIND(specialization_forward_declaration, "forward-declaration", specialization_home, each_mode, entity, directory, no_owner)
-// No finding: one record of each template with the open mark, at its home,
-// for the module of the rule, which refuses a record that no ledger row
-// admits.
-CRUCIBLE_KIND(specialization_open_extension, "open-extension", specialization_home, record, entity, directory, no_owner)
 
 // ── Family base namespace (namespace.cpp) ───────────────────────────────
 //

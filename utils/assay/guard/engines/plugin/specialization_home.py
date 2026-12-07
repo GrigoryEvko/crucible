@@ -14,45 +14,31 @@ Rule
       specialization    an explicit or partial specialization, an explicit
                         specialization of a function template, or an explicit
                         specialization of a member of an instance, outside the
-                        home of a template with no open mark
-      orphan            such a site of a template with the open mark, in a
-                        file that does not define each top-level template
-                        argument.  The mark opens a template to each file for
-                        its own types only, as the orphan rule of Rust does
-                        (the coherence of specialization.cpp)
+                        home of a template
       forward-declaration
                         a variable template that a unit declares with extern
                         before its definition.  GCC keeps the place of that
                         declaration as the home, also after the definition
-      open-extension    a record: a template with the annotation
-                        foundation::open_extension, at its home
-    A class template or a variable template with the open mark is open to
-    each file for the types that the file defines.  The mark does not open a
-    function template.  GCC merges the mark
-    of a second declaration into the template, so a file can add the mark to
-    a template of a different file.  The rule then judges each record
-    open-extension as a finding, and only a ledger row admits it: the ledger
-    is the roster of the open templates.  A template of the namespace
-    foundation or fixy that a file outside the base declares first is a
-    finding of the rule base-namespace.
+    No template of the tree is open to a different file.  A type extends the
+    base with the members of its own definition, such as the niche protocol
+    of foundation/core/Choice.h and the word protocol of
+    foundation/core/Atomic.h, and with an overload beside its definition.  A
+    template of the namespace foundation or fixy that a file outside the base
+    declares first is a finding of the rule base-namespace.
 
-    The plugin makes each line of the first three kinds a compile error in
-    each build and each mode (the errors of specialization.cpp), so no object
-    holds such a line.  A test of a forged specialization puts it in an
-    opt-out region of the reason class PROBE:, and the rule quarantine counts
-    the opted-out finding.  This rule still refuses each such line that a
-    report holds.
+    The plugin makes each line a compile error in each build and each mode
+    (the errors of specialization.cpp), so no object holds such a line.  A
+    test of a forged specialization puts it in an opt-out region of the
+    reason class PROBE:, and the rule quarantine counts the opted-out
+    finding.  This rule still refuses each such line that a report holds.
 
 Ledger
-    A row of utils/ledgers/specialization-home.txt admits the records of one
-    file and template: `PATH | open-extension | admit | TEMPLATE | REASON`.
-    The row names the home of a marked template.  A row of a different kind
-    can admit no line, because the compile of such a line fails.  A row that
-    admits no finding gives no finding, and a write removes it.
+    utils/ledgers/specialization-home.txt holds no row: a row can admit no
+    line, because the compile of each line fails.  A write removes each row.
 
 Usage
     guard check --rule specialization-home --build-dir DIR [--warnings-dir DIR]
-    guard write --rule specialization-home --build-dir DIR [--admit --reason TEXT]
+    guard write --rule specialization-home --build-dir DIR
 
 Complexity: linear in the lines of the rule.
 """
@@ -63,21 +49,16 @@ from assay.guard.engines.plugin import declarations, runner
 RULE = "specialization-home"
 ACTIONS = {
     "specialization": "is specialized here, outside the file that defines it.  A specialization changes what each "
-    "gate that reads the template admits.  Move the specialization into the home of the template, or give the "
-    "template the annotation foundation::open_extension with its reason and a ledger row",
-    "orphan": "carries the open mark, and this file specializes it for a type that a different file defines.  The "
-    "specialization gets the authority that the template gives that type.  Specialize the template in the file that "
-    "defines each of its arguments, or in its home",
+    "gate that reads the template admits.  Move the specialization into the home of the template.  A type of a "
+    "different file states its own facts with the members of its definition",
     "forward-declaration": "is declared here with extern before its definition, so its home moves here and a "
     "specialization beside the declaration is at home.  Include the header that defines the template, and remove the "
     "declaration",
-    "open-extension": "carries the open mark, and no ledger row admits it.  Add the row with the reason of the mark, "
-    "or remove the mark.  A second declaration in a different file can add the mark",
 }
 
 
 def findings(context: runner.PluginContext) -> list[check_report.Finding]:
-    """Give one error for each line of the rule, a record open-extension too, and each problem of the census.
+    """Give one error for each line of the rule, and each problem of the census.
 
     Complexity: linear in the lines of the rule.
 

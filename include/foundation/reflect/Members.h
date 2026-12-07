@@ -63,9 +63,8 @@ template <class Name>
 //
 // A gate can trust a mark of a class of the base, because the rules
 // base-namespace and specialization-home keep the declarations of a file
-// outside the base out of the two namespaces.  They admit two kinds: a
-// declaration in a PROBE: opt-out region of a test, and a specialization of
-// a template with the open mark and a row of its ledger.  base-namespace does
+// outside the base out of the two namespaces.  They admit one kind: a
+// declaration in a PROBE: opt-out region of a test.  base-namespace does
 // not see a forward declaration of a class that a file of the base defines
 // later, and the definition of the base then carries the marks.  Complexity:
 // the depth of the scopes.

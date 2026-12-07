@@ -262,11 +262,9 @@ def comparison_cases(expect: testing.Expect) -> None:
     )
     forged = sections.Finding("unit.cpp", 9, 8, "specialization-home", "specialization", "fixy::is_trait")
     forward = sections.Finding("unit.cpp", 11, 19, "specialization-home", "forward-declaration", "fixy::flag_v")
-    mark = sections.Finding("a.h", 4, 8, "specialization-home", "open-extension", "fixy::open")
     expect(
-        "derived_errors() gives the error of each kind of the rule specialization-home in the mode report, and no "
-        "error for the record open-extension",
-        witness.derived_errors([forged, forward, mark], False)
+        "derived_errors() gives the error of each kind of the rule specialization-home in the mode report",
+        witness.derived_errors([forged, forward], False)
         == [
             ("unit.cpp:9", "this file specializes the template 'fixy::is_trait' outside its home"),
             (

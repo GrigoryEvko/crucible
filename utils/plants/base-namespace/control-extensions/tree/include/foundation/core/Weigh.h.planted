@@ -1,0 +1,16 @@
+#pragma once
+
+namespace foundation::core {
+
+// The weight of a value, which a type of a different file extends through an
+// overload beside its own definition.
+constexpr int weigh(int value) { return value; }
+
+// The niche width of a type, which the type states with a member of its own
+// definition.
+template <class T>
+constexpr int niche_width() {
+    return T::niche_width();
+}
+
+}  // namespace foundation::core

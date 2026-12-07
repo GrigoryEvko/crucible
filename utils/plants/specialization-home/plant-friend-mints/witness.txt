@@ -3,9 +3,9 @@
 # a template with a marker, a brand or a role of its own reaches the private
 # constructor of an owner, or the key that only the mint makes.  The plant
 # holds the marker shape of mint_box and mint_heap_array, the branded shape of
-# address_of and the key shape of mint_sole_writer.  The open mark
-# does not open a function template, so a specialization of a marked friend
-# template for a type of the file is a site too, and the mark gives no record.
+# address_of and the key shape of mint_sole_writer.  A specialization of the
+# friend template open_door for a type of the file is a site too, because a
+# function template has no extension point.
 # Each site is a compile error in each mode, and the module of the rule
 # refuses each line.  Each one is also a route of the rule proof-routes.
 compile forge test/forge.cpp specialization-home=on errors=forge

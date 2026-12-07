@@ -1,7 +1,5 @@
 #pragma once
 
-#include <foundation/OpenExtension.h>
-
 namespace foundation::plant {
 
 // An allocation capability: each empty class with this member type passes.
@@ -92,10 +90,10 @@ constexpr SoleWriter<Role, Brand> mint_sole_writer() noexcept {
     return SoleWriter<Role, Brand>{sole_writer_key{}};
 }
 
-// A friend template with the open mark: the mark does not open a function
-// template.
+// A friend template that a type of a different file would extend: a function
+// template has no extension point.
 template <class T>
-[[= ::foundation::open_extension{"a function template has no extension point"}]] constexpr int open_door(T const&) noexcept;
+constexpr int open_door(T const&) noexcept;
 
 class Vault {
     int secret_ = 7;

@@ -2,12 +2,6 @@
 # and `python3 utils/bin/guard write --rule linear-containment` writes this file.
 format 1
 rule linear-containment
-reason include/fixy/ | the doors of fixy give a linear owner or a token in std::expected, std::optional, std::pair or std::tuple
-reason include/foundation/permissions/ | the split and loan mints give tokens in std::pair or std::tuple, and the share pool parks a token in std::optional and cannot move
 reason test/ | the tests hold tokens and handles in std::optional, std::pair and std::tuple, and the attack tests and the checks make a holder that cannot move
-include/fixy/ | library-holder | 3 | - | -
-include/fixy/concurrent/ | library-holder | 3 | - | -
-include/foundation/permissions/ | pinned-holder | 1 | - | -
-test/fixy/ | library-holder | 9 | - | test_owned_region returns and holds the parts of a split in a std::tuple.  The attacks on a session handle hold a live handle in a std::optional, a std::vector and a std::variant
+test/fixy/ | library-holder | 4 | - | test_owned_region returns and holds the parts of a split in a std::tuple.  The attacks on a session handle hold a live handle in a std::optional, a std::vector and a std::variant
 test/fixy/ | pinned-holder | 2 | - | the slot of a channel test is pinned and holds an Option of the endpoint, which the test fills and takes, so the slot ends empty, and the delegation test checks that
-test/layer/checks/foundation/ | pinned-holder | 1 | - | -

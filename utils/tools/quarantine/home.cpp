@@ -59,7 +59,7 @@
 // Templates with no row
 //     A class template, a variable template or a function template that no
 //     row governs is a template of the rule specialization-home
-//     (specialization.cpp), also when it carries the open mark.  The family
+//     (specialization.cpp).  The family
 //     reads its sites, as the section Sites tells, and gives each site with its
 //     template arguments to that rule.  A row of a class template or a
 //     variable template replaces that rule for the template.  A function
@@ -120,7 +120,7 @@
 //     The rule specialization-home makes each specialization of a template
 //     with no row outside its home a compile error (specialization.cpp).  So
 //     a class template or a variable template is sealed when the unit defines
-//     it, no row governs it, and it has no open mark.  A unit cannot change
+//     it and no row governs it.  A unit cannot change
 //     the answer of a gate that reads it from a different file.  A class
 //     template that the unit only declares is sealed too when the unit holds
 //     a specialization of it in its home.  A different file that declares or
@@ -130,7 +130,7 @@
 //     layers: the rule base-namespace refuses its definition outside the
 //     base (namespace.cpp).  A function template
 //     is sealed when the unit defines it or deletes it, also when a row
-//     governs it or it has the open mark, because the rule
+//     governs it, because the rule
 //     specialization-home refuses each explicit specialization of it outside
 //     its home.  But a dependent call with no qualifier gets each overload
 //     that argument-dependent lookup finds at the instantiation, also one
@@ -168,12 +168,9 @@
 //     instance, a reflection of an instance or of a template, and the body
 //     of a function that is no template and that the gate calls.  With the
 //     rule specialization-home on, each template that the unit defines with
-//     no row and no open mark is sealed.  So through the three shapes a gate
-//     reads only a template with the open mark or with a trait row, and a
-//     fence holds each specialization of such a template.  The rule
-//     specialization-home refuses an orphan of a marked template, such as
-//     niche (utils/plants/specialization-home/plant-orphan-forgeries), and
-//     this family refuses a site of a trait row outside the paths of the
+//     no row is sealed.  So through the three shapes a gate reads only a
+//     template with a trait row, and a fence holds each specialization of
+//     such a template: this family refuses a site of a trait row outside the paths of the
 //     row, such as armed_cell (utils/plants/home/plant-trait-forgeries).
 //     The control control-open-shape-gaps pins the three shapes.
 
@@ -535,7 +532,7 @@ void record_template_site(const Home& home, tree template_decl, tree arguments, 
     if (home.is_set()) {
         record_site(home, location, home.row->is_args && is_beside_arguments(arguments, location));
     } else {
-        note_template_site(template_decl, arguments, location);
+        note_template_site(template_decl, location);
     }
 }
 
@@ -644,7 +641,7 @@ void judge_function_sites() {
     for (const FunctionSite& site : function_sites) {
         tree template_decl = DECL_TI_TEMPLATE(site.specialization);
         if (reads_template_sites(template_decl)) {
-            note_template_site(template_decl, DECL_TI_ARGS(site.specialization), site.location);
+            note_template_site(template_decl, site.location);
         }
     }
     function_sites.clear();
@@ -904,7 +901,7 @@ bool is_sealed_template(tree general) {
         is_defined = DECL_SAVED_TREE(result) != NULL_TREE || DECL_INITIAL(result) != NULL_TREE
                   || (DECL_LANG_SPECIFIC(result) != nullptr && DECL_DELETED_FN(result));
     }
-    return is_defined && read_template_home(general);
+    return is_defined && reads_template_sites(general);
 }
 
 // The open kind of TEMPLATE_DECL for a gate (the gates): kLayerTemplate for a

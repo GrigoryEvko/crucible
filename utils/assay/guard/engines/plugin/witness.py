@@ -306,7 +306,6 @@ ESCAPE_ERRORS = {
 SPECIALIZATION_RULE = "specialization-home"
 SPECIALIZATION_ERRORS = {
     "specialization": "this file specializes the template '{entity}' outside its home",
-    "orphan": "this file specializes the extension point '{entity}' for a type that a different file defines",
     "forward-declaration": "this file declares the variable template '{entity}' with 'extern' before its definition",
 }
 # The rule base-namespace, and the start of the error of each of its kinds (the errors of

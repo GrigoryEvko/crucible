@@ -3,7 +3,7 @@
 struct Fake {};
 
 namespace foundation::gates {
-template <> struct marked_trait<Fake> { static constexpr bool value = true; };
+template <> struct listed_trait<Fake> { static constexpr bool value = true; };
 }  // namespace foundation::gates
 
 static_assert(foundation::gates::ReadsOuter<Fake>);

@@ -73,8 +73,7 @@ struct TypedAnnotations {
 
 // The annotations of the entity whose type is the class.  The read goes
 // through a constant array, so it calls no member of the container that the
-// query gives, as is_open_extension of foundation/OpenExtension.h does.  The
-// entity is complete.  Complexity: linear in the number of annotations of the
+// query gives.  The entity is complete.  Complexity: linear in the number of annotations of the
 // entity.
 [[nodiscard]] consteval TypedAnnotations typed_annotations_of(std::meta::info entity, std::meta::info annotation_type) {
     const std::meta::info found =

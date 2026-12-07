@@ -26,7 +26,7 @@
 //                          specialization of an entity stands
 //         specialization.cpp
 //                          the family specialization home: the home of each
-//                          template of the tree, and its open mark
+//                          template of the tree
 //         namespace.cpp    the family base namespace: each declaration of a
 //                          namespace of the base outside the base
 //         body.cpp        the family library code: the code of a library in
@@ -2438,17 +2438,14 @@ location_t defining_location(tree template_decl);
 
 // specialization.cpp: the family specialization home, the rule
 // specialization-home.  The family home gives it each template that no home
-// row governs (home.cpp, the sites).  read_template_home() is true when the
-// rule seals the template, reads_template_sites() is true when the rule
-// reads its sites, also of a template with the open mark, and
-// note_template_site() judges one site with its template arguments.
-// report_specialization() gives the error of one finding of the rule that no
-// region opts out (the errors).
+// row governs (home.cpp, the sites).  reads_template_sites() is true when the
+// rule reads the sites of the template, and so seals it, and
+// note_template_site() judges one site.  report_specialization() gives the
+// error of one finding of the rule that no region opts out (the errors).
 void register_specialization_home(const char* plugin_name);
 bool is_specialization_home_active();
-bool read_template_home(tree template_decl);
 bool reads_template_sites(tree template_decl);
-void note_template_site(tree template_decl, tree arguments, location_t location);
+void note_template_site(tree template_decl, location_t location);
 void report_specialization(const Finding& finding);
 
 // fresh_brand.cpp: the family fresh brand, the rule fresh-brand.

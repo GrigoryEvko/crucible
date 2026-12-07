@@ -233,7 +233,6 @@ std::string place_list_of(const std::string& reason) {
 bool is_forge_kind(Kind kind) {
     switch (kind) {
         case Kind::specialization_outside_home:
-        case Kind::specialization_orphan:
         case Kind::specialization_forward_declaration:
         case Kind::base_namespace_declaration:
         case Kind::base_namespace_using_directive:

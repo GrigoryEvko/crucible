@@ -1,10 +1,12 @@
 // The family specialization home: each specialization of a template of the
-// tree stands in the home of its template, unless the template carries the
-// open mark.  C++ has no orphan rule, so each unit can specialize each
-// template that it can name.  A specialization of a trait in a different file
-// changes what each gate that reads the trait admits.  The rule
-// specialization-home closes that route for each template of the tree, and
-// one mark opens a template that the design extends from each file.
+// tree stands in the home of its template.  C++ has no orphan rule, so each
+// unit can specialize each template that it can name.  A specialization of a
+// trait in a different file changes what each gate that reads the trait
+// admits.  The rule specialization-home closes that route for each template
+// of the tree.  A type extends the base with the members of its own
+// definition, such as the niche protocol of foundation/core/Choice.h and the
+// word protocol of foundation/core/Atomic.h, and with an overload beside its
+// own definition, so no template of the tree is open to a different file.
 //
 // Templates
 //     Each class template, variable template and function template whose
@@ -34,43 +36,6 @@
 //     each explicit specialization of a function template.  The place of a
 //     site is the expansion point of its location.
 //
-// Open mark
-//     A class template or a variable template that the design opens to each
-//     file carries the P3394 annotation foundation::open_extension of
-//     include/foundation/OpenExtension.h on its primary declaration, with its
-//     reason.  A coherent specialization of a marked template is no finding
-//     (see the coherence below).  The mark does not open a function template: a
-//     specialization for a marker of the file would still be a friend of each
-//     class that befriends the template, and a type extends a function
-//     through an overload beside its own definition.  GCC
-//     merges the annotation of a redeclaration into the template, and an
-//     annotation keeps no location, so a second declaration in a different
-//     file can add the mark.  Thus each marked template gives the record
-//     open-extension at its home, and the module of the rule refuses a record
-//     that no ledger row admits.  The ledger is the roster of the open
-//     templates, and a mark that a unit adds gives a record with no row.
-//
-// Coherence
-//     The open mark opens a template to each file for the types of that file
-//     only, as the orphan rule of Rust does.  A marked template gives each
-//     argument type its protocol, such as the key of the niche of a type.  A
-//     specialization for a type of a different file then gets that authority,
-//     and a door of the type can build a value that no valid value holds.  So
-//     a site of a marked template outside its home is coherent only when the
-//     file of the site defines each top-level template argument.  The head of
-//     an argument is the class at namespace scope that holds it: the class
-//     itself, its outermost enclosing class, or the primary template of an
-//     instance.  An argument is owned when the file that defines its head
-//     is the file of the site, and an enumeration is owned in the same way.  A
-//     template template argument is owned where its template is defined, and
-//     a pack when each element is owned.  Each other argument is owned by no
-//     file: a fundamental type, a pointer, a reference, an array, a function
-//     type, a template parameter, a lambda, a class that the unit only
-//     declares, and a value.  The paths compare with read_as(), so a check
-//     file counts as its header.  The base has no exemption: a base file that
-//     specializes a marked template for a type of a different file is an
-//     orphan too.
-//
 // Forward declaration
 //     A unit can declare a template before the header that declares it.  The
 //     plugin gets no event for the declaration in the header.  GCC moves the
@@ -90,21 +55,16 @@
 //     (namespace.cpp).
 //
 // Kinds
-//     specialization     a site outside the home of a template with no open
-//                        mark.  Its entity is the template
-//     orphan             a site outside the home of a template with the open
-//                        mark that is not coherent (see the coherence above).  Its
-//                        entity is the template
+//     specialization     a site outside the home of a template.  Its entity
+//                        is the template
 //     forward-declaration
 //                        a variable template that a unit declares with
 //                        extern before its definition, at that declaration
-//     open-extension     a record: a template with the open mark, at its home
 //
 // Errors
-//     Each finding of the first three kinds is a compile error in each build
-//     and each mode (is_each_mode_kind of plugin.h), so a forged
-//     specialization does not compile.  The record open-extension is no
-//     error, and the module of the rule judges it against the ledger.  The
+//     Each finding of the two kinds is a compile error in each build and each
+//     mode (is_each_mode_kind of plugin.h), so a forged specialization does
+//     not compile, and the rule has no ledger.  The
 //     message of an error does not start with "quarantine: ", as the error of
 //     the contract rule does not.  The driver of the negative fixtures then
 //     keeps it, and a regex of a fixture can read it.  A test of this refusal
@@ -124,12 +84,10 @@ namespace crucible_plugin {
 namespace {
 
 // The facts of the home of one template (see the home above): whether the rule reads the
-// template, whether the open mark opens it, whether it is a function
-// template, the path that a site compares, and the qualified name of the
-// template.
+// template, whether it is a function template, the path that a site
+// compares, and the qualified name of the template.
 struct TemplateHome {
     bool is_tree = false;
-    bool is_open = false;
     bool is_function = false;
     std::string path;
     std::string entity;
@@ -158,31 +116,6 @@ std::string site_key(const FileEntry* file, int line, int column, const std::str
     return file->relative + ':' + std::to_string(line) + ':' + std::to_string(column) + ' ' + entity;
 }
 
-struct Names {
-    tree open_extension = NULL_TREE;
-};
-
-Names names;
-
-void make_names() {
-    if (names.open_extension == NULL_TREE) {
-        names.open_extension = get_identifier("open_extension");
-    }
-}
-
-// True when the primary template general carries the open mark, an annotation
-// of the class foundation::open_extension: on the pattern class of a class
-// template, or on the pattern variable of a variable template.  Complexity:
-// linear in the attributes.
-bool carries_open_mark(tree general) {
-    tree result = DECL_TEMPLATE_RESULT(general);
-    if (result == NULL_TREE) {
-        return false;
-    }
-    tree attributes = TREE_CODE(result) == TYPE_DECL ? TYPE_ATTRIBUTES(TREE_TYPE(result)) : DECL_ATTRIBUTES(result);
-    return carries_base_annotation(attributes, names.open_extension, NULL_TREE);
-}
-
 // True when general is a variable template that a declaration with extern
 // introduced before its definition (see the forward declaration above).
 bool is_forward_declared_variable(tree general) {
@@ -192,9 +125,9 @@ bool is_forward_declared_variable(tree general) {
 }
 
 // The facts of the home of general, a most general template, made and kept on
-// the first request.  The first request also gives the record open-extension
-// of a marked template and the finding forward-declaration, at the home.
-// Complexity: O(depth of the scopes and the attributes) on the first request.
+// the first request.  The first request also gives the finding
+// forward-declaration, at the home.  Complexity: O(depth of the scopes) on
+// the first request.
 const TemplateHome& home_of(tree general) {
     auto found = homes_by_template.find(general);
     if (found != homes_by_template.end()) {
@@ -209,11 +142,7 @@ const TemplateHome& home_of(tree general) {
         home.path = read_as(file->relative);
         home.entity = qualified_name(general);
         home.is_function = result != NULL_TREE && TREE_CODE(result) == FUNCTION_DECL;
-        home.is_open = !home.is_function && carries_open_mark(general);
         Place place = site_place(defining);
-        if (place.file != nullptr && home.is_open) {
-            add_finding(Kind::specialization_open_extension, nullptr, place, home.entity);
-        }
         if (place.file != nullptr && is_forward_declared_variable(general)) {
             add_finding(Kind::specialization_forward_declaration, nullptr, place, home.entity);
         }
@@ -226,95 +155,11 @@ tree general_of(tree template_decl) {
     return general != NULL_TREE ? general : template_decl;
 }
 
-// The path that defines the head of the template argument argument, or an
-// empty path for an argument that no file owns (see the coherence above).
-std::string head_path(tree argument) {
-    if (argument == NULL_TREE) {
-        return {};
-    }
-    if (TREE_CODE(argument) == TEMPLATE_DECL) {
-        const FileEntry* file = file_at(defining_location(general_of(argument)));
-        return file != nullptr ? read_as(file->relative) : std::string{};
-    }
-    if (!TYPE_P(argument)) {
-        return {};
-    }
-    tree type = TYPE_MAIN_VARIANT(argument);
-    if (TREE_CODE(type) != ENUMERAL_TYPE && (!CLASS_TYPE_P(type) || LAMBDA_TYPE_P(type))) {
-        return {};
-    }
-    // The outermost class that holds the type: a nested class of a class of
-    // a different file belongs to that file.
-    for (int depth = 0; depth < kTypeDepth; ++depth) {
-        tree context = CP_TYPE_CONTEXT(type);
-        if (context == NULL_TREE || !TYPE_P(context)) {
-            break;
-        }
-        type = TYPE_MAIN_VARIANT(context);
-    }
-    tree decl = TYPE_MAIN_DECL(type);
-    if (decl == NULL_TREE || DECL_FUNCTION_SCOPE_P(decl)) {
-        return {};
-    }
-    location_t location = UNKNOWN_LOCATION;
-    if (CLASS_TYPE_P(type) && CLASSTYPE_TEMPLATE_INFO(type) != NULL_TREE
-        && TREE_CODE(CLASSTYPE_TI_TEMPLATE(type)) == TEMPLATE_DECL) {
-        tree general = general_of(CLASSTYPE_TI_TEMPLATE(type));
-        tree pattern = DECL_TEMPLATE_RESULT(general);
-        if (pattern == NULL_TREE || !COMPLETE_TYPE_P(TREE_TYPE(pattern))) {
-            return {};
-        }
-        location = defining_location(general);
-    } else if (COMPLETE_TYPE_P(type) && !uses_template_parms(type)) {
-        location = DECL_SOURCE_LOCATION(decl);
-    }
-    const FileEntry* file = file_at(location);
-    return file != nullptr ? read_as(file->relative) : std::string{};
-}
-
-// True when the file path owns argument, or each element of a pack.
-bool owns_argument(tree argument, const std::string& path) {
-    if (argument != NULL_TREE && ARGUMENT_PACK_P(argument)) {
-        tree elements = ARGUMENT_PACK_ARGS(argument);
-        for (int index = 0; index < TREE_VEC_LENGTH(elements); ++index) {
-            if (!owns_argument(TREE_VEC_ELT(elements, index), path)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    return head_path(argument) == path;
-}
-
-// True when the file path owns each top-level argument of arguments (see
-// the coherence above).  A site with no argument is no coherent site.  Complexity:
-// linear in the arguments and the depth of their scopes.
-bool owns_arguments(tree arguments, const std::string& path) {
-    tree inner = arguments != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(arguments) : NULL_TREE;
-    if (inner == NULL_TREE || TREE_CODE(inner) != TREE_VEC || TREE_VEC_LENGTH(inner) == 0) {
-        return false;
-    }
-    for (int index = 0; index < TREE_VEC_LENGTH(inner); ++index) {
-        if (!owns_argument(TREE_VEC_ELT(inner, index), path)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 void on_collection(void*, void*) { homes_by_template.clear(); }
 
 }  // namespace
 
 bool is_specialization_home_active() { return is_active; }
-
-bool read_template_home(tree template_decl) {
-    if (!is_active || template_decl == NULL_TREE || TREE_CODE(template_decl) != TEMPLATE_DECL) {
-        return false;
-    }
-    const TemplateHome& home = home_of(general_of(template_decl));
-    return home.is_tree && !home.is_open;
-}
 
 bool reads_template_sites(tree template_decl) {
     if (!is_active || template_decl == NULL_TREE || TREE_CODE(template_decl) != TEMPLATE_DECL) {
@@ -323,7 +168,7 @@ bool reads_template_sites(tree template_decl) {
     return home_of(general_of(template_decl)).is_tree;
 }
 
-void note_template_site(tree template_decl, tree arguments, location_t location) {
+void note_template_site(tree template_decl, location_t location) {
     if (!is_active) {
         return;
     }
@@ -339,16 +184,9 @@ void note_template_site(tree template_decl, tree arguments, location_t location)
     if (path == home.path) {
         return;
     }
-    Kind kind = Kind::specialization_outside_home;
-    if (home.is_open) {
-        if (owns_arguments(arguments, path)) {
-            return;
-        }
-        kind = Kind::specialization_orphan;
-    }
     site_homes.emplace(site_key(place.file, place.line, place.column, home.entity),
                        SiteHome{home.path, home.is_function});
-    add_finding(kind, nullptr, place, home.entity);
+    add_finding(Kind::specialization_outside_home, nullptr, place, home.entity);
 }
 
 void report_specialization(const Finding& finding) {
@@ -366,8 +204,8 @@ void report_specialization(const Finding& finding) {
                        "an explicit specialization gives the function a different body, and it is a friend of "
                        "each class that befriends the template, also for a marker or a brand of this file");
                 inform(finding.spelling,
-                       "move the specialization into %qs.  The open mark does not open a function template, so a "
-                       "type of a different file extends the function through an overload beside its definition",
+                       "move the specialization into %qs.  A type of a different file extends the function through "
+                       "an overload beside its definition",
                        home);
                 break;
             }
@@ -375,19 +213,9 @@ void report_specialization(const Finding& finding) {
                    "C++ has no orphan rule, so a specialization in a different file changes what each gate that "
                    "reads the template admits");
             inform(finding.spelling,
-                   "move the specialization into %qs, or give the template the annotation "
-                   "%<foundation::open_extension%> with its reason and a row of the rule specialization-home",
+                   "move the specialization into %qs.  A type of a different file states its own facts with the "
+                   "members of its definition, such as the niche protocol of foundation/core/Choice.h",
                    home);
-            break;
-        }
-        case Kind::specialization_orphan: {
-            error_at(finding.spelling,
-                     "this file specializes the extension point %qs for a type that a different file defines", entity);
-            inform(finding.spelling,
-                   "the open mark opens a template to each file for its own types only, so a specialization for a "
-                   "type of a different file gets the authority that the template gives that type");
-            inform(finding.spelling,
-                   "specialize the template in the file that defines each of its arguments, or in its home %qs", home);
             break;
         }
         case Kind::specialization_forward_declaration:
@@ -405,7 +233,6 @@ void report_specialization(const Finding& finding) {
 
 void register_specialization_home(const char* plugin_name) {
     is_active = true;
-    make_names();
     register_callback(plugin_name, PLUGIN_GGC_START, on_collection, nullptr);
 }
 

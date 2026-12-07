@@ -3083,7 +3083,7 @@ A file outside the base declares nothing in the namespace `foundation` or `fixy`
 - The definition of an entity that the base only declares, and of a member of a class of the base outside the class
 - A using-directive in such a namespace, and a using-directive of the global namespace before a file of the base in the unit.
 
-An explicit or a partial specialization is no site, because the rules `home` and `specialization-home` judge it. A coherent specialization of a template with the open mark, such as `niche<T>` in the file of `T`, is then the one extension of the base that a different file can write. A type of a different file extends a function of the base through an overload beside its own definition. The control `control-known-gaps` of `utils/plants/base-namespace/` pins the routes that the rule does not see.
+An explicit or a partial specialization is no site, because the rules `home` and `specialization-home` judge it. A type of a different file extends the base with the members of its own definition, such as the niche protocol of `foundation/core/Choice.h`, and extends a function of the base through an overload beside its own definition. The control `control-known-gaps` of `utils/plants/base-namespace/` pins the routes that the rule does not see.
 
 In the base, each entity that a header of `include/foundation` or `include/fixy` declares has its definition in that header. A unit that includes only the header can give a definition of its own, and a definition of a member or of a friend has the access of the class. The rule `definition-home` of the quarantine plugin (`utils/tools/quarantine/definition.cpp`) reads each such header in its sentinel unit. It gives a line for each of these items:
 - A friend that the header does not define
