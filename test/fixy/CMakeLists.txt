@@ -5138,6 +5138,14 @@ fixy_neg_compile_test(neg_sess_payload_bare_endpoint
 fixy_neg_compile_test(neg_sess_payload_bare_endpoint_mint
   "no matching function for call to .mint_session<neg_sess_payload_bare_endpoint_mint_types::Carrier"
   "required for the satisfaction of .PermissionFlowCloses<Proto, foundation::permissions::PermSet<Tokens \\.\\.\\.> >. .with Proto = fixy::session::Send<fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>.*. Tokens = \\{\\}.")
+# A class that states that it is data admits only a pointer that the walk
+# cannot read.  A token and an endpoint below it keep their rules.
+fixy_neg_compile_test(neg_sess_payload_stated_data_token
+  "no matching function for call to .mint_session<neg_sess_payload_stated_data_token_types::Carrier>"
+  "required for the satisfaction of .PermissionFlowCloses<Proto, foundation::permissions::PermSet<Tokens \\.\\.\\.> >. .with Proto = fixy::session::Send<neg_sess_payload_stated_data_token_types::StatedBox, fixy::session::End>. Tokens = \\{\\}.")
+fixy_neg_compile_test(neg_sess_payload_stated_data_endpoint
+  "Payload_Refused.: the payload cannot travel on a session channel, because it holds, points at or names a session endpoint outside DelegatedSession"
+  "payload_perm_delta<neg_sess_payload_stated_data_endpoint_types::StatedBox>")
 # Each verdict of the payload walk is a concept, so a user specialization
 # of one no longer compiles.  Each of these specializations compiled while
 # the verdict was a variable template, and it flipped a send, a receive,

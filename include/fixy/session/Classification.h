@@ -46,7 +46,9 @@
 //     that it is data: with a payload rule of the role data in its header
 //     (fixy/session/Registry.h), or, for a class outside the base, with a
 //     member type session_payload_is_data that the class itself declares.
-//     The walk then reads none of its members
+//     The statement admits only these pointers below the class.  The walk
+//     still reads each member, so a token, a proof, a share or an endpoint
+//     in the class keeps its rule
 //   * a class or a template that is only declared, behind a pointer, a
 //     reference or a template argument
 //   * one tag twice in one payload
@@ -429,8 +431,10 @@ using ::fixy::session::transition::payload_role;
     return false;
 }
 
-// True when the walk reads a class as data: its payload rule has the role
-// data, or the class states it by its member.
+// True when a class states that it is data: its payload rule has the role
+// data, or the class states it by its member.  Below such a class the walk
+// admits a pointer to void and a pointer to a function, and it reads each
+// other component as it reads each class.
 [[nodiscard]] consteval bool is_stated_data(std::meta::info type, const payload_lookup& rule) {
     if (rule.is_found) return rule.entry.role == payload_role::data;
     const std::meta::info bare = std::meta::dealias(type);
@@ -578,17 +582,20 @@ enum class PayloadFamily : std::uint8_t {
 // One component: its type, a flag that says if the walk can read its
 // members, how the walk reached it, and a flag set on the value that a
 // CTPayload carries and on its parts, the one place where a constant-time
-// value can travel.
+// value can travel.  The last flag is set on each component below a class
+// that states that it is data, where a pointer that the walk cannot read
+// is admitted.
 struct PayloadNode {
     std::meta::info type{};
     bool readable = false;
     PayloadReach reach = PayloadReach::Owned;
     bool in_ct_carrier = false;
+    bool in_stated_data = false;
 };
 
 [[nodiscard]] consteval bool is_same_payload_node(const PayloadNode& lhs, const PayloadNode& rhs) noexcept {
     return lhs.type == rhs.type && lhs.readable == rhs.readable && lhs.reach == rhs.reach
-        && lhs.in_ct_carrier == rhs.in_ct_carrier;
+        && lhs.in_ct_carrier == rhs.in_ct_carrier && lhs.in_stated_data == rhs.in_stated_data;
 }
 
 // What the walk found in one payload.  This form holds stacks, so it
@@ -623,11 +630,13 @@ struct PayloadVisit {
 
 // `parts` holds one run of parts for each class that the walk is inside.
 // The run of a class is above the run of the class that holds it, and the
-// walk takes the run off when it leaves the class.
+// walk takes the run off when it leaves the class.  `stated_depth` counts
+// the classes that state that they are data and that the walk is inside.
 struct PayloadWalk {
     PayloadCensus census;
     stack<PayloadVisit> visits;
     stack<PayloadNode> parts;
+    std::size_t stated_depth = 0;
 };
 
 // The walk stops when it has a refusal and knows the first carrier.
@@ -700,9 +709,8 @@ consteval void record_payload_element(PayloadWalk& walk, stack<std::meta::info> 
             return PayloadRefusal::UnreadableState;
         // The walk cannot read what an opaque pointer or a function pointer
         // reaches, and it can reach a token or an endpoint, so the walk
-        // fails closed.  A class that holds one states that it is data
-        // in a payload rule of its header, and the walk then reads none of
-        // its members.
+        // fails closed.  A class that holds one can state that it is data,
+        // and the walk then admits such a pointer below that class.
         case DelegationCarrier::OpaquePointer:
             return PayloadRefusal::OpaquePointer;
         case DelegationCarrier::FunctionPointer:
@@ -858,15 +866,12 @@ consteval void visit_named_argument(PayloadWalk& walk, std::meta::info argument)
 // from the last to the first, which is the order of the component walk of
 // foundation/reflect/TypeComponents.h.  It returns the first token that
 // the node holds owned, or null.
-[[nodiscard]] consteval std::meta::info enter_payload_node(PayloadWalk& walk, const PayloadNode& node) {
+[[nodiscard]] consteval std::meta::info enter_payload_node(PayloadWalk& walk, const PayloadNode& node,
+                                                           const payload_lookup& rule) {
     namespace refl = ::foundation::reflect;
     constexpr refl::SpecializationRead instantiating = refl::SpecializationRead::Instantiating;
     const std::meta::info type = node.type;
     const PayloadReach reach = node.reach;
-    const payload_lookup rule = payload_rule_of(type);
-    // A class that states that it is data holds no token, no loan and no
-    // endpoint, and the walk reads none of its members.
-    if (is_stated_data(type, rule)) return {};
     const PayloadFamily family = payload_family_of(type, rule);
     std::vector<std::meta::info> arguments;
     if (payload_is_specialization(type)) arguments = std::meta::template_arguments_of(type);
@@ -886,14 +891,24 @@ consteval void visit_named_argument(PayloadWalk& walk, std::meta::info argument)
         // Each other component says what it delegates, at every reach.
         const std::optional<DelegationCarrier> carrier =
             delegation_carrier_of(refl::TypeNode{type, node.readable}, rule);
+        // The carrier of a class that the walk cannot read is refused below,
+        // so None stands for it only in the test of a vouched pointer.
+        const DelegationCarrier kind = carrier.value_or(DelegationCarrier::None);
+        // A class that states that it is data vouches only for the pointers
+        // below it whose target the walk cannot read.  Each token, proof and
+        // endpoint below it still counts.
+        const bool is_vouched_pointer =
+            node.in_stated_data
+            && (kind == DelegationCarrier::OpaquePointer || kind == DelegationCarrier::FunctionPointer);
+        if (is_vouched_pointer) return {};
         note_carrier(walk, carrier, type);
         if (!carrier.has_value()) {
             refuse_payload(walk, PayloadRefusal::IncompleteType, type);
             return {};
         }
-        if (*carrier == DelegationCarrier::HandOff) return take_hand_off(walk, node, argument, argument_count, rule);
-        if (*carrier != DelegationCarrier::None) {
-            const PayloadRefusal refusal = payload_refusal_for_carrier(*carrier);
+        if (kind == DelegationCarrier::HandOff) return take_hand_off(walk, node, argument, argument_count, rule);
+        if (kind != DelegationCarrier::None) {
+            const PayloadRefusal refusal = payload_refusal_for_carrier(kind);
             if (refusal != PayloadRefusal::None) refuse_payload(walk, refusal, type);
             return {};
         }
@@ -1004,6 +1019,7 @@ consteval void visit_named_argument(PayloadWalk& walk, std::meta::info argument)
 consteval std::meta::info visit_payload_node(PayloadWalk& walk, PayloadNode node) {
     if (is_walk_settled(walk)) return {};
     if (node.reach == PayloadReach::Named) node.in_ct_carrier = false;
+    node.in_stated_data = walk.stated_depth != 0;
     const PayloadVisit* const seen = walk.visits.items;
     const std::size_t seen_count = walk.visits.top;
     for (std::size_t place = 0; place < seen_count; ++place) {
@@ -1015,7 +1031,11 @@ consteval std::meta::info visit_payload_node(PayloadWalk& walk, PayloadNode node
     }
     const std::size_t index = walk.visits.top;
     push(walk.visits, PayloadVisit{node, {}});
-    const std::meta::info first_token = enter_payload_node(walk, node);
+    const payload_lookup rule = payload_rule_of(node.type);
+    const std::size_t opens_stated = is_stated_data(node.type, rule) ? 1 : 0;
+    walk.stated_depth += opens_stated;
+    const std::meta::info first_token = enter_payload_node(walk, node, rule);
+    walk.stated_depth -= opens_stated;
     walk.visits.items[index].first_token = first_token;
     return first_token;
 }
@@ -1197,13 +1217,16 @@ struct PayloadVerdict {
                    "travels by value, one time, so that one recipient holds the endpoint and its tokens";
         case PayloadRefusal::OpaquePointer:
             return "it holds a pointer to void.  The walk cannot read what it points at, which can be a token or a "
-                   "session endpoint.  Send a typed value, or state the class that holds the pointer as data with a "
-                   "payload rule of the role data in its header, or with a member type session_payload_is_data";
+                   "session endpoint.  Send a typed value.  If the pointer names bytes that hold no token and no "
+                   "endpoint, state the class that holds it as data with a member type session_payload_is_data.  "
+                   "The statement admits only such pointers: each token, proof and endpoint of the class still "
+                   "counts";
         case PayloadRefusal::FunctionPointer:
             return "it holds a pointer or a reference to a function, or a pointer to a member function.  The "
                    "recipient runs the target, which the walk cannot read, and the target can reach a token or an "
-                   "endpoint.  State the class that holds it as data with a payload rule of the role data in its "
-                   "header, or with a member type session_payload_is_data";
+                   "endpoint.  If the target reaches no token and no endpoint, state the class that holds it as "
+                   "data with a member type session_payload_is_data.  The statement admits only such pointers: "
+                   "each token, proof and endpoint of the class still counts";
         default:
             break;
     }

@@ -344,6 +344,29 @@ using Handed = sess::DelegatedSession<sess::End, EndpointWire, sess::DefaultAban
 struct Stepper {
     void step() noexcept {}
 };
+// A class that states that it is data admits only the pointers that the
+// walk cannot read.  A token, a proof and an endpoint below it still count.
+struct StatesWithToken {
+    using session_payload_is_data = void;
+    ::ownership_attacks_data::Address base{};
+    TokenX token;
+};
+struct StatesWithEndpoint {
+    using session_payload_is_data = void;
+    ::ownership_attacks_data::Address base{};
+    PlainEndpoint endpoint;
+};
+struct StatesWithLoan {
+    using session_payload_is_data = void;
+    ::ownership_attacks_data::Address base{};
+    BX loan;
+};
+// The walk reads the address below the stated member first.  The same
+// address beside it is outside the statement, and it stays refused.
+struct VouchedThenLoose {
+    ::ownership_attacks_data::Address loose{};
+    ::ownership_attacks_data::StatesByMember stated{};
+};
 
 static_assert(refusal_of<LoopedEndpoint> == Refusal::BareEndpoint);
 static_assert(refusal_of<HoldsEndpoint> == Refusal::BareEndpoint);
@@ -355,8 +378,8 @@ static_assert(refusal_of<std::pair<TX, PlainEndpoint>> == Refusal::BareEndpoint,
               "a token beside an endpoint does not hide it");
 // A pointer to void and a pointer to a function name no endpoint type, but
 // the walk cannot read what they reach, so every session refuses them.  A
-// class that holds one is admitted when its payload rule states that it is
-// data.
+// class that holds one is admitted when it states that it is data.  The
+// statement admits only such pointers, and each other member still counts.
 static_assert(refusal_of<void*> == Refusal::OpaquePointer
               && sess::payload_delegation_carrier_v<void*> == sess::DelegationCarrier::OpaquePointer);
 static_assert(!sess::is_plain_payload_v<void*>);
@@ -367,9 +390,19 @@ static_assert(refusal_of<void (Stepper::*)() noexcept> == Refusal::FunctionPoint
 static_assert(refusal_of<HoldsAddress> == Refusal::OpaquePointer);
 static_assert(refusal_of<StatesAddress> == Refusal::None && sess::is_plain_payload_v<StatesAddress>
                   && sess::payload_delegation_carrier_v<StatesAddress> == sess::DelegationCarrier::None,
-              "a class that states that it is data is read as data, and none of its members is read");
+              "a class that states that it is data admits the pointer to void that it holds");
 static_assert(refusal_of<StatesByMember> == Refusal::None && sess::is_plain_payload_v<StatesByMember>,
               "a class outside the base states that it is data with a member type of its own");
+static_assert(refusal_of<StatesWithToken> == Refusal::None && sender_requires_exactly<StatesWithToken, TokenX>,
+              "the statement does not hide a token that the class holds");
+static_assert(refusal_of<StatesWithEndpoint> == Refusal::BareEndpoint
+                  && sess::payload_delegation_carrier_v<StatesWithEndpoint> == sess::DelegationCarrier::Endpoint,
+              "the statement does not hide an endpoint that the class holds");
+static_assert(refusal_of<StatesWithLoan> == Refusal::None && !sess::is_plain_payload_v<StatesWithLoan>
+                  && sess::payload_delegation_carrier_v<StatesWithLoan> == sess::DelegationCarrier::None,
+              "the statement admits the pointer to void, and the loan beside it still counts");
+static_assert(refusal_of<VouchedThenLoose> == Refusal::OpaquePointer,
+              "a pointer that the statement admits below one member stays refused beside it");
 static_assert(refusal_of<InheritsStatement> == Refusal::OpaquePointer,
               "a derived class does not inherit the statement of its base");
 static_assert(refusal_of<Handed*> == Refusal::HandOffNotOwned);
