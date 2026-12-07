@@ -190,6 +190,12 @@ using undeducible_brand_t = typename undeducible_brand<Brand>::type;
 // it.
 struct scope_brand {};
 
+// The mark of a fresh brand.  CRUCIBLE_FRESH_BRAND puts this annotation on the
+// call operator of its lambda, and the rule brand-escape of the quarantine
+// plugin reads it: a closure with the shape of a brand and this mark is a
+// fresh brand.  A scope brand carries scope_brand in its place.
+struct fresh_brand {};
+
 // The mark of a member arena tag.  A member arena tag is the brand of the one
 // arena that a class holds as a member, such as the scratch arena of a stage
 // (foundation/core/BumpArena.h).  The tag is a class that the owner nests
@@ -239,8 +245,10 @@ struct epoch_brand {};
 // else.  Written as a macro because the lambda must appear in the
 // default argument itself: an alias would be evaluated once and every
 // mint would share one brand.  The result type of the mint names the
-// parameter through undeducible_brand_t, so no deduction replaces it.
-#define CRUCIBLE_FRESH_BRAND decltype([] {})
+// parameter through undeducible_brand_t, so no deduction replaces it.  The
+// mark foundation::brand::fresh_brand on the call operator of the lambda
+// states the brand to the quarantine plugin.
+#define CRUCIBLE_FRESH_BRAND decltype([][[= ::foundation::brand::fresh_brand{}]] {})
 
 // The fresh brand of a scope mint, with the mark foundation::brand::scope_brand
 // on the call operator of its lambda.  It obeys each rule of a fresh brand.

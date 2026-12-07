@@ -1,5 +1,7 @@
 # The rule table of this plant.  The unit of src/ is quarantined, and it can
-# name the vocabulary of the linear marker of the repository.
+# name the vocabulary of the linear marker of the repository and the mark that
+# CRUCIBLE_FRESH_BRAND writes.
 
 admit foundation::linear | the vocabulary of the linear marker, which the planted code names
+admit foundation::brand::fresh_brand | the mark of a fresh brand, which CRUCIBLE_FRESH_BRAND writes
 quarantine src/

@@ -817,6 +817,7 @@ struct LinearNames {
     tree brand_type = NULL_TREE;
     tree brand = NULL_TREE;  // the namespace foundation::brand
     tree scope_brand = NULL_TREE;
+    tree fresh_brand = NULL_TREE;
     // The arena brands: the annotations of an epoch brand, of a member arena
     // tag and of an arena class, and the marks of a borrow of
     // include/foundation/Transfer.h.
@@ -5743,9 +5744,6 @@ tree library_holder_of(tree type) {
     return library_holder_in(type, path, 0);
 }
 
-// The macro of include/foundation/Brand.h that writes the fresh brand.
-constexpr const char* kFreshBrandMacro = "CRUCIBLE_FRESH_BRAND";
-
 // True when TYPE has the shape of a brand: the closure type of a lambda with
 // no capture, no template parameter and no parameter.
 bool has_brand_shape(tree type) {
@@ -5766,23 +5764,12 @@ bool has_brand_shape(tree type) {
         && FUNCTION_FIRST_USER_PARMTYPE(call) == void_list_node;
 }
 
-// True when the expansion of the macro CRUCIBLE_FRESH_BRAND wrote the lambda
-// of the closure TYPE.
+// True when the call operator of the closure TYPE carries the annotation
+// foundation::brand::fresh_brand, which CRUCIBLE_FRESH_BRAND of
+// include/foundation/Brand.h writes on its lambda.
 bool is_written_by_fresh_brand(tree type) {
-    tree decl = TYPE_MAIN_DECL(TYPE_MAIN_VARIANT(type));
-    location_t location = decl != NULL_TREE ? DECL_SOURCE_LOCATION(decl) : UNKNOWN_LOCATION;
-    for (int depth = 0; depth < kMacroDepth && linemap_location_from_macro_expansion_p(line_table, location); ++depth) {
-        const line_map* map = linemap_lookup(line_table, location);
-        if (map == nullptr || !linemap_macro_expansion_map_p(map)) {
-            return false;
-        }
-        const char* macro = linemap_map_get_macro_name(linemap_check_macro(map));
-        if (macro != nullptr && std::strcmp(macro, kFreshBrandMacro) == 0) {
-            return true;
-        }
-        location = linemap_unwind_toward_expansion(line_table, location, &map);
-    }
-    return false;
+    tree call = lambda_function(TYPE_MAIN_VARIANT(type));
+    return call != NULL_TREE && carries_annotation(DECL_ATTRIBUTES(call), linear_names.fresh_brand, linear_names.brand);
 }
 
 // True when TYPE is a scope brand: a closure with the shape of a brand whose
@@ -8707,6 +8694,7 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_names.brand_type = get_identifier("brand_type");
     linear_names.brand = get_identifier("brand");
     linear_names.scope_brand = get_identifier("scope_brand");
+    linear_names.fresh_brand = get_identifier("fresh_brand");
     linear_names.epoch_brand = get_identifier("epoch_brand");
     linear_names.arena_member_brand = get_identifier("arena_member_brand");
     linear_names.branded_arena = get_identifier("branded_arena");

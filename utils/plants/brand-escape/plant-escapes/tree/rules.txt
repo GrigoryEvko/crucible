@@ -1,6 +1,9 @@
 # The rule table of this plant.  The planted header of include/ is a base file,
-# and the unit of src/ is quarantined.
+# and the unit of src/ is quarantined.  The headers of the repository are
+# outside the root of the plant, so the table admits the mark that
+# CRUCIBLE_FRESH_BRAND writes.
 
 layer floor 0 include/
 allow floor <vector>
+admit foundation::brand::fresh_brand | the mark of a fresh brand, which CRUCIBLE_FRESH_BRAND writes
 quarantine src/
