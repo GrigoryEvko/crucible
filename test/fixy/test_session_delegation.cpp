@@ -241,19 +241,26 @@ static_assert(!s::PermissionFlowCloses<s::Recv<CarriesRegion, s::End>, fp::PermS
 //
 // A move empties the source.  An assignment into an empty
 // DelegatedSession takes the endpoint of the source and empties it.
-// Each accepted handle then steps its own Resource to End.
+// Each accepted handle then steps its own Resource to End.  Under a
+// checking policy the payload reads the consumed flag of its handle and
+// keeps no flag of its own.  Under check::Off the handle keeps no state,
+// and the payload keeps the flag.
 static_assert(std::is_nothrow_move_constructible_v<Carried> && std::is_nothrow_move_assignable_v<Carried>);
+static_assert(sizeof(Carried) == sizeof(s::SessionHandle<Inner, Wire, void, s::DefaultAbandonmentPolicy>),
+              "under a checking policy the payload adds no byte to its handle");
 
+template <typename Policy>
 [[nodiscard]] static int move_and_assign_take_the_endpoint() {
+    using Parcel = s::DelegatedSession<Inner, Wire, Policy, fp::EmptyPermSet>;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    Carried first = s::mint_delegated_session(s::mint_session<Inner>(ctx, Wire{1}));
-    Carried second = s::mint_delegated_session(s::mint_session<Inner>(ctx, Wire{2}));
-    Carried drained = std::move(first);
+    Parcel first = s::mint_delegated_session(s::mint_session<Inner, Policy>(ctx, Wire{1}));
+    Parcel second = s::mint_delegated_session(s::mint_session<Inner, Policy>(ctx, Wire{2}));
+    Parcel drained = std::move(first);
     const bool is_moved = !first.holds_endpoint() && drained.holds_endpoint();
     first = std::move(second);
     const bool is_assigned = first.holds_endpoint() && !second.holds_endpoint();
     // Accepts the endpoint of a parcel, and steps it to End.
-    auto step_to_end = [](Carried&& parcel) noexcept {
+    auto step_to_end = [](Parcel&& parcel) noexcept {
         auto at_end = std::move(parcel).accept().send(Ping{10}, [](Wire& wire, Ping& ping) noexcept {
             wire.sent += ping.value;
             return true;
@@ -373,7 +380,10 @@ template <class Brand>
 
 int main() {
     if (const int rc = test_session_delegation_types::delegate_over_a_channel(); rc != 0) return rc;
-    if (const int rc = test_session_delegation_types::move_and_assign_take_the_endpoint(); rc != 0) return rc;
+    using test_session_delegation_types::move_and_assign_take_the_endpoint;
+    if (const int rc = move_and_assign_take_the_endpoint<::fixy::session::DefaultAbandonmentPolicy>(); rc != 0)
+        return rc;
+    if (const int rc = move_and_assign_take_the_endpoint<::fixy::session::check::Off>(); rc != 0) return rc;
     if (const int rc = test_session_delegation_types::tokens_travel_with_the_endpoint(); rc != 0) return rc;
     if (const int rc = test_session_delegation_types::sender_without_tags_hands_off_a_region(); rc != 0) return rc;
     return 0;

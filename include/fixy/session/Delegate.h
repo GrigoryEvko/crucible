@@ -110,6 +110,18 @@ namespace detail {
     std::abort();
 }
 
+// The flag that tells that a DelegatedSession holds its endpoint, for a
+// handle whose policy keeps no state (check::Off).  Under a checking policy
+// the handle keeps its own consumed flag and the payload reads that one, so
+// this form takes no byte and a move stores nothing in it.
+template <bool IsKept>
+struct presence_flag {
+    bool holds_endpoint = true;
+};
+
+template <>
+struct presence_flag<false> {};
+
 }  // namespace detail
 
 class DelegationDoor;
@@ -133,12 +145,20 @@ class [[nodiscard]] DelegatedSession {
     using handle_type = SessionHandle<InnerProto, Resource, void, Policy, InnerPS>;
     static constexpr bool is_nothrow_move = std::is_nothrow_move_constructible_v<handle_type>;
 
-    // The endpoint, with the tokens of its set in its slots, and the flag of
-    // its presence.  A move takes the handle and clears the flag of the
-    // source, so the flag tells that the payload holds the endpoint.  This
-    // is also true under check::Off, where the handle keeps no state.
+    // Under a checking policy a move and an accept mark the handle consumed,
+    // so the liveness of the handle tells that the payload holds the
+    // endpoint.  Under check::Off the handle keeps no state, and the payload
+    // keeps a flag of its own.
+    static constexpr bool keeps_own_flag = !Policy::checks_abandonment;
+
+    // The endpoint, with the tokens of its set in its slots.
     handle_type handle_;
-    bool holds_endpoint_ = true;
+    [[no_unique_address]] detail::presence_flag<keeps_own_flag> presence_{};
+
+    // The payload gave its endpoint away: a move or an accept took it.
+    constexpr void clear_presence_() noexcept {
+        if constexpr (keeps_own_flag) presence_.holds_endpoint = false;
+    }
 
 public:
     using inner_proto = InnerProto;
@@ -152,8 +172,8 @@ public:
         : handle_{std::move(handle)} {}
 
     constexpr DelegatedSession(DelegatedSession&& other) noexcept(is_nothrow_move)
-        : handle_{std::move(other.handle_)}, holds_endpoint_{other.holds_endpoint_} {
-        other.holds_endpoint_ = false;
+        : handle_{std::move(other.handle_)}, presence_{other.presence_} {
+        other.clear_presence_();
     }
 
     // An assignment over a DelegatedSession that still holds an endpoint
@@ -162,6 +182,11 @@ public:
     // a handle whose set holds a loan state has no assignment.  A move that
     // can throw is refused.  A throw between the end and the build would end
     // the handle two times.
+    //
+    // The kind self-move of the rule must-consume refuses each self-move
+    // that one function names.  The guard stays as the run-time backstop of
+    // an alias through two names, such as two reference parameters, where
+    // the end of the handle would destroy the source of its own build.
     constexpr DelegatedSession& operator=(DelegatedSession&& other) noexcept
         requires is_nothrow_move
     {
@@ -169,8 +194,8 @@ public:
             return *this;
         handle_.~handle_type();
         ::new(static_cast<void*>(&handle_)) handle_type{std::move(other.handle_)};
-        holds_endpoint_ = other.holds_endpoint_;
-        other.holds_endpoint_ = false;
+        presence_ = other.presence_;
+        other.clear_presence_();
         return *this;
     }
 
@@ -183,15 +208,23 @@ public:
     // holds, so the abandonment policy of the handle acts.
     ~DelegatedSession() = default;
 
-    [[nodiscard]] constexpr bool holds_endpoint() const noexcept { return holds_endpoint_; }
+    [[nodiscard]] constexpr bool holds_endpoint() const noexcept {
+        if constexpr (keeps_own_flag) {
+            return presence_.holds_endpoint;
+        } else {
+            return handle_.is_live();
+        }
+    }
 
     // Gives the recipient the handle at the delegated position, with the
     // tokens of its set in its slots.  An accept on a DelegatedSession that
-    // holds no endpoint aborts.
+    // holds no endpoint aborts.  The check stays in each build, as the
+    // liveness check of a handle does, for a payload behind a pointer, in an
+    // Option, a member or a capture, which the rule must-consume does not read.
     [[nodiscard]] constexpr handle_type accept() && noexcept(is_nothrow_move) {
-        if (!holds_endpoint_) [[unlikely]]
+        if (!holds_endpoint()) [[unlikely]]
             detail::report_delegation_taken();
-        holds_endpoint_ = false;
+        clear_presence_();
         return handle_type{std::move(handle_)};
     }
 };
