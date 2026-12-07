@@ -330,7 +330,7 @@ static void remove_object_file(crucible::Cipher const& cipher, crucible::Content
     const ::fixy::fs::FileOf<ReadOnly> file = ::fixy::fs::mint_file_at<ReadOnly>(store_ctx(), root.ref(), path.c_text())
                                                   .expect("the test opens the file of the object")
                                                   .consume();
-    return ::fixy::fs::file_size(store_ctx(), file.ref()).expect("the size of the file of the object reads");
+    return ::fixy::fs::file_size(store_ctx(), file.ref()).expect("the size of the file of the object reads").raw();
 }
 
 // True when the first line of the file name under the root of cipher holds

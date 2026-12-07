@@ -557,17 +557,19 @@ template <typename... Atoms, ::fixy::os::RightSet SourceRights, class Destinatio
           ::fixy::os::RightSet DestinationRights, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsSendfileTransfer<Ctx, Atoms...> && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
           && ::fixy::os::HoldsRights<DestinationRights, ::fixy::os::RightSet::write>
-[[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno>
 zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, SourceRights> source,
-                  ::fixy::os::HandleRef<DestinationKind, DestinationRights> destination, std::size_t length,
+                  ::fixy::os::HandleRef<DestinationKind, DestinationRights> destination,
+                  ::foundation::core::ByteCount length,
                   SourceOffsetOf source_offset = SourceOffsetOf{::fixy::fs::FileOffset{0}}) noexcept {
     int const from = ::fixy::os::detail::HandleDoor::descriptor_of(source);
     int const to = ::fixy::os::detail::HandleDoor::descriptor_of(destination);
     if (from < 0 || to < 0) {
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
-    return detail::send_file_(to, from, source_offset.value().raw(), length,
-                              ::fixy::os::detail::pipe_signal_of_(^^DestinationKind));
+    return detail::send_file_(to, from, source_offset.value().raw(), length.raw(),
+                              ::fixy::os::detail::pipe_signal_of_(^^DestinationKind))
+        .map([](std::size_t moved) noexcept { return ::foundation::core::ByteCount{moved}; });
 }
 
 // copy_file_range reads from source_offset and writes at
@@ -578,9 +580,10 @@ template <typename... Atoms, ::fixy::os::RightSet SourceRights, ::fixy::os::Righ
     requires CtxFitsCopyRangeTransfer<Ctx, Atoms...>
           && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
           && ::fixy::os::HoldsRights<DestinationRights, ::fixy::os::RightSet::write>
-[[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno>
 zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, SourceRights> source,
-                  ::fixy::os::HandleRef<::fixy::os::kind::File, DestinationRights> destination, std::size_t length,
+                  ::fixy::os::HandleRef<::fixy::os::kind::File, DestinationRights> destination,
+                  ::foundation::core::ByteCount length,
                   SourceOffsetOf source_offset = SourceOffsetOf{::fixy::fs::FileOffset{0}},
                   DestinationOffsetOf destination_offset = DestinationOffsetOf{::fixy::fs::FileOffset{0}}) noexcept {
     int const from = ::fixy::os::detail::HandleDoor::descriptor_of(source);
@@ -588,7 +591,9 @@ zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, Sour
     if (from < 0 || to < 0) {
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
-    return detail::copy_file_range_(from, source_offset.value().raw(), to, destination_offset.value().raw(), length);
+    return detail::copy_file_range_(from, source_offset.value().raw(), to, destination_offset.value().raw(),
+                                    length.raw())
+        .map([](std::size_t moved) noexcept { return ::foundation::core::ByteCount{moved}; });
 }
 
 }  // namespace fixy::io

@@ -118,12 +118,14 @@ template <typename T>
         return answered(name, "write_full of a text");
     }
     if (!refuses_with(fs::file_size(ctx, source.ref()), Errno::ebadf)) return answered(name, "file_size");
-    if (!refuses_with(fixy::io::zerocopy_transfer<Sendfile>(ctx, source.ref(), live.ref(), 1), Errno::ebadf)
-        || !refuses_with(fixy::io::zerocopy_transfer<Sendfile>(ctx, live.ref(), source.ref(), 1), Errno::ebadf)) {
+    fixy::ByteCount const one{1};
+    if (!refuses_with(fixy::io::zerocopy_transfer<Sendfile>(ctx, source.ref(), live.ref(), one), Errno::ebadf)
+        || !refuses_with(fixy::io::zerocopy_transfer<Sendfile>(ctx, live.ref(), source.ref(), one), Errno::ebadf)) {
         return answered(name, "a sendfile transfer");
     }
-    if (!refuses_with(fixy::io::zerocopy_transfer<CopyFileRange>(ctx, source.ref(), live.ref(), 1), Errno::ebadf)
-        || !refuses_with(fixy::io::zerocopy_transfer<CopyFileRange>(ctx, live.ref(), source.ref(), 1), Errno::ebadf)) {
+    if (!refuses_with(fixy::io::zerocopy_transfer<CopyFileRange>(ctx, source.ref(), live.ref(), one), Errno::ebadf)
+        || !refuses_with(fixy::io::zerocopy_transfer<CopyFileRange>(ctx, live.ref(), source.ref(), one),
+                         Errno::ebadf)) {
         return answered(name, "a copy_file_range transfer");
     }
     if (fs::file_size(ctx, live.ref()).is_err()) return answered(name, "nothing, and its new owner refused");

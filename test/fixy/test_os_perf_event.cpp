@@ -64,7 +64,7 @@ static_assert(std::to_underlying(perf::SoftwareEvent::major_page_faults) == PERF
 static_assert(std::to_underlying(perf::SoftwareEvent::alignment_faults) == PERF_COUNT_SW_ALIGNMENT_FAULTS);
 static_assert(std::to_underlying(perf::Cache::last_level) == PERF_COUNT_HW_CACHE_LL);
 static_assert(std::to_underlying(perf::Cache::data_tlb) == PERF_COUNT_HW_CACHE_DTLB);
-static_assert(perf::cache_read_miss(perf::Cache::data_tlb).config
+static_assert(perf::cache_read_miss(perf::Cache::data_tlb).config.raw()
               == (PERF_COUNT_HW_CACHE_DTLB | (PERF_COUNT_HW_CACHE_OP_READ << 8U)
                   | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16U)));
 
@@ -84,13 +84,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the kernel header and the C library are t
 // The bytes of the attributes of the door are the first bytes of a kernel
 // struct with the same fields.  The compare reads the bit-fields, so a wrong
 // bit of inherit, of exclude_kernel or of exclude_hv fails it.
-[[nodiscard]] bool attributes_match_the_kernel(perf::Event event, std::uint64_t period,
+[[nodiscard]] bool attributes_match_the_kernel(perf::Event event, perf::SamplePeriod period,
                                                perf::Children children) noexcept {
     ::perf_event_attr kernel{};
-    kernel.type = event.type;
+    kernel.type = event.type.raw();
     kernel.size = PERF_ATTR_SIZE_VER0;
-    kernel.config = event.config;
-    kernel.sample_period = period;
+    kernel.config = event.config.raw();
+    kernel.sample_period = period.raw();
     kernel.inherit = children == perf::Children::included ? 1 : 0;
     kernel.exclude_kernel = 1;
     kernel.exclude_hv = 1;
@@ -108,11 +108,20 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 [[nodiscard]] int check_attributes() noexcept {
     constexpr perf::Children alone = perf::Children::excluded;
     constexpr perf::Children with_children = perf::Children::included;
-    if (!attributes_match_the_kernel(perf::hardware_event(perf::HardwareEvent::branch_misses), 10000, alone)) return 1;
-    if (!attributes_match_the_kernel(perf::software_event(perf::SoftwareEvent::major_page_faults), 1, alone)) return 2;
-    if (!attributes_match_the_kernel(perf::cache_read_miss(perf::Cache::last_level), 10000, alone)) return 3;
-    if (!attributes_match_the_kernel(perf::Event{.type = 11, .config = 0}, 100000, alone)) return 4;
-    if (!attributes_match_the_kernel(perf::hardware_event(perf::HardwareEvent::instructions), 0, with_children)) {
+    using Period = perf::SamplePeriod;
+    if (!attributes_match_the_kernel(perf::hardware_event(perf::HardwareEvent::branch_misses), Period{10000}, alone)) {
+        return 1;
+    }
+    if (!attributes_match_the_kernel(perf::software_event(perf::SoftwareEvent::major_page_faults), Period{1}, alone)) {
+        return 2;
+    }
+    if (!attributes_match_the_kernel(perf::cache_read_miss(perf::Cache::last_level), Period{10000}, alone)) return 3;
+    if (!attributes_match_the_kernel(perf::Event{.type = perf::PmuType{11}, .config = perf::EventConfig{0}},
+                                     Period{100000}, alone)) {
+        return 4;
+    }
+    if (!attributes_match_the_kernel(perf::hardware_event(perf::HardwareEvent::instructions), Period{0},
+                                     with_children)) {
         return 5;
     }
     return 0;
@@ -140,7 +149,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 [[nodiscard]] int check_open_or_refusal() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
     perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
-    return perf::mint_perf_event(ctx, migrations, 1, process::current_process(ctx))
+    return perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{1}, process::current_process(ctx))
         .match(
             [](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
@@ -158,7 +167,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 [[nodiscard]] int check_instruction_counter() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
     perf::Event const instructions = perf::hardware_event(perf::HardwareEvent::instructions);
-    return perf::mint_perf_event(ctx, instructions, 0, process::current_thread(ctx))
+    return perf::mint_perf_event(ctx, instructions, perf::SamplePeriod{0}, process::current_thread(ctx))
         .match(
             [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
@@ -191,7 +200,8 @@ constexpr std::uint64_t kChildSteps = 10000000;
     using Count = foundation::core::Result<std::uint64_t, Errno>;
     ThreadCtx const ctx{eff::testing::bg()};
     perf::Event const instructions = perf::hardware_event(perf::HardwareEvent::instructions);
-    return perf::mint_perf_event(ctx, instructions, 0, perf::Task{process::current_thread(ctx), children})
+    return perf::mint_perf_event(ctx, instructions, perf::SamplePeriod{0},
+                                 perf::Task{process::current_thread(ctx), children})
         .match(
             [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> Count {
                 perf::PerfEventHandle const counter = std::move(opened).consume();
@@ -234,8 +244,8 @@ constexpr std::uint64_t kChildSteps = 10000000;
 // where it does not.
 [[nodiscard]] int check_refusal_of_an_unknown_type() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
-    perf::Event const unknown{.type = 0x7FFFFFFFU, .config = 0};
-    return perf::mint_perf_event(ctx, unknown, 1, process::current_process(ctx))
+    perf::Event const unknown{.type = perf::PmuType{0x7FFFFFFFU}, .config = perf::EventConfig{0}};
+    return perf::mint_perf_event(ctx, unknown, perf::SamplePeriod{1}, process::current_process(ctx))
         .match(
             [](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 drop(std::move(opened));

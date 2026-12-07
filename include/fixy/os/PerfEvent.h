@@ -26,6 +26,8 @@
 #include <fixy/os/Process.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Id.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/os/Errno.h>
@@ -37,12 +39,24 @@ namespace fixy::perf {
 
 namespace eff = ::foundation::effects;
 
+// The type word of struct perf_event_attr.  The kernel gives the type of a
+// dynamic PMU, such as an IBS unit of AMD, in sysfs, so the type is a number
+// and not a closed enumeration.
+struct PmuTypeTag final {};
+using PmuType = ::foundation::core::Id<PmuTypeTag, std::uint32_t>;
+
+// The config word of struct perf_event_attr: the event of its PMU type.
+struct EventConfigTag final {};
+using EventConfig = ::foundation::core::Id<EventConfigTag, std::uint64_t>;
+
+// The count of events between two samples of an event, or zero for a counter
+// that takes no sample.
+using SamplePeriod = ::foundation::core::Quantity<::foundation::core::unit::Element, std::uint64_t>;
+
 // An event: the type word and the config word of struct perf_event_attr.
-// The kernel gives the type of a dynamic PMU, such as an IBS unit of AMD, in
-// sysfs, so the type is a number and not a closed enumeration.
 struct Event final {
-    std::uint32_t type = 0;
-    std::uint64_t config = 0;
+    PmuType type{0};
+    EventConfig config{0};
 };
 
 // The children that an event follows beside its task.  included is the
@@ -130,13 +144,13 @@ struct EventAttributes final {
 // or no sample for a period of zero.  The event starts enabled, and it counts
 // no event of the kernel and of the hypervisor.  An event whose children are
 // included has the inherit bit.
-[[nodiscard]] constexpr EventAttributes user_sample_attributes(Event event, std::uint64_t period,
+[[nodiscard]] constexpr EventAttributes user_sample_attributes(Event event, SamplePeriod period,
                                                                Children children) noexcept {
     std::uint64_t const inherit = children == Children::included ? kInherit : 0;
     return EventAttributes{
-        .type = event.type,
-        .config = event.config,
-        .sample_period = period,
+        .type = event.type.raw(),
+        .config = event.config.raw(),
+        .sample_period = period.raw(),
         .flags = kExcludeKernel | kExcludeHypervisor | inherit,
     };
 }
@@ -156,20 +170,20 @@ struct EventAttributes final {
 
 // A hardware event.
 [[nodiscard]] constexpr Event hardware_event(HardwareEvent event) noexcept {
-    return Event{.type = detail::kTypeHardware, .config = std::to_underlying(event)};
+    return Event{.type = PmuType{detail::kTypeHardware}, .config = EventConfig{std::to_underlying(event)}};
 }
 
 // A software event.
 [[nodiscard]] constexpr Event software_event(SoftwareEvent event) noexcept {
-    return Event{.type = detail::kTypeSoftware, .config = std::to_underlying(event)};
+    return Event{.type = PmuType{detail::kTypeSoftware}, .config = EventConfig{std::to_underlying(event)}};
 }
 
 // A read that misses cache.  The config packs the cache in its first byte,
 // the operation in its second byte and the result in its third byte.
 [[nodiscard]] constexpr Event cache_read_miss(Cache cache) noexcept {
-    return Event{.type = detail::kTypeHardwareCache,
-                 .config = std::uint64_t{std::to_underlying(cache)} | (detail::kCacheOperationRead << 8U)
-                         | (detail::kCacheResultMiss << 16U)};
+    return Event{.type = PmuType{detail::kTypeHardwareCache},
+                 .config = EventConfig{std::uint64_t{std::to_underlying(cache)} | (detail::kCacheOperationRead << 8U)
+                                       | (detail::kCacheResultMiss << 16U)}};
 }
 
 // The row comes from the syscall atom, so the gate and the catalog in
@@ -195,7 +209,7 @@ using PerfEventRef = ::fixy::os::HandleRef<::fixy::os::kind::PerfEvent, Rights>;
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
-mint_perf_event(Ctx const&, Event event, std::uint64_t period, Task task) noexcept;
+mint_perf_event(Ctx const&, Event event, SamplePeriod period, Task task) noexcept;
 
 // The door to perf_event_open.  No object of it exists.  Its member is
 // private, and its one friend is mint_perf_event.  A Handle befriends this
@@ -204,12 +218,12 @@ mint_perf_event(Ctx const&, Event event, std::uint64_t period, Task task) noexce
 class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
     template <eff::IsExecCtx FriendCtx>
         requires CtxFitsPerfEventMint<FriendCtx>
-    friend auto mint_perf_event(FriendCtx const&, Event, std::uint64_t, Task) noexcept
+    friend auto mint_perf_event(FriendCtx const&, Event, SamplePeriod, Task) noexcept
         -> ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>;
 
     // Returns the error of the kernel on failure and no handle.
     [[nodiscard]] static ::foundation::core::Result<PerfEventHandle, ::foundation::os::Errno>
-    open_(Event event, std::uint64_t period, Task task) noexcept {
+    open_(Event event, SamplePeriod period, Task task) noexcept {
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
             detail::open_event_(detail::user_sample_attributes(event, period, task.children()), task.id()),
             [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> descriptor) noexcept {
@@ -228,7 +242,7 @@ class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
-mint_perf_event(Ctx const&, Event event, std::uint64_t period, Task task) noexcept {
+mint_perf_event(Ctx const&, Event event, SamplePeriod period, Task task) noexcept {
     return PerfEventDoor::open_(event, period, task).map([](PerfEventHandle handle) noexcept {
         return mint_linear<PerfEventHandle>(std::move(handle));
     });

@@ -1085,22 +1085,31 @@ read_tcp_option(Ctx const&, Borrow socket, TcpOption option,
     return detail::filled_part_(std::move(buffer), read);
 }
 
-// Sets the least retransmission timeout of a TCP socket in microseconds
-// (TCP_RTO_MIN_US).  A kernel with no such option gives enoprotoopt.
+// The least retransmission timeout of a TCP socket, in the microseconds of
+// TCP_RTO_MIN_US.
+using RetransmitTimeout = ::foundation::core::Quantity<::foundation::core::unit::Microsecond, std::uint32_t>;
+
+// The largest pacing rate of a socket, in the bytes per second of
+// SO_MAX_PACING_RATE.
+using PacingRate = ::foundation::core::Quantity<::foundation::core::unit::BytePerSecond, std::uint64_t>;
+
+// Sets the least retransmission timeout of a TCP socket (TCP_RTO_MIN_US).  A
+// kernel with no such option gives enoprotoopt.
 template <eff::IsExecCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx> && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_tcp_rto_min(Ctx const&, Borrow socket, std::uint32_t microseconds) noexcept {
+set_tcp_rto_min(Ctx const&, Borrow socket, RetransmitTimeout timeout) noexcept {
+    std::uint32_t const microseconds = timeout.raw();
     return detail::set_tcp_option_(detail::socket_descriptor_of(socket), TcpOption::rto_min_us, &microseconds,
                                    sizeof(microseconds));
 }
 
-// Sets the largest pacing rate of a socket in bytes per second
-// (SO_MAX_PACING_RATE).
+// Sets the largest pacing rate of a socket (SO_MAX_PACING_RATE).
 template <eff::IsExecCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx> && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_max_pacing_rate(Ctx const&, Borrow socket, std::uint64_t bytes_per_second) noexcept {
+set_max_pacing_rate(Ctx const&, Borrow socket, PacingRate rate) noexcept {
+    std::uint64_t const bytes_per_second = rate.raw();
     return detail::set_option_(detail::socket_descriptor_of(socket), detail::socket_level,
                                detail::max_pacing_rate_option, &bytes_per_second, sizeof(bytes_per_second));
 }

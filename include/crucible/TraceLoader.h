@@ -1135,9 +1135,9 @@ load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& 
     using Sized = ::fixy::Result<uint64_t, TraceLoadError>;
     CRUCIBLE_TRY(file_bytes, ::fixy::fs::file_size(io, source)
                                  .match(
-                                     [](int64_t size) noexcept -> Sized {
-                                         if (size < 0) return ::fixy::err(TraceLoadError::SizeUnknown);
-                                         return static_cast<uint64_t>(size);
+                                     [](::fixy::fs::FileOffset size) noexcept -> Sized {
+                                         if (size.raw() < 0) return ::fixy::err(TraceLoadError::SizeUnknown);
+                                         return static_cast<uint64_t>(size.raw());
                                      },
                                      [](::foundation::os::Errno error) noexcept -> Sized {
                                          ::fixy::report(::fixy::Sink::Err,

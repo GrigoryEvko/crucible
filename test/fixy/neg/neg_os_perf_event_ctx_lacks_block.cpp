@@ -18,6 +18,7 @@ using IoNondetCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Eff
 int main() {
     IoNondetCtx ctx{eff::testing::init()};
     perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
-    [[maybe_unused]] auto event = perf::mint_perf_event(ctx, migrations, 1, fixy::process::current_process(ctx));
+    [[maybe_unused]] auto event =
+        perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{1}, fixy::process::current_process(ctx));
     return 0;
 }

@@ -159,7 +159,7 @@ template <class Left, class Right>
 // The bytes of the file, from its start to its end, or no value when a read
 // fails.
 [[nodiscard]] inline ::fixy::Option<SeedBytes> read_seed(fs::FileOf<fs::read_only> const& file) noexcept {
-    std::int64_t const size = fs::file_size(kCtx, file.ref()).value_or(-1);
+    std::int64_t const size = fs::file_size(kCtx, file.ref()).value_or(fs::FileOffset{-1}).raw();
     if (size < 0) return ::fixy::none;
     SeedBytes buffer =
         ::fixy::mint_heap_array_zeroed<std::byte>(test_alloc(), ::fixy::ElementCount{static_cast<std::size_t>(size)});

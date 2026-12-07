@@ -385,7 +385,7 @@ template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsSocketOption<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PacingError>
 set_socket_pacing_rate(Ctx const& ctx, SocketFd fd, PositivePacingRate bytes_per_second) noexcept {
-    return ::fixy::net::set_max_pacing_rate(ctx, fd, bytes_per_second.value())
+    return ::fixy::net::set_max_pacing_rate(ctx, fd, ::fixy::net::PacingRate{bytes_per_second.value()})
         .map_err([](::foundation::os::Errno) noexcept { return PacingError::SetSockOptFailed; });
 }
 

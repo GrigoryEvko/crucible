@@ -227,11 +227,11 @@ struct LinkDumpRequest final {
         != foundation::os::Errno::einval) {
         return 30;
     }
-    auto const rto = fixy::net::set_tcp_rto_min(ctx, socket, 10000);
+    auto const rto = fixy::net::set_tcp_rto_min(ctx, socket, fixy::net::RetransmitTimeout{10000});
     if (rto.is_err() && rto.err().value_or(foundation::os::Errno{}) != foundation::os::Errno::enoprotoopt) return 26;
     // qemu user mode has no SO_MAX_PACING_RATE, and the door gives its
     // refusal.  A real kernel takes the option.
-    auto const pacing = fixy::net::set_max_pacing_rate(ctx, socket, 1000000);
+    auto const pacing = fixy::net::set_max_pacing_rate(ctx, socket, fixy::net::PacingRate{1000000});
     bool const is_emulator_refusal =
         kIsUnderEmulator && pacing.err().value_or(foundation::os::Errno{}) == foundation::os::Errno::enoprotoopt;
     if (pacing.is_err() && !is_emulator_refusal) return 27;

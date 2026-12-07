@@ -40,7 +40,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 
 // The size of a file, or -1 when the read of the size failed.
 [[nodiscard]] std::int64_t size_of(IoBlockCtx const& ctx, fs::TemporaryFile const& file) {
-    return fs::file_size(ctx, file.ref()).value_or(-1);
+    return fs::file_size(ctx, file.ref()).value_or(fs::FileOffset{-1}).raw();
 }
 
 // A file under /tmp opens for a write, and its size is the count of the

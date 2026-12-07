@@ -239,12 +239,13 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
     }
     TransferFiles files = std::move(made).expect("the doors made the two transfer files");
 
-    auto moved = fixy::io::zerocopy_transfer<Sendfile>(ctx, files.source.ref(), files.destination.ref(), kPayloadBytes);
+    auto moved = fixy::io::zerocopy_transfer<Sendfile>(ctx, files.source.ref(), files.destination.ref(),
+                                                       fixy::ByteCount{kPayloadBytes});
     if (moved.is_err()) {
         fixy::report(fixy::Sink::Err, "sendfile failed (errno {})\n", foundation::os::error_number_of(moved));
         return 1;
     }
-    std::size_t const moved_count = std::move(moved).expect("sendfile gave its count");
+    std::size_t const moved_count = std::move(moved).expect("sendfile gave its count").raw();
     if (moved_count != kPayloadBytes) {
         fixy::report(fixy::Sink::Err, "sendfile moved {} bytes of the {} asked for\n", moved_count, kPayloadBytes);
         return 1;
@@ -256,9 +257,9 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
 
     // A length past the end of the source moves the whole source and
     // stops there.  The count says where the source ended.
-    auto past_end =
-        fixy::io::zerocopy_transfer<Sendfile>(ctx, files.source.ref(), files.destination.ref(), 2 * kPayloadBytes);
-    if (std::move(past_end).value_or(0) != kPayloadBytes) {
+    auto past_end = fixy::io::zerocopy_transfer<Sendfile>(ctx, files.source.ref(), files.destination.ref(),
+                                                          fixy::ByteCount{2 * kPayloadBytes});
+    if (std::move(past_end).value_or(fixy::ByteCount{0}).raw() != kPayloadBytes) {
         std::fprintf(stderr, "a transfer past the end of the source did not stop at the end\n");
         return 1;
     }
@@ -267,9 +268,9 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
     // middle of the source moves the bytes of its second half.
     std::size_t const half = kPayloadBytes / 2;
     auto from_middle = fixy::io::zerocopy_transfer<Sendfile>(
-        ctx, files.source.ref(), files.destination.ref(), kPayloadBytes,
+        ctx, files.source.ref(), files.destination.ref(), fixy::ByteCount{kPayloadBytes},
         fixy::io::SourceOffsetOf{fs::FileOffset{static_cast<std::int64_t>(half)}});
-    if (std::move(from_middle).value_or(0) != half) {
+    if (std::move(from_middle).value_or(fixy::ByteCount{0}).raw() != half) {
         fixy::report(fixy::Sink::Err, "a transfer from the middle of the source did not stop at its end\n");
         return 1;
     }
@@ -307,8 +308,8 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
     }
     TransferFiles files = std::move(made).expect("the doors made the two transfer files");
 
-    auto moved =
-        fixy::io::zerocopy_transfer<CopyFileRange>(ctx, files.source.ref(), files.destination.ref(), kPayloadBytes);
+    auto moved = fixy::io::zerocopy_transfer<CopyFileRange>(ctx, files.source.ref(), files.destination.ref(),
+                                                            fixy::ByteCount{kPayloadBytes});
     if (moved.is_err()) {
         // copy_file_range refuses some filesystem pairs outright, and
         // which pairs it refuses has changed across kernels.
@@ -316,7 +317,7 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
                      foundation::os::error_number_of(moved));
         return 0;
     }
-    std::size_t const moved_count = std::move(moved).expect("copy_file_range gave its count");
+    std::size_t const moved_count = std::move(moved).expect("copy_file_range gave its count").raw();
     if (moved_count != kPayloadBytes) {
         fixy::report(fixy::Sink::Err, "copy_file_range moved {} bytes of the {} asked for\n", moved_count,
                      kPayloadBytes);
@@ -332,10 +333,10 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
     std::size_t const half = kPayloadBytes / 2;
     std::size_t const placed_at = 4 * kPayloadBytes;
     auto placed = fixy::io::zerocopy_transfer<CopyFileRange>(
-        ctx, files.source.ref(), files.destination.ref(), half,
+        ctx, files.source.ref(), files.destination.ref(), fixy::ByteCount{half},
         fixy::io::SourceOffsetOf{fs::FileOffset{static_cast<std::int64_t>(half)}},
         fixy::io::DestinationOffsetOf{fs::FileOffset{static_cast<std::int64_t>(placed_at)}});
-    if (std::move(placed).value_or(0) != half) {
+    if (std::move(placed).value_or(fixy::ByteCount{0}).raw() != half) {
         fixy::report(fixy::Sink::Err, "a copy with two offsets did not move the second half of the source\n");
         return 1;
     }
@@ -402,7 +403,8 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                     }
                     fixy::net::SocketHandle<TcpStream> const socket =
                         fixy::net::mint_socket<TcpStream>(ctx).expect("the test makes a socket").consume();
-                    auto const moved = fixy::io::zerocopy_transfer<Sendfile>(ctx, source.ref(), socket.ref(), 64);
+                    auto const moved =
+                        fixy::io::zerocopy_transfer<Sendfile>(ctx, source.ref(), socket.ref(), fixy::ByteCount{64});
                     if (moved.err().value_or(foundation::os::Errno{}) != foundation::os::Errno::epipe) {
                         fixy::fatal("a sendfile to a socket with no peer did not give epipe");
                     }

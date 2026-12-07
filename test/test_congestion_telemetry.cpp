@@ -357,7 +357,7 @@ void test_live_tcp_info() {
     // enoprotoopt.  The emulator also answers TCP_INFO with the four bytes of
     // an int, so the harvest has no struct to read.  A real kernel takes the
     // option and gives the full struct.
-    auto const pacing = ::fixy::net::set_max_pacing_rate(test_ctx, fd, 1000000);
+    auto const pacing = ::fixy::net::set_max_pacing_rate(test_ctx, fd, ::fixy::net::PacingRate{1000000});
     if (kIsUnderEmulator && pacing.err().value_or(::foundation::os::Errno{}) == ::foundation::os::Errno::enoprotoopt) {
         ::fixy::report(::fixy::Sink::Out, "  test_live_tcp_info: SKIPPED (qemu-user has no SO_MAX_PACING_RATE)\n");
         return;

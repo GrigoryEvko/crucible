@@ -8307,12 +8307,18 @@ fixy_test(test_os_perf_event)
 fixy_neg_compile_test(neg_process_identity_read_without_nondet
   "no matching function for call to .current_process\\(const fixy::BgCompileCtx&\\)."
   "R = foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Nondet>")
+fixy_neg_compile_test(neg_os_perf_event_period_of_a_plain_number
+  "no matching function for call"
+  "neg_os_perf_event_period_of_a_plain_number.cpp:17:")
+fixy_neg_compile_test(neg_os_socket_pacing_rate_of_a_plain_number
+  "no matching function for call"
+  "neg_os_socket_pacing_rate_of_a_plain_number.cpp:18:")
 fixy_neg_compile_test(neg_os_perf_event_ctx_lacks_block
   "no matching function for call"
-  "mint_perf_event\\(\\{anonymous\\}::IoNondetCtx&, const fixy::perf::Event&, int, fixy::process::ProcessId\\)")
+  "mint_perf_event\\(\\{anonymous\\}::IoNondetCtx&, const fixy::perf::Event&, fixy::perf::SamplePeriod, fixy::process::ProcessId\\)")
 fixy_neg_compile_test(neg_os_perf_event_ctx_lacks_io
   "no matching function for call"
-  "mint_perf_event\\(\\{anonymous\\}::BlockOnlyCtx&, const fixy::perf::Event&, int, fixy::process::ProcessId\\)")
+  "mint_perf_event\\(\\{anonymous\\}::BlockOnlyCtx&, const fixy::perf::Event&, fixy::perf::SamplePeriod, fixy::process::ProcessId\\)")
 # The read of a count needs a context that admits the row of a read.
 fixy_neg_compile_test(neg_os_perf_event_read_count_ctx_lacks_block
   "no matching function for call"

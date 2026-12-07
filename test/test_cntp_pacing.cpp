@@ -60,7 +60,9 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 [[nodiscard]] bool is_emulator_refusal(::fixy::TestRunnerCtx const& test_ctx, cntp::SocketFd fd,
                                        cntp::PositivePacingRate rate) {
     if (!kIsUnderEmulator) return false;
-    return ::fixy::net::set_max_pacing_rate(test_ctx, fd, rate.value()).err().value_or(::foundation::os::Errno{})
+    return ::fixy::net::set_max_pacing_rate(test_ctx, fd, ::fixy::net::PacingRate{rate.value()})
+               .err()
+               .value_or(::foundation::os::Errno{})
         == ::foundation::os::Errno::enoprotoopt;
 }
 

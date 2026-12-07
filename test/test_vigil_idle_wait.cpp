@@ -161,7 +161,7 @@ void test_idle_pipeline_runs_few_instructions() {
     const fixy::TestRunnerCtx runner{foundation::effects::testing::test()};
     const fixy::perf::Event instructions = fixy::perf::hardware_event(fixy::perf::HardwareEvent::instructions);
     const fixy::perf::Task process{fixy::process::current_thread(runner), fixy::perf::Children::included};
-    fixy::perf::mint_perf_event(runner, instructions, 0, process)
+    fixy::perf::mint_perf_event(runner, instructions, fixy::perf::SamplePeriod{0}, process)
         .match(
             [&runner](fixy::Linear<fixy::perf::PerfEventHandle> opened) noexcept {
                 const fixy::perf::PerfEventHandle counter = std::move(opened).consume();

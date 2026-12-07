@@ -185,7 +185,7 @@ template <class Ctx, class AppendFile>
 [[nodiscard]] ::fixy::Option<::fixy::fs::FileOffset>
 cut_torn_record_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText path,
                  AppendFile const& file) noexcept {
-    const std::int64_t size = ::fixy::fs::file_size(ctx, file.ref()).value_or(-1);
+    const std::int64_t size = ::fixy::fs::file_size(ctx, file.ref()).value_or(::fixy::fs::FileOffset{-1}).raw();
     if (size < 0) return ::fixy::none;
     if (size == 0) return ::fixy::some(::fixy::fs::FileOffset{0});
     using ReadFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
@@ -435,7 +435,7 @@ read_batch_at_(Ctx const& ctx, ::foundation::effects::Alloc allocation, ::fixy::
     CRUCIBLE_TRY(opened, ::fixy::fs::mint_file_at<::fixy::fs::read_only>(ctx, dir.ref(), path)
                              .map_err([](::foundation::os::Errno) noexcept { return LoadError::file_open_failed; }));
     const ::fixy::fs::FileOf<::fixy::fs::read_only> file = std::move(opened).consume();
-    const std::int64_t size = ::fixy::fs::file_size(ctx, file.ref()).value_or(0);
+    const std::int64_t size = ::fixy::fs::file_size(ctx, file.ref()).value_or(::fixy::fs::FileOffset{0}).raw();
     if (size <= 0 || static_cast<std::uint64_t>(size) > maximum) {
         return ::fixy::err(LoadError::file_size);
     }

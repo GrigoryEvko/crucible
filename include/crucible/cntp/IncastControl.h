@@ -171,10 +171,11 @@ template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsSocketOption<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, IncastError> set_socket_rto_min_usec(Ctx const& ctx, SocketFd fd,
                                                                                 PositiveRtoMinUsec rto_min) noexcept {
-    return ::fixy::net::set_tcp_rto_min(ctx, fd, rto_min.value()).map_err([](::foundation::os::Errno error) noexcept {
-        bool const is_unsupported = error == ::foundation::os::Errno::enoprotoopt;
-        return is_unsupported ? IncastError::UnsupportedRtoMinSockOpt : IncastError::SetRtoMinFailed;
-    });
+    return ::fixy::net::set_tcp_rto_min(ctx, fd, ::fixy::net::RetransmitTimeout{rto_min.value()})
+        .map_err([](::foundation::os::Errno error) noexcept {
+            bool const is_unsupported = error == ::foundation::os::Errno::enoprotoopt;
+            return is_unsupported ? IncastError::UnsupportedRtoMinSockOpt : IncastError::SetRtoMinFailed;
+        });
 }
 
 // A config with a choice of congestion control first asks the kernel whether

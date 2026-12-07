@@ -199,12 +199,14 @@ void keeps_its_size_for_each_open(IoBlockCtx const& ctx, perm::Permission<Sealed
                      foundation::os::error_number(again.error));
         return;
     }
-    CRUCIBLE_TEST_ASSERT(kTest, fs::file_size(ctx, again.file.ref()).value_or(-1) == kMemoryBytes);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         fs::file_size(ctx, again.file.ref()).value_or(fs::FileOffset{-1}).raw() == kMemoryBytes);
     for (std::int64_t const shorter : fixy::FixedArray<std::int64_t, 3>{0, 1, kMemoryBytes - 1}) {
         Errno const refused = fs::set_file_size(ctx, again.file.ref(), fs::FileOffset{shorter}).err().value_or(Errno{});
         CRUCIBLE_TEST_ASSERT(kTest, refused == Errno::eperm);
     }
-    CRUCIBLE_TEST_ASSERT(kTest, fs::file_size(ctx, again.file.ref()).value_or(-1) == kMemoryBytes);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         fs::file_size(ctx, again.file.ref()).value_or(fs::FileOffset{-1}).raw() == kMemoryBytes);
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 17) && shares_a_word(second, first, 1, 19));
 
     CRUCIBLE_TEST_ASSERT(kTest, fs::set_file_size(ctx, again.file.ref(), fs::FileOffset{kMemoryBytes + 4096}).is_ok());

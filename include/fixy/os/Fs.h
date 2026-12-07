@@ -1732,9 +1732,11 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
 // Not mints: these act on an existing handle and synthesize nothing.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] inline ::foundation::core::Result<std::int64_t, ::foundation::os::Errno>
+[[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
 file_size(Ctx const&, FileRef<Rights> file) noexcept {
-    return detail::file_size_(::fixy::os::detail::HandleDoor::descriptor_of(file));
+    return detail::file_size_(::fixy::os::detail::HandleDoor::descriptor_of(file)).map([](std::int64_t bytes) noexcept {
+        return FileOffset{bytes};
+    });
 }
 
 // Reads into the run of a frame from the byte offset of the file, until the

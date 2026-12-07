@@ -210,7 +210,8 @@ namespace {
                 continue;
             }
             for (uint32_t const type : dynamic_type) {
-                perf_event = ::fixy::perf::Event{.type = type, .config = 0};
+                perf_event =
+                    ::fixy::perf::Event{.type = ::fixy::perf::PmuType{type}, .config = ::fixy::perf::EventConfig{0}};
             }
         }
 
@@ -234,7 +235,7 @@ namespace {
         // process on every CPU that the kernel schedules it on.
         const uint64_t effective_period = resolve_period(event.period_class, event.sample_period);
         ::fixy::perf::PerfEventHandle descriptor =
-            ::fixy::perf::mint_perf_event(ctx, perf_event, effective_period, process)
+            ::fixy::perf::mint_perf_event(ctx, perf_event, ::fixy::perf::SamplePeriod{effective_period}, process)
                 .match(
                     [](::fixy::Linear<::fixy::perf::PerfEventHandle> opened) noexcept -> ::fixy::perf::PerfEventHandle {
                         return std::move(opened).consume();
@@ -273,7 +274,7 @@ namespace {
 
         if (verbose()) {
             ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample attached {} type={} config={} period={}\n",
-                           event.friendly_name, perf_event.type, perf_event.config, effective_period);
+                           event.friendly_name, perf_event.type.raw(), perf_event.config.raw(), effective_period);
         }
     }
 

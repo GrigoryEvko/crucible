@@ -192,7 +192,8 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         std::fprintf(stderr, "write_full failed (errno %d)\n", errno_of(written));
         return 1;
     }
-    if (fs::file_size(ctx, writer.file.ref()).value_or(-1) != static_cast<std::int64_t>(kPayloadBytes)) {
+    if (fs::file_size(ctx, writer.file.ref()).value_or(fs::FileOffset{-1}).raw()
+        != static_cast<std::int64_t>(kPayloadBytes)) {
         std::fprintf(stderr, "file_size did not report the bytes that write_full put\n");
         return 1;
     }
@@ -338,7 +339,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         return 1;
     }
     if (fs::set_file_size(ctx, appender.file.ref(), fs::FileOffset{5}).is_err()
-        || fs::file_size(ctx, appender.file.ref()).value_or(-1) != 5
+        || fs::file_size(ctx, appender.file.ref()).value_or(fs::FileOffset{-1}).raw() != 5
         || fs::write_full(ctx, appender.file.ref(), core::TextView{"ab"}).is_err()) {
         fixy::report(fixy::Sink::Err, "set_file_size did not cut the file of the append open to 5 bytes\n");
         return 1;
@@ -408,7 +409,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         return 1;
     }
     Opened<ReadOnlyFile> const reader = opened_of(fs::mint_file_at<fs::read_only>(ctx, root, "exclusive"));
-    if (reader.error_number != 0 || fs::file_size(ctx, reader.file.ref()).value_or(-1) != 3) {
+    if (reader.error_number != 0 || fs::file_size(ctx, reader.file.ref()).value_or(fs::FileOffset{-1}).raw() != 3) {
         fixy::report(fixy::Sink::Err, "the refused exclusive open changed the file of the first open\n");
         return 1;
     }

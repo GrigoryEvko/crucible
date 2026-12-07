@@ -16,6 +16,7 @@ using BlockOnlyCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Ef
 int main() {
     BlockOnlyCtx ctx{eff::testing::test()};
     perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
-    [[maybe_unused]] auto event = perf::mint_perf_event(ctx, migrations, 1, fixy::process::ProcessId{1});
+    [[maybe_unused]] auto event =
+        perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{1}, fixy::process::ProcessId{1});
     return 0;
 }

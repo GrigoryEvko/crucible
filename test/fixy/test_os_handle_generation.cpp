@@ -78,7 +78,7 @@ template <typename T>
 
 // The size of the file of a Handle, or -1 when the read of the size failed.
 [[nodiscard]] std::int64_t size_of(IoBlockCtx const& ctx, fs::TemporaryFile const& file) {
-    return fs::file_size(ctx, file.ref()).value_or(-1);
+    return fs::file_size(ctx, file.ref()).value_or(fs::FileOffset{-1}).raw();
 }
 
 // Reports the case and the door that answered through a borrow of a closed
