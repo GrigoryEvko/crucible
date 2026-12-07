@@ -222,9 +222,9 @@ private:
 // stages state the capacities of those channels.
 //
 // A proof of the base holds some ends at each call: RecordProof the publish
-// of the head of the ring, and PublishStage the bump of the count, the serve
-// of the mailbox and the region callback.  The drain end of the ring has no
-// proof, so the loop states it and no call checks it.
+// of the head of the ring, DrainStage each pop of the drain end of the ring
+// (DrainTraceRingFn), and PublishStage the bump of the count, the serve of
+// the mailbox and the region callback.
 //
 // These cells wait on nothing, so the loop holds no end of them: the metadata
 // log, which gives an op no records when it is full and releases its tail
@@ -502,10 +502,12 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
     });
 }
 
-// The foreground appends the records of an op before its ring entry, so a
-// ring that refuses the entry leaves records that no op names.  A later
-// valid index is then past the cursor, and the records between the two are
-// dead.  The floor passes them with the next op.
+// The record path reserves the slot of the ring before the log takes the
+// records of an op (TraceRing::try_record), so a full ring refuses the op
+// before the log takes its records.  Only an append to the log alone, such
+// as in a test, leaves records that no op names.  A later valid index is
+// then past the cursor, and the records between the two are dead.  The
+// floor passes them with the next op.
 MetaIndex BackgroundThread::DetectState::take_record_start(DetectStage const& /*stage*/, TraceRing::Entry const& entry,
                                                            MetaIndex meta_start) noexcept {
     if (!meta_start.is_valid()) return meta_cursor;
