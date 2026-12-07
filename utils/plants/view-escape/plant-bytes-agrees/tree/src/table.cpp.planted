@@ -1,0 +1,74 @@
+// The two engines of "an array of a type is byte storage" give one answer:
+// is_byte_storage_ of foundation/core/TypeParts.h, which the static_asserts
+// state for the array of each node, and the raw block of route.cpp, which
+// puts an owner that keeps its blocks on the route of each result.  Each owner
+// holds an int, and a call with no body that takes the owner ends a borrow of
+// an int of a block only when the plugin reads the block as raw bytes.  So the
+// lines name the nodes of raw bytes, and a type whose two answers differ adds
+// or drops a line.  A union is the one known difference: the base reads it as
+// storage of a value of a type argument, and the plugin reads the types of
+// its members, which name no int.
+#include <foundation/PlantedBlocks.h>
+#include <foundation/core/TypeParts.h>
+
+#include <cstddef>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+static_assert(fc::detail::is_byte_storage_(^^char[64]) && fc::detail::is_byte_storage_(^^signed char[64]));
+static_assert(fc::detail::is_byte_storage_(^^unsigned char[64]) && fc::detail::is_byte_storage_(^^std::byte[64]));
+static_assert(!fc::detail::is_byte_storage_(^^char8_t[64]) && !fc::detail::is_byte_storage_(^^short[64]));
+static_assert(fc::detail::is_byte_storage_(^^fc::Floats));
+
+void change(fc::CharBlocks& blocks) noexcept;
+int read_chars(fc::CharBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+void change(fc::ScharBlocks& blocks) noexcept;
+int read_signed_chars(fc::ScharBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+void change(fc::UcharBlocks& blocks) noexcept;
+int read_unsigned_chars(fc::UcharBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+void change(fc::Char8Blocks& blocks) noexcept;
+int read_char8s(fc::Char8Blocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+void change(fc::ByteBlocks& blocks) noexcept;
+int read_bytes(fc::ByteBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+void change(fc::ShortBlocks& blocks) noexcept;
+int read_shorts(fc::ShortBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+void change(fc::UnionBlocks& blocks) noexcept;
+int read_unions(fc::UnionBlocks& blocks) noexcept {
+    int const& value = blocks.at(0);
+    change(blocks);
+    return value;
+}
+
+}  // namespace planted

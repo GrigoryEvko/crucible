@@ -1,0 +1,30 @@
+# The two engines of "an array of a type is byte storage" give one answer for
+# each node of the table: is_byte_storage_ of foundation/core/TypeParts.h,
+# which the static_asserts of the unit table state, and the raw block of
+# route.cpp, which puts an owner that keeps its blocks on the route of each
+# result.  Each owner holds an int, and a read of an int of a block after a
+# call with no body that takes the owner is a stale borrow only when the
+# plugin reads the block as raw.  So the four lines name the arrays of char
+# (29), signed char (36), unsigned char (43) and std::byte (57).  An array of
+# char8_t (50) and of short (64) gives no line, as the base reads them.  The
+# union node (71) is the known difference: the base reads a union as storage
+# of a value of a type argument, and the plugin reads the types of its
+# members, which name no int.  The plugin of main read only unsigned char and
+# std::byte as raw bytes, so it gave no line at 29 and 36: an array of char
+# that a placement new fills held an object that the rule did not follow.
+# Each owner is a class of its own, because a type argument of an owner is an
+# element, and the bytes of an element are no raw block.  The static_assert
+# names std::byte, a line of the rule quarantine.
+
+compile table src/table.cpp
+flag table -freflection
+exit table fail
+finding table quarantine std-entity src/table.cpp:21:104 | std::byte
+finding table view-escape stale-borrow src/table.cpp:29:12 | borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+finding table view-escape stale-borrow src/table.cpp:36:12 | borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+finding table view-escape stale-borrow src/table.cpp:43:12 | borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+finding table view-escape stale-borrow src/table.cpp:57:12 | borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+error table src/table.cpp:29 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+error table src/table.cpp:36 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+error table src/table.cpp:43 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit
+error table src/table.cpp:57 | this use reads a borrow of blocks in value after a call of planted::change with blocks, which reaches a function with no body in this unit

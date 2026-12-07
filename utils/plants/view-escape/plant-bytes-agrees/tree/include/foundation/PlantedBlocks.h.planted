@@ -1,0 +1,109 @@
+// Owners of the base that keep their blocks: a list of nodes, each node an
+// array of one element type, and a list of nodes that hold a union.  Each
+// owner holds an int too, so the type of a result does not tell that the
+// result names a block.  An owner names no node by a type argument, because
+// the bytes of an element are no raw block.
+#pragma once
+
+#include <foundation/core/Array.h>
+#include <foundation/core/Owner.h>
+
+namespace foundation::core {
+
+struct CharNode final {
+    FixedArray<char, 64> elements{};
+};
+
+class [[= owns_its_storage{}]] CharBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<CharNode> nodes_{};
+    int count_ = 0;
+};
+
+struct ScharNode final {
+    FixedArray<signed char, 64> elements{};
+};
+
+class [[= owns_its_storage{}]] ScharBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<ScharNode> nodes_{};
+    int count_ = 0;
+};
+
+struct UcharNode final {
+    FixedArray<unsigned char, 64> elements{};
+};
+
+class [[= owns_its_storage{}]] UcharBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<UcharNode> nodes_{};
+    int count_ = 0;
+};
+
+struct Char8Node final {
+    FixedArray<char8_t, 64> elements{};
+};
+
+class [[= owns_its_storage{}]] Char8Blocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<Char8Node> nodes_{};
+    int count_ = 0;
+};
+
+struct ByteNode final {
+    FixedArray<std::byte, 64> elements{};
+};
+
+class [[= owns_its_storage{}]] ByteBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<ByteNode> nodes_{};
+    int count_ = 0;
+};
+
+struct ShortNode final {
+    FixedArray<short, 64> elements{};
+};
+
+class [[= owns_its_storage{}]] ShortBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<ShortNode> nodes_{};
+    int count_ = 0;
+};
+
+union Floats {
+    float single;
+    double twice;
+};
+
+struct UnionNode final {
+    Floats cell{};
+};
+
+class [[= owns_its_storage{}]] UnionBlocks final {
+public:
+    int const& at(unsigned long position) const& noexcept;
+
+private:
+    HeapArray<UnionNode> nodes_{};
+    int count_ = 0;
+};
+
+}  // namespace foundation::core

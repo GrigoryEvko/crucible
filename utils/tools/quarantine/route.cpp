@@ -73,7 +73,7 @@
 //     can keep an object of each type in a raw block.  Then it is on the route of each result, also when a part of the
 //     argument has the type of a target.  A block is raw when a pointer of the owner
 //     names bytes or void, and when a class behind a pointer holds an array of
-//     bytes.  A type argument of the owner is an element.  The bytes of an element
+//     bytes or of char or signed char.  A type argument of the owner is an element.  The bytes of an element
 //     are no raw block, so a list of elements is on the route of its elements only.
 //     An owner with no pointer keeps the address of its blocks as a number, so its
 //     blocks are raw.  The state of such an owner is each part by value that holds its
@@ -847,7 +847,12 @@ void read_blocks(tree type, const TypeSet& elements, Blocks& blocks, Visits& vis
     if (object == NULL_TREE || has_id(elements, TYPE_UID(object))) {
         return;
     }
-    if (is_raw_byte(object)) {
+    // An array of char or of signed char is storage too: C++ lets only unsigned
+    // char and std::byte provide storage, but a placement new into an array of
+    // char is a common idiom, and is_byte_storage_ of
+    // foundation/core/TypeParts.h reads the four types as storage.
+    bool const is_storage_byte = is_raw_byte(object) || object == char_type_node || object == signed_char_type_node;
+    if (is_storage_byte) {
         blocks.are_raw = blocks.are_raw || TREE_CODE(type) == ARRAY_TYPE;
         return;
     }
