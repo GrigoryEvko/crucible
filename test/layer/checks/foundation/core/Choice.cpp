@@ -1444,6 +1444,82 @@ static_assert(sizeof(OneOf<std::uint8_t, std::uint16_t>) == 4 && sizeof(OneOf<Ow
 static_assert(sizeof(OneOf<OwnedByte, Code>) == 3 && sizeof(OneOf<Token, std::uint32_t>) == 8);
 static_assert(sizeof(OneOf<TokenByte, Code>) == (::foundation::has_test_oracles ? 4 : 3));
 
+// ── The tail of a tag ─────────────────────────────────────────────────
+
+// True when the parts of a slot fill it: each part that holds a byte starts
+// where the part before it ends, and the last one ends at the size of the
+// slot.  So the slot holds no padding byte between or after its parts.
+// Linear in the members of the slot.
+consteval bool parts_fill_slot_(std::meta::info slot) {
+    std::size_t end = 0;
+    for (std::size_t index = 0; index < member_count(slot); ++index) {
+        std::meta::info const part = member_type_at(slot, index);
+        if (std::meta::is_empty_type(part)) continue;
+        if (member_offset_at(slot, index) != end) return false;
+        end += std::meta::size_of(part);
+    }
+    return end == std::meta::size_of(slot);
+}
+
+// An owner of eight bytes, so the tag and the lend count leave six bytes of
+// the alignment, and an owner of two words.
+struct OwnedWord {
+    std::uint64_t handle = 0;
+    constexpr explicit OwnedWord(std::uint64_t value) noexcept : handle{value} {}
+    constexpr OwnedWord(OwnedWord&& other) noexcept : handle{other.handle} { other.handle = 0; }
+    OwnedWord(OwnedWord const&) = delete;
+    OwnedWord& operator=(OwnedWord const&) = delete;
+    OwnedWord& operator=(OwnedWord&&) = delete;
+    constexpr ~OwnedWord() {}
+};
+struct OwnedPair {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    constexpr explicit OwnedPair(std::uint64_t value) noexcept : first{value}, second{value} {}
+    constexpr OwnedPair(OwnedPair&& other) noexcept : first{other.first}, second{other.second} { other.first = 0; }
+    OwnedPair(OwnedPair const&) = delete;
+    OwnedPair& operator=(OwnedPair const&) = delete;
+    OwnedPair& operator=(OwnedPair&&) = delete;
+    constexpr ~OwnedPair() {}
+};
+static_assert(option_form_of<OwnedWord> == OptionForm::owning && option_form_of<OwnedPair> == OptionForm::owning);
+// An owner aligned to 32 bytes, so the tail holds whole words too.
+struct alignas(32) OwnedLine {
+    std::uint64_t handle = 0;
+    constexpr explicit OwnedLine(std::uint64_t value) noexcept : handle{value} {}
+    constexpr OwnedLine(OwnedLine&& other) noexcept : handle{other.handle} { other.handle = 0; }
+    OwnedLine(OwnedLine const&) = delete;
+    OwnedLine& operator=(OwnedLine const&) = delete;
+    OwnedLine& operator=(OwnedLine&&) = delete;
+    constexpr ~OwnedLine() {}
+};
+static_assert(parts_fill_slot_(^^OptionSlot<OwnedLine>) && parts_fill_slot_(^^SumSlot<Code, OwnedLine>));
+static_assert(sizeof(Option<OwnedLine>) == 64 && sizeof(Result<OwnedLine, Code>) == 64);
+
+// The owning Option and the owning sum name the bytes after the tag, at each
+// alignment of the storage, with a linear alternative and without one.
+static_assert(parts_fill_slot_(^^OptionSlot<OwnedByte>) && parts_fill_slot_(^^OptionSlot<Owner>));
+static_assert(parts_fill_slot_(^^OptionSlot<Token>) && parts_fill_slot_(^^OptionSlot<OwnedWord>));
+static_assert(parts_fill_slot_(^^OptionSlot<OwnedPair>) && parts_fill_slot_(^^OptionSlot<TokenByte>));
+static_assert(parts_fill_slot_(^^SumSlot<Code, OwnedByte>) && parts_fill_slot_(^^SumSlot<Code, Owner>));
+static_assert(parts_fill_slot_(^^SumSlot<Code, Token>) && parts_fill_slot_(^^SumSlot<Code, OwnedWord>));
+static_assert(parts_fill_slot_(^^SumSlot<Code, OwnedPair>) && parts_fill_slot_(^^SumSlot<Code, TokenByte>));
+static_assert(parts_fill_slot_(^^SumSlot<OwnedWord, std::uint32_t, Code16>));
+static_assert(sizeof(Option<OwnedWord>) == 16 && sizeof(Result<OwnedWord, Code>) == 16);
+static_assert(sizeof(Option<OwnedPair>) == 24 && sizeof(Result<OwnedPair, Code>) == 24);
+
+// The constructors and the move of an owning sum start the parts over the
+// zero words in a constant evaluation too.
+consteval bool moves_owning_sum_() {
+    Result<OwnedWord, Code> held{OwnedWord{7}};
+    Result<OwnedWord, Code> moved{static_cast<Result<OwnedWord, Code>&&>(held)};
+    Result<OwnedWord, Code> failed{err(Code::closed)};
+    Result<OwnedWord, Code> moved_error{static_cast<Result<OwnedWord, Code>&&>(failed)};
+    return moved.is_ok() && static_cast<Result<OwnedWord, Code>&&>(moved).expect("a value").handle == 7
+        && !moved_error.is_ok();
+}
+static_assert(moves_owning_sum_());
+
 // A linear payload has no value_or().  The loop of a niche or a plain Option
 // takes the const cursor, also of an Option that is not const.  An owning
 // Option, of a linear payload or of an owner, has no loop, because a cursor

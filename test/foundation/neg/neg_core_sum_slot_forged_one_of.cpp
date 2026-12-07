@@ -19,7 +19,7 @@ template <class... Ts>
 class OneOf {
 public:
     detail::SumSlot<Ts...> slot_;
-    [[nodiscard]] unsigned char tag() const noexcept { return slot_.tag_; }
+    [[nodiscard]] unsigned char tag() const noexcept { return static_cast<unsigned char>(slot_.row_size_); }
 };
 }  // namespace foundation::core
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

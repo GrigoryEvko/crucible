@@ -3423,7 +3423,7 @@ foundation_neg_compile_test(neg_core_text_niche_key_forged
   "error: redefinition of .class foundation::core::niche_key<T>."
   "Choice\\.h:[0-9]+:[0-9]+: note: previous definition of .class foundation::core::niche_key<T>.")
 foundation_neg_compile_test(neg_core_sum_slot_forged_one_of
-  "error: .unsigned char foundation::core::detail::SumSlotOf<false, Owner, int>::tag_. is private within this context"
+  "error: .constexpr const std::size_t foundation::core::detail::SumSlotOf<false, Owner, int>::row_size_. is private within this context"
   "Choice\\.h:[0-9]+:[0-9]+: note: declared private here")
 foundation_neg_compile_test(neg_core_one_of_owning_copied
   "use of deleted function .foundation::core::OneOf<Owner, int>::OneOf\\(const foundation::core::OneOf<Owner, int>&\\)."

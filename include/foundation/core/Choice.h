@@ -2941,6 +2941,97 @@ struct ZeroWords<Word, 1> {
     Word first_ = 0;
 };
 
+// Tail of a tag
+//   An owning slot puts its tag (the flag of an owning Option) and its lend
+//   count after the storage.  The alignment of the storage then leaves bytes
+//   up to the end of the slot, the tail of the tag.  Each slot names these
+//   bytes, and each constructor writes them as zero.  So the slot holds no
+//   padding byte, and a sum of a payload with no padding byte has none (the
+//   rule padded-list counts a padding byte of each element of a long list).
+//   The owning Option names them as TailBytes, its last member.  The owning
+//   sum puts its parts over zero words (SumSlotOf), because its move copies
+//   the tag, and GCC folds zero words under a copied byte into one store but
+//   not a zero tail after it.
+//
+//   TailBytes holds bytes, so its alignment is one, and it starts right after
+//   the lend count.  A count below eight is one class of bytes, and a larger
+//   count is a tree of two halves, as ZeroWords is.  GCC merges the zero
+//   bytes into wide stores.  The parts are private, so TailBytes is no
+//   aggregate, and a slot builds it with its default constructor and no
+//   braced list.  A braced list of an aggregate in the default constructor of
+//   an owning Option made the rule must-consume read a default Option of a
+//   linear payload as one that can be full.
+template <std::size_t Count>
+class TailBytes {
+    TailBytes<Count / 2> low_{};
+    TailBytes<Count - Count / 2> high_{};
+};
+
+template <>
+class TailBytes<0> {};
+
+template <>
+class TailBytes<1> {
+    unsigned char first_ = 0;
+};
+
+template <>
+class TailBytes<2> {
+    unsigned char first_ = 0;
+    unsigned char second_ = 0;
+};
+
+template <>
+class TailBytes<3> {
+    unsigned char first_ = 0;
+    unsigned char second_ = 0;
+    unsigned char third_ = 0;
+};
+
+template <>
+class TailBytes<4> {
+    unsigned char first_ = 0;
+    unsigned char second_ = 0;
+    unsigned char third_ = 0;
+    unsigned char fourth_ = 0;
+};
+
+template <>
+class TailBytes<5> {
+    unsigned char first_ = 0;
+    unsigned char second_ = 0;
+    unsigned char third_ = 0;
+    unsigned char fourth_ = 0;
+    unsigned char fifth_ = 0;
+};
+
+template <>
+class TailBytes<6> {
+    unsigned char first_ = 0;
+    unsigned char second_ = 0;
+    unsigned char third_ = 0;
+    unsigned char fourth_ = 0;
+    unsigned char fifth_ = 0;
+    unsigned char sixth_ = 0;
+};
+
+template <>
+class TailBytes<7> {
+    unsigned char first_ = 0;
+    unsigned char second_ = 0;
+    unsigned char third_ = 0;
+    unsigned char fourth_ = 0;
+    unsigned char fifth_ = 0;
+    unsigned char sixth_ = 0;
+    unsigned char seventh_ = 0;
+};
+
+// The count of the tail bytes after Head bytes in a slot of the alignment
+// Align: the bytes up to the next multiple of Align.
+[[nodiscard]] consteval std::size_t tail_count_of_(std::size_t head, std::size_t align) noexcept {
+    return (align - head % align) % align;
+}
+
 // How an alternative of a plain sum fills the bytes of the storage that its
 // value does not hold (SumSlotOf tells which).
 enum class ZeroFill : unsigned char {
@@ -2958,7 +3049,8 @@ enum class ZeroFill : unsigned char {
 // tells how the alternative writes the storage bytes that its value does not
 // hold, so a copy of the sum reads no byte that no constructor wrote
 // (SumSlotOf tells when).  Width is the alignment of the storage, at most eight bytes.
-// Only the slot of a plain sum reads the value.
+// Only the slot of a plain sum reads the value.  The slot of an owning sum
+// holds its tag in the same form (the tail of a tag).
 template <class T, std::size_t Size, std::size_t Width, ZeroFill Fill>
 class PlainAlternative {
     T value_;
@@ -3154,6 +3246,17 @@ public:
     ~SumSlotOf() = default;
 };
 
+// The parts of an owning sum after its storage: the tag, the lend count, and
+// the spent mark, which holds a byte only in a test build.  The parts hold
+// the tag, so they carry the mark closed_tag.  One class serves each sum of
+// one spent mark, so a sum adds no class of its own.
+template <class SpentMark>
+struct[[= ::foundation::core::closed_tag{}]] OwningTagParts {
+    unsigned char tag_;
+    mutable SumLends lends_{};
+    [[no_unique_address]] SpentMark is_spent_{false};
+};
+
 // The slot of a sum with an alternative that owns something.  The slot is
 // move-only.  A move builds the active alternative from the active
 // alternative of the source, and the source keeps its moved-from
@@ -3182,16 +3285,32 @@ class[[= ::foundation::core::closed_tag{}]] SumSlotOf<false, Ts...> {
         return is_linear;
     }
 
+    using SpentMark = OracleCell<bool, has_linear_alternative_>;
+
+    using TagParts = OwningTagParts<SpentMark>;
+    static_assert(alignof(TagParts) == 1, "the parts after the storage of an owning sum are bytes");
+
+    // The row of the tag: the parts, and the bytes after them up to the end
+    // of the alignment of the storage (the tail of a tag).
+    static constexpr std::size_t row_width_ = alignof(Alternatives<Ts...>) < 8 ? alignof(Alternatives<Ts...>) : 8;
+    static constexpr std::size_t row_size_ =
+        sizeof(TagParts) + tail_count_of_(sizeof(TagParts), alignof(Alternatives<Ts...>));
+    // The row holds the parts as an alternative under zero words
+    // (PlainAlternative): each constructor writes the zero words over the row
+    // first, and then starts the parts over the first bytes.  The parts are
+    // the active member, and the bytes after them keep the zero words.  GCC
+    // then folds the zero words into the store of the tag, also for a tag that
+    // a move copies.  A row with no tail holds the parts alone.
+    using Row = PlainAlternative<TagParts, row_size_, row_width_, zero_fill_of_<TagParts, row_size_, true>()>;
+
     Alternatives<Ts...> storage_;
-    unsigned char tag_;
-    mutable SumLends lends_{};
-    [[no_unique_address]] OracleCell<bool, has_linear_alternative_> is_spent_{false};
+    Row row_;
 
     // Ends the alternative, and moves the alternative of other into its place.
     constexpr void replace_(SumSlotOf& other) noexcept {
-        storage_.destroy_(tag_);
-        storage_.move_in_(other.tag_, other.storage_);
-        tag_ = other.tag_;
+        storage_.destroy_(row_.value_.tag_);
+        storage_.move_in_(other.row_.value_.tag_, other.storage_);
+        row_.value_.tag_ = other.row_.value_.tag_;
     }
 
 public:
@@ -3199,17 +3318,17 @@ public:
     // builds.  The key is empty and comes by value, so a read keeps no key on
     // the stack.  The tag names an alternative (the oracle of the tag).
     [[nodiscard]] constexpr std::size_t index_(SumKey /*key*/) const noexcept {
-        std::size_t const tag = tag_;
+        std::size_t const tag = row_.value_.tag_;
         static constexpr Site here{};
         ::foundation::core::require_oracle([tag] noexcept { return tag < sizeof...(Ts); }, OracleKind::forged_tag,
                                            here);
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }
-    [[nodiscard]] constexpr SumLends::Lend lend_(SumKey /*key*/) const noexcept { return lends_.lend(); }
+    [[nodiscard]] constexpr SumLends::Lend lend_(SumKey /*key*/) const noexcept { return row_.value_.lends_.lend(); }
     // A consumer takes the sum (the end of a linear alternative).
     constexpr void spend_(SumKey /*key*/) noexcept {
-        is_spent_.write([](bool& is_spent) noexcept { is_spent = true; });
+        row_.value_.is_spent_.write([](bool& is_spent) noexcept { is_spent = true; });
     }
     template <std::size_t Index>
     [[nodiscard]] constexpr auto& alternative_(SumKey /*key*/) noexcept {
@@ -3224,12 +3343,14 @@ public:
         requires std::is_constructible_v<Alternatives<Ts...>, AlternativeAt<Index>, U&&>
     constexpr SumSlotOf(AlternativeAt<Index> at, U&& value) noexcept(
         std::is_nothrow_constructible_v<Alternatives<Ts...>, AlternativeAt<Index>, U&&>)
-        : storage_(at, static_cast<U&&>(value)), tag_{static_cast<unsigned char>(Index)} {}
+        : storage_(at, static_cast<U&&>(value)), row_(static_cast<unsigned char>(Index)) {}
 
-    // The source keeps its moved-from alternative, which owes nothing.
+    // The source keeps its moved-from alternative, which owes nothing.  The
+    // parts of the row come as a value, so the read of the tag of the source
+    // comes before the store of the zero words, and the two stores fold.
     constexpr SumSlotOf(SumSlotOf&& other) noexcept
-        : storage_(MoveActive{}, other.tag_, other.storage_), tag_{other.tag_} {
-        other.is_spent_.write([](bool& is_spent) noexcept { is_spent = true; });
+        : storage_(MoveActive{}, other.row_.value_.tag_, other.storage_), row_(TagParts{other.row_.value_.tag_}) {
+        other.row_.value_.is_spent_.write([](bool& is_spent) noexcept { is_spent = true; });
     }
 
     // The source moves to a local first, because it can live inside the
@@ -3248,7 +3369,7 @@ public:
         requires(DroppablePayload<Ts> && ...) && (!MoveRunsCode<Ts> && ...)
     {
         SumSlotOf taken(static_cast<SumSlotOf&&>(other));
-        lends_.refuse_while_lent<detail::report_lent_write_>();
+        row_.value_.lends_.template refuse_while_lent<detail::report_lent_write_>();
         if constexpr ((EndRunsCode<Ts> || ...)) {
             SumSlotOf const held(static_cast<SumSlotOf&&>(*this));
             replace_(taken);
@@ -3274,11 +3395,14 @@ public:
     SumSlotOf& operator=(SumSlotOf const&) = delete("an owning sum is move-only");
 
     constexpr ~SumSlotOf() {
-        lends_.refuse_while_lent<detail::report_lent_write_>();
+        static_assert(sizeof(SumSlotOf) == sizeof(Alternatives<Ts...>) + row_size_,
+                      "the row of the tag of an owning sum fills the slot up to its end");
+        row_.value_.lends_.template refuse_while_lent<detail::report_lent_write_>();
         static constexpr Site here{};
-        is_spent_.require([this](bool is_spent) noexcept { return is_spent || !is_linear_at_(tag_); },
-                          OracleKind::owed_alternative_end, here);
-        storage_.destroy_(tag_);
+        row_.value_.is_spent_.require(
+            [this](bool is_spent) noexcept { return is_spent || !is_linear_at_(row_.value_.tag_); },
+            OracleKind::owed_alternative_end, here);
+        storage_.destroy_(row_.value_.tag_);
     }
 };
 
@@ -3381,7 +3505,8 @@ public:
 };
 
 // An owning Option holds the alternatives of the empty marker and the
-// payload, and a flag.  A move builds the payload in the new slot, and the
+// payload, a flag, its lend count, and the bytes after them (the tail of a
+// tag).  A move builds the payload in the new slot, and the
 // source becomes empty.  A move assignment drops the payload that the slot
 // holds, so a linear payload has none.  The destructor is not trivial, so no
 // lifetime start over bytes builds the slot.  The annotation states that
@@ -3438,9 +3563,15 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     static constexpr std::size_t empty_index_ = writes_zero_words_ ? 2 : 0;
     using EmptyAlternative = std::conditional_t<writes_zero_words_, EndedWords, NoPayload>;
 
+    // The parts before the tail: the storage, the flag and the lend count.
+    static constexpr std::size_t head_size_ = sizeof(Storage) + sizeof(bool) + sizeof(SumLends);
+    static constexpr std::size_t tail_count_ = tail_count_of_(head_size_, alignof(Storage));
+
     Storage storage_{AlternativeAt<empty_index_>{}, EmptyAlternative{}};
     bool is_engaged_ = false;
     mutable SumLends lends_{};
+    // The tail of the tag.
+    [[no_unique_address]] TailBytes<tail_count_> tail_{};
 
     // True when the move or the end of a payload can be code of a caller (the code
     // of a payload).
@@ -3595,6 +3726,8 @@ public:
     //   linear payload ends the process, in each build.  An empty one holds no payload to
     //   end.  A droppable payload keeps the end of its payload.
     constexpr ~OptionSlot() {
+        static_assert(sizeof(OptionSlot) == head_size_ + tail_count_,
+                      "the tail of the flag of an owning Option fills the slot up to its end");
         lends_.refuse_while_lent<detail::report_lent_write_>();
         if constexpr (DroppablePayload<T>) {
             if (is_engaged_) {
