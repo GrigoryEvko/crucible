@@ -422,6 +422,9 @@ inline constexpr std::meta::info kCensusNamespaces[] = {
     // The classes of the Simd facade are in its target namespace, whose name
     // follows the target (the target namespace of foundation/Platform.h).
     std::meta::parent_of(^^::foundation::simd::vec),
+    // The count types of the shifts read no type of the target, so they stand
+    // in foundation::simd itself.
+    ^^::foundation::simd,
     ^^::foundation::effects,
     ^^::foundation::effects::resource,
     ^^::fixy,

@@ -29,11 +29,14 @@
 //     `namespace detail { inline namespace CRUCIBLE_SIMD_TARGET {`.  A
 //     namespace detail inside the inline namespace hides the outer detail
 //     from the functions in it.  This header holds each name of
-//     foundation::simd in the inline namespace, so its detail is inside.
+//     foundation::simd in the inline namespace, so its detail is inside.  The
+//     count types of the shifts read no type of the target, so they stand
+//     before the inline namespace, and they need no detail.
 //   - Declare no name of this facade outside this header.  A declaration of
 //     foundation::simd::vec outside the inline namespace declares a second
 //     template.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Number.h>
@@ -49,6 +52,60 @@
 #include <utility>
 
 namespace foundation::simd {
+
+// The counts of the shifts (the shifts below).  A count reads no vector type
+// of the target, so the count types and their mint stand outside the target
+// namespace, and one ShiftCount serves each ISA level.
+
+// A lane type that a shift takes: an integer other than bool.
+template <typename ElementType>
+concept ShiftLane = std::integral<ElementType> && !std::is_same_v<ElementType, bool>;
+
+// The bits of one lane of the type ElementType.
+template <typename ElementType>
+inline constexpr int lane_bits = static_cast<int>(8 * sizeof(ElementType));
+
+// True for a constant count that a shift of a lane of ElementType takes.
+template <int Count, typename ElementType>
+concept ShiftCountOf = ShiftLane<ElementType> && Count >= 0 && Count < lane_bits<ElementType>;
+
+template <ShiftLane ElementType>
+class ShiftCount;
+
+template <typename ElementType>
+    requires ShiftLane<ElementType>
+[[nodiscard]] constexpr core::Option<ShiftCount<ElementType>> mint_shift_count(int count) noexcept;
+
+// A count of a shift of a lane of ElementType, from 0 to the bits of the lane
+// less one.  Only mint_shift_count makes one, with the check of the range.
+template <ShiftLane ElementType>
+class ShiftCount final {
+public:
+    [[nodiscard]] constexpr int raw() const noexcept { return count_; }
+
+private:
+    template <typename Element>
+        requires ShiftLane<Element>
+    friend constexpr core::Option<ShiftCount<Element>> mint_shift_count(int count) noexcept;
+
+    constexpr explicit ShiftCount(int count) noexcept : count_{count} {}
+
+    int count_ = 0;
+    // A bit cast or a lifetime start over bytes makes no count.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The ShiftCount of count for a lane of ElementType, or no value when count
+// is negative or not below the bits of the lane.  The count comes from run
+// time, so the mint checks it one time, and each shift with it checks
+// nothing.
+template <typename ElementType>
+    requires ShiftLane<ElementType>
+[[nodiscard]] constexpr core::Option<ShiftCount<ElementType>> mint_shift_count(int count) noexcept {
+    if (count < 0 || count >= lane_bits<ElementType>) return core::none;
+    return core::Option<ShiftCount<ElementType>>::some(ShiftCount<ElementType>{count});
+}
+
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 namespace detail {
@@ -541,54 +598,8 @@ template <typename To, typename From>
 //
 // A left shift computes in the unsigned type of the lane, so a signed lane
 // wraps.  A right shift of a signed lane copies its sign bit, and of an
-// unsigned lane shifts in zero.
-
-// A lane type that a shift takes: an integer other than bool.
-template <typename ElementType>
-concept ShiftLane = std::integral<ElementType> && !std::is_same_v<ElementType, bool>;
-
-// The bits of one lane of the type ElementType.
-template <typename ElementType>
-inline constexpr int lane_bits = static_cast<int>(8 * sizeof(ElementType));
-
-// True for a constant count that a shift of a lane of ElementType takes.
-template <int Count, typename ElementType>
-concept ShiftCountOf = ShiftLane<ElementType> && Count >= 0 && Count < lane_bits<ElementType>;
-
-template <ShiftLane ElementType>
-class ShiftCount;
-
-template <typename ElementType>
-    requires ShiftLane<ElementType>
-[[nodiscard]] constexpr core::Option<ShiftCount<ElementType>> mint_shift_count(int count) noexcept;
-
-// A count of a shift of a lane of ElementType, from 0 to the bits of the lane
-// less one.  Only mint_shift_count makes one, with the check of the range.
-template <ShiftLane ElementType>
-class ShiftCount final {
-public:
-    [[nodiscard]] constexpr int raw() const noexcept { return count_; }
-
-private:
-    template <typename Element>
-        requires ShiftLane<Element>
-    friend constexpr core::Option<ShiftCount<Element>> mint_shift_count(int count) noexcept;
-
-    constexpr explicit ShiftCount(int count) noexcept : count_{count} {}
-
-    int count_ = 0;
-};
-
-// The ShiftCount of count for a lane of ElementType, or no value when count
-// is negative or not below the bits of the lane.  The count comes from run
-// time, so the mint checks it one time, and each shift with it checks
-// nothing.
-template <typename ElementType>
-    requires ShiftLane<ElementType>
-[[nodiscard]] constexpr core::Option<ShiftCount<ElementType>> mint_shift_count(int count) noexcept {
-    if (count < 0 || count >= lane_bits<ElementType>) return core::none;
-    return core::Option<ShiftCount<ElementType>>::some(ShiftCount<ElementType>{count});
-}
+// unsigned lane shifts in zero.  The count types and their mint stand at the
+// head of this header, outside the target namespace.
 
 namespace detail {
 
