@@ -105,8 +105,11 @@
 // Heap array
 //   The five mints put count elements in storage from the allocation door of
 //   foundation/core/Heap.h.  The allocation capability comes first in each
-//   mint, so each allocation shows at its call.  A count of zero allocates
-//   nothing.  Each element holds a value before the mint returns.
+//   mint, so each allocation shows at its call.  The count is an
+//   ElementCount, whose constructor is explicit and whose sum and product
+//   are checked, so no count of bytes and no raw sum passes as a count by
+//   accident.  A count of zero allocates nothing.  Each element holds a value
+//   before the mint returns.
 //
 //   mint_heap_array(alloc, count, fill)
 //                       count copies of fill
@@ -134,9 +137,8 @@
 //                       a count from data outside the program, such as a file.
 //                       Each gives the array, or the AllocError of its storage
 //                       (the fallible doors of foundation/alloc/Layout.h), in
-//                       place of the end of the process.  The count is an
-//                       ElementCount.  Each takes the concept and the deleted
-//                       twins of its plain mint
+//                       place of the end of the process.  Each takes the
+//                       concept and the deleted twins of its plain mint
 //
 //   size(), view(), the loop, get(position), and the iteration verbs, as
 //                       a FixedArray gives them: each gives const elements.
@@ -162,8 +164,8 @@
 // Masked array
 //   mint_masked_array<T, Align>(alloc, count)   the one door: count
 //                       elements from their default constructor, so an
-//                       element that does not copy passes.  The count is a
-//                       power of two from 1 to 2^31
+//                       element that does not copy passes.  The count is an
+//                       ElementCount, a power of two from 1 to 2^31
 //   size(), view()      as a HeapArray gives them: const elements
 //   at_masked(key)      the const element at key & (count - 1), with no check
 //   with_masked(key, body)
@@ -2798,8 +2800,8 @@ public:
 // and O(count) copies.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array(Marker /*allocation*/, std::size_t count, T const& fill) noexcept {
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::fresh_heap_elements_<T, Align>(count), fill};
+[[nodiscard]] HeapArray<T, Align> mint_heap_array(Marker /*allocation*/, ElementCount count, T const& fill) noexcept {
+    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::fresh_heap_elements_<T, Align>(count.raw()), fill};
 }
 
 // The result of a try mint of a HeapArray: the array, or the reason that the
@@ -2827,9 +2829,9 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // allocation and O(count) calls of init.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires CanMintHeapArrayWith<T, Align, Marker, Init>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_with(Marker /*allocation*/, std::size_t count, Init init) noexcept {
+[[nodiscard]] HeapArray<T, Align> mint_heap_array_with(Marker /*allocation*/, ElementCount count, Init init) noexcept {
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::BuildEachTag{},
-                               detail::fresh_heap_elements_<T, Align>(count), init};
+                               detail::fresh_heap_elements_<T, Align>(count.raw()), init};
 }
 
 // The try form of mint_heap_array_with, as try_mint_heap_array is the try
@@ -2850,7 +2852,7 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Init>
 // try forms have the same twins.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Init&, std::size_t> && LinearBody<Init>
-void mint_heap_array_with(Marker allocation, std::size_t count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Init&, std::size_t> && LinearBody<Init>
 void try_mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -2869,9 +2871,9 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // allocation and one write of the bytes.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArrayZeroed<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_zeroed(Marker /*allocation*/, std::size_t count) noexcept {
+[[nodiscard]] HeapArray<T, Align> mint_heap_array_zeroed(Marker /*allocation*/, ElementCount count) noexcept {
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::ZeroTag{},
-                               detail::fresh_heap_elements_<T, Align>(count)};
+                               detail::fresh_heap_elements_<T, Align>(count.raw())};
 }
 
 // The try form of mint_heap_array_zeroed, as try_mint_heap_array is the try
@@ -2892,10 +2894,10 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // exists.  Complexity: one allocation and the writes of the writer.
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires CanMintHeapArrayWritten<T, Align, Marker, Writer>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_written(Marker /*allocation*/, std::size_t count,
+[[nodiscard]] HeapArray<T, Align> mint_heap_array_written(Marker /*allocation*/, ElementCount count,
                                                           Writer writer) noexcept {
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::WriteTag{},
-                               detail::fresh_heap_elements_<T, Align>(count), writer};
+                               detail::fresh_heap_elements_<T, Align>(count.raw()), writer};
 }
 
 // The try form of mint_heap_array_written, as try_mint_heap_array is the try
@@ -2913,7 +2915,7 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
 
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && LinearBody<Writer>
-void mint_heap_array_written(Marker allocation, std::size_t count,
+void mint_heap_array_written(Marker allocation, ElementCount count,
                              Writer writer) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && LinearBody<Writer>
@@ -2925,7 +2927,7 @@ void try_mint_heap_array_written(Marker allocation, ElementCount count,
 // foundation/core/DoorGates.h).
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && StoringBody<Writer>
-void mint_heap_array_written(Marker allocation, std::size_t count,
+void mint_heap_array_written(Marker allocation, ElementCount count,
                              Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&> && StoringBody<Writer>
@@ -3264,7 +3266,8 @@ public:
 // for mint_heap_array.  Complexity: one allocation and O(count) constructions.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintMaskedArray<T, Align, Marker>
-[[nodiscard]] MaskedArray<T, Align> mint_masked_array(Marker /*allocation*/, std::size_t count) noexcept {
+[[nodiscard]] MaskedArray<T, Align> mint_masked_array(Marker /*allocation*/, ElementCount elements) noexcept {
+    std::size_t const count = elements.raw();
     // Not CRUCIBLE_PRE: its assumption under the ignore semantic could delete the check of the constructor.
     contract_assert(detail::is_masked_array_count_(count));
     return MaskedArray<T, Align>{detail::HeapArrayDoor::key(), count};

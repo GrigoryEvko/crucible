@@ -23,7 +23,7 @@ struct Tables final {
 };
 
 [[nodiscard]] core::MaskedArray<std::uint64_t> mint_storage() noexcept {
-    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, 8);
+    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, core::ElementCount{8});
 }
 
 [[nodiscard]] std::uint64_t write_slot_hidden(Tables& tables, core::CallRef<void() noexcept> const& hidden) noexcept {

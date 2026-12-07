@@ -18,7 +18,7 @@ struct TableBrand final {};
 
 int main() {
     core::Keyed<core::MaskedArray<int>, TableBrand> table{
-        core::mint_masked_array<int>(::foundation::effects::testing::test().alloc, 8)};
+        core::mint_masked_array<int>(::foundation::effects::testing::test().alloc, core::ElementCount{8})};
     core::View<int const> const kept = table.with_view([](core::View<int const> run) noexcept { return run; });
     {
         core::MaskedArray<int> const given = table.take();

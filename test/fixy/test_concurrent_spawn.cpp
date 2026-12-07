@@ -82,7 +82,7 @@ public:
             fixy::fatal("the arena of positions takes one request");
         }
         held_ = fixy::mint_heap_array_with<int>(
-            alloc, count, [](std::size_t position) noexcept { return static_cast<int>(position); });
+            alloc, fixy::ElementCount{count}, [](std::size_t position) noexcept { return static_cast<int>(position); });
         return held_.view();
     }
 };
@@ -313,8 +313,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     // The body gets the ViewMut of its shard, and the shard stays in the
     // tuple of the runner, so recombine can consume it.  The region scope
     // door gives the storage back after the count of the recombined region.
-    auto [whole_count, storage] =
-        fixy::with_region<RegionWhole>(fixy::mint_heap_array(test_alloc(), kCount, 0), [&ctx](auto region) noexcept {
+    auto [whole_count, storage] = fixy::with_region<RegionWhole>(
+        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 0), [&ctx](auto region) noexcept {
             auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, kShards>(
                 ctx, dram_bound_budget(), std::move(region), spawn::reads(), [](auto shard, auto) noexcept {
                     for (int& element : shard) {
@@ -361,8 +361,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     constexpr std::size_t kCount = 64;
     BgCtx ctx{eff::testing::bg()};
 
-    auto [whole_count, storage] =
-        fixy::with_region<RegionWhole>(fixy::mint_heap_array(test_alloc(), kCount, 7), [&ctx](auto region) noexcept {
+    auto [whole_count, storage] = fixy::with_region<RegionWhole>(
+        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 7), [&ctx](auto region) noexcept {
             auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, 1>(
                 ctx, dram_bound_budget(), std::move(region), spawn::reads(), [](auto shard, auto) noexcept {
                     for (int& element : shard) {
@@ -661,7 +661,7 @@ void run_waiting_shards_with_refused_workers() noexcept {
 
     // The region scope door gives back the storage that the shards wrote.
     auto const storage = fixy::with_region<RegionWhole>(
-        fixy::mint_heap_array(test_alloc(), kShards, std::uint32_t{0}),
+        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kShards}, std::uint32_t{0}),
         [&ctx, &test_ctx, budget, &refused_options, &has_run_off_main](auto region) noexcept {
             return spawn::mint_parallel_for_with_thread_options<spawn::BodyCoupling::Independent, kShards>(
                 ctx, test_ctx, budget, std::move(region), spawn::reads(),

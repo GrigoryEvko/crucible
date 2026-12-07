@@ -139,7 +139,7 @@ void test_fixed_array_holder() {
 // A HeapArray gives its storage to the frame, so the name that the caller
 // moved from holds no element while the body runs.
 void test_heap_array() {
-    HeapArray<int> array = ::foundation::core::mint_heap_array(allocation(), 1000, 1);
+    HeapArray<int> array = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{1000}, 1);
     array = with_mut(std::move(through(array)), [&array](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, through(array).size() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, out.size() == 1000);
@@ -157,7 +157,8 @@ void test_heap_array() {
 
 // A MaskedArray moves its storage as a HeapArray does.
 void test_masked_array() {
-    MaskedArray<int> array = ::foundation::core::mint_masked_array<int>(allocation(), 8);
+    MaskedArray<int> array =
+        ::foundation::core::mint_masked_array<int>(allocation(), ::foundation::core::ElementCount{8});
     array = with_mut(std::move(through(array)), [&array](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, through(array).size() == 0 && out.size() == 8);
         ::foundation::core::fill(std::move(out), 3);
@@ -262,7 +263,7 @@ template <class Run, class Expected>
 void test_brands_and_shape() {
     auto outer =
         ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 2>, FixedArray<int, 2>{1, 2});
-    HeapArray<int> inner = ::foundation::core::mint_heap_array(allocation(), 2, 3);
+    HeapArray<int> inner = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{2}, 3);
     outer.with_mut([&inner](auto outer_view) noexcept {
         inner = with_mut(std::move(inner), [&outer_view](auto inner_view) noexcept {
             using Outer = std::remove_cvref_t<decltype(outer_view)>;
@@ -291,7 +292,7 @@ void test_brands_and_shape() {
 // converts to the ViewMut of a dynamic extent.  A split into chunks gives
 // each chunk one time, and a last chunk of the rest.
 void test_splits() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 10, 0);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 0);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         using Whole = std::remove_cvref_t<decltype(whole)>;
         auto [low, high] = split_at(std::move(whole), 4).expect("the offset is inside the run");
@@ -326,7 +327,7 @@ void test_splits() {
     });
     CRUCIBLE_TEST_ASSERT(kTest, holds_each(fixed, [](std::size_t position) noexcept { return position < 2 ? 5 : 0; }));
 
-    HeapArray<int> chunked = ::foundation::core::mint_heap_array(allocation(), 10, 0);
+    HeapArray<int> chunked = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 0);
     chunked = with_mut(std::move(chunked), [](auto whole) noexcept {
         auto chunks = split_chunks(std::move(whole), 4);
         CRUCIBLE_TEST_ASSERT(kTest, chunks.size() == 3);
@@ -358,10 +359,11 @@ struct TwiceOp final {
 // that names the run of the output writes it in place.  The old name of the
 // output names no run, so it is an input of no element.
 void test_write_each() {
-    HeapArray<int> left = ::foundation::core::mint_heap_array(allocation(), 100, 3);
+    HeapArray<int> left = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{100}, 3);
     HeapArray<int> right = ::foundation::core::mint_heap_array_with<int>(
-        allocation(), 100, [](std::size_t position) noexcept { return static_cast<int>(position); });
-    HeapArray<int> out = ::foundation::core::mint_heap_array(allocation(), 100, 0);
+        allocation(), ::foundation::core::ElementCount{100},
+        [](std::size_t position) noexcept { return static_cast<int>(position); });
+    HeapArray<int> out = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{100}, 0);
     left = with_mut(std::move(left), [&right, &out](auto left_view) noexcept {
         right = with_mut(std::move(right), [&left_view, &out](auto right_view) noexcept {
             out = with_mut(std::move(out), [&left_view, &right_view](auto out_view) noexcept {
@@ -409,7 +411,7 @@ void test_write_each() {
                                                   : 4 * static_cast<int>(position);
                          }));
 
-    HeapArray<int> shorter = ::foundation::core::mint_heap_array(allocation(), 10, 7);
+    HeapArray<int> shorter = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 7);
     shorter = with_mut(std::move(shorter), [&right](auto out_view) noexcept {
         bool const is_refused = ::foundation::core::write_each(std::move(out_view), TwiceOp{}, right.view()).is_err();
         CRUCIBLE_TEST_ASSERT(kTest, is_refused);
@@ -424,9 +426,11 @@ void test_write_each() {
 // input of a different count gives LengthMismatch and writes nothing.
 void test_update_each() {
     HeapArray<int> right = ::foundation::core::mint_heap_array_with<int>(
-        allocation(), 10, [](std::size_t position) noexcept { return static_cast<int>(position); });
+        allocation(), ::foundation::core::ElementCount{10},
+        [](std::size_t position) noexcept { return static_cast<int>(position); });
     HeapArray<int> out = ::foundation::core::mint_heap_array_with<int>(
-        allocation(), 10, [](std::size_t position) noexcept { return 3 * static_cast<int>(position); });
+        allocation(), ::foundation::core::ElementCount{10},
+        [](std::size_t position) noexcept { return 3 * static_cast<int>(position); });
     out = with_mut(std::move(out), [&right](auto out_view) noexcept {
         ::foundation::core::update_each(std::move(out_view), AddOp{}, right.view())
             .expect("the two runs have one count");
@@ -458,8 +462,9 @@ void test_update_each() {
 // LengthMismatch and writes nothing.
 void test_copy_between_frames() {
     HeapArray<int> source = ::foundation::core::mint_heap_array_with<int>(
-        allocation(), 50, [](std::size_t position) noexcept { return static_cast<int>(position) * 5; });
-    HeapArray<int> target = ::foundation::core::mint_heap_array(allocation(), 50, 0);
+        allocation(), ::foundation::core::ElementCount{50},
+        [](std::size_t position) noexcept { return static_cast<int>(position) * 5; });
+    HeapArray<int> target = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{50}, 0);
     source = with_mut(std::move(source), [&target](auto source_view) noexcept {
         target = with_mut(std::move(target), [&source_view](auto target_view) noexcept {
             ::foundation::core::copy(std::move(target_view), source_view).expect("the two runs have one count");
@@ -468,7 +473,7 @@ void test_copy_between_frames() {
     CRUCIBLE_TEST_ASSERT(
         kTest, holds_each(target, [](std::size_t position) noexcept { return static_cast<int>(position) * 5; }));
 
-    HeapArray<int> again = ::foundation::core::mint_heap_array(allocation(), 50, 0);
+    HeapArray<int> again = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{50}, 0);
     again = with_mut(std::move(again), [&target](auto again_view) noexcept {
         ::foundation::core::copy(std::move(again_view), target.view()).expect("the two runs have one count");
     });
@@ -494,7 +499,7 @@ void test_copy_between_frames() {
                              return static_cast<int>(position < 25 ? position + 25 : position) * 5;
                          }));
 
-    HeapArray<int> shorter = ::foundation::core::mint_heap_array(allocation(), 5, 1);
+    HeapArray<int> shorter = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{5}, 1);
     shorter = with_mut(std::move(shorter), [&again](auto shorter_view) noexcept {
         bool const is_refused = ::foundation::core::copy(std::move(shorter_view), again.view()).is_err();
         CRUCIBLE_TEST_ASSERT(kTest, is_refused);
@@ -506,7 +511,7 @@ void test_copy_between_frames() {
 // writes the element in place.  A position at or past the count gives no
 // value.  The Option of a RefMut moves its payload, as an owning Option does.
 void test_get_mut() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 4, 1);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{4}, 1);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         using Whole = std::remove_cvref_t<decltype(whole)>;
         auto element = std::move(whole.get_mut(2)).expect("the position is inside the run");
@@ -523,7 +528,7 @@ void test_get_mut() {
 // gives void, and after the result in a Record.  The body gives its ViewMut to
 // fill, and the parent writes the run again after the reborrow.
 void test_reborrow() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 6, 0);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{6}, 0);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         using Whole = std::remove_cvref_t<decltype(whole)>;
         whole = ::foundation::core::reborrow(std::move(whole), [](auto lent) noexcept {
@@ -542,8 +547,8 @@ void test_reborrow() {
 // The fill of a ViewMut writes each element of its run, for an element of one
 // byte through the memset of the fill of a View, and for a fixed extent too.
 void test_fill_of_view_mut() {
-    HeapArray<unsigned char> bytes =
-        ::foundation::core::mint_heap_array(allocation(), 33, static_cast<unsigned char>(0));
+    HeapArray<unsigned char> bytes = ::foundation::core::mint_heap_array(
+        allocation(), ::foundation::core::ElementCount{33}, static_cast<unsigned char>(0));
     bytes = with_mut(std::move(bytes), [](auto whole) noexcept {
         ::foundation::core::fill(std::move(whole), static_cast<unsigned char>(7));
     });
@@ -562,7 +567,7 @@ void test_fill_of_view_mut() {
 // A body that writes two windows gives the run to the first one through
 // reborrow.
 void test_take_window() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 6, 0);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{6}, 0);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         using Whole = std::remove_cvref_t<decltype(whole)>;
         whole = ::foundation::core::reborrow(std::move(whole), [](auto lent) noexcept {
@@ -589,7 +594,7 @@ void test_take_window() {
 // for_each_chunk gives the body each whole part of a fixed width, with the
 // brand of the run, and gives the rest as a ViewMut.
 void test_for_each_chunk() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 10, 0);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 0);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         using Whole = std::remove_cvref_t<decltype(whole)>;
         int part_number = 0;
@@ -618,7 +623,7 @@ void test_for_each_chunk_pair() {
             element = ++value;
         }
     });
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 10, 0);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 0);
     run = with_mut(std::move(run), [&source](auto whole) noexcept {
         using Whole = std::remove_cvref_t<decltype(whole)>;
         int part_number = 0;
@@ -663,7 +668,7 @@ void test_copy_of_fixed_extent() {
 // in a PROBE region.
 template <auto Door>
 void check_old_name() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 10, 1);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 1);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
         Door(whole, whole);
@@ -675,7 +680,7 @@ void check_old_name() {
 // the frame in front.
 template <auto Door>
 void check_old_name_of_a_fixed_extent() {
-    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), 10, 1);
+    HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 1);
     run = with_mut(std::move(run), [](auto whole) noexcept {
         View<int const> const elements = whole.view();
         auto part = ::foundation::core::take_window<6>(std::move(whole), 2).expect("six elements fit");
@@ -792,8 +797,8 @@ void test_old_name_of_a_dynamic_extent() {
             .expect("ten elements");
         CRUCIBLE_TEST_ASSERT(kTest, old_name.size() == 0);
     }>();
-    HeapArray<unsigned char> bytes =
-        ::foundation::core::mint_heap_array(allocation(), 5, static_cast<unsigned char>(1));
+    HeapArray<unsigned char> bytes = ::foundation::core::mint_heap_array(
+        allocation(), ::foundation::core::ElementCount{5}, static_cast<unsigned char>(1));
     bytes = with_mut(std::move(bytes), [](auto whole) noexcept {
         auto const view_the_bytes = [](auto& view, auto& old_name) noexcept {
             auto const storage = ::foundation::core::byte_view(std::move(view));
@@ -874,7 +879,8 @@ void expect_given_up() {
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
-            HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), Count + 4, 1);
+            HeapArray<int> run =
+                ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{Count + 4}, 1);
             run = with_mut(std::move(run), [](auto whole) noexcept {
                 auto part = ::foundation::core::take_window<Count>(std::move(whole), 2).expect("the window fits");
                 auto const give_up_and_read = [](auto& view, auto& old_name) noexcept {
@@ -920,25 +926,29 @@ void test_given_up_run_ends_the_process() {
         static_cast<void>(dynamic);
     }>();
     expect_given_up<[](auto& old_name) noexcept {
-        HeapArray<int> other = ::foundation::core::mint_heap_array(allocation(), 6, 0);
+        HeapArray<int> other =
+            ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{6}, 0);
         other = with_mut(std::move(other), [&old_name](auto out) noexcept {
             ::foundation::core::write_each(std::move(out), TwiceOp{}, old_name).expect("six elements");
         });
     }>();
     expect_given_up<[](auto& old_name) noexcept {
-        HeapArray<int> other = ::foundation::core::mint_heap_array(allocation(), 6, 0);
+        HeapArray<int> other =
+            ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{6}, 0);
         other = with_mut(std::move(other), [&old_name](auto in) noexcept {
             ::foundation::core::write_each(std::move(old_name), TwiceOp{}, in).expect("six elements");
         });
     }>();
     expect_given_up<[](auto& old_name) noexcept {
-        HeapArray<int> other = ::foundation::core::mint_heap_array(allocation(), 6, 0);
+        HeapArray<int> other =
+            ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{6}, 0);
         other = with_mut(std::move(other), [&old_name](auto out) noexcept {
             ::foundation::core::copy(std::move(out), old_name).expect("six elements");
         });
     }>();
     expect_given_up<[](auto& old_name) noexcept {
-        HeapArray<int> other = ::foundation::core::mint_heap_array(allocation(), 6, 0);
+        HeapArray<int> other =
+            ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{6}, 0);
         other = with_mut(std::move(other), [&old_name](auto in) noexcept {
             ::foundation::core::copy(std::move(old_name), in).expect("six elements");
         });
@@ -972,12 +982,14 @@ void test_given_up_large_run_ends_the_process() {
     };
     expect_given_up<lend_it, kLarge>();
     constexpr auto copy_into_it = [](auto& old_name) noexcept {
-        HeapArray<int> const source = ::foundation::core::mint_heap_array(allocation(), kLarge, 0);
+        HeapArray<int> const source =
+            ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{kLarge}, 0);
         ::foundation::core::copy(std::move(old_name), source.view()).expect("one count");
     };
     expect_given_up<copy_into_it, kLarge>();
     constexpr auto write_into_it = [](auto& old_name) noexcept {
-        HeapArray<int> const source = ::foundation::core::mint_heap_array(allocation(), kLarge, 0);
+        HeapArray<int> const source =
+            ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{kLarge}, 0);
         ::foundation::core::write_each(std::move(old_name), TwiceOp{}, source.view()).expect("one count");
     };
     expect_given_up<write_into_it, kLarge>();
@@ -1006,7 +1018,8 @@ template <auto Door, class Target, class Source>
 template <std::size_t Source, std::size_t Target, std::size_t Count, auto Door>
 [[nodiscard]] HeapArray<int> run_through_two_owners() noexcept {
     HeapArray<int> run = ::foundation::core::mint_heap_array_with<int>(
-        allocation(), 65, [](std::size_t position) noexcept { return static_cast<int>(position); });
+        allocation(), ::foundation::core::ElementCount{65},
+        [](std::size_t position) noexcept { return static_cast<int>(position); });
     return with_mut(std::move(run), [](auto whole) noexcept {
         SharedRunOwner const all = SharedRunOwner::of(std::move(whole));
         static_cast<void>(with_mut(all.share(Source, Count), [&all](auto source) noexcept {

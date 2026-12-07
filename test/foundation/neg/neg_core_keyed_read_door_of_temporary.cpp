@@ -19,7 +19,7 @@ using Words = core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand>;
 
 int main() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    Words{core::mint_heap_array(alloc, 4, std::uint64_t{1})}.with_view(
+    Words{core::mint_heap_array(alloc, core::ElementCount{4}, std::uint64_t{1})}.with_view(
         [](core::View<std::uint64_t const> run) noexcept { return run.size(); });
     return 0;
 }

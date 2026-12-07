@@ -169,8 +169,8 @@ void check_links(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh>& 
     // resolver that knows only the first target gives the second arm no
     // target, and the image of the loaded branch writes zero for it.
     auto const& branch_read = branch;
-    auto [written, image] =
-        ::fixy::with_mut(::fixy::mint_heap_array(alloc, 4096, std::byte{0}), [&branch_read](auto run) noexcept {
+    auto [written, image] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{4096}, std::byte{0}), [&branch_read](auto run) noexcept {
             return crucible::serialize_branch(::fixy::to(branch_read), std::move(run));
         });
     CRUCIBLE_TEST_ASSERT(kTest, written > 0);
@@ -191,8 +191,8 @@ void check_links(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh>& 
     CRUCIBLE_TEST_ASSERT(kTest, loaded_second.target.is_none());
 
     auto const& loaded_read = loaded;
-    auto [written_again, image_again] =
-        ::fixy::with_mut(::fixy::mint_heap_array(alloc, 4096, std::byte{0}), [&loaded_read](auto run) noexcept {
+    auto [written_again, image_again] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{4096}, std::byte{0}), [&loaded_read](auto run) noexcept {
             return crucible::serialize_branch(::fixy::to(loaded_read), std::move(run));
         });
     CRUCIBLE_TEST_ASSERT(kTest, written_again == written);

@@ -17,7 +17,7 @@ namespace planted {
 namespace core = ::foundation::core;
 
 [[nodiscard]] inline core::MaskedArray<std::uint64_t> fresh_storage(std::size_t count) noexcept {
-    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, count);
+    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, core::ElementCount{count});
 }
 
 // A base class with no holder and no key.

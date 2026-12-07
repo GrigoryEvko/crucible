@@ -24,7 +24,8 @@ struct Slots {
 }  // namespace
 
 int main() {
-    auto storage = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    auto storage = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                                       ::foundation::core::ElementCount{4}, 0);
     auto kept = ::fixy::with_region<Slots>(std::move(storage), [](auto region) noexcept {
         ::foundation::linear::drop(std::move(region));
         return 1;

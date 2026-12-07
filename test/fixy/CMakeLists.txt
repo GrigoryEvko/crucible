@@ -8027,10 +8027,10 @@ fixy_neg_compile_test(neg_view_escape_moved_object_behind_a_ref_member_by_a_call
 # names the block of the array, so the rule view-escape refuses the read of the
 # View after the assignment of the array.
 fixy_neg_compile_test(neg_view_escape_closure_result_past_an_assignment
-  "neg_view_escape_closure_result_past_an_assignment\\.cpp:15:[0-9]+: error: this use reads a borrow of items in view"
+  "neg_view_escape_closure_result_past_an_assignment\\.cpp:16:[0-9]+: error: this use reads a borrow of items in view"
   "after an assignment of items")
 fixy_neg_compile_test(neg_view_escape_closure_result_through_a_helper
-  "neg_view_escape_closure_result_through_a_helper\\.cpp:25:[0-9]+: error: this use reads a borrow of items in view"
+  "neg_view_escape_closure_result_through_a_helper\\.cpp:26:[0-9]+: error: this use reads a borrow of items in view"
   "after an assignment of items")
 # A helper that stores the borrow of a Handle in a table gives the table a loan
 # of the Handle, so the rule refuses a read of the table after the end of the
@@ -8763,7 +8763,7 @@ fixy_neg_compile_test(neg_parallel_reduce_combine_holds_a_view
   "static assertion failed: for_each_grain_range: the body captures .combine. \\(field __combine, type \\{anonymous\\}::AddsTheFirstPartial\\)"
   "Read the run of the door through the range of the body"
   "The first part that refuses it: foundation::core::View<const long unsigned int>"
-  "neg_parallel_reduce_combine_holds_a_view\\.cpp:31:[0-9]+: error: this call gives one object to two parameters: argument 2 and a loan of argument 3 of .*reduce_by_tree_in_parallel name region")
+  "neg_parallel_reduce_combine_holds_a_view\\.cpp:32:[0-9]+: error: this call gives one object to two parameters: argument 2 and a loan of argument 3 of .*reduce_by_tree_in_parallel name region")
 # The element of a region of a parallel loop is SendableBeside, and a class of
 # parts that holds a borrow states its proof.
 fixy_neg_compile_test(neg_spawn_parallel_for_region_of_writing_views
@@ -9955,7 +9955,7 @@ fixy_neg_compile_test(neg_region_scope_body_drops_the_region
 # brand is the one cause.
 fixy_neg_compile_test(neg_region_scope_brand_leaves_the_door
   "no matching function for call to .with_region<\\{anonymous\\}::Slots>"
-  "neg_region_scope_brand_leaves_the_door\\.cpp:27:43:")
+  "neg_region_scope_brand_leaves_the_door\\.cpp:28:43:")
 
 # ── The consume tracker ───────────────────────────────────────────────
 #

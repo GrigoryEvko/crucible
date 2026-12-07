@@ -244,7 +244,7 @@ public:
     // each build and under each contract semantic.  Complexity: one
     // allocation and O(capacity) slot constructions.
     explicit KernelCache(::foundation::effects::Alloc alloc, uint32_t capacity = 4096) noexcept
-        : table_{::fixy::mint_masked_array<KernelCacheSlot, 64>(alloc, capacity)} {
+        : table_{::fixy::mint_masked_array<KernelCacheSlot, 64>(alloc, ::fixy::ElementCount{capacity})} {
         CRUCIBLE_POST(0, table_.size() == capacity);
         CRUCIBLE_POST(0, size_.load_acquire() == 0);
     }

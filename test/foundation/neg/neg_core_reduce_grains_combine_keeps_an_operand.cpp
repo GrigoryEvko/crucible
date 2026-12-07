@@ -34,7 +34,7 @@ bool reduce_and_keep(::foundation::core::View<int const> elements, Out out) noex
 int main() {
     namespace core = ::foundation::core;
     core::FixedArray<int, 4> const elements{1, 2, 3, 4};
-    auto partials = core::mint_heap_array(::foundation::effects::testing::test().alloc, 2, 0);
+    auto partials = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, 0);
     bool is_kept = false;
     partials = core::with_mut(std::move(partials), [&](auto out) noexcept {
         is_kept = reduce_and_keep(core::View<int const>{elements.view()}, std::move(out));

@@ -9,7 +9,7 @@
 
 int main() {
     auto written = ::foundation::core::mint_heap_array_written<std::uint32_t>(
-        ::foundation::effects::testing::test().alloc, 2,
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{2},
         [](::foundation::core::WriteLease<std::uint32_t>& lease) noexcept {
             std::uint32_t const first = *lease.get(0).expect("the lease holds two elements");
             lease.put(first);

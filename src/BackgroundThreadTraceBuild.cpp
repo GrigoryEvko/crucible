@@ -57,7 +57,7 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
 
     if (needed_map > map_cap_.get()) {
         map_cap_.advance(needed_map);
-        scratch_map_.replace(::fixy::mint_masked_array<PtrSlot>(a, map_cap_.get()));
+        scratch_map_.replace(::fixy::mint_masked_array<PtrSlot>(a, ::fixy::ElementCount{map_cap_.get()}));
         // Each fresh slot holds generation zero, so generation zero is unused.
         map_gen_ = 0;
     }

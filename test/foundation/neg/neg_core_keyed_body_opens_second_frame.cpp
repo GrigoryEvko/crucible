@@ -18,7 +18,8 @@ struct TableBrand final {};
 class Holder {
 public:
     Holder() noexcept {
-        table_.replace(core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, 8));
+        table_.replace(core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc,
+                                                              core::ElementCount{8}));
     }
 
     // Two frames of one owner at one time.

@@ -212,7 +212,7 @@ struct Owned {
     ::fixy::CyclicBuffer<Owned, 2> ring{};
     for (std::uint64_t label = 1; label <= 5; ++label) {
         ring.push_new(Owned{::foundation::core::mint_heap_array_with<std::uint64_t>(
-                                ::foundation::effects::testing::test().alloc, 3,
+                                ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{3},
                                 [label](std::size_t /*position*/) noexcept { return label; }),
                             label});
     }

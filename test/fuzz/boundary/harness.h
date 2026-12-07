@@ -138,7 +138,7 @@ public:
     // The bytes of the seed, in one run.  Complexity: one copy of each byte.
     [[nodiscard]] SeedBytes finish() const noexcept {
         return ::fixy::mint_heap_array_with<std::byte>(
-            test_alloc(), bytes_.size(), [this](std::size_t position) noexcept {
+            test_alloc(), ::fixy::ElementCount{bytes_.size()}, [this](std::size_t position) noexcept {
                 return *bytes_.get(position).expect("a position of the bytes of the writer");
             });
     }

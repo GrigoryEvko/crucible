@@ -529,8 +529,8 @@ struct BaseAdapter {
 
     template <BlockAlignment Align>
     [[nodiscard, gnu::always_inline]] static Written<Align> allocate_written(ByteCount bytes, Stamp stamp) noexcept {
-        return ::fixy::mint_heap_array<std::uint8_t, alignment_bytes(Align)>(bench_alloc(), bytes.raw(),
-                                                                             byte_of(stamp));
+        return ::fixy::mint_heap_array<std::uint8_t, alignment_bytes(Align)>(
+            bench_alloc(), ::fixy::ElementCount{bytes.raw()}, byte_of(stamp));
     }
 
     // Writes the first byte of the block kRewrites times, through one
@@ -1080,7 +1080,8 @@ using Mailboxes = ::fixy::HeapArray<Mailbox<Item>, 64>;
 template <class Item>
 [[nodiscard]] Mailboxes<Item> mint_mailboxes(ThreadCount threads) noexcept {
     return ::fixy::mint_heap_array_with<Mailbox<Item>, 64>(
-        bench_alloc(), threads.raw(), [](std::size_t /*position*/) noexcept { return Mailbox<Item>{}; });
+        bench_alloc(), ::fixy::ElementCount{threads.raw()},
+        [](std::size_t /*position*/) noexcept { return Mailbox<Item>{}; });
 }
 
 // Gives the Mailbox of slot to body, in place, through the element door of
@@ -1230,7 +1231,7 @@ struct SlotState {
     SlotState& operator=(SlotState const&) = delete("the slots of a thread do not move");
 
     ::foundation::core::Keyed<::fixy::MaskedArray<::fixy::Option<Block>>, SlotsBrand> slots{
-        ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), Slots)};
+        ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::ElementCount{Slots})};
     Draws draws;
     Tally tally{};
     bench::ThreadSlot slot{0};
@@ -1390,7 +1391,8 @@ struct Sh6bench {
     struct Shared {};
     struct Local {
         ::fixy::HeapArray<::fixy::Option<Block>> blocks = ::fixy::mint_heap_array_with<::fixy::Option<Block>>(
-            bench_alloc(), kBlocks, [](std::size_t /*position*/) noexcept { return ::fixy::Option<Block>{}; });
+            bench_alloc(), ::fixy::ElementCount{kBlocks},
+            [](std::size_t /*position*/) noexcept { return ::fixy::Option<Block>{}; });
         Tally tally{};
     };
 
@@ -2264,7 +2266,7 @@ struct RoundWorkload {
 
     // The array of kSlots empty slots.
     [[nodiscard]] static Blocks make_blocks() noexcept {
-        return ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), kSlots);
+        return ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::ElementCount{kSlots});
     }
 
     // The blocks of one slot of one bank (the rounds).  In one round, the
@@ -2332,9 +2334,9 @@ struct RoundWorkload {
     [[nodiscard]] static ::fixy::Box<Shared> mint_shared(ThreadCount threads) noexcept {
         ::fixy::Box<Shared> shared = ::fixy::mint_box<Shared>(bench_alloc());
         return ::fixy::with_mut(std::move(shared), [threads](Shared& held) noexcept {
-            held.banks =
-                ::fixy::mint_heap_array_with<BankCell>(bench_alloc(), 2 * std::size_t{threads.raw()},
-                                                       [](std::size_t /*position*/) noexcept { return BankCell{}; });
+            held.banks = ::fixy::mint_heap_array_with<BankCell>(
+                bench_alloc(), ::fixy::ElementCount{2 * std::size_t{threads.raw()}},
+                [](std::size_t /*position*/) noexcept { return BankCell{}; });
             held.threads = threads;
         });
     }

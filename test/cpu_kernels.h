@@ -472,8 +472,8 @@ void sdpa(::fixy::TestRunnerCtx const& test, ::fixy::View<float const> Q,
                                    && Y.size() >= B * S * D && S > 0);
     float scale = 1.0f / ::fixy::fp::sqrt(static_cast<float>(D));
 
-    ::fixy::HeapArray<float> weights =
-        ::fixy::mint_heap_array_zeroed<float>(::foundation::effects::testing::test().alloc, ::fixy::strict_mul(S, S));
+    ::fixy::HeapArray<float> weights = ::fixy::mint_heap_array_zeroed<float>(
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{::fixy::strict_mul(S, S)});
 
     // Each sequence writes the weights again, so one frame of the weights
     // holds the loop over the batch.

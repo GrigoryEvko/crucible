@@ -69,7 +69,8 @@ private:
 
 void test_empty_array() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<std::uint32_t> const empty = mint_heap_array(alloc, 0, std::uint32_t{5});
+    HeapArray<std::uint32_t> const empty =
+        mint_heap_array(alloc, ::foundation::core::ElementCount{0}, std::uint32_t{5});
     CRUCIBLE_FATAL_INVARIANT(empty.size() == 0);
     CRUCIBLE_FATAL_INVARIANT(empty.view().size() == 0);
     CRUCIBLE_FATAL_INVARIANT(!empty.get(0).is_some());
@@ -86,7 +87,7 @@ void test_empty_array() {
 
 void test_fill_and_reads() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<std::uint32_t> numbers = mint_heap_array(alloc, 1000, std::uint32_t{7});
+    HeapArray<std::uint32_t> numbers = mint_heap_array(alloc, ::foundation::core::ElementCount{1000}, std::uint32_t{7});
     CRUCIBLE_FATAL_INVARIANT(numbers.size() == 1000);
     for (std::uint32_t const element : numbers) {
         CRUCIBLE_FATAL_INVARIANT(element == 7);
@@ -135,7 +136,8 @@ static_assert(!writes_in_place<std::uint64_t> && reads_in_place<std::uint64_t>);
 void test_element_door_writes_in_place() {
     using Cell = ::foundation::core::Atomic<std::uint64_t>;
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<Cell> cells = mint_heap_array_with<Cell>(alloc, 4, [](std::size_t) noexcept { return Cell{1}; });
+    HeapArray<Cell> cells = mint_heap_array_with<Cell>(alloc, ::foundation::core::ElementCount{4},
+                                                       [](std::size_t) noexcept { return Cell{1}; });
     int const steps = cells.with_element(
         2,
         [](Cell& cell) noexcept {
@@ -157,7 +159,7 @@ void test_element_door_writes_in_place() {
     }
     CRUCIBLE_FATAL_INVARIANT(total == 1 + 1 + 17 + 1);
 
-    HeapArray<std::uint64_t> words = mint_heap_array(alloc, 4, std::uint64_t{1});
+    HeapArray<std::uint64_t> words = mint_heap_array(alloc, ::foundation::core::ElementCount{4}, std::uint64_t{1});
     std::uint64_t const updated = words.update(2, [](std::uint64_t& word) noexcept {
         word |= 16;
         return word;
@@ -178,7 +180,8 @@ template <std::size_t Alignment>
 void test_alignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     for (std::size_t count = 1; count < 70; count += 23) {
-        HeapArray<std::uint8_t, Alignment> bytes = mint_heap_array<std::uint8_t, Alignment>(alloc, count, 0);
+        HeapArray<std::uint8_t, Alignment> bytes =
+            mint_heap_array<std::uint8_t, Alignment>(alloc, ::foundation::core::ElementCount{count}, 0);
         auto const first = bytes.get(0).expect("the array holds an element");
         CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(first).template is_aligned<Alignment>());
         CRUCIBLE_FATAL_INVARIANT(bytes.size() == count);
@@ -205,9 +208,10 @@ struct[[= ::foundation::lifetime::no_start_over_bytes{}]] Stamped {
 
 void test_sealed_element() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<Stamped, 64> const filled = mint_heap_array<Stamped, 64>(alloc, 3, Stamped{});
-    HeapArray<Stamped> const built =
-        mint_heap_array_with<Stamped>(alloc, 3, [](std::size_t) noexcept { return Stamped{}; });
+    HeapArray<Stamped, 64> const filled =
+        mint_heap_array<Stamped, 64>(alloc, ::foundation::core::ElementCount{3}, Stamped{});
+    HeapArray<Stamped> const built = mint_heap_array_with<Stamped>(alloc, ::foundation::core::ElementCount{3},
+                                                                   [](std::size_t) noexcept { return Stamped{}; });
     for (Stamped const& element : filled) {
         CRUCIBLE_FATAL_INVARIANT(element.origin == 7);
     }
@@ -227,13 +231,13 @@ void test_destruction_counts() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     {
         CountedCopy const fill{4};
-        HeapArray<CountedCopy> first = mint_heap_array(alloc, 5, fill);
+        HeapArray<CountedCopy> first = mint_heap_array(alloc, ::foundation::core::ElementCount{5}, fill);
         CRUCIBLE_FATAL_INVARIANT(live_copies == 6);
         HeapArray<CountedCopy> second{std::move(first)};
         CRUCIBLE_FATAL_INVARIANT(live_copies == 6);
         CRUCIBLE_FATAL_INVARIANT(second.size() == 5);
 
-        HeapArray<CountedCopy> third = mint_heap_array(alloc, 2, fill);
+        HeapArray<CountedCopy> third = mint_heap_array(alloc, ::foundation::core::ElementCount{2}, fill);
         CRUCIBLE_FATAL_INVARIANT(live_copies == 8);
         // The assignment ends each element that the target held.
         third = std::move(second);
@@ -254,9 +258,9 @@ void test_destruction_counts() {
 
 void test_equality() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<int> const left = mint_heap_array(alloc, 4, 2);
-    HeapArray<int> right = mint_heap_array(alloc, 4, 2);
-    HeapArray<int> const shorter = mint_heap_array(alloc, 3, 2);
+    HeapArray<int> const left = mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 2);
+    HeapArray<int> right = mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 2);
+    HeapArray<int> const shorter = mint_heap_array(alloc, ::foundation::core::ElementCount{3}, 2);
     CRUCIBLE_FATAL_INVARIANT(left == right);
     CRUCIBLE_FATAL_INVARIANT(!(left == shorter));
     right.set(3, 5);
@@ -268,19 +272,21 @@ void test_equality() {
 // -0.0 orders before +0.0, and the two arrays are not equal.
 void test_order() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<int> const prefix = mint_heap_array(alloc, 3, 2);
-    HeapArray<int> longer = mint_heap_array(alloc, 4, 2);
+    HeapArray<int> const prefix = mint_heap_array(alloc, ::foundation::core::ElementCount{3}, 2);
+    HeapArray<int> longer = mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 2);
     CRUCIBLE_FATAL_INVARIANT(prefix < longer);
     CRUCIBLE_FATAL_INVARIANT(longer > prefix);
     longer.set(0, 1);
     CRUCIBLE_FATAL_INVARIANT(longer < prefix);
-    HeapArray<double> const negative_zero = mint_heap_array(alloc, 2, -0.0);
-    HeapArray<double> const positive_zero = mint_heap_array(alloc, 2, 0.0);
+    HeapArray<double> const negative_zero = mint_heap_array(alloc, ::foundation::core::ElementCount{2}, -0.0);
+    HeapArray<double> const positive_zero = mint_heap_array(alloc, ::foundation::core::ElementCount{2}, 0.0);
     CRUCIBLE_FATAL_INVARIANT(negative_zero < positive_zero);
     CRUCIBLE_FATAL_INVARIANT(!(negative_zero == positive_zero));
     // The canonical NaN equals itself, by the float rule of equal.
-    HeapArray<double> const first_nan = mint_heap_array(alloc, 2, ::foundation::core::quiet_nan_of<double>);
-    HeapArray<double> const second_nan = mint_heap_array(alloc, 2, ::foundation::core::quiet_nan_of<double>);
+    HeapArray<double> const first_nan =
+        mint_heap_array(alloc, ::foundation::core::ElementCount{2}, ::foundation::core::quiet_nan_of<double>);
+    HeapArray<double> const second_nan =
+        mint_heap_array(alloc, ::foundation::core::ElementCount{2}, ::foundation::core::quiet_nan_of<double>);
     CRUCIBLE_FATAL_INVARIANT(first_nan == second_nan);
 }
 
@@ -292,7 +298,8 @@ void test_too_long_aborts(::fixy::TestRunnerCtx const& test) {
         test,
         [] noexcept {
             HeapArray<std::uint64_t> const huge =
-                mint_heap_array(::foundation::effects::testing::test().alloc, ~std::size_t{0} / 4, std::uint64_t{0});
+                mint_heap_array(::foundation::effects::testing::test().alloc,
+                                ::foundation::core::ElementCount{~std::size_t{0} / 4}, std::uint64_t{0});
             static_cast<void>(huge);
         },
         ::foundation::core::TextView{
@@ -411,7 +418,8 @@ struct FilledArray {
 
 [[nodiscard]] bool agrees_with_the_sum(FilledArray const& case_of) noexcept {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<std::uint32_t> array = mint_heap_array(alloc, case_of.count, case_of.fill);
+    HeapArray<std::uint32_t> array =
+        mint_heap_array(alloc, ::foundation::core::ElementCount{case_of.count}, case_of.fill);
     if (array.size() != case_of.count) return false;
     std::uint64_t model_sum = static_cast<std::uint64_t>(case_of.fill) * case_of.count;
     if (case_of.count != 0) {
@@ -465,11 +473,12 @@ private:
 void test_with_builds_in_place() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     std::size_t calls = 0;
-    HeapArray<Anchored> const anchored = mint_heap_array_with<Anchored>(alloc, 37, [&](std::size_t position) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(position == calls);
-        ++calls;
-        return Anchored{position};
-    });
+    HeapArray<Anchored> const anchored =
+        mint_heap_array_with<Anchored>(alloc, ::foundation::core::ElementCount{37}, [&](std::size_t position) noexcept {
+            CRUCIBLE_FATAL_INVARIANT(position == calls);
+            ++calls;
+            return Anchored{position};
+        });
     CRUCIBLE_FATAL_INVARIANT(calls == 37 && anchored.size() == 37);
     std::size_t expected = 0;
     for (Anchored const& element : anchored) {
@@ -481,8 +490,8 @@ void test_with_builds_in_place() {
     // An Atomic is pinned, and each cell builds in place at the alignment of
     // a cache line.
     using Cell = ::foundation::core::Atomic<std::uint64_t>;
-    HeapArray<Cell, 64> const cells =
-        mint_heap_array_with<Cell, 64>(alloc, 5, [](std::size_t position) noexcept { return Cell{position * 3}; });
+    HeapArray<Cell, 64> const cells = mint_heap_array_with<Cell, 64>(
+        alloc, ::foundation::core::ElementCount{5}, [](std::size_t position) noexcept { return Cell{position * 3}; });
     std::uint64_t total = 0;
     for (Cell const& cell : cells) {
         total += cell.load_acquire();
@@ -492,17 +501,19 @@ void test_with_builds_in_place() {
         ::foundation::core::address_of(cells.get(0).expect("the array holds a cell")).is_aligned<64>());
 
     // A count of zero calls init no time and allocates nothing.
-    HeapArray<Anchored> const empty = mint_heap_array_with<Anchored>(alloc, 0, [&](std::size_t position) noexcept {
-        ++calls;
-        return Anchored{position};
-    });
+    HeapArray<Anchored> const empty =
+        mint_heap_array_with<Anchored>(alloc, ::foundation::core::ElementCount{0}, [&](std::size_t position) noexcept {
+            ++calls;
+            return Anchored{position};
+        });
     CRUCIBLE_FATAL_INVARIANT(empty.size() == 0 && calls == 37);
 
     // The array ends each element that init built.
     {
         CountedCopy const label{9};
         HeapArray<CountedCopy> const counted = mint_heap_array_with<CountedCopy>(
-            alloc, 4, [](std::size_t position) noexcept { return CountedCopy{static_cast<int>(position)}; });
+            alloc, ::foundation::core::ElementCount{4},
+            [](std::size_t position) noexcept { return CountedCopy{static_cast<int>(position)}; });
         CRUCIBLE_FATAL_INVARIANT(live_copies == 5);
         CRUCIBLE_FATAL_INVARIANT(counted.get(3).expect("the position is below the count")->label() == 3);
     }
@@ -513,7 +524,7 @@ void test_with_builds_in_place() {
 // own storage.
 void test_copy_of_view() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<std::uint32_t> source = mint_heap_array(alloc, 9, std::uint32_t{4});
+    HeapArray<std::uint32_t> source = mint_heap_array(alloc, ::foundation::core::ElementCount{9}, std::uint32_t{4});
     source.set(8, std::uint32_t{11});
     HeapArray<std::uint32_t> copied = mint_heap_array_copy<std::uint32_t>(alloc, source.view());
     CRUCIBLE_FATAL_INVARIANT(copied == source);
@@ -536,10 +547,12 @@ void test_copy_of_view() {
 void test_zeroed() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     {
-        HeapArray<std::uint64_t, 64> const poison = mint_heap_array<std::uint64_t, 64>(alloc, 512, 0xABABABABABABABABu);
+        HeapArray<std::uint64_t, 64> const poison =
+            mint_heap_array<std::uint64_t, 64>(alloc, ::foundation::core::ElementCount{512}, 0xABABABABABABABABu);
         CRUCIBLE_FATAL_INVARIANT(poison.size() == 512);
     }
-    HeapArray<std::uint64_t, 64> const zeros = mint_heap_array_zeroed<std::uint64_t, 64>(alloc, 512);
+    HeapArray<std::uint64_t, 64> const zeros =
+        mint_heap_array_zeroed<std::uint64_t, 64>(alloc, ::foundation::core::ElementCount{512});
     CRUCIBLE_FATAL_INVARIANT(zeros.size() == 512);
     for (std::uint64_t const element : zeros) {
         CRUCIBLE_FATAL_INVARIANT(element == 0);
@@ -551,21 +564,22 @@ void test_zeroed() {
         std::uint32_t count = 7;
         double weight = 1.5;
     };
-    HeapArray<Sample> const samples = mint_heap_array_zeroed<Sample>(alloc, 3);
+    HeapArray<Sample> const samples = mint_heap_array_zeroed<Sample>(alloc, ::foundation::core::ElementCount{3});
     for (Sample const& sample : samples) {
         CRUCIBLE_FATAL_INVARIANT(sample.count == 0);
         CRUCIBLE_FATAL_INVARIANT(::foundation::core::bit_cast<std::uint64_t>(sample.weight) == 0);
     }
-    CRUCIBLE_FATAL_INVARIANT(mint_heap_array_zeroed<std::uint8_t>(alloc, 0).size() == 0);
+    CRUCIBLE_FATAL_INVARIANT(mint_heap_array_zeroed<std::uint8_t>(alloc, ::foundation::core::ElementCount{0}).size()
+                             == 0);
 }
 
 // mint_heap_array_written gives the elements that the writer put through
 // its lease, in order, one value at a time or one run at a time.
 void test_written() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<std::uint32_t> const run = mint_heap_array(alloc, 3, std::uint32_t{40});
-    HeapArray<std::uint32_t, 64> const written =
-        mint_heap_array_written<std::uint32_t, 64>(alloc, 6, [&](WriteLease<std::uint32_t>& lease) noexcept {
+    HeapArray<std::uint32_t> const run = mint_heap_array(alloc, ::foundation::core::ElementCount{3}, std::uint32_t{40});
+    HeapArray<std::uint32_t, 64> const written = mint_heap_array_written<std::uint32_t, 64>(
+        alloc, ::foundation::core::ElementCount{6}, [&](WriteLease<std::uint32_t>& lease) noexcept {
             CRUCIBLE_FATAL_INVARIANT(lease.remaining() == 6);
             lease.put(1);
             lease.put(2);
@@ -583,8 +597,8 @@ void test_written() {
 
     // A count of zero gives the writer a lease of no element.
     bool is_called = false;
-    HeapArray<std::uint32_t> const empty =
-        mint_heap_array_written<std::uint32_t>(alloc, 0, [&](WriteLease<std::uint32_t>& lease) noexcept {
+    HeapArray<std::uint32_t> const empty = mint_heap_array_written<std::uint32_t>(
+        alloc, ::foundation::core::ElementCount{0}, [&](WriteLease<std::uint32_t>& lease) noexcept {
             is_called = true;
             lease.put_run(::foundation::core::View<std::uint32_t const>{});
         });
@@ -600,9 +614,9 @@ void test_written_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            HeapArray<std::uint32_t> const partial =
-                mint_heap_array_written<std::uint32_t>(::foundation::effects::testing::test().alloc, 4,
-                                                       [](WriteLease<std::uint32_t>& lease) noexcept { lease.put(1); });
+            HeapArray<std::uint32_t> const partial = mint_heap_array_written<std::uint32_t>(
+                ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
+                [](WriteLease<std::uint32_t>& lease) noexcept { lease.put(1); });
             static_cast<void>(partial);
         },
         ::foundation::core::TextView{
@@ -613,7 +627,8 @@ void test_written_aborts(::fixy::TestRunnerCtx const& test) {
         test,
         [] noexcept {
             HeapArray<std::uint32_t> const longer = mint_heap_array_written<std::uint32_t>(
-                ::foundation::effects::testing::test().alloc, 1, [](WriteLease<std::uint32_t>& lease) noexcept {
+                ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{1},
+                [](WriteLease<std::uint32_t>& lease) noexcept {
                     lease.put(1);
                     lease.put(2);
                     CRUCIBLE_FATAL_INVARIANT(lease.remaining() == 0 && lease.refused() == 1);
@@ -624,13 +639,14 @@ void test_written_aborts(::fixy::TestRunnerCtx const& test) {
             "foundation: fatal: the writer of mint_heap_array_written left 0 of 1 elements with no write, "
             "and gave 1 elements past the last one"});
 
-    HeapArray<std::uint32_t> const run =
-        mint_heap_array(::foundation::effects::testing::test().alloc, 3, std::uint32_t{5});
+    HeapArray<std::uint32_t> const run = mint_heap_array(::foundation::effects::testing::test().alloc,
+                                                         ::foundation::core::ElementCount{3}, std::uint32_t{5});
     ::fixy::check::expect_dies(
         test,
         [&run] noexcept {
             HeapArray<std::uint32_t> const shorter = mint_heap_array_written<std::uint32_t>(
-                ::foundation::effects::testing::test().alloc, 2, [&run](WriteLease<std::uint32_t>& lease) noexcept {
+                ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{2},
+                [&run](WriteLease<std::uint32_t>& lease) noexcept {
                     lease.put_run(run.view());
                     CRUCIBLE_FATAL_INVARIANT(lease.remaining() == 2 && lease.refused() == 3);
                 });
@@ -641,7 +657,8 @@ void test_written_aborts(::fixy::TestRunnerCtx const& test) {
             "and gave 3 elements past the last one"});
 
     HeapArray<std::uint32_t> const exact = mint_heap_array_written<std::uint32_t>(
-        ::foundation::effects::testing::test().alloc, 2, [](WriteLease<std::uint32_t>& lease) noexcept {
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{2},
+        [](WriteLease<std::uint32_t>& lease) noexcept {
             lease.put(1);
             lease.put(2);
         });
@@ -673,8 +690,10 @@ private:
 // the array stays.
 void test_exchange_moves_in_and_gives_back() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<MoveOnly> array = mint_heap_array_with<MoveOnly>(
-        alloc, 3, [](std::size_t position) noexcept { return MoveOnly{static_cast<int>(position) + 1}; });
+    HeapArray<MoveOnly> array =
+        mint_heap_array_with<MoveOnly>(alloc, ::foundation::core::ElementCount{3}, [](std::size_t position) noexcept {
+            return MoveOnly{static_cast<int>(position) + 1};
+        });
     MoveOnly const held = array.exchange(1, MoveOnly{7});
     CRUCIBLE_FATAL_INVARIANT(held.label() == 2);
     CRUCIBLE_FATAL_INVARIANT(array.size() == 3);
@@ -689,7 +708,8 @@ void test_exchange_past_the_count_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            HeapArray<int> array = mint_heap_array(::foundation::effects::testing::test().alloc, 2, 0);
+            HeapArray<int> array =
+                mint_heap_array(::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{2}, 0);
             static_cast<void>(array.exchange(2, 5));
         },
         ::foundation::core::TextView{"foundation: fatal: an exchange at the position 2 of a HeapArray of 2 elements"});
@@ -756,7 +776,8 @@ static_assert(!HasUpdate<CopiedWithCode> && HasUpdate<std::uint64_t>);
 void test_exchange_runs_no_assignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     HeapArray<AssignCounted> array = mint_heap_array_with<AssignCounted>(
-        alloc, 2, [](std::size_t position) noexcept { return AssignCounted{static_cast<int>(position) + 1}; });
+        alloc, ::foundation::core::ElementCount{2},
+        [](std::size_t position) noexcept { return AssignCounted{static_cast<int>(position) + 1}; });
     AssignCounted const held = array.exchange(0, AssignCounted{5});
     array.set(1, AssignCounted{6});
     CRUCIBLE_FATAL_INVARIANT(held.label() == 1 && assignments == 0);
@@ -769,7 +790,8 @@ void test_exchange_runs_no_assignment() {
 void test_exchange_of_a_sealed_element() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     HeapArray<SealedLabel> array = mint_heap_array_with<SealedLabel>(
-        alloc, 2, [](std::size_t position) noexcept { return SealedLabel{.label = static_cast<int>(position) + 1}; });
+        alloc, ::foundation::core::ElementCount{2},
+        [](std::size_t position) noexcept { return SealedLabel{.label = static_cast<int>(position) + 1}; });
     SealedLabel const held = array.exchange(0, SealedLabel{.label = 5});
     array.set(1, SealedLabel{.label = 6});
     CRUCIBLE_FATAL_INVARIANT(held.label == 1 && array.size() == 2);
@@ -781,15 +803,17 @@ void test_exchange_of_a_sealed_element() {
 // held.  The other elements stay, and the count of the array stays.
 void test_set_puts_a_value_and_ends_the_old_one() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<MoveOnly> array = mint_heap_array_with<MoveOnly>(
-        alloc, 3, [](std::size_t position) noexcept { return MoveOnly{static_cast<int>(position) + 1}; });
+    HeapArray<MoveOnly> array =
+        mint_heap_array_with<MoveOnly>(alloc, ::foundation::core::ElementCount{3}, [](std::size_t position) noexcept {
+            return MoveOnly{static_cast<int>(position) + 1};
+        });
     array.set(1, MoveOnly{7});
     CRUCIBLE_FATAL_INVARIANT(array.size() == 3);
     CRUCIBLE_FATAL_INVARIANT(array.view().get(0).expect("the array holds three elements")->label() == 1);
     CRUCIBLE_FATAL_INVARIANT(array.view().get(1).expect("the array holds three elements")->label() == 7);
     CRUCIBLE_FATAL_INVARIANT(array.view().get(2).expect("the array holds three elements")->label() == 3);
 
-    HeapArray<int> words = mint_heap_array(alloc, 2, 4);
+    HeapArray<int> words = mint_heap_array(alloc, ::foundation::core::ElementCount{2}, 4);
     int const nine = 9;
     words.set(0, nine);
     words.set(1, 5);
@@ -798,9 +822,11 @@ void test_set_puts_a_value_and_ends_the_old_one() {
 
     // The end of the old element: a HeapArray element frees its block, and
     // the new one holds its own.
-    HeapArray<HeapArray<int>> nested = mint_heap_array_with<HeapArray<int>>(
-        alloc, 2, [alloc](std::size_t) noexcept { return mint_heap_array(alloc, 4, 1); });
-    nested.set(0, mint_heap_array(alloc, 2, 8));
+    HeapArray<HeapArray<int>> nested =
+        mint_heap_array_with<HeapArray<int>>(alloc, ::foundation::core::ElementCount{2}, [alloc](std::size_t) noexcept {
+            return mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 1);
+        });
+    nested.set(0, mint_heap_array(alloc, ::foundation::core::ElementCount{2}, 8));
     CRUCIBLE_FATAL_INVARIANT(nested.view().get(0).expect("the array holds two elements")->size() == 2);
     CRUCIBLE_FATAL_INVARIANT(*nested.view()
                                   .get(0)
@@ -816,7 +842,8 @@ void test_set_past_the_count_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            HeapArray<int> array = mint_heap_array(::foundation::effects::testing::test().alloc, 2, 0);
+            HeapArray<int> array =
+                mint_heap_array(::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{2}, 0);
             array.set(2, 5);
         },
         ::foundation::core::TextView{"foundation: fatal: an exchange at the position 2 of a HeapArray of 2 elements"});
@@ -826,7 +853,7 @@ void test_set_past_the_count_aborts(::fixy::TestRunnerCtx const& test) {
 // the body.  The door gives the result of the body.
 void test_update_puts_the_copy_back() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<std::uint64_t> words = mint_heap_array(alloc, 3, std::uint64_t{7});
+    HeapArray<std::uint64_t> words = mint_heap_array(alloc, ::foundation::core::ElementCount{3}, std::uint64_t{7});
     std::uint64_t const sum = words.update(1, [](std::uint64_t& word) noexcept {
         word += 5;
         return word;
@@ -840,7 +867,7 @@ void test_update_puts_the_copy_back() {
         std::uint32_t first = 0;
         std::uint32_t second = 0;
     };
-    HeapArray<Pair> pairs = mint_heap_array(alloc, 2, Pair{.first = 1, .second = 2});
+    HeapArray<Pair> pairs = mint_heap_array(alloc, ::foundation::core::ElementCount{2}, Pair{.first = 1, .second = 2});
     pairs.update(0, [](Pair& pair) noexcept { pair.second = pair.first + 10; });
     CRUCIBLE_FATAL_INVARIANT(pairs.view().get(0).expect("the array holds two elements")->second == 11);
     CRUCIBLE_FATAL_INVARIANT(pairs.view().get(1).expect("the array holds two elements")->second == 2);
@@ -851,7 +878,8 @@ void test_update_past_the_count_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            HeapArray<int> array = mint_heap_array(::foundation::effects::testing::test().alloc, 2, 0);
+            HeapArray<int> array =
+                mint_heap_array(::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{2}, 0);
             array.update(2, [](int& element) noexcept { element = 1; });
         },
         ::foundation::core::TextView{"foundation: fatal: an update at the position 2 of a HeapArray of 2 elements"});

@@ -19,7 +19,7 @@ void reset_by_value(fc::Ref<Items> ref) noexcept { *ref = Items{}; }
 }  // namespace
 
 int main() {
-    Items items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, 4, 7);
+    Items items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::ElementCount{4}, 7);
     View const view = items.view();
     reset_by_value(fc::erase_brand(fc::to(items)));
     return *view.get(0).expect("the view holds an element");

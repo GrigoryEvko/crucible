@@ -229,7 +229,7 @@ using Ops = ::fixy::HeapArray<OpData>;
 // setup of setup_compiled_vigil.  Each op is built in its place.
 [[nodiscard]] Ops make_compiled_ops(InputSource source = InputSource::PreviousOutput) noexcept {
     return ::fixy::mint_heap_array_with<OpData>(
-        ::foundation::effects::testing::test().alloc, NUM_OPS,
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{NUM_OPS},
         [source](std::size_t position) noexcept { return make_op(10, static_cast<uint32_t>(position), source); });
 }
 

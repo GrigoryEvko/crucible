@@ -1825,7 +1825,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     std::size_t const count = samples.size();
     if (count == 0) return samples;
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    ::fixy::HeapArray<double> scratch = ::fixy::mint_heap_array(alloc, count, 0.0);
+    ::fixy::HeapArray<double> scratch = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, 0.0);
     bool is_sorted = false;
     samples = ::fixy::with_mut(std::move(samples), [&scratch, &is_sorted](auto elements) noexcept {
         scratch = ::fixy::with_mut(std::move(scratch), [&elements, &is_sorted](auto room) noexcept {
@@ -1881,7 +1881,7 @@ struct PartEnd final {};
     ::fixy::View<const double> const part =
         samples.window(begin, end.value() - begin).expect("a part of the samples lies inside the samples");
     return ::fixy::mint_heap_array_with<double>(
-        ::foundation::effects::testing::test().alloc, part.size(),
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{part.size()},
         [&part](std::size_t position) noexcept { return *part.get(position).expect("a position below the count"); });
 }
 
@@ -1984,10 +1984,10 @@ struct CI {
         return *ns_samples.get(position).expect("the high half of a product with n is below n");
     };
     // The mint builds the estimates in the order of the resamples, so the draws keep their order.
-    ::fixy::HeapArray<double> estimates =
-        ::fixy::mint_heap_array_with<double>(alloc, B, [&alloc, &pick, n, frac](std::size_t) noexcept {
+    ::fixy::HeapArray<double> estimates = ::fixy::mint_heap_array_with<double>(
+        alloc, ::fixy::ElementCount{B}, [&alloc, &pick, n, frac](std::size_t) noexcept {
             const ::fixy::HeapArray<double> resample =
-                sorted_samples(::fixy::mint_heap_array_with<double>(alloc, n, pick));
+                sorted_samples(::fixy::mint_heap_array_with<double>(alloc, ::fixy::ElementCount{n}, pick));
             return percentile_interp(::fixy::View<const double>{resample.view()}, frac);
         });
     estimates = sorted_samples(std::move(estimates));
@@ -2789,11 +2789,11 @@ struct Compare {
     auto const alloc = ::foundation::effects::testing::test().alloc;
     auto const samples = ::fixy::strict_add(n1, n2);
     ::fixy::HeapArray<Tagged> tagged = ::fixy::mint_heap_array_with<Tagged>(
-        alloc, samples, [&a_samples, &b_samples, n1](std::size_t position) noexcept {
+        alloc, ::fixy::ElementCount{samples}, [&a_samples, &b_samples, n1](std::size_t position) noexcept {
             if (position < n1) return Tagged{.v = *a_samples.get(position).expect("a position of A"), .src = 0};
             return Tagged{.v = *b_samples.get(position - n1).expect("a position of B"), .src = 1};
         });
-    ::fixy::HeapArray<Tagged> scratch = ::fixy::mint_heap_array(alloc, samples, Tagged{});
+    ::fixy::HeapArray<Tagged> scratch = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{samples}, Tagged{});
     bool is_sorted = false;
     tagged = ::fixy::with_mut(std::move(tagged), [&scratch, &is_sorted](auto elements) noexcept {
         scratch = ::fixy::with_mut(std::move(scratch), [&elements, &is_sorted](auto room) noexcept {
@@ -3190,7 +3190,7 @@ public:
         // `filled` below so downstream stats (sort, percentile) only see
         // real samples — never default-zero trailing slots.
         ::fixy::HeapArray<double> ns_samples =
-            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, S, 0.0);
+            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{S}, 0.0);
         size_t filled = 0;
 
         SampleWindow window = start_window_(pinned_cpu);

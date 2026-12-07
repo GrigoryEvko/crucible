@@ -8,8 +8,8 @@
 #include <utility>
 
 int main() {
-    ::foundation::core::HeapArray<int> out =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 1);
+    ::foundation::core::HeapArray<int> out = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 1);
     ::foundation::core::View<int const> const seen = out.view();
     out = ::foundation::core::with_mut(std::move(out), [seen](auto out_view) noexcept {
         static_cast<void>(::foundation::core::write_each(

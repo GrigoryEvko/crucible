@@ -31,11 +31,14 @@ using Sizes = ::fixy::FixedArray<std::size_t, 3>;
                             + (sizes.at(::fixy::index<1>()) - 1) * first_strides.at(::fixy::index<1>())
                             + (length - 1) * first_strides.at(::fixy::index<2>()) + 1;
     auto const value_of = [](std::size_t position) noexcept { return static_cast<int>(position); };
-    ::fixy::HeapArray<int> const first = ::fixy::mint_heap_array_with<int>(alloc, reach, value_of);
-    ::fixy::HeapArray<int> const second = ::fixy::mint_heap_array_with<int>(
-        alloc, count, [](std::size_t position) noexcept { return static_cast<int>(100000 * (position % 7)); });
-    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(alloc, count, 0);
-    ::fixy::HeapArray<std::size_t> next = ::fixy::mint_heap_array(alloc, rows, std::size_t{0});
+    ::fixy::HeapArray<int> const first =
+        ::fixy::mint_heap_array_with<int>(alloc, ::fixy::ElementCount{reach}, value_of);
+    ::fixy::HeapArray<int> const second =
+        ::fixy::mint_heap_array_with<int>(alloc, ::fixy::ElementCount{count}, [](std::size_t position) noexcept {
+            return static_cast<int>(100000 * (position % 7));
+        });
+    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, 0);
+    ::fixy::HeapArray<std::size_t> next = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{rows}, std::size_t{0});
     Sizes const dense{sizes.at(::fixy::index<1>()) * length, length, 1};
     auto const first_view =
         ::fixy::mint_strided_view(::fixy::View<int const>{first.view()}, sizes.view(), first_strides.view(), 0)

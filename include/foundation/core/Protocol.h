@@ -1534,7 +1534,7 @@ template <class T, class Marker>
         std::uint64_t count = 0;
         if (!detail::read_heap_count_<step, sizeof(Element), align>(cursor, count, fault)) return false;
         auto build = [](std::size_t /*position*/) noexcept { return Element{}; };
-        Bare array = mint_heap_array_with<Element, align>(allocation, count, build);
+        Bare array = mint_heap_array_with<Element, align>(allocation, ElementCount{count}, build);
         // The decode writes each element in turn and returns at the first
         // fault, so it takes the keyed run of the new array.
         for (Element& element : frame_run_(ProtocolFrameKeyDoor::key_(), array)) {

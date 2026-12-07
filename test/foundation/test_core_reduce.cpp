@@ -63,13 +63,15 @@ using ::foundation::core::with_mut;
 [[nodiscard]] HeapArray<float> draw_floats(std::size_t count, std::uint64_t seed) noexcept {
     ::crucible::test::PhiloxStream stream{seed};
     return ::foundation::core::mint_heap_array_with<float>(
-        test_alloc(), count, [&stream](std::size_t) noexcept { return draw_float(stream); });
+        test_alloc(), ::foundation::core::ElementCount{count},
+        [&stream](std::size_t) noexcept { return draw_float(stream); });
 }
 
 [[nodiscard]] HeapArray<double> draw_doubles(std::size_t count, std::uint64_t seed) noexcept {
     ::crucible::test::PhiloxStream stream{seed};
     return ::foundation::core::mint_heap_array_with<double>(
-        test_alloc(), count, [&stream](std::size_t) noexcept { return draw_double(stream); });
+        test_alloc(), ::foundation::core::ElementCount{count},
+        [&stream](std::size_t) noexcept { return draw_double(stream); });
 }
 
 [[nodiscard]] bool same_bits(float left, float right) noexcept {
@@ -172,7 +174,7 @@ void test_left_fold_differs_from_the_tree() {
 
 // The positions 0 to count - 1 in their order.
 [[nodiscard]] HeapArray<std::size_t> build_plain_order(std::size_t count) noexcept {
-    return ::foundation::core::mint_heap_array_with<std::size_t>(test_alloc(), count,
+    return ::foundation::core::mint_heap_array_with<std::size_t>(test_alloc(), ::foundation::core::ElementCount{count},
                                                                  [](std::size_t index) noexcept { return index; });
 }
 
@@ -183,7 +185,7 @@ void test_left_fold_differs_from_the_tree() {
 [[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, Draw& draw) noexcept {
     std::size_t const swap_count = count < 2 ? 0 : count - 1;
     HeapArray<std::size_t> const others = ::foundation::core::mint_heap_array_with<std::size_t>(
-        test_alloc(), swap_count, [&draw, count](std::size_t step) noexcept {
+        test_alloc(), ::foundation::core::ElementCount{swap_count}, [&draw, count](std::size_t step) noexcept {
             std::size_t const index = count - step;
             return index - 1 - draw.integer<std::size_t>(0, index - 1);
         });
@@ -225,7 +227,8 @@ template <class OrderOf>
 [[nodiscard]] ShardOrders build_orders(std::size_t grains, std::size_t shards, OrderOf order_of) noexcept {
     ShardOrders orders{};
     orders.shards = order_of(shards);
-    orders.grains = ::foundation::core::mint_heap_array(test_alloc(), grains, std::size_t{0});
+    orders.grains =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{grains}, std::size_t{0});
     for (std::size_t shard = 0; shard < shards; ++shard) {
         std::size_t const first = shard_start(grains, shards, shard);
         HeapArray<std::size_t> const local = order_of(shard_start(grains, shards, shard + 1) - first);
@@ -248,7 +251,8 @@ template <class OrderOf>
 template <std::size_t Grain>
 [[nodiscard]] float sum_by_shards(View<float const> run, std::size_t shards, ShardOrders const& orders) noexcept {
     std::size_t const grains = ::foundation::core::count_tree_grains<Grain>(run.size());
-    HeapArray<float> partials = ::foundation::core::mint_heap_array(test_alloc(), grains, 0.0f);
+    HeapArray<float> partials =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{grains}, 0.0f);
     View<std::size_t const> const grain_orders{orders.grains.view()};
     partials = with_mut(std::move(partials), [run, grains, shards, &orders, grain_orders](auto slots) noexcept {
         for (std::size_t const shard : orders.shards) {
@@ -353,7 +357,8 @@ void test_grains_in_drawn_orders_split_the_tree_at_its_nodes(PropertyPlan const&
 void test_generic_grains_keep_the_order_of_operands() {
     ::crucible::test::PhiloxStream stream{0x7E570006u};
     HeapArray<std::uint64_t> const run = ::foundation::core::mint_heap_array_with<std::uint64_t>(
-        test_alloc(), std::size_t{5000}, [&stream](std::size_t) noexcept { return stream.next_wide(); });
+        test_alloc(), ::foundation::core::ElementCount{std::size_t{5000}},
+        [&stream](std::size_t) noexcept { return stream.next_wide(); });
     auto const mix = [](std::uint64_t const& left, std::uint64_t const& right) noexcept {
         return ::fixy::rotl(left, 7) * 0x9E3779B97F4A7C15u + (right ^ 0xD1B54A32D192ED03u);
     };
@@ -363,7 +368,8 @@ void test_generic_grains_keep_the_order_of_operands() {
         View<std::uint64_t const> const part = all.window(0, count).expect("the part fits the run");
         std::uint64_t const whole = ::foundation::core::reduce_by_tree(part, mix).expect("the part has elements");
         std::size_t const grains = ::foundation::core::count_tree_grains<64>(count);
-        HeapArray<std::uint64_t> partials = ::foundation::core::mint_heap_array(test_alloc(), grains, std::uint64_t{0});
+        HeapArray<std::uint64_t> partials = ::foundation::core::mint_heap_array(
+            test_alloc(), ::foundation::core::ElementCount{grains}, std::uint64_t{0});
         partials = with_mut(std::move(partials), [&](auto out) noexcept {
             ::foundation::core::reduce_grains_by_tree(
                 ::foundation::core::mint_grain_range<64>(part, ::foundation::core::GrainId{0}, std::move(out))
@@ -383,7 +389,8 @@ void test_error_stays_inside_the_bound() {
     for_each_count(std::size_t{1} << 16, [](std::size_t count) noexcept {
         if (count == 0) return;
         HeapArray<float> const run = draw_floats(count, 0x7E570007u + count);
-        HeapArray<double> wide = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0);
+        HeapArray<double> wide =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0);
         double absolute_sum = 0.0;
         wide = with_mut(std::move(wide), [&run, &absolute_sum](auto wide_view) noexcept {
             std::size_t position = 0;
@@ -420,7 +427,8 @@ void test_sum_of_runs_takes_the_tree_of_the_runs() {
         View<float const>{first.view()},  View<float const>{second.view()}, View<float const>{third.view()},
         View<float const>{fourth.view()}, View<float const>{fifth.view()},  View<float const>{sixth.view()},
         View<float const>{seventh.view()}};
-    HeapArray<float> sums = ::foundation::core::mint_heap_array(test_alloc(), kCount, 0.0f);
+    HeapArray<float> sums =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{kCount}, 0.0f);
     ::fixy::FixedArray<std::size_t, 4> const run_counts{1, 2, 3, 7};
     for (std::size_t const used : run_counts) {
         View<View<float const> const> const some_runs =
@@ -428,7 +436,8 @@ void test_sum_of_runs_takes_the_tree_of_the_runs() {
         sums = with_mut(std::move(sums), [&](auto out) noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::sum_runs_by_tree(some_runs, std::move(out)).is_ok());
         });
-        HeapArray<float> column = ::foundation::core::mint_heap_array(test_alloc(), used, 0.0f);
+        HeapArray<float> column =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{used}, 0.0f);
         column = with_mut(std::move(column), [&sums, some_runs, used](auto cells) noexcept {
             View<float const> const column_view = cells.view();
             for (std::size_t offset = 0; offset < kCount; ++offset) {
@@ -460,7 +469,8 @@ void test_segments_take_the_tree_of_their_window() {
     HeapArray<float> const run = draw_floats(5000, 0x7E570020u);
     View<float const> const all{run.view()};
     ::fixy::FixedArray<std::size_t, 7> const offsets{3, 3, 20, 1044, 1045, 4096, 5000};
-    HeapArray<float> sums = ::foundation::core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+    HeapArray<float> sums =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{std::size_t{6}}, 1.0f);
     sums = with_mut(std::move(sums), [&](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::sum_segments_by_tree(
                                         all, View<std::size_t const>{offsets.view()}, std::move(out))
@@ -515,7 +525,8 @@ struct SegmentCuts {
 // gives the error, and the outputs keep their values.
 [[nodiscard]] bool mint_refuses(View<float const> all, View<std::size_t const> offsets,
                                 ::foundation::core::SegmentError error) noexcept {
-    HeapArray<float> outputs = ::foundation::core::mint_heap_array(test_alloc(), std::size_t{6}, 7.0f);
+    HeapArray<float> outputs =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{std::size_t{6}}, 7.0f);
     bool is_refused = false;
     outputs = with_mut(std::move(outputs), [all, offsets, error, &is_refused](auto out) noexcept {
         is_refused =
@@ -540,40 +551,39 @@ void test_checked_segments_split_with_their_facts(PropertyPlan const& plan) {
     ::fixy::FixedArray<std::size_t, 7> const offsets{3, 3, 20, 1044, 1045, 4096, 5000};
     View<std::size_t const> const checked{offsets.view()};
     auto const add = [](float const& left, float const& right) noexcept -> float { return left + right; };
-    HeapArray<float> sums = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+    HeapArray<float> sums = core::mint_heap_array(test_alloc(), core::ElementCount{std::size_t{6}}, 1.0f);
     sums = with_mut(std::move(sums), [all, checked](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, core::sum_segments_by_tree(all, checked, std::move(out)).is_ok());
     });
-    HeapArray<float> trees = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
+    HeapArray<float> trees = core::mint_heap_array(test_alloc(), core::ElementCount{std::size_t{6}}, 1.0f);
     trees = with_mut(std::move(trees), [all, checked, add](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, core::reduce_segments_by_tree(all, checked, std::move(out), 0.0f, add).is_ok());
     });
     View<float const> const whole_sums{sums.view()};
     View<float const> const whole_trees{trees.view()};
-    property(kTest, plan, "checked segments split at drawn cuts give the bits of the whole segments", RunCount{256},
-             [all, checked, add, whole_sums, whole_trees](Draw& draw) noexcept {
-                 std::size_t const first = draw.integer<std::size_t>(0, 8);
-                 std::size_t const second = draw.integer<std::size_t>(0, 8);
-                 std::size_t const third = draw.integer<std::size_t>(0, 8);
-                 std::size_t const fourth = draw.integer<std::size_t>(0, 8);
-                 SegmentCuts<4> const cuts{.positions = {first, second, third, fourth}};
-                 HeapArray<float> parts = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
-                 parts = with_mut(std::move(parts), [all, checked, &cuts](auto out) noexcept {
-                     auto segments =
-                         core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
-                     auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
-                     (core::sum_segments_by_tree(std::move(pieces)), ...);
-                 });
-                 HeapArray<float> reduced = core::mint_heap_array(test_alloc(), std::size_t{6}, 1.0f);
-                 reduced = with_mut(std::move(reduced), [all, checked, &cuts, add](auto out) noexcept {
-                     auto segments =
-                         core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
-                     auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
-                     (core::reduce_segments_by_tree(std::move(pieces), 0.0f, add), ...);
-                 });
-                 return same_runs(View<float const>{parts.view()}, whole_sums)
-                     && same_runs(View<float const>{reduced.view()}, whole_trees);
-             });
+    property(
+        kTest, plan, "checked segments split at drawn cuts give the bits of the whole segments", RunCount{256},
+        [all, checked, add, whole_sums, whole_trees](Draw& draw) noexcept {
+            std::size_t const first = draw.integer<std::size_t>(0, 8);
+            std::size_t const second = draw.integer<std::size_t>(0, 8);
+            std::size_t const third = draw.integer<std::size_t>(0, 8);
+            std::size_t const fourth = draw.integer<std::size_t>(0, 8);
+            SegmentCuts<4> const cuts{.positions = {first, second, third, fourth}};
+            HeapArray<float> parts = core::mint_heap_array(test_alloc(), core::ElementCount{std::size_t{6}}, 1.0f);
+            parts = with_mut(std::move(parts), [all, checked, &cuts](auto out) noexcept {
+                auto segments = core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
+                auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
+                (core::sum_segments_by_tree(std::move(pieces)), ...);
+            });
+            HeapArray<float> reduced = core::mint_heap_array(test_alloc(), core::ElementCount{std::size_t{6}}, 1.0f);
+            reduced = with_mut(std::move(reduced), [all, checked, &cuts, add](auto out) noexcept {
+                auto segments = core::mint_checked_segments(all, checked, std::move(out)).expect("the offsets pass");
+                auto [... pieces] = core::split_by<4>(std::move(segments), cuts);
+                (core::reduce_segments_by_tree(std::move(pieces), 0.0f, add), ...);
+            });
+            return same_runs(View<float const>{parts.view()}, whole_sums)
+                && same_runs(View<float const>{reduced.view()}, whole_trees);
+        });
     ::fixy::FixedArray<std::size_t, 6> const too_few{3, 3, 20, 1044, 1045, 4096};
     ::fixy::FixedArray<std::size_t, 7> const out_of_order{3, 20, 3, 1044, 1045, 4096, 5000};
     ::fixy::FixedArray<std::size_t, 7> const past_end{3, 3, 20, 1044, 1045, 4096, 5001};
@@ -616,7 +626,8 @@ void test_sum_of_runs_refuses_a_partial_overlap() {
     constexpr std::size_t kCount = 300;
     HeapArray<float> buffer = draw_floats(kCount + 2, 0x7E570040u);
     HeapArray<float> const other = draw_floats(kCount, 0x7E570041u);
-    HeapArray<float> before = ::foundation::core::mint_heap_array(test_alloc(), kCount + 2, 0.0f);
+    HeapArray<float> before =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{kCount + 2}, 0.0f);
     before = with_mut(std::move(before), [&buffer](auto cells) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest,
                              ::foundation::core::copy(std::move(cells), View<float const>{buffer.view()}).is_ok());
@@ -707,7 +718,8 @@ void test_nan_outputs_are_canonical() {
         check_sum_outputs(all_wide.window(0, count).expect("the part fits the run"));
     }
     ::fixy::FixedArray<std::size_t, 8> const offsets{0, 1, 2, 17, 64, 300, 1100, 4099};
-    HeapArray<float> sums = ::foundation::core::mint_heap_array(test_alloc(), std::size_t{7}, 0.0f);
+    HeapArray<float> sums =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{std::size_t{7}}, 0.0f);
     sums = with_mut(std::move(sums), [&](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::sum_segments_by_tree(
                                         all, View<std::size_t const>{offsets.view()}, std::move(out))
@@ -724,7 +736,8 @@ void test_nan_outputs_are_canonical() {
                                         == output_bits(expected));
     }
     std::size_t const grains = ::foundation::core::count_tree_grains<16>(all.size());
-    HeapArray<float> partials = ::foundation::core::mint_heap_array(test_alloc(), grains, 0.0f);
+    HeapArray<float> partials =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{grains}, 0.0f);
     partials = with_mut(std::move(partials), [&](auto out) noexcept {
         ::foundation::core::sum_grains_by_tree(
             ::foundation::core::mint_grain_range<16>(all, ::foundation::core::GrainId{0}, std::move(out))
@@ -741,7 +754,8 @@ void test_nan_outputs_are_canonical() {
     ::fixy::FixedArray<View<float const>, 3> const runs{all.window(0, 1000).expect("a run fits"),
                                                         all.window(1000, 1000).expect("a run fits"),
                                                         all.window(2000, 1000).expect("a run fits")};
-    HeapArray<float> run_sums = ::foundation::core::mint_heap_array(test_alloc(), std::size_t{1000}, 0.0f);
+    HeapArray<float> run_sums =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{std::size_t{1000}}, 0.0f);
     run_sums = with_mut(std::move(run_sums), [&](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(
             kTest,
@@ -788,7 +802,8 @@ enum class MintAnswer : std::uint8_t {
 // expected.
 template <class Mint>
 [[nodiscard]] bool mint_gives(std::size_t outputs, Mint const& mint, MintAnswer expected) noexcept {
-    HeapArray<float> out = ::foundation::core::mint_heap_array(test_alloc(), outputs, 0.0f);
+    HeapArray<float> out =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{outputs}, 0.0f);
     bool is_expected = false;
     out = with_mut(std::move(out), [&mint, expected, &is_expected](auto run) noexcept {
         auto const result = mint(std::move(run));
@@ -852,7 +867,8 @@ void test_grain_ranges_give_their_errors() {
     namespace core = ::foundation::core;
     std::size_t const end = (first + count) * 8 < 37 ? (first + count) * 8 : 37;
     std::size_t const elements = end > first * 8 ? end - first * 8 : 0;
-    HeapArray<float> const carries = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0f);
+    HeapArray<float> const carries =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
     HeapArray<float> storage = draw_floats(37, 0x7E57000Bu);
     bool is_expected = false;
     storage =

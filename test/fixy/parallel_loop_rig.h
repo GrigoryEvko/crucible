@@ -28,7 +28,7 @@ inline constexpr std::size_t kCount = 64;
 inline constexpr std::size_t kShards = 2;
 
 [[nodiscard]] inline ::fixy::HeapArray<Word> make_items() noexcept {
-    return ::fixy::mint_heap_array(eff::testing::test().alloc, kCount, Word{1});
+    return ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{kCount}, Word{1});
 }
 
 // Moves items into a region of Written, and gives body the region and the

@@ -153,12 +153,12 @@ int main() {
     bench::elevate_priority();
     auto const test = ::foundation::effects::testing::test();
     auto const fill = [](std::size_t position) noexcept { return value_at(position); };
-    Storage out = ::fixy::mint_heap_array_with<float, 64>(test.alloc, kCount, fill);
-    Storage left = ::fixy::mint_heap_array_with<float, 64>(test.alloc, kCount, fill);
-    Storage right = ::fixy::mint_heap_array_with<float, 64>(test.alloc, kCount, fill);
-    Storage const third = ::fixy::mint_heap_array_with<float, 64>(test.alloc, kCount, fill);
-    Storage const row = ::fixy::mint_heap_array_with<float, 64>(test.alloc, kColumns, fill);
-    Storage const wide = ::fixy::mint_heap_array_with<float, 64>(test.alloc, 2 * kCount, fill);
+    Storage out = ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::ElementCount{kCount}, fill);
+    Storage left = ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::ElementCount{kCount}, fill);
+    Storage right = ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::ElementCount{kCount}, fill);
+    Storage const third = ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::ElementCount{kCount}, fill);
+    Storage const row = ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::ElementCount{kColumns}, fill);
+    Storage const wide = ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::ElementCount{2 * kCount}, fill);
 
     bench::Report const roof = measure(bench::Run{"roof"}, [&] {
         out = ::fixy::with_mut(std::move(out), [&](auto target) noexcept {

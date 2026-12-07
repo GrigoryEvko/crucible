@@ -159,9 +159,9 @@ template <BodyCoupling Coupling, std::size_t Shards, class E, std::size_t Rank, 
     auto const fill = [](std::size_t position) noexcept { return value_at<E>(position); };
     using Sequence = std::make_index_sequence<Inputs>;
     Written<E> const expected = write_case<Form::OneThread, Coupling, Shards>(
-        ctx, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, drawn.total, fill), Sequence{});
+        ctx, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill), Sequence{});
     Written<E> const parallel = write_case<Form::Parallel, Coupling, Shards>(
-        ctx, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, drawn.total, fill), Sequence{});
+        ctx, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill), Sequence{});
     return expected.is_written && parallel.is_written
         && same_bits(::fixy::View<E const>{parallel.run.view()}, ::fixy::View<E const>{expected.run.view()});
 }

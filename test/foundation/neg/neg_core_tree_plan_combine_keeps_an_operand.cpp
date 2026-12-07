@@ -34,7 +34,7 @@ int main() {
     namespace core = ::foundation::core;
     constexpr auto steps = core::plan_tree<4>();
     core::FixedArray<int, 4> const leaves{1, 2, 3, 4};
-    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, 3, 0);
+    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{3}, 0);
     bool is_kept = false;
     scratch = core::with_mut(std::move(scratch), [&](auto out) noexcept {
         is_kept = evaluate_and_keep(core::View<core::TreeStep const>{steps.view()},

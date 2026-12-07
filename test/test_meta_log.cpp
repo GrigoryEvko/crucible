@@ -210,8 +210,8 @@ static void test_counters_pass_two_to_the_32() {
 // child through expect_dies of the Check family.
 static void test_copy_run_refuses_a_run_longer_than_the_buffer(::fixy::TestRunnerCtx const& test) {
     crucible::test::OpenLog log{};
-    ::fixy::HeapArray<TensorMeta> destination =
-        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, MetaLog::CAPACITY + 1, TensorMeta{});
+    ::fixy::HeapArray<TensorMeta> destination = ::fixy::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{MetaLog::CAPACITY + 1}, TensorMeta{});
     auto const& log_read = log;
     ::fixy::check::expect_dies(
         test,
@@ -229,8 +229,8 @@ static void test_copy_run_refuses_a_run_longer_than_the_buffer(::fixy::TestRunne
 // passes.  The refusal runs in a child.  A run of a fixed extent past the
 // capacity does not compile (neg_meta_run_fixed_extent_past_capacity).
 static void test_checked_meta_run_refuses_more_than_the_capacity(::fixy::TestRunnerCtx const& test) {
-    const ::fixy::HeapArray<TensorMeta> records =
-        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, MetaLog::CAPACITY + 1, TensorMeta{});
+    const ::fixy::HeapArray<TensorMeta> records = ::fixy::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{MetaLog::CAPACITY + 1}, TensorMeta{});
     const ::fixy::View<const TensorMeta> all = records.view();
     const MetaRun full =
         mint_checked_meta_run(all.window(0, MetaLog::CAPACITY).expect("the array holds one record more"));

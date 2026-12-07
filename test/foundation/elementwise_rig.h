@@ -139,10 +139,10 @@ template <class T>
     place.row_stride = step == 0 ? 1 : kColumns * step;
     place.column_stride = step;
     place.extent = (kRows - 1) * place.row_stride + (kColumns - 1) * place.column_stride + 1;
-    return Matrix<T>{MatrixShape{kRows, kColumns}, place,
-                     ::fixy::mint_heap_array_with<T>(rig_alloc(), place.extent, [&stream](std::size_t) noexcept {
-                         return draw_hard_value<T>(stream);
-                     })};
+    return Matrix<T>{
+        MatrixShape{kRows, kColumns}, place,
+        ::fixy::mint_heap_array_with<T>(rig_alloc(), ::fixy::ElementCount{place.extent},
+                                        [&stream](std::size_t) noexcept { return draw_hard_value<T>(stream); })};
 }
 
 // The value of op on one element of each input under the NaN rule of

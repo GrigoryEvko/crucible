@@ -22,7 +22,7 @@ void reset_through(Borrow&& ref) noexcept {
 }  // namespace
 
 int main() {
-    Items items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, 4, 7);
+    Items items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::ElementCount{4}, 7);
     View const view = items.view();
     reset_through(fc::to(items));
     return *view.get(0).expect("the view holds an element");

@@ -132,7 +132,8 @@ inline constexpr ::fixy::Quantity<::fixy::unit::Byte, std::size_t> kRegionArenaB
 
 // The image of a region, as the writer writes it.
 [[nodiscard]] inline SeedBytes region_image(const RegionNode& region) noexcept {
-    ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(test_alloc(), std::size_t{1} << 16, std::byte{0});
+    ::fixy::HeapArray<std::byte> blank =
+        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{std::size_t{1} << 16}, std::byte{0});
     const auto [written, image] = ::fixy::with_mut(std::move(blank), [&region](auto run) noexcept {
         return serialize_region(::fixy::to(region), std::move(run));
     });
@@ -195,7 +196,8 @@ inline void run_region(::fixy::View<std::byte const> bytes) noexcept {
 
         // The loaded region writes back to an image that loads to the same
         // region: the loader keeps every field the writer reads.
-        ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(alloc, input.size() + 4096, std::byte{0});
+        ::fixy::HeapArray<std::byte> blank =
+            ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{input.size() + 4096}, std::byte{0});
         const auto [written, image] = ::fixy::with_mut(std::move(blank), [&region](auto run) noexcept {
             return serialize_region(::fixy::to(region), std::move(run));
         });

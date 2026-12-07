@@ -12,7 +12,8 @@
 namespace core = ::foundation::core;
 
 int main() {
-    core::HeapArray<int> values = core::mint_heap_array(::foundation::effects::testing::test().alloc, 2, 7);
+    core::HeapArray<int> values =
+        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, 7);
     core::Option<core::Ref<int>> kept{core::none};
     values.update(0, [&kept](int& value) noexcept { kept = core::some(core::erase_brand(core::to(value))); });
     return kept.is_some() ? 0 : 1;

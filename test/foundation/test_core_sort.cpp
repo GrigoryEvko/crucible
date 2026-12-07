@@ -246,14 +246,16 @@ void test_sort_stably_is_stable() {
     auto const check_count = [&](std::size_t count) noexcept {
         std::uint32_t position = 0;
         HeapArray<Keyed> records = ::foundation::core::mint_heap_array_with<Keyed>(
-            test_alloc(), count, [&stream, &position, count](std::size_t) noexcept {
+            test_alloc(), ::foundation::core::ElementCount{count}, [&stream, &position, count](std::size_t) noexcept {
                 Keyed const record{static_cast<std::uint32_t>(stream.below(1 + count / 4)), position};
                 ++position;
                 return record;
             });
-        HeapArray<Keyed> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, Keyed{});
+        HeapArray<Keyed> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, Keyed{});
         CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(records, scratch, by_key));
-        HeapArray<std::uint8_t> seen = ::foundation::core::mint_heap_array(test_alloc(), count, std::uint8_t{0});
+        HeapArray<std::uint8_t> seen =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, std::uint8_t{0});
         View<Keyed const> const sorted{records.view()};
         seen = ::foundation::core::with_mut(std::move(seen), [sorted, count](auto marks) noexcept {
             for (std::size_t index = 0; index < count; ++index) {
@@ -291,12 +293,14 @@ void test_sort_stably_agrees_with_the_naive_sort() {
     ::fixy::FixedArray<std::size_t, 8> const counts{0, 1, 2, 31, 32, 33, 100, 1500};
     for (std::size_t const count : counts) {
         HeapArray<float> values = ::foundation::core::mint_heap_array_with<float>(
-            test_alloc(), count, [&stream](std::size_t) noexcept { return draw_special_float(stream); });
+            test_alloc(), ::foundation::core::ElementCount{count},
+            [&stream](std::size_t) noexcept { return draw_special_float(stream); });
         HeapArray<float> expected =
             ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{values.view()});
         expected =
             ::foundation::core::with_mut(std::move(expected), [](auto run) noexcept { naive_sort(std::move(run)); });
-        HeapArray<float> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0f);
+        HeapArray<float> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
         CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(values, scratch));
         CRUCIBLE_TEST_ASSERT(kTest, same_bits(View<float const>{values.view()}, View<float const>{expected.view()}));
         digest = fold_outputs(digest, View<float const>{values.view()});
@@ -314,13 +318,14 @@ void test_sort_stably_of_ordered_runs() {
     ::fixy::FixedArray<std::size_t, 9> const counts{1, 31, 32, 33, 64, 65, 300, 1000, 4097};
     for (std::size_t const count : counts) {
         std::uint32_t position = 0;
-        HeapArray<Keyed> records =
-            ::foundation::core::mint_heap_array_with<Keyed>(test_alloc(), count, [&position](std::size_t) noexcept {
+        HeapArray<Keyed> records = ::foundation::core::mint_heap_array_with<Keyed>(
+            test_alloc(), ::foundation::core::ElementCount{count}, [&position](std::size_t) noexcept {
                 Keyed const record{position / 3, position};
                 ++position;
                 return record;
             });
-        HeapArray<Keyed> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, Keyed{});
+        HeapArray<Keyed> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, Keyed{});
         CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(records, scratch, by_key));
         position = 0;
         for (Keyed const record : records) {
@@ -350,7 +355,8 @@ void test_sort_stably_of_ordered_runs() {
 // True when the records are in key order, the records of one key are in
 // their input order, and each position of the input is there once.
 [[nodiscard]] bool is_stable_order(View<Keyed const> sorted) noexcept {
-    HeapArray<std::uint8_t> seen = ::foundation::core::mint_heap_array(test_alloc(), sorted.size(), std::uint8_t{0});
+    HeapArray<std::uint8_t> seen = ::foundation::core::mint_heap_array(
+        test_alloc(), ::foundation::core::ElementCount{sorted.size()}, std::uint8_t{0});
     auto [is_stable, marked] = ::foundation::core::with_mut(std::move(seen), [sorted](auto marks) noexcept {
         for (std::size_t index = 0; index < sorted.size(); ++index) {
             Keyed const record = *sorted.get(index).expect("a test reads an element at or past the count of its View");
@@ -376,7 +382,7 @@ void test_sort_stably_of_ordered_runs() {
 template <class KeyRule>
 [[nodiscard]] HeapArray<Keyed> draw_records(std::size_t count, KeyRule rule) noexcept {
     std::uint32_t position = 0;
-    return ::foundation::core::mint_heap_array_with<Keyed>(test_alloc(), count,
+    return ::foundation::core::mint_heap_array_with<Keyed>(test_alloc(), ::foundation::core::ElementCount{count},
                                                            [&rule, &position](std::size_t) noexcept {
                                                                Keyed const record{rule(position), position};
                                                                ++position;
@@ -388,7 +394,8 @@ template <class KeyRule>
 // order.
 [[nodiscard]] bool sorts_stably(HeapArray<Keyed>& records) noexcept {
     auto const by_key = [](Keyed const& left, Keyed const& right) noexcept { return is_below(left, right); };
-    HeapArray<Keyed> scratch = ::foundation::core::mint_heap_array(test_alloc(), records.size(), Keyed{});
+    HeapArray<Keyed> scratch =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{records.size()}, Keyed{});
     return sort_through_frames(records, scratch, by_key) && is_stable_order(View<Keyed const>{records.view()});
 }
 
@@ -506,9 +513,11 @@ private:
 // 2^16.  With the budget, 2^16 records take 1.53 n log2 n.
 void test_sort_stably_bounds_the_adversary() {
     constexpr std::size_t count = std::size_t{1} << 16;
-    HeapArray<std::uint32_t> keys = ::foundation::core::mint_heap_array(test_alloc(), count, std::uint32_t{0});
+    HeapArray<std::uint32_t> keys =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, std::uint32_t{0});
     HeapArray<Keyed> probe = draw_records(count, [](std::uint32_t) noexcept { return std::uint32_t{0}; });
-    HeapArray<Keyed> probe_scratch = ::foundation::core::mint_heap_array(test_alloc(), count, Keyed{});
+    HeapArray<Keyed> probe_scratch =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, Keyed{});
     // The adversary keeps the ViewMut of the keys, so its whole life runs in the
     // frame of the keys.
     keys = ::foundation::core::with_mut(std::move(keys), [&probe, &probe_scratch](auto key_run) noexcept {
@@ -528,7 +537,8 @@ void test_sort_stably_bounds_the_adversary() {
         ++compares;
         return left.key < right.key;
     };
-    HeapArray<Keyed> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, Keyed{});
+    HeapArray<Keyed> scratch =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, Keyed{});
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(records, scratch, by_counted_key));
     CRUCIBLE_TEST_ASSERT(kTest, is_stable_order(View<Keyed const>{records.view()}));
     CRUCIBLE_TEST_ASSERT(kTest, compares <= 3 * count * 16);
@@ -608,9 +618,11 @@ template <class T>
     ::fixy::FixedArray<std::size_t, 10> const counts{1, 255, 256, 257, 300, 1000, 4095, 4096, 4097, 20000};
     for (std::size_t const count : counts) {
         HeapArray<T> radix = ::foundation::core::mint_heap_array_with<T>(
-            test_alloc(), count, [&stream](std::size_t) noexcept { return draw_element<T>(stream); });
+            test_alloc(), ::foundation::core::ElementCount{count},
+            [&stream](std::size_t) noexcept { return draw_element<T>(stream); });
         HeapArray<T> merged = ::foundation::core::mint_heap_array_copy<T>(test_alloc(), View<T const>{radix.view()});
-        HeapArray<T> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, T{});
+        HeapArray<T> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, T{});
         CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(radix, scratch));
         CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(merged, scratch, by_order));
         View<T const> const radix_view{radix.view()};
@@ -661,13 +673,14 @@ void test_sort_stably_ends_on_a_random_order(::fixy::TestRunnerCtx const& test) 
     for (std::size_t const count : counts) {
         ::crucible::test::PhiloxStream stream{seed};
         float next = 0.0f;
-        HeapArray<float> values =
-            ::foundation::core::mint_heap_array_with<float>(test_alloc(), count, [&next](std::size_t) noexcept {
+        HeapArray<float> values = ::foundation::core::mint_heap_array_with<float>(
+            test_alloc(), ::foundation::core::ElementCount{count}, [&next](std::size_t) noexcept {
                 float const value = next;
                 next += 1.0f;
                 return value;
             });
-        HeapArray<float> scratch = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0f);
+        HeapArray<float> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
         ::fixy::check::expect_dies(
             test,
             [&values, &scratch, &stream] noexcept {
@@ -713,7 +726,8 @@ template <class Order, class Comparator>
     View<KeyedRecord const> const source{input.view()};
     HeapArray<KeyedRecord> by_key = ::foundation::core::mint_heap_array_copy<KeyedRecord>(test_alloc(), source);
     HeapArray<KeyedRecord> by_comparator = ::foundation::core::mint_heap_array_copy<KeyedRecord>(test_alloc(), source);
-    HeapArray<KeyedRecord> scratch = ::foundation::core::mint_heap_array(test_alloc(), input.size(), KeyedRecord{});
+    HeapArray<KeyedRecord> scratch = ::foundation::core::mint_heap_array(
+        test_alloc(), ::foundation::core::ElementCount{input.size()}, KeyedRecord{});
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(by_key, scratch, order));
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(by_comparator, scratch, comparator));
     CRUCIBLE_TEST_ASSERT(
@@ -737,7 +751,7 @@ void test_order_by_key_agrees_with_the_comparator_form() {
     for (std::size_t const count : counts) {
         std::uint32_t position = 0;
         HeapArray<KeyedRecord> const input = ::foundation::core::mint_heap_array_with<KeyedRecord>(
-            test_alloc(), count, [&stream, &position](std::size_t) noexcept {
+            test_alloc(), ::foundation::core::ElementCount{count}, [&stream, &position](std::size_t) noexcept {
                 float const key = position % 5 == 0 ? 1.5f : draw_special_float(stream);
                 auto const short_key = static_cast<std::int16_t>(static_cast<std::int32_t>(stream.below(600)) - 300);
                 KeyedRecord const record{.key = key, .short_key = short_key, .spare = 0, .position = position};
@@ -829,15 +843,16 @@ void check_runs_of_pattern(std::size_t count, RunPattern pattern, ::crucible::te
     CRUCIBLE_TEST_ASSERT(kTest, sorts_stably(records));
 
     std::uint32_t position = 0;
-    HeapArray<std::uint32_t> keys =
-        ::foundation::core::mint_heap_array_with<std::uint32_t>(test_alloc(), count, [&](std::size_t) noexcept {
+    HeapArray<std::uint32_t> keys = ::foundation::core::mint_heap_array_with<std::uint32_t>(
+        test_alloc(), ::foundation::core::ElementCount{count}, [&](std::size_t) noexcept {
             std::uint32_t const key = pattern_key(pattern, position, last, stream);
             ++position;
             return key;
         });
     HeapArray<std::uint32_t> keys_by_order =
         ::foundation::core::mint_heap_array_copy<std::uint32_t>(test_alloc(), View<std::uint32_t const>{keys.view()});
-    HeapArray<std::uint32_t> key_scratch = ::foundation::core::mint_heap_array(test_alloc(), count, std::uint32_t{0});
+    HeapArray<std::uint32_t> key_scratch =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, std::uint32_t{0});
     auto const key_order = [](std::uint32_t const& left, std::uint32_t const& right) noexcept { return left < right; };
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(keys, key_scratch));
     CRUCIBLE_TEST_ASSERT(kTest, sort_through_frames(keys_by_order, key_scratch, key_order));
@@ -854,15 +869,16 @@ void check_runs_of_pattern(std::size_t count, RunPattern pattern, ::crucible::te
     }
 
     position = 0;
-    HeapArray<float> values =
-        ::foundation::core::mint_heap_array_with<float>(test_alloc(), count, [&](std::size_t) noexcept {
+    HeapArray<float> values = ::foundation::core::mint_heap_array_with<float>(
+        test_alloc(), ::foundation::core::ElementCount{count}, [&](std::size_t) noexcept {
             float const value = pattern_float(pattern, position, last, stream);
             ++position;
             return value;
         });
     HeapArray<float> values_by_order =
         ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{values.view()});
-    HeapArray<float> value_scratch = ::foundation::core::mint_heap_array(test_alloc(), count, 0.0f);
+    HeapArray<float> value_scratch =
+        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
     auto const total_order = [](float const& left, float const& right) noexcept {
         return is_below_in_total_order(left, right);
     };
@@ -944,7 +960,7 @@ void test_searches_agree_with_a_scan() {
         std::size_t const count = stream.below(80);
         std::int32_t next = -20;
         HeapArray<std::int32_t> const values = ::foundation::core::mint_heap_array_with<std::int32_t>(
-            test_alloc(), count, [&stream, &next](std::size_t) noexcept {
+            test_alloc(), ::foundation::core::ElementCount{count}, [&stream, &next](std::size_t) noexcept {
                 next += static_cast<std::int32_t>(stream.below(3));
                 return next;
             });

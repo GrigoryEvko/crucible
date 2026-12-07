@@ -23,10 +23,10 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 }  // namespace
 
 int main() {
-    ::foundation::core::HeapArray<int> out =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 1);
-    ::foundation::core::HeapArray<int> const input =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 2);
+    ::foundation::core::HeapArray<int> out = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 1);
+    ::foundation::core::HeapArray<int> const input = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 2);
     ::foundation::core::View<int const> const read = input.view();
     out = ::foundation::core::with_mut(std::move(out), [read](auto out_view) noexcept {
         End end{5};

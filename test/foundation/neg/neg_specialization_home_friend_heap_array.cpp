@@ -13,7 +13,8 @@
 template <>
 [[noreturn]] foundation::core::HeapArray<int, alignof(int)>
 foundation::core::mint_heap_array<int, alignof(int), foundation::effects::Alloc>(foundation::effects::Alloc,
-                                                                                 std::size_t, int const&) noexcept {
+                                                                                 foundation::core::ElementCount,
+                                                                                 int const&) noexcept {
     for (;;) {}
 }
 

@@ -94,7 +94,8 @@ int g_failures = 0;
 // position.
 template <class Make>
 [[nodiscard]] ::fixy::HeapArray<double> run_of(std::size_t count, Make make) {
-    return ::fixy::mint_heap_array_with<double>(::foundation::effects::testing::test().alloc, count, make);
+    return ::fixy::mint_heap_array_with<double>(::foundation::effects::testing::test().alloc,
+                                                ::fixy::ElementCount{count}, make);
 }
 
 // The ramp 1, 2, ..., kSampleN.
@@ -528,7 +529,7 @@ void test_clobber_array_source_container_diversity() {
 
     {
         ::fixy::HeapArray<int> v = ::fixy::mint_heap_array_with<int>(
-            ::foundation::effects::testing::test().alloc, 4,
+            ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{4},
             [](std::size_t position) noexcept { return static_cast<int>(position + 1) * 100; });
         bench::clobber_array(v.view());
         CHECK(v.size() == 4);
@@ -538,7 +539,7 @@ void test_clobber_array_source_container_diversity() {
     {
         constexpr std::size_t N = 16;
         ::fixy::HeapArray<int> heap =
-            ::fixy::mint_heap_array_with<int>(::foundation::effects::testing::test().alloc, N,
+            ::fixy::mint_heap_array_with<int>(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{N},
                                               [](std::size_t position) noexcept { return static_cast<int>(position); });
         bench::clobber_array(::fixy::View<int const>{heap.view()});
         CHECK(*heap.get(5).expect("a position below the count") == 5);

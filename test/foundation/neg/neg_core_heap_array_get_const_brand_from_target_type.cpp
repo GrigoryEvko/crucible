@@ -18,7 +18,7 @@ struct Held final {};
 
 int main() {
     namespace core = ::foundation::core;
-    auto const values = core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 1);
+    auto const values = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 1);
     using Pick = core::Option<core::Ref<int const, Held>> (*)(core::HeapArray<int> const&, std::size_t) noexcept;
     auto result = static_cast<Pick>(&core::HeapArray<int>::get)(values, 0);
     static_cast<void>(result);

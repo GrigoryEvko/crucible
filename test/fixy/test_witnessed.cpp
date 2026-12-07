@@ -115,7 +115,7 @@ void test_a_row_witnessed_borrow_reads_under_a_context_that_admits_it(::fixy::Te
     FgCtx ctx = eff::testing::foreground();
     auto const storage = ::fixy::with_region<Cache>(
         ::fixy::mint_heap_array_with<std::uint64_t>(
-            eff::testing::test().alloc, 4,
+            eff::testing::test().alloc, ::fixy::ElementCount{4},
             [](std::size_t position) noexcept { return std::uint64_t{2 * (position + 1)}; }),
         [&test, &ctx](auto region) noexcept {
             auto borrow = ::fixy::mint_borrowed(region);

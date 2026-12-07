@@ -15,7 +15,8 @@
 int main() {
     namespace core = ::foundation::core;
     using Words = core::HeapArray<int>;
-    auto held = ::fixy::mint_linear<Words>(core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 1));
+    auto held = ::fixy::mint_linear<Words>(
+        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 1));
     Words taken = static_cast<Words&&>(held.peek_mut());
     Words hollow = static_cast<::fixy::Linear<Words>&&>(held).consume();
     return taken.size() == 4 && hollow.size() == 0 ? 0 : 1;

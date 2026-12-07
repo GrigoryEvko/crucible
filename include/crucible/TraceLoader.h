@@ -591,7 +591,7 @@ using TraceNameHashes = ::fixy::HeapArray<uint64_t>;
                                                         ::fixy::View<std::byte const> names,
                                                         ::fixy::ElementCount count) noexcept {
     return ::fixy::mint_heap_array_written<uint64_t>(
-        allocation, count.raw(), [names, count](::fixy::WriteLease<uint64_t>& lease) noexcept {
+        allocation, count, [names, count](::fixy::WriteLease<uint64_t>& lease) noexcept {
             ::fixy::View<std::byte const> rest = names;
             for (std::size_t index = 0; index < count.raw(); ++index) {
                 lease.put(take_trace_name_(rest).expect("the check read each name of the count").hash.raw());
@@ -608,7 +608,7 @@ using TraceNameHashes = ::fixy::HeapArray<uint64_t>;
 // test of each name against each name before it made n * (n - 1) / 2
 // compares.
 [[nodiscard]] inline bool has_repeated_hash_(::foundation::effects::Alloc allocation, TraceNameHashes hashes) noexcept {
-    TraceNameHashes scratch = ::fixy::mint_heap_array(allocation, hashes.size(), uint64_t{0});
+    TraceNameHashes scratch = ::fixy::mint_heap_array(allocation, ::fixy::ElementCount{hashes.size()}, uint64_t{0});
     hashes = ::fixy::with_mut(std::move(hashes), [&scratch](auto run) noexcept {
         scratch = ::fixy::with_mut(std::move(scratch), [&run](auto room) noexcept {
             const bool is_sorted = ::foundation::core::sort_stably(std::move(run), std::move(room)).is_ok();
@@ -1173,7 +1173,8 @@ load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& 
     // The image of the file in one buffer: the header, then one read of the
     // rest.  Each step after the check reads the checked image, and no step
     // reads the file again.
-    ::fixy::HeapArray<std::byte> image = ::fixy::mint_heap_array(io.cap().alloc, file_bytes, std::byte{0});
+    ::fixy::HeapArray<std::byte> image =
+        ::fixy::mint_heap_array(io.cap().alloc, ::fixy::ElementCount{file_bytes}, std::byte{0});
     auto [read, filled] = ::fixy::with_mut(std::move(image), [&io, &source, &header, file_bytes](auto run) noexcept {
         run = ::fixy::reborrow(std::move(run), [&header](auto lent) noexcept {
             ::fixy::copy(::fixy::take_window<TRACE_HEADER_BYTES>(std::move(lent), 0)
@@ -1192,7 +1193,7 @@ load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& 
 
     LoadedTrace trace{};
     trace.num_metas = checked_header.num_metas();
-    trace.metas = ::fixy::mint_heap_array(io.cap().alloc, trace.num_metas, TensorMeta{});
+    trace.metas = ::fixy::mint_heap_array(io.cap().alloc, ::fixy::ElementCount{trace.num_metas}, TensorMeta{});
 
     if (checked_header.format() == TraceFormat::first) {
         CRUCIBLE_TRY(_, (detail::decode_trace_records_<TRACE_FIRST_OP_BYTES, TRACE_FIRST_META_BYTES>(io.cap().alloc,

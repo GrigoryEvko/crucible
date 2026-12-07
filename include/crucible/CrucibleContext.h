@@ -1188,7 +1188,7 @@ public:
         // writes, so it reaches no other member of the context.
         uint32_t& next_read = context.next_external_read_;
         context.external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
-            context.allocation_, count,
+            context.allocation_, ::fixy::ElementCount{count},
             [&each_read, &next_read, &filled, count, resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
                 each_read([&](const ExternalRead& read) noexcept {
                     lease.put(read);

@@ -20,7 +20,8 @@ struct Slots {
 }  // namespace
 
 int main() {
-    auto storage = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    auto storage = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                                       ::foundation::core::ElementCount{4}, 0);
     auto kept = ::fixy::with_region<Slots>(storage, [](auto region) noexcept { return region; });
     static_cast<void>(kept);
     return 0;

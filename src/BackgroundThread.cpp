@@ -483,7 +483,8 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
       scratch_retained_limit_{setup.limits.scratch_retained},
       region_store_{::foundation::core::mint_member_slot_map<RegionMemory, RegionStoreSlots, RegionStoreMember>(
           allocation, setup.limits.region_store)},
-      swept_keys_{::fixy::mint_heap_array(allocation, setup.limits.region_store.raw(), ::fixy::Option<RegionKey>{})},
+      swept_keys_{::fixy::mint_heap_array(allocation, ::fixy::ElementCount{setup.limits.region_store.raw()},
+                                          ::fixy::Option<RegionKey>{})},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
       pipeline_{::fixy::mint_box<Pipeline>(allocation)} {
     // No pipeline runs at the construction, so the constructor owns the state
@@ -525,12 +526,17 @@ void PendingOps::grow_(::foundation::effects::Alloc alloc) {
     const uint64_t new_capacity =
         mask_ == 0 ? MIN_CAPACITY : ::fixy::strict_mul(::fixy::strict_add(mask_, uint64_t{1}), uint64_t{2});
     CRUCIBLE_FATAL_INVARIANT(new_capacity <= IterationDetector::HISTORY_MAX_CAPACITY);
-    ::fixy::MaskedArray<TraceRing::Entry> entries = ::fixy::mint_masked_array<TraceRing::Entry>(alloc, new_capacity);
-    ::fixy::MaskedArray<MetaIndex> meta_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, new_capacity);
-    ::fixy::MaskedArray<MetaIndex> record_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, new_capacity);
-    ::fixy::MaskedArray<ScopeHash> scope_hashes = ::fixy::mint_masked_array<ScopeHash>(alloc, new_capacity);
-    ::fixy::MaskedArray<CallsiteHash> callsite_hashes = ::fixy::mint_masked_array<CallsiteHash>(alloc, new_capacity);
-    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, new_capacity);
+    ::fixy::MaskedArray<TraceRing::Entry> entries =
+        ::fixy::mint_masked_array<TraceRing::Entry>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedArray<MetaIndex> meta_starts =
+        ::fixy::mint_masked_array<MetaIndex>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedArray<MetaIndex> record_starts =
+        ::fixy::mint_masked_array<MetaIndex>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedArray<ScopeHash> scope_hashes =
+        ::fixy::mint_masked_array<ScopeHash>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedArray<CallsiteHash> callsite_hashes =
+        ::fixy::mint_masked_array<CallsiteHash>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, ::fixy::ElementCount{new_capacity});
     for (uint64_t index = 0; index < count_; ++index) {
         entries.set_masked(index, entry(index));
         meta_starts.set_masked(index, meta_start(index));

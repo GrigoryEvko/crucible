@@ -101,8 +101,8 @@ void past_private_cache(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noe
 void shape_mismatch(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept {
     auto const alloc = eff::testing::test().alloc;
     auto const fill = [](std::size_t position) noexcept { return value_at<float>(position); };
-    ::fixy::HeapArray<float> run = ::fixy::mint_heap_array_with<float>(alloc, 44, fill);
-    ::fixy::HeapArray<float> const before = ::fixy::mint_heap_array_with<float>(alloc, 44, fill);
+    ::fixy::HeapArray<float> run = ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{44}, fill);
+    ::fixy::HeapArray<float> const before = ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{44}, fill);
     Plane const out_layout{.sizes = {4, 5}, .strides = {5, 1}, .offset = 0};
     Plane const in_layout{.sizes = {4, 6}, .strides = {6, 1}, .offset = 20};
     auto [is_refused, after] = ::fixy::with_mut(std::move(run), [&](auto frame_run) noexcept {
@@ -131,14 +131,15 @@ void writing_input(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
     auto const fill = [](std::size_t position) noexcept { return value_at<float>(position); };
     Plane const layout{.sizes = {64, 96}, .strides = {96, 1}, .offset = 0};
     std::size_t const total = 64 * 96;
-    auto [is_same, source] =
-        ::fixy::with_mut(::fixy::mint_heap_array_with<float>(alloc, total, fill), [&](auto source_run) noexcept {
+    auto [is_same, source] = ::fixy::with_mut(
+        ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{total}, fill), [&](auto source_run) noexcept {
             auto input = ::fixy::mint_strided_view_mut(std::move(source_run), layout.sizes.view(),
                                                        layout.strides.view(), layout.offset)
                              .expect("the input has no overlap");
             auto const negate = [&](bool is_parallel) noexcept {
                 auto [is_written, out_run] = ::fixy::with_mut(
-                    ::fixy::mint_heap_array_with<float>(alloc, total, fill), [&](auto frame_run) noexcept {
+                    ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{total}, fill),
+                    [&](auto frame_run) noexcept {
                         auto out = ::fixy::mint_strided_view_mut(std::move(frame_run), layout.sizes.view(),
                                                                  layout.strides.view(), layout.offset)
                                        .expect("the output has no overlap");
@@ -172,13 +173,14 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
                             Plane{.sizes = {64, 96}, .strides = {96, 1}, .offset = 12288}},
                            18432};
     Written<float> const expected = write_case<Form::OneThread, BodyCoupling::WaitOnEachOther, 4>(
-        ctx, dense, Add{}, ::fixy::mint_heap_array_with<float>(alloc, dense.total, fill),
+        ctx, dense, Add{}, ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
         std::make_index_sequence<2>{});
     ::fixy::thread::ThreadOptions const options{
         .affinity = ::fixy::sched::read_affinity(ctx).value_or(::fixy::sched::AffinityMask{}),
         .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
-    auto [is_written, placed] =
-        ::fixy::with_mut(::fixy::mint_heap_array_with<float>(alloc, dense.total, fill), [&](auto frame_run) noexcept {
+    auto [is_written, placed] = ::fixy::with_mut(
+        ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
+        [&](auto frame_run) noexcept {
             ::fixy::View<float const> const whole{frame_run.view()};
             auto const input_of = [&dense, whole](std::size_t input) noexcept {
                 Layout<2> const& layout = *dense.inputs.get(input).expect("an input is below the count");

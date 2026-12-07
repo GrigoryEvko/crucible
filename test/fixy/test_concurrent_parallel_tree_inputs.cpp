@@ -55,7 +55,8 @@ constexpr ::fixy::TextView kSharedSegments{
 // while the shards 1 and 2 write them.
 void sum_into_elements() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
-    HeapArray<float> run = ::foundation::core::mint_heap_array(tree::test_alloc(), kThreeGrains, 1.0f);
+    HeapArray<float> run =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kThreeGrains}, 1.0f);
     run = ::fixy::with_mut(std::move(run), [&ctx](auto out) noexcept {
         View<float const> const elements{out.view()};
         auto [slots, rest] = ::foundation::core::split_at(std::move(out), 3).expect("the cut fits the run");
@@ -71,8 +72,8 @@ void sum_into_elements() {
 // The same elements and partials for the reduce with the combine of a caller.
 void reduce_into_elements() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
-    HeapArray<std::uint64_t> run =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), kThreeGrains, std::uint64_t{1});
+    HeapArray<std::uint64_t> run = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::ElementCount{kThreeGrains}, std::uint64_t{1});
     run = ::fixy::with_mut(std::move(run), [&ctx](auto out) noexcept {
         View<std::uint64_t const> const elements{out.view()};
         auto [slots, rest] = ::foundation::core::split_at(std::move(out), 3).expect("the cut fits the run");
@@ -95,8 +96,10 @@ void reduce_into_elements() {
 // on each count of threads, and shard 0 reads what the shards 1 and 2 write.
 void scan_carries_in_input() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
-    HeapArray<float> source = ::foundation::core::mint_heap_array(tree::test_alloc(), kThreeGrains, 1.0f);
-    HeapArray<float> scanned = ::foundation::core::mint_heap_array(tree::test_alloc(), kThreeGrains, 0.0f);
+    HeapArray<float> source =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kThreeGrains}, 1.0f);
+    HeapArray<float> scanned =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kThreeGrains}, 0.0f);
     scanned = ::foundation::core::with_mut(std::move(scanned), [&ctx, &source](auto out) noexcept {
         source = ::foundation::core::with_mut(std::move(source), [&ctx, &out](auto run) noexcept {
             View<float const> const input{run.view()};
@@ -119,8 +122,9 @@ void scan_carries_in_input() {
 void sum_segments_into_elements() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
-        tree::test_alloc(), 3, [](std::size_t index) noexcept { return 2 * index; });
-    HeapArray<float> run = ::foundation::core::mint_heap_array(tree::test_alloc(), 4, 1.0f);
+        tree::test_alloc(), ::foundation::core::ElementCount{3}, [](std::size_t index) noexcept { return 2 * index; });
+    HeapArray<float> run =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{4}, 1.0f);
     run = ::foundation::core::with_mut(std::move(run), [&ctx, &offsets](auto out) noexcept {
         View<float const> const elements{out.view()};
         auto [sums, rest] = ::foundation::core::split_at(std::move(out), 2).expect("the cut fits the run");
@@ -143,7 +147,8 @@ void sum_segments_into_offsets() {
     using Start = ::foundation::core::side::WindowStart;
     using Length = ::foundation::core::side::WindowLength;
     tree::BgCtx const ctx{tree::eff::testing::bg()};
-    HeapArray<double> const run = ::foundation::core::mint_heap_array(tree::test_alloc(), 4, 1.0);
+    HeapArray<double> const run =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{4}, 1.0);
     View<double const> const elements{run.view()};
     ::fixy::FixedArray<::foundation::ByteWindow, 1> const words{
         ::foundation::ByteWindow{::foundation::core::side_as<Start>(ByteCount{0}),

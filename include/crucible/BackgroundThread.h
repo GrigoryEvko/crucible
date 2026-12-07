@@ -504,7 +504,7 @@ public:
     // push then only counts.
     UncompiledRegionQueue(::foundation::effects::Alloc allocation,
                           ::fixy::Quantity<::fixy::unit::Element, uint32_t> capacity) noexcept
-        : entries_{::fixy::mint_heap_array(allocation, capacity.raw(), Entry{})} {}
+        : entries_{::fixy::mint_heap_array(allocation, ::fixy::ElementCount{capacity.raw()}, Entry{})} {}
 
     // Adds the region, which the region store holds under key.  It gives the
     // push of the region, and the key of the region that the entry held

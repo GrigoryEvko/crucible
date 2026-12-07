@@ -357,7 +357,8 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
     // for each iteration.
     double total_ns = 0;
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        A, iters, [&scratch, &meta_log, &trace, &state, &log, &total_ns, numerics, nspc](std::size_t) noexcept {
+        A, ::fixy::ElementCount{iters},
+        [&scratch, &meta_log, &trace, &state, &log, &total_ns, numerics, nspc](std::size_t) noexcept {
             bench::refill_meta_log(meta_log, trace);
             const double ns =
                 scratch.arena.with_epoch([&state, &log, &trace, numerics, nspc](TraceScratch::Epoch& epoch) noexcept {
@@ -614,7 +615,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
             // assignment.
             const uint64_t t0 = bench::rdtsc_start();
             ::fixy::HeapArray<TensorMeta> meta_buffer =
-                ::fixy::with_mut(::fixy::mint_heap_array(A, total_metas, TensorMeta{}),
+                ::fixy::with_mut(::fixy::mint_heap_array(A, ::fixy::ElementCount{total_metas}, TensorMeta{}),
                                  [&meta_log = meta_log_read, first_meta](auto run) noexcept {
                                      meta_log.copy_run(first_meta, std::move(run));
                                  });
@@ -841,7 +842,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                 build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region;
             const ::fixy::View<TensorSlot const> region_slots = region.slots();
             saved_slots = ::fixy::mint_heap_array_with<BackgroundThread::SlotInfo>(
-                A, region_slots.size(), [region_slots](size_t position) noexcept {
+                A, ::fixy::ElementCount{region_slots.size()}, [region_slots](size_t position) noexcept {
                     TensorSlot const& slot = *region_slots.get(position).expect("the slot of each position is built");
                     return BackgroundThread::SlotInfo{.nbytes = slot.nbytes,
                                                       .birth_op = slot.birth_op,

@@ -8,6 +8,7 @@
 #include <foundation/effects/Effect.h>
 
 int main() {
-    auto numbers = ::foundation::core::mint_heap_array(::foundation::effects::cap::Alloc{}, 4, 1);
+    auto numbers = ::foundation::core::mint_heap_array(::foundation::effects::cap::Alloc{},
+                                                       ::foundation::core::ElementCount{4}, 1);
     return static_cast<int>(numbers.view().size());
 }

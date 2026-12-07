@@ -30,7 +30,7 @@ bool scan_and_keep(::foundation::core::View<int const> in, Out out) noexcept {
 int main() {
     namespace core = ::foundation::core;
     core::FixedArray<int, 4> const in{1, 2, 3, 4};
-    auto sums = core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    auto sums = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 0);
     bool is_kept = false;
     sums = core::with_mut(std::move(sums), [&](auto out) noexcept {
         is_kept = scan_and_keep(core::View<int const>{in.view()}, std::move(out));

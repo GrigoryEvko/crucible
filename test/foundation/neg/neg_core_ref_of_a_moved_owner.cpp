@@ -13,7 +13,8 @@
 namespace fc = ::foundation::core;
 
 int main() {
-    fc::HeapArray<int> items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, 4, 7);
+    fc::HeapArray<int> items =
+        fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::ElementCount{4}, 7);
     auto const alias = fc::to(items);
     fc::HeapArray<int> const moved{std::move(items)};
     return static_cast<int>(alias->size() + moved.size());

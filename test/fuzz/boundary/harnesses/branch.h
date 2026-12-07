@@ -31,7 +31,7 @@ namespace crucible::fuzz::boundary {
                 return BranchNode::Arm{*values.get(at.value().raw()).expect("a position is below the count of values")};
             });
         frame.store(branch, &BranchNode::arm_run, arm_run);
-        ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(alloc, 4096, std::byte{0});
+        ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{4096}, std::byte{0});
         // The body takes the node by reference, and the serializer reads it
         // as const.
         auto const& node = *branch;
@@ -85,7 +85,8 @@ inline void run_branch(::fixy::View<std::byte const> bytes) noexcept {
             CRUCIBLE_FUZZ_CLAIM("branch", branch->num_arms() <= CDAG_MAX_BRANCH_ARMS);
             CRUCIBLE_FUZZ_CLAIM("branch", branch->are_arms_sorted_by_value());
 
-            ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(alloc, input.size() + 256, std::byte{0});
+            ::fixy::HeapArray<std::byte> blank =
+                ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{input.size() + 256}, std::byte{0});
             const auto [written, image] = ::fixy::with_mut(std::move(blank), [&branch](auto run) noexcept {
                 return serialize_branch(::fixy::to(*branch), std::move(run));
             });

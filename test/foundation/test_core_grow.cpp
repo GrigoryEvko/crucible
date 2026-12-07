@@ -122,7 +122,7 @@ constexpr std::size_t kGrowthMargin = std::size_t{8} << 20;
 void test_try_append_refused_growth(::fixy::TestRunnerCtx const& test) {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     ::foundation::core::HeapArray<char> const source =
-        ::foundation::core::mint_heap_array_zeroed<char>(alloc, 2 * kGrowthMargin);
+        ::foundation::core::mint_heap_array_zeroed<char>(alloc, ::foundation::core::ElementCount{2 * kGrowthMargin});
     ::fixy::process::ChildReport const report = ::crucible::test::run_under_limit(
         test, ::foundation::core::ByteCount{kGrowthMargin}, [&test, &source] noexcept {
             ::foundation::effects::Alloc const child_alloc = ::foundation::effects::testing::test().alloc;

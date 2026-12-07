@@ -20,10 +20,10 @@ struct ViewsBrand final {};
 
 int main() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    core::Keyed<core::HeapArray<int>, WordsBrand> words{core::mint_heap_array(alloc, 4, 1)};
+    core::Keyed<core::HeapArray<int>, WordsBrand> words{core::mint_heap_array(alloc, core::ElementCount{4}, 1)};
     core::Keyed<core::HeapArray<core::View<int const>>, ViewsBrand> views{
-        core::mint_heap_array(alloc, 1, core::View<int const>{})};
+        core::mint_heap_array(alloc, core::ElementCount{1}, core::View<int const>{})};
     words.with_view([&views](core::View<int const> run) noexcept { views.write(0, run); });
-    words.replace(core::mint_heap_array(alloc, 4, 2));
+    words.replace(core::mint_heap_array(alloc, core::ElementCount{4}, 2));
     return static_cast<int>(views.read(0).expect("the holder holds one View").size());
 }

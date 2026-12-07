@@ -42,7 +42,7 @@ inline void run_fec(::fixy::View<std::byte const> bytes) noexcept {
     const auto bit_is_set = [mask_bits](std::size_t i) noexcept { return ((unsigned{mask_bits} >> i) & 1U) != 0; };
     for (auto shard : mask.indices())
         mask.set(shard, bit_is_set(shard.raw()));
-    auto output = ::fixy::mint_heap_array(test_alloc(), output_size, std::byte{0});
+    auto output = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{output_size}, std::byte{0});
     output = ::fixy::with_mut(std::move(output), [&codec, &received, &mask](auto run) noexcept {
         (void)codec.decode(received.view(), mask.view(), std::move(run));
     });
@@ -50,7 +50,8 @@ inline void run_fec(::fixy::View<std::byte const> bytes) noexcept {
     // Encode the rest of the input, erase at most two shards, decode.
     const SeedBytes input = copy_seed(cursor.rest());
     if (input.size() == 0) return;
-    auto encoded = ::fixy::mint_heap_array(test_alloc(), Codec::encoded_size_for(input.size()), std::byte{0});
+    auto encoded = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{Codec::encoded_size_for(input.size())},
+                                           std::byte{0});
     encoded = ::fixy::with_mut(std::move(encoded), [&codec, &input](auto run) noexcept {
         CRUCIBLE_FUZZ_CLAIM("fec", codec.encode(input.view(), std::move(run)).is_ok());
     });
@@ -70,7 +71,7 @@ inline void run_fec(::fixy::View<std::byte const> bytes) noexcept {
             });
         }
     });
-    auto decoded = ::fixy::mint_heap_array(test_alloc(), input.size(), std::byte{0});
+    auto decoded = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{input.size()}, std::byte{0});
     decoded = ::fixy::with_mut(std::move(decoded), [&codec, &encoded, &erased](auto run) noexcept {
         CRUCIBLE_FUZZ_CLAIM("fec", codec.decode(encoded.view(), erased.view(), std::move(run)).is_ok());
     });

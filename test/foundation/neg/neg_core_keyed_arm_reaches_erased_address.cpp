@@ -19,7 +19,7 @@ namespace {
 struct WordsBrand final {};
 
 [[nodiscard]] core::HeapArray<std::uint32_t> mint_storage() noexcept {
-    return core::mint_heap_array(::foundation::effects::testing::test().alloc, 8, std::uint32_t{0});
+    return core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{8}, std::uint32_t{0});
 }
 
 }  // namespace

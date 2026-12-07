@@ -14,7 +14,8 @@
 namespace core = ::foundation::core;
 
 int main() {
-    core::MaskedArray<int> const values = core::mint_masked_array<int>(::foundation::effects::testing::test().alloc, 4);
+    core::MaskedArray<int> const values =
+        core::mint_masked_array<int>(::foundation::effects::testing::test().alloc, core::ElementCount{4});
     core::Option<core::Ref<int const>> kept{core::none};
     values.with_masked(std::uint64_t{1},
                        [&kept](int const& value) noexcept { kept = core::some(core::erase_brand(core::to(value))); });

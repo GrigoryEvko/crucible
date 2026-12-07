@@ -228,8 +228,9 @@ int main() {
                               .block = BlockPosition{::fixy::narrow<uint32_t>(position).expect("below twelve")}};
     };
     ExternalBlocks weight_blocks{
-        .blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(test.alloc, 12, take_block),
-        .windows = ::fixy::mint_heap_array_with<ExternalWindow>(test.alloc, 12, make_window)};
+        .blocks =
+            ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(test.alloc, ::fixy::ElementCount{12}, take_block),
+        .windows = ::fixy::mint_heap_array_with<ExternalWindow>(test.alloc, ::fixy::ElementCount{12}, make_window)};
     const auto replay_iterations = [](CompiledScope& scoped) noexcept {
         for (int iter = 0; iter < 50; iter++) {
             run_attention_ops(scoped);

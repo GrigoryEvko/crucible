@@ -122,7 +122,7 @@ constexpr std::size_t kPastTheLockLimit = std::size_t{16} * 1024 * 1024;
 void lock_and_unlock_reach_the_kernel() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::HeapArray<std::byte, kPageBytes> page =
-        core::mint_heap_array<std::byte, kPageBytes>(alloc, kPageBytes, std::byte{0});
+        core::mint_heap_array<std::byte, kPageBytes>(alloc, core::ElementCount{kPageBytes}, std::byte{0});
     pages::PageRange const range = pages::storage_of(page.view());
 
     pages::lock_pages(kStartup, range).expect("a lock of one page fits below the limit");
@@ -139,7 +139,7 @@ void lock_and_unlock_reach_the_kernel() {
     }
 
     core::HeapArray<std::byte, kPageBytes> large =
-        core::mint_heap_array<std::byte, kPageBytes>(alloc, kPastTheLockLimit, std::byte{0});
+        core::mint_heap_array<std::byte, kPageBytes>(alloc, core::ElementCount{kPastTheLockLimit}, std::byte{0});
     pages::PageRange const large_range = pages::storage_of(large.view());
     core::Result<core::Unit, os::Errno> const locked = pages::lock_pages(kStartup, large_range);
     bool const is_refused = locked.match([](core::Unit) noexcept { return false; },
@@ -156,7 +156,8 @@ void lock_and_unlock_reach_the_kernel() {
 void huge_page_advice_covers_the_whole_huge_pages() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::HeapArray<std::byte, pages::huge_page_bytes> region =
-        core::mint_heap_array<std::byte, pages::huge_page_bytes>(alloc, 2 * pages::huge_page_bytes, std::byte{0});
+        core::mint_heap_array<std::byte, pages::huge_page_bytes>(alloc, core::ElementCount{2 * pages::huge_page_bytes},
+                                                                 std::byte{0});
     core::View<std::byte const> const bytes = region.view();
 
     core::Result<std::size_t, os::Errno> const advised = pages::advise_huge_pages(kStartup, pages::storage_of(bytes));

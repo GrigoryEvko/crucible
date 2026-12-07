@@ -62,8 +62,10 @@ void check_scans(View<float const> all, ::fixy::FixedArray<std::size_t, Counts> 
     std::uint64_t digest = ::crucible::test::golden::kFnvOffset;
     for (std::size_t const count : counts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
-        HeapArray<float> parallel_scan = ::foundation::core::mint_heap_array(tree::test_alloc(), count, 0.0f);
-        HeapArray<float> single_scan = ::foundation::core::mint_heap_array(tree::test_alloc(), count, 0.0f);
+        HeapArray<float> parallel_scan =
+            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
+        HeapArray<float> single_scan =
+            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
         scan_both<Coupling, Shards>(ctx, ::foundation::core::ScanKind::Inclusive, part, parallel_scan, single_scan);
         CRUCIBLE_TEST_ASSERT(
             kTest, tree::same_runs(View<float const>{parallel_scan.view()}, View<float const>{single_scan.view()}));
@@ -108,8 +110,10 @@ void check_nan_scans(View<float const> all) noexcept {
                                                                     ::foundation::core::ScanKind::Exclusive};
     for (std::size_t const count : tree::kCounts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
-        HeapArray<float> parallel_scan = ::foundation::core::mint_heap_array(tree::test_alloc(), count, 0.0f);
-        HeapArray<float> single_scan = ::foundation::core::mint_heap_array(tree::test_alloc(), count, 0.0f);
+        HeapArray<float> parallel_scan =
+            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
+        HeapArray<float> single_scan =
+            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
         for (::foundation::core::ScanKind const kind : kinds) {
             scan_both<Coupling, Shards>(ctx, kind, part, parallel_scan, single_scan);
             check_canonical_outputs(View<float const>{parallel_scan.view()}, View<float const>{single_scan.view()});
@@ -127,7 +131,8 @@ constexpr std::size_t kTwoGrains = 2 * ::fixy::concurrent::parallel_tree_grain +
 [[nodiscard]] bool scan_in_place_matches() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<float> run = tree::draw_floats(kTwoGrains, 0x9A4A0008u);
-    HeapArray<float> single = ::foundation::core::mint_heap_array(tree::test_alloc(), kTwoGrains, 0.0f);
+    HeapArray<float> single =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, 0.0f);
     View<float const> const drawn{run.view()};
     single = ::foundation::core::with_mut(std::move(single), [drawn](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::scan_inclusive_sums(drawn, std::move(out)).is_ok());
@@ -149,8 +154,10 @@ constexpr std::size_t kTwoGrains = 2 * ::fixy::concurrent::parallel_tree_grain +
 [[nodiscard]] bool scan_branded_input_matches() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<float> source = tree::draw_floats(kTwoGrains, 0x9A4A0009u);
-    HeapArray<float> parallel = ::foundation::core::mint_heap_array(tree::test_alloc(), kTwoGrains, 0.0f);
-    HeapArray<float> single = ::foundation::core::mint_heap_array(tree::test_alloc(), kTwoGrains, 0.0f);
+    HeapArray<float> parallel =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, 0.0f);
+    HeapArray<float> single =
+        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, 0.0f);
     View<float const> const drawn{source.view()};
     single = ::foundation::core::with_mut(std::move(single), [drawn](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::scan_inclusive_sums(drawn, std::move(out)).is_ok());
@@ -277,9 +284,11 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
 [[nodiscard]] bool does_region_form_refuse(View<float const> drawn) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     View<float const> const in = drawn.window(0, kTwoGrains - 1).expect("the input fits the run");
-    HeapArray<float> region_out = ::foundation::core::mint_heap_array(tree::test_alloc(), kTwoGrains, kUnwritten);
+    HeapArray<float> region_out = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, kUnwritten);
     HeapArray<float> carry_slots = ::foundation::core::mint_heap_array(
-        tree::test_alloc(), ::fixy::concurrent::count_parallel_tree_partials(in.size()), 0.0f);
+        tree::test_alloc(),
+        ::foundation::core::ElementCount{::fixy::concurrent::count_parallel_tree_partials(in.size())}, 0.0f);
     auto [region_form, region_back] =
         ::foundation::core::with_mut(std::move(region_out), [&ctx, in, &carry_slots](auto out) noexcept {
             auto [result, carries_back] =

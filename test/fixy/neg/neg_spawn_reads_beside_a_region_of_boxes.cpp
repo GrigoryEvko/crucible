@@ -14,7 +14,8 @@ namespace rig = ::parallel_loop_rig;
 [[nodiscard]] ::fixy::HeapArray<::fixy::Box<rig::Word>> make_boxes() noexcept {
     auto const alloc = rig::eff::testing::test().alloc;
     return ::fixy::mint_heap_array_with<::fixy::Box<rig::Word>>(
-        alloc, rig::kCount, [alloc](std::size_t) noexcept { return ::fixy::mint_box<rig::Word>(alloc, rig::Word{1}); });
+        alloc, ::fixy::ElementCount{rig::kCount},
+        [alloc](std::size_t) noexcept { return ::fixy::mint_box<rig::Word>(alloc, rig::Word{1}); });
 }
 
 }  // namespace

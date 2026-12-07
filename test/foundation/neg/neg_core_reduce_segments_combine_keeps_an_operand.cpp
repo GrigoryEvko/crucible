@@ -34,7 +34,7 @@ int main() {
     namespace core = ::foundation::core;
     core::FixedArray<int, 4> const elements{1, 2, 3, 4};
     core::FixedArray<std::size_t, 3> const offsets{0, 2, 4};
-    auto sums = core::mint_heap_array(::foundation::effects::testing::test().alloc, 2, 0);
+    auto sums = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, 0);
     bool is_kept = false;
     sums = core::with_mut(std::move(sums), [&](auto out) noexcept {
         is_kept = reduce_and_keep(core::View<int const>{elements.view()}, core::View<std::size_t const>{offsets.view()},

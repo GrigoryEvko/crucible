@@ -8,8 +8,8 @@
 #include <utility>
 
 int main() {
-    ::foundation::core::HeapArray<int> array =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    ::foundation::core::HeapArray<int> array = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 0);
     array = ::foundation::core::with_mut(std::move(array), [](auto run) { static_cast<void>(run.size()); });
     return static_cast<int>(array.view().size());
 }

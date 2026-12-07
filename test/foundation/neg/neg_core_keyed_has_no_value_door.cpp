@@ -16,7 +16,7 @@ struct WordsBrand final {};
 
 int main() {
     core::Keyed<core::HeapArray<int>, WordsBrand> words{
-        core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 1)};
+        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 1)};
     words.set(2, 3);
     return static_cast<int>(words.size());
 }

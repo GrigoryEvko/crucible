@@ -37,7 +37,7 @@ int main() {
     namespace core = ::foundation::core;
     core::FixedArray<int, 4> const in{1, 2, 3, 4};
     core::FixedArray<int, 2> const carries{0, 3};
-    auto outputs = core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    auto outputs = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 0);
     bool is_kept = false;
     outputs = core::with_mut(std::move(outputs), [&](auto out) noexcept {
         is_kept =

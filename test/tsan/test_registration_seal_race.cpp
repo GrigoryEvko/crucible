@@ -253,7 +253,7 @@ using Views = ::fixy::HeapArray<typename Race::Table::MutableView>;
 template <typename Race>
 [[nodiscard]] Rounds<Race> make_rounds() {
     return ::fixy::mint_heap_array_with<Round<typename Race::Table>>(
-        ::foundation::effects::testing::test().alloc, ROUND_COUNT,
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{ROUND_COUNT},
         [](std::size_t) noexcept { return Round<typename Race::Table>{}; });
 }
 
@@ -262,7 +262,8 @@ template <typename Race>
 template <typename Race>
 [[nodiscard]] Views<Race> make_views(Rounds<Race> const& rounds CRUCIBLE_LIFETIMEBOUND) {
     return ::fixy::mint_heap_array_with<typename Race::Table::MutableView>(
-        ::foundation::effects::testing::test().alloc, ROUND_COUNT, [&rounds](std::size_t position) noexcept {
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{ROUND_COUNT},
+        [&rounds](std::size_t position) noexcept {
             return rounds.get(position)
                 .expect("each round is an element of the rounds")
                 ->table.mint_mutable_view(kVigilForeground)

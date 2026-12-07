@@ -311,7 +311,7 @@ template <class Form, class Notify>
                                                     DelayWindow window) noexcept {
     Line line{};
     Handshake handshake{};
-    HeapArray<std::uint64_t> latencies = core::mint_heap_array(kAlloc, kSamples, std::uint64_t{0});
+    HeapArray<std::uint64_t> latencies = core::mint_heap_array(kAlloc, core::ElementCount{kSamples}, std::uint64_t{0});
     MeasureWake<Form> waiter{
         .line = line, .handshake = handshake, .cores = cores, .form = form, .latencies = latencies};
     auto writer = [&line, &handshake, &cores, &after_store, window]() noexcept {
@@ -335,7 +335,8 @@ template <class Form, class Notify>
 
 // The samples of a row in ascending order.
 [[nodiscard]] HeapArray<std::uint64_t> sorted(HeapArray<std::uint64_t>&& samples) noexcept {
-    HeapArray<std::uint64_t> scratch = core::mint_heap_array(kAlloc, samples.size(), std::uint64_t{0});
+    HeapArray<std::uint64_t> scratch =
+        core::mint_heap_array(kAlloc, core::ElementCount{samples.size()}, std::uint64_t{0});
     samples = core::with_mut(std::move(samples), [&](auto elements) noexcept {
         scratch = core::with_mut(std::move(scratch), [&](auto room) noexcept {
             core::sort_stably(std::move(elements), std::move(room), core::Ascending{})

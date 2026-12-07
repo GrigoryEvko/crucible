@@ -12,8 +12,8 @@
 
 int main() {
     using Cell = ::foundation::core::Atomic<int>;
-    ::foundation::core::MaskedArray<Cell> array =
-        ::foundation::core::mint_masked_array<Cell>(::foundation::effects::testing::test().alloc, 4);
+    ::foundation::core::MaskedArray<Cell> array = ::foundation::core::mint_masked_array<Cell>(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4});
     array.with_masked(0, [&array](Cell& first) noexcept {
         array.with_masked(4, [&first](Cell& second) noexcept { second.store_release(first.load_acquire() + 1); });
         first.store_release(2);

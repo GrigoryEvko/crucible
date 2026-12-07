@@ -1045,13 +1045,14 @@ static void test_heap_buffer_round_trip() {
     const auto alloc = ::foundation::effects::testing::test().alloc;
 
     const ::fixy::HeapArray<std::byte> payload =
-        ::fixy::mint_heap_array_with<std::byte>(alloc, 1024, [](std::size_t position) noexcept {
+        ::fixy::mint_heap_array_with<std::byte>(alloc, ::fixy::ElementCount{1024}, [](std::size_t position) noexcept {
             const bool is_odd = position % 2 != 0;
             return is_odd ? std::byte{0xAA} : std::byte{0x55};
         });
 
     auto [written, buf] =
-        ::fixy::with_mut(::fixy::mint_heap_array(alloc, fed::FEDERATION_HEADER_BYTES + payload.size(), std::byte{0}),
+        ::fixy::with_mut(::fixy::mint_heap_array(
+                             alloc, ::fixy::ElementCount{fed::FEDERATION_HEADER_BYTES + payload.size()}, std::byte{0}),
                          [&key, &payload](auto run) noexcept {
                              return fed::serialize_federation_entry(std::move(run), key, payload.view());
                          });

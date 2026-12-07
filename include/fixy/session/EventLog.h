@@ -674,7 +674,8 @@ decode_session_log(::foundation::core::Alloc allocation, ::foundation::core::Vie
             EventLogDecodeFailure{bytes.size() / session_event_size, EventDecodeError::Truncated});
     }
     ::foundation::core::HeapArray<SessionEvent> events = ::foundation::core::mint_heap_array(
-        allocation, bytes.size() / session_event_size, SessionEvent::close(RoleTagId{}, RoleTagId{}));
+        allocation, ::foundation::core::ElementCount{bytes.size() / session_event_size},
+        SessionEvent::close(RoleTagId{}, RoleTagId{}));
     std::size_t index = 0;
     for (::foundation::core::View<std::byte const, session_event_size> const record :
          bytes.chunks<session_event_size>()) {
@@ -937,8 +938,8 @@ merge_session_logs(::foundation::core::Alloc allocation, const SessionEventLog& 
     std::size_t total = 0;
     for (const detail::event_log::MergedLog& log : logs)
         total += log.size();
-    ::foundation::core::HeapArray<SessionEvent> events =
-        ::foundation::core::mint_heap_array(allocation, total, SessionEvent::close(RoleTagId{}, RoleTagId{}));
+    ::foundation::core::HeapArray<SessionEvent> events = ::foundation::core::mint_heap_array(
+        allocation, ::foundation::core::ElementCount{total}, SessionEvent::close(RoleTagId{}, RoleTagId{}));
     for (std::size_t place = 0; place < total; ++place) {
         // The first log, in the order of the arguments, whose next event has
         // the least step.  A tie keeps the earlier log.

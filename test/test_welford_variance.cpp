@@ -88,7 +88,7 @@ void view_of(Whole const&&) = delete("the View borrows the values, and a tempora
 // that Percentiles::compute sorts.
 [[nodiscard]] bench::Percentiles percentiles_of(::fixy::View<const double> xs) {
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        ::foundation::effects::testing::test().alloc, xs.size(),
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{xs.size()},
         [&xs](std::size_t position) noexcept { return *xs.get(position).expect("a position below the count"); });
     return bench::Percentiles::compute(samples);
 }

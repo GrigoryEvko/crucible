@@ -369,7 +369,7 @@ private:
     // runner fills the words, the count and the tail.
     ChoiceWords(::foundation::effects::Alloc alloc, ::foundation::core::ElementCount capacity,
                 RunOrigin origin) noexcept
-        : words_{::foundation::core::mint_heap_array_zeroed<std::uint64_t>(alloc, capacity.raw())},
+        : words_{::foundation::core::mint_heap_array_zeroed<std::uint64_t>(alloc, capacity)},
           key_{origin.key},
           run_{origin.run} {}
 

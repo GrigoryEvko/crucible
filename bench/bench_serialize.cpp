@@ -107,7 +107,7 @@ int main() {
 
         const size_t wire_cap =
             64 + num_ops * (40 + 2 * sizeof(TensorMeta) + sizeof(TensorMeta) + 3 * 3 * sizeof(uint32_t));
-        ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(A, wire_cap, std::byte{0});
+        ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(A, ::fixy::ElementCount{wire_cap}, std::byte{0});
 
         const bench::RunName label_ser = bench::format_name("serialize_region   ({} ops)", ::fixy::Padded<4>{num_ops});
         const bench::RunName label_des = bench::format_name("deserialize_region ({} ops)", ::fixy::Padded<4>{num_ops});

@@ -50,9 +50,9 @@ unsigned long loop_over_slots_after_reset(Table& table) noexcept {
 // ── The reads of an element ──
 
 bool element_after_assignment() noexcept {
-    fc::HeapArray<void*> owner = fc::mint_heap_array<void*>(alloc(), 4, nullptr);
+    fc::HeapArray<void*> owner = fc::mint_heap_array<void*>(alloc(), fc::ElementCount{4}, nullptr);
     fc::View<void* const> const view = owner.view();
-    owner = fc::mint_heap_array<void*>(alloc(), 4, nullptr);
+    owner = fc::mint_heap_array<void*>(alloc(), fc::ElementCount{4}, nullptr);
     return *view.get(0).expect("the view holds one slot") == nullptr;
 }
 

@@ -406,8 +406,8 @@ void test_a_split_of_the_rows_changes_no_bit() {
     CRUCIBLE_TEST_ASSERT(kTest, multiply_into(whole, left.view(), right.view(), LaneCount::Native).is_ok());
     FixedArray<std::size_t, 5> const block_rows{1, 2, 5, 8, 23};
     for (std::size_t const block : block_rows) {
-        ::fixy::HeapArray<T> parts =
-            ::fixy::mint_heap_array(::crucible::test::rig_alloc(), ::fixy::strict_mul(rows, columns), T{});
+        ::fixy::HeapArray<T> parts = ::fixy::mint_heap_array(
+            ::crucible::test::rig_alloc(), ::fixy::ElementCount{::fixy::strict_mul(rows, columns)}, T{});
         parts = with_mut(std::move(parts), [&](auto run) noexcept {
             auto chunks = ::fixy::split_chunks(std::move(run), block * columns);
             std::size_t first_row = 0;
@@ -535,8 +535,10 @@ template <class T>
 void test_dot_products() {
     PhiloxStream stream{0x9D0C000000000007u};
     auto const draw = [&stream](std::size_t) noexcept { return ::crucible::test::draw_spread_value<T>(stream, 12); };
-    ::fixy::HeapArray<T> const firsts = ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), 300, draw);
-    ::fixy::HeapArray<T> const seconds = ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), 300, draw);
+    ::fixy::HeapArray<T> const firsts =
+        ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), ::fixy::ElementCount{300}, draw);
+    ::fixy::HeapArray<T> const seconds =
+        ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), ::fixy::ElementCount{300}, draw);
     for (std::size_t count = 0; count <= 300; ++count) {
         ::fixy::View<T const> const left = ::fixy::View<T const>{firsts.view()}.window(0, count).expect("fits");
         ::fixy::View<T const> const right = ::fixy::View<T const>{seconds.view()}.window(0, count).expect("fits");
@@ -585,7 +587,8 @@ void check_dot_product_grains(::fixy::View<T const> firsts, ::fixy::View<T const
             ::fixy::sum_products_by_tree(left, right).value_or(::fixy::quiet_nan_of<T>));
         ::fixy::FixedArray<std::size_t, 2> const splits{0, grains / 2};
         for (std::size_t const split : splits) {
-            ::fixy::HeapArray<T> partials = ::fixy::mint_heap_array<T>(::crucible::test::rig_alloc(), grains, T{});
+            ::fixy::HeapArray<T> partials =
+                ::fixy::mint_heap_array<T>(::crucible::test::rig_alloc(), ::fixy::ElementCount{grains}, T{});
             partials = with_mut(std::move(partials), [left, right, split](auto out) noexcept {
                 auto [below, above] = ::foundation::core::split_at(std::move(out), split).expect("the split fits");
                 ::fixy::sum_product_grains_by_tree(
@@ -605,8 +608,10 @@ template <class T>
 void test_dot_product_grains() {
     PhiloxStream stream{0x9D0C000000000008u};
     auto const draw = [&stream](std::size_t) noexcept { return ::crucible::test::draw_spread_value<T>(stream, 12); };
-    ::fixy::HeapArray<T> const firsts = ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), 300, draw);
-    ::fixy::HeapArray<T> const seconds = ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), 300, draw);
+    ::fixy::HeapArray<T> const firsts =
+        ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), ::fixy::ElementCount{300}, draw);
+    ::fixy::HeapArray<T> const seconds =
+        ::fixy::mint_heap_array_with<T>(::crucible::test::rig_alloc(), ::fixy::ElementCount{300}, draw);
     ::fixy::View<T const> const left{firsts.view()};
     ::fixy::View<T const> const right{seconds.view()};
     check_dot_product_grains<T, 8>(left, right);

@@ -17,14 +17,15 @@ namespace {
 using Items = ::foundation::core::HeapArray<std::uint64_t>;
 
 [[nodiscard]] Items make_items(std::uint64_t fill) noexcept {
-    return ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 64, fill);
+    return ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                               ::foundation::core::ElementCount{64}, fill);
 }
 
 }  // namespace
 
 int main() {
-    ::foundation::core::MaskedArray<Items> table =
-        ::foundation::core::mint_masked_array<Items>(::foundation::effects::testing::test().alloc, 4);
+    ::foundation::core::MaskedArray<Items> table = ::foundation::core::mint_masked_array<Items>(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4});
     table.set_masked(0, make_items(7));
     std::size_t read = 0;
     auto other = ::foundation::core::to(table);

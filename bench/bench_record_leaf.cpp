@@ -654,7 +654,7 @@ int main() {
         // array (OpData).  The body holds a View of a fixed extent of the
         // array by value, so it reads an op with one load and no check.
         const ::fixy::HeapArray<OpData> ops = ::fixy::mint_heap_array_with<OpData>(
-            ::foundation::effects::testing::test().alloc, NUM_OPS,
+            ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{NUM_OPS},
             [](std::size_t position) noexcept { return make_op(10, static_cast<uint32_t>(position)); });
         const ::fixy::View<OpData const, NUM_OPS> cycle =
             ops.view().window<NUM_OPS>(0).expect("the array holds NUM_OPS ops");

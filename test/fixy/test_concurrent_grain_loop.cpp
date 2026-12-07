@@ -118,8 +118,8 @@ template <std::size_t Ranges>
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<float> const elements = tree::draw_floats(run_units, 0x6A410001u);
     View<float const> const run{elements.view()};
-    HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), slot_count, kUnwritten);
-    HeapArray<float> doubled = core::mint_heap_array(tree::test_alloc(), out_count, kUnwritten);
+    HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), core::ElementCount{slot_count}, kUnwritten);
+    HeapArray<float> doubled = core::mint_heap_array(tree::test_alloc(), core::ElementCount{out_count}, kUnwritten);
     bool is_expected = false;
     slots = core::with_mut(std::move(slots), [&ctx, run, expected, &doubled, &is_expected](auto slot_run) noexcept {
         doubled = core::with_mut(std::move(doubled), [&ctx, run, expected, &slot_run, &is_expected](auto out) noexcept {
@@ -170,7 +170,7 @@ void test_run_plan_gives_each_error() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<float> buffer = tree::draw_floats(kUnits + 1, 0x6A410002u);
     HeapArray<float> const drawn = tree::draw_floats(kUnits + 1, 0x6A410002u);
-    HeapArray<float> carries = core::mint_heap_array(tree::test_alloc(), kGrains, 0.0f);
+    HeapArray<float> carries = core::mint_heap_array(tree::test_alloc(), core::ElementCount{kGrains}, 0.0f);
     bool is_expected = false;
     carries = core::with_mut(std::move(carries), [&ctx, shift, expected, &buffer, &is_expected](auto carried) noexcept {
         buffer = core::with_mut(std::move(buffer), [&ctx, shift, expected, &carried,
@@ -213,7 +213,7 @@ void test_forms_refuse_slots_of_another_count() {
     bool is_sum_refused = false;
     bool is_reduce_refused = false;
     bool is_scan_refused = false;
-    HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), 2, 0.0f);
+    HeapArray<float> slots = core::mint_heap_array(tree::test_alloc(), core::ElementCount{2}, 0.0f);
     slots = ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &is_sum_refused](auto partials) noexcept {
         auto parts = ::fixy::concurrent::sum_by_tree_in_parallel<spawn::BodyCoupling::WaitOnEachOther, 2>(
             ctx, run, std::move(partials));
@@ -229,7 +229,7 @@ void test_forms_refuse_slots_of_another_count() {
             [](core::GrainError const& error) noexcept { return error == core::GrainError::OutputCountMismatch; });
         return std::move(parts.partials);
     });
-    HeapArray<float> scanned = core::mint_heap_array(tree::test_alloc(), count, kUnwritten);
+    HeapArray<float> scanned = core::mint_heap_array(tree::test_alloc(), core::ElementCount{count}, kUnwritten);
     scanned = core::with_mut(std::move(scanned), [&ctx, run, &slots, &is_scan_refused](auto out) noexcept {
         slots =
             ::fixy::with_region<Slots>(std::move(slots), [&ctx, run, &out, &is_scan_refused](auto carries) noexcept {
@@ -277,7 +277,7 @@ template <std::size_t Ranges>
     HeapArray<float> const source = tree::draw_floats(count, 0x6A410004u);
     HeapArray<float> const before = tree::draw_floats(count, 0x6A410005u);
     HeapArray<float> target = tree::draw_floats(count, 0x6A410005u);
-    HeapArray<float> marks = core::mint_heap_array(tree::test_alloc(), mark_count, kUnwritten);
+    HeapArray<float> marks = core::mint_heap_array(tree::test_alloc(), core::ElementCount{mark_count}, kUnwritten);
     ::fixy::FixedArray<std::size_t, 2> const sizes{kRows, kColumns};
     ::fixy::FixedArray<std::size_t, 2> const window_sizes{window_rows, kColumns};
     ::fixy::FixedArray<std::size_t, 2> const strides{kColumns, 1};

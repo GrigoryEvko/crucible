@@ -439,7 +439,8 @@ namespace {
                 .kind = WorkloadKind::L1ArraySum,
                 .units = units,
                 .l1 = ::fixy::mint_heap_array_with<std::uint64_t>(
-                    alloc, units, [](std::size_t i) noexcept -> std::uint64_t { return i ^ 0x9E3779B9ULL; }),
+                    alloc, ::fixy::ElementCount{units},
+                    [](std::size_t i) noexcept -> std::uint64_t { return i ^ 0x9E3779B9ULL; }),
             },
     };
 }
@@ -461,12 +462,14 @@ namespace {
                 .kind = WorkloadKind::L2MatrixMultiply,
                 .units = n,
                 .matrix_a = ::fixy::mint_heap_array_with<double>(
-                    alloc, n * n, [](std::size_t i) noexcept { return static_cast<double>((i % 17) + 1) * 0.03125; }),
+                    alloc, ::fixy::ElementCount{n * n},
+                    [](std::size_t i) noexcept { return static_cast<double>((i % 17) + 1) * 0.03125; }),
                 .matrix_b = ::fixy::mint_heap_array_with<double>(
-                    alloc, n * n, [](std::size_t i) noexcept { return static_cast<double>((i % 29) + 1) * 0.015625; }),
+                    alloc, ::fixy::ElementCount{n * n},
+                    [](std::size_t i) noexcept { return static_cast<double>((i % 29) + 1) * 0.015625; }),
                 .matrix_n = n,
             },
-        .product = ::fixy::mint_heap_array(alloc, n, ProductRow{}),
+        .product = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{n}, ProductRow{}),
     };
 }
 
@@ -489,7 +492,7 @@ namespace {
                 .kind = WorkloadKind::L3GraphTraversal,
                 .units = entries,
                 .graph_next = ::fixy::mint_heap_array_with<std::uint32_t>(
-                    alloc, entries,
+                    alloc, ::fixy::ElementCount{entries},
                     [](std::size_t i) noexcept { return static_cast<std::uint32_t>((i + 257) & (entries - 1)); }),
             },
     };
@@ -512,7 +515,7 @@ namespace {
             WorkloadInputs{
                 .kind = WorkloadKind::DramStreamFold,
                 .units = bytes / 64,
-                .dram = ::fixy::mint_heap_array_with<std::uint64_t>(alloc, elems,
+                .dram = ::fixy::mint_heap_array_with<std::uint64_t>(alloc, ::fixy::ElementCount{elems},
                                                                     [](std::size_t i) noexcept -> std::uint64_t {
                                                                         if (i % 8 != 0) return 0;
                                                                         return (i * 0x9E3779B97F4A7C15ULL) ^ (i >> 7);
@@ -684,9 +687,9 @@ int main() {
 
     // Three rows for each workload: the sequential arm, the rule arm and the
     // forced arm.
-    ::fixy::HeapArray<bench::Report> reports =
-        ::fixy::mint_heap_array_with<bench::Report>(::foundation::effects::testing::test().alloc, workloads.size() * 3,
-                                                    [](std::size_t) noexcept { return bench::Report{}; });
+    ::fixy::HeapArray<bench::Report> reports = ::fixy::mint_heap_array_with<bench::Report>(
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{workloads.size() * 3},
+        [](std::size_t) noexcept { return bench::Report{}; });
 
     int failures = 0;
     int reruns = 0;

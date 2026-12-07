@@ -96,12 +96,13 @@ template <typename Body>
 // builds the floats in the order of their positions.
 [[nodiscard]] HeapArray<float> draw_floats(std::size_t count) noexcept {
     std::uint64_t state = 0x9E3779B97F4A7C15u;
-    return ::foundation::core::mint_heap_array_with<float>(kAlloc, count, [&state](std::size_t) noexcept {
-        state = state * 6364136223846793005u + 1442695040888963407u;
-        auto const bits = static_cast<std::uint32_t>(state >> 32);
-        std::uint32_t const exponent = 127u + (bits >> 23) % 24u - 12u;
-        return ::fixy::bit_cast<float>((bits & 0x80000000u) | (exponent << 23) | (bits & 0x7FFFFFu));
-    });
+    return ::foundation::core::mint_heap_array_with<float>(
+        kAlloc, ::foundation::core::ElementCount{count}, [&state](std::size_t) noexcept {
+            state = state * 6364136223846793005u + 1442695040888963407u;
+            auto const bits = static_cast<std::uint32_t>(state >> 32);
+            std::uint32_t const exponent = 127u + (bits >> 23) % 24u - 12u;
+            return ::fixy::bit_cast<float>((bits & 0x80000000u) | (exponent << 23) | (bits & 0x7FFFFFu));
+        });
 }
 
 [[nodiscard]] View<float const> first(View<float const> all, std::size_t count) noexcept {
@@ -389,7 +390,7 @@ void bench_runs_and_segments(View<float const> all) {
     ::fixy::FixedArray<View<float const>, 8> runs{};
     for (auto const position : runs.indices())
         runs.set(position, all.window(position.raw() * kCount, kCount).expect("the run fits"));
-    HeapArray<float> sums = ::foundation::core::mint_heap_array(kAlloc, kCount, 0.0f);
+    HeapArray<float> sums = ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kCount}, 0.0f);
     View<View<float const> const> const run_view{runs.view()};
     print_row("sum_runs_by_tree float, 8 runs of 65536", 8 * kCount,
               measure_row(bench::Run{"sum_runs_by_tree 8x65536"}, [&] {
@@ -398,8 +399,10 @@ void bench_runs_and_segments(View<float const> all) {
                   });
               }));
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
-        kAlloc, std::size_t{257}, [](std::size_t segment) noexcept { return segment * 256; });
-    HeapArray<float> segment_sums = ::foundation::core::mint_heap_array(kAlloc, std::size_t{256}, 0.0f);
+        kAlloc, ::foundation::core::ElementCount{std::size_t{257}},
+        [](std::size_t segment) noexcept { return segment * 256; });
+    HeapArray<float> segment_sums =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{std::size_t{256}}, 0.0f);
     View<float const> const segmented = first(all, kCount);
     View<std::size_t const> const offset_view{offsets.view()};
     print_row("sum_segments_by_tree float, 256 segments of 256", kCount,
@@ -536,8 +539,10 @@ void bench_multiply(View<float const> all, std::size_t side, MultiplyNames const
         ::fixy::mint_strided_view(square.left, sizes.view(), strides.view(), 0).expect("the first factor fits");
     ::fixy::StridedView<float const, 2> const right =
         ::fixy::mint_strided_view(square.right, sizes.view(), strides.view(), 0).expect("the second factor fits");
-    HeapArray<float> tree_out = ::foundation::core::mint_heap_array(kAlloc, square.count(), 0.0f);
-    HeapArray<float> raw_out = ::foundation::core::mint_heap_array(kAlloc, square.count(), 0.0f);
+    HeapArray<float> tree_out =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{square.count()}, 0.0f);
+    HeapArray<float> raw_out =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{square.count()}, 0.0f);
     auto const multiply = [&] {
         tree_out = with_mut(std::move(tree_out), [&](auto run) noexcept {
             auto target = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
@@ -599,10 +604,13 @@ void bench_parallel_segments(View<float const> all) {
     constexpr std::size_t kSegmentSize = 256;
     View<float const> const elements = first(all, kSegments * kSegmentSize);
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
-        kAlloc, kSegments + 1, [](std::size_t segment) noexcept { return segment * kSegmentSize; });
+        kAlloc, ::foundation::core::ElementCount{kSegments + 1},
+        [](std::size_t segment) noexcept { return segment * kSegmentSize; });
     View<std::size_t const> const offset_view{offsets.view()};
-    HeapArray<float> parallel_sums = ::foundation::core::mint_heap_array(kAlloc, kSegments, 0.0f);
-    HeapArray<float> serial_sums = ::foundation::core::mint_heap_array(kAlloc, kSegments, 0.0f);
+    HeapArray<float> parallel_sums =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kSegments}, 0.0f);
+    HeapArray<float> serial_sums =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kSegments}, 0.0f);
     BgCtx const ctx{::foundation::effects::testing::bg()};
     auto const sum_in_parallel = [&] {
         parallel_sums = with_mut(std::move(parallel_sums), [&](auto out) noexcept {
@@ -638,8 +646,10 @@ void bench_parallel_segments(View<float const> all) {
 void bench_scans(View<float const> all) {
     View<float const> const core = first(all, 65536);
     View<float const> const shared = first(all, std::size_t{1} << 20);
-    HeapArray<float> out = ::foundation::core::mint_heap_array(kAlloc, shared.size(), 0.0f);
-    HeapArray<float> core_out = ::foundation::core::mint_heap_array(kAlloc, core.size(), 0.0f);
+    HeapArray<float> out =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{shared.size()}, 0.0f);
+    HeapArray<float> core_out =
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{core.size()}, 0.0f);
     print_row("scan_inclusive_sums float, 65536", core.size(), measure_row(bench::Run{"inclusive scan 65536"}, [&] {
                   core_out = with_mut(std::move(core_out), [&](auto part) noexcept {
                       bench::do_not_optimize(::foundation::core::scan_inclusive_sums(core, std::move(part)).is_ok());
@@ -664,7 +674,7 @@ int main() {
     HeapArray<float> const run = draw_floats(std::size_t{1} << 24);
     View<float const> const all{run.view()};
     HeapArray<double> const wide = ::foundation::core::mint_heap_array_with<double>(
-        kAlloc, std::size_t{65536}, [&all](std::size_t position) noexcept {
+        kAlloc, ::foundation::core::ElementCount{std::size_t{65536}}, [&all](std::size_t position) noexcept {
             return static_cast<double>(*all.get(position).expect("the element fits the run"));
         });
     bench_reduces(all, View<double const>{wide.view()});

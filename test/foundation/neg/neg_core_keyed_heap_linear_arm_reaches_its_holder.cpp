@@ -31,7 +31,7 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 };
 
 [[nodiscard]] core::HeapArray<std::uint64_t> mint_storage() noexcept {
-    return core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, std::uint64_t{0});
+    return core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, std::uint64_t{0});
 }
 
 }  // namespace

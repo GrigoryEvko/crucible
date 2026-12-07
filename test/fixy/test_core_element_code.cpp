@@ -100,8 +100,9 @@ private:
     return core::mint_box<Turning>(allocation(), label);
 }
 [[nodiscard]] core::HeapArray<Turning> make_array(std::size_t count) noexcept {
-    return core::mint_heap_array_with<Turning>(
-        allocation(), count, [](std::size_t at) noexcept { return Turning{static_cast<std::uint32_t>(at)}; });
+    return core::mint_heap_array_with<Turning>(allocation(), core::ElementCount{count}, [](std::size_t at) noexcept {
+        return Turning{static_cast<std::uint32_t>(at)};
+    });
 }
 
 [[nodiscard]] core::Box<Turning>& reached_box() noexcept {
@@ -117,7 +118,7 @@ private:
     return array;
 }
 [[nodiscard]] core::MaskedArray<Turning> make_masked_array(std::size_t count) noexcept {
-    return core::mint_masked_array<Turning>(allocation(), count);
+    return core::mint_masked_array<Turning>(allocation(), core::ElementCount{count});
 }
 [[nodiscard]] core::MaskedArray<Turning>& reached_masked_array() noexcept {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
@@ -656,7 +657,8 @@ void test_the_end_of_an_owner_empties_it_first() {
     {
         Holder<ArrayTag> holder{};
         holder.held = core::mint_heap_array_with<Ending<ArrayTag>>(
-            allocation(), 3, [&holder](std::size_t) noexcept { return Ending<ArrayTag>{core::to(holder)}; });
+            allocation(), core::ElementCount{3},
+            [&holder](std::size_t) noexcept { return Ending<ArrayTag>{core::to(holder)}; });
     }
     check_whole_reads(3);
     {

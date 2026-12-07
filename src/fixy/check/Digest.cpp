@@ -49,7 +49,8 @@ constinit core::Immortal<core::HeapArray<std::byte>> heap_pad{};
     ::fixy::env::switches()->test_heap_pad.match(
         [](core::ByteCount bytes) noexcept {
             ::foundation::effects::Init const init = ::foundation::effects::host::InitOwner::mint_init_context();
-            static_cast<void>(heap_pad.fill(core::mint_heap_array(init.alloc, bytes.raw(), std::byte{0})));
+            static_cast<void>(
+                heap_pad.fill(core::mint_heap_array(init.alloc, core::ElementCount{bytes.raw()}, std::byte{0})));
         },
         [] noexcept {});
 }

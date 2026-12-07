@@ -22,8 +22,8 @@ struct CopiedWithCode {
 }  // namespace
 
 int main() {
-    ::foundation::core::HeapArray<CopiedWithCode> array =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, CopiedWithCode{});
+    ::foundation::core::HeapArray<CopiedWithCode> array = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, CopiedWithCode{});
     array.update(0, [](CopiedWithCode& element) noexcept { element.value = 1; });
     return 0;
 }

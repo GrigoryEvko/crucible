@@ -148,7 +148,9 @@ void edit_matrix(Matrix<T>& matrix, Edit const& edit) noexcept {
 template <class T>
 [[nodiscard]] Matrix<T> make_matrix(MatrixShape shape, Layout layout, std::size_t offset) noexcept {
     MatrixPlace const place = place_of(shape, layout, offset);
-    Matrix<T> matrix{shape, place, ::fixy::mint_heap_array<T>(rig_alloc(), place.extent, -::fixy::quiet_nan_of<T>)};
+    Matrix<T> matrix{
+        shape, place,
+        ::fixy::mint_heap_array<T>(rig_alloc(), ::fixy::ElementCount{place.extent}, -::fixy::quiet_nan_of<T>)};
     edit_matrix(matrix, [](std::size_t, std::size_t, T& value) noexcept { value = T{}; });
     return matrix;
 }

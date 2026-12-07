@@ -118,7 +118,7 @@ constexpr size_t kMetaFlags = kMetaGrad + 1;  // flags byte
 [[gnu::cold]] int main() {
     auto bg = ::foundation::effects::testing::test();
 
-    auto [n, buf] = ::fixy::with_mut(::fixy::mint_heap_array(bg.alloc, 65536, std::byte{0}),
+    auto [n, buf] = ::fixy::with_mut(::fixy::mint_heap_array(bg.alloc, ::fixy::ElementCount{65536}, std::byte{0}),
                                      [bg](auto run) noexcept { return build_and_serialize(bg, std::move(run)); });
     if (n == 0) {
         ::fixy::report(::fixy::Sink::Err, "serialize failed\n");

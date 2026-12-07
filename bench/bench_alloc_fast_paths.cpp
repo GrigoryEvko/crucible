@@ -614,7 +614,7 @@ void run_owner_measures() {
     std::uint32_t const claimed_before = alloc::alloc_root_.claimed_heaps();
     // The mint starts the threads one after the other, in the order of the samples.
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        ::foundation::effects::testing::test().alloc, kClaimThreads,
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{kClaimThreads},
         [](std::size_t) noexcept { return static_cast<double>(claim_ticks()) * bench::Timer::ns_per_cycle(); });
     std::uint64_t const after = resident_bytes();
     std::uint32_t const claimed = alloc::alloc_root_.claimed_heaps() - claimed_before;

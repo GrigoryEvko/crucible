@@ -8,7 +8,7 @@
 
 int main() {
     auto numbers = ::foundation::core::mint_heap_array_with<int>(
-        ::foundation::effects::testing::test().io, 4,
+        ::foundation::effects::testing::test().io, ::foundation::core::ElementCount{4},
         [](std::size_t position) noexcept { return static_cast<int>(position); });
     return static_cast<int>(numbers.size());
 }

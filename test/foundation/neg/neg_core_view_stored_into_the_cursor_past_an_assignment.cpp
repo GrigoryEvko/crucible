@@ -29,7 +29,7 @@ private:
 
 int main() {
     Cursor cursor{};
-    Items items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, 4, 7);
+    Items items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::ElementCount{4}, 7);
     cursor.start(items);
     items = Items{};
     return cursor.sum() == 28 ? 0 : 1;

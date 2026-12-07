@@ -702,7 +702,7 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
 
     const size_t cap = estimate_serial_size(region).value();
     auto [n, image] =
-        ::fixy::with_mut(::fixy::mint_heap_array(allocation_, cap, std::byte{0}),
+        ::fixy::with_mut(::fixy::mint_heap_array(allocation_, ::fixy::ElementCount{cap}, std::byte{0}),
                          [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
     if (n == 0) return ContentHash{};
     const ::fixy::View<const std::byte> written =
@@ -828,25 +828,28 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     // the one route from an event to bytes.  The hash consumes those
     // bytes structurally.  Complexity: linear in the number of events.
     ::fixy::HeapArray<std::byte> payload =
-        ::fixy::with_mut(::fixy::mint_heap_array(allocation, payload_bytes, std::byte{0}), [events](auto run) noexcept {
-            std::size_t position = 0;
-            for (const SessionEvent& event : events) {
-                const auto record = event.encode();
-                run = ::fixy::reborrow(std::move(run), [&record, position](auto lent) noexcept {
-                    ::fixy::copy(
-                        ::fixy::take_window<sizeof(SessionEvent)>(std::move(lent), position * sizeof(SessionEvent))
-                            .expect("the payload holds a record for each event"),
-                        ::fixy::bytes(record));
-                });
-                ++position;
-            }
-        });
+        ::fixy::with_mut(::fixy::mint_heap_array(allocation, ::fixy::ElementCount{payload_bytes}, std::byte{0}),
+                         [events](auto run) noexcept {
+                             std::size_t position = 0;
+                             for (const SessionEvent& event : events) {
+                                 const auto record = event.encode();
+                                 run = ::fixy::reborrow(std::move(run), [&record, position](auto lent) noexcept {
+                                     ::fixy::copy(::fixy::take_window<sizeof(SessionEvent)>(
+                                                      std::move(lent), position * sizeof(SessionEvent))
+                                                      .expect("the payload holds a record for each event"),
+                                                  ::fixy::bytes(record));
+                                 });
+                                 ++position;
+                             }
+                         });
     const ContentHash hash = session_event_batch_hash(payload.view());
     const cipher::federation::FederationKey key = session_event_batch_key(payload.view());
 
     // The entry fills its buffer: the header and then the payload.
     auto [entry_written, encoded_entry] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(allocation, cipher::federation::FEDERATION_HEADER_BYTES + payload_bytes, std::byte{0}),
+        ::fixy::mint_heap_array(allocation,
+                                ::fixy::ElementCount{cipher::federation::FEDERATION_HEADER_BYTES + payload_bytes},
+                                std::byte{0}),
         [&key, &payload](auto run) noexcept {
             return cipher::federation::serialize_federation_entry(std::move(run), key, payload.view())
                 .map_err(

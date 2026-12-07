@@ -64,7 +64,7 @@ struct Producer {
 // const, and its initializer fills it before main.
 [[nodiscard]] static ::fixy::HeapArray<std::uint64_t> make_large_data() {
     return ::fixy::mint_heap_array_with<std::uint64_t>(
-        kAlloc, kLargeStageWords * kLargeStages,
+        kAlloc, ::fixy::ElementCount{kLargeStageWords * kLargeStages},
         [](std::size_t i) noexcept -> std::uint64_t { return i * 11400714819323198485ULL; });
 }
 

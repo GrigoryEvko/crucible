@@ -28,7 +28,7 @@ fc::Option<fc::ErasedAddress> kept_option{};
 }  // namespace
 
 int main() {
-    fc::HeapArray<int> run = fc::mint_heap_array(allocation(), 8, 1);
+    fc::HeapArray<int> run = fc::mint_heap_array(allocation(), fc::ElementCount{8}, 1);
     run = fc::with_mut(std::move(run), [](auto whole) noexcept {
         auto part = fc::take_window<6>(std::move(whole), 1).expect("the window fits");
         for (int& element : part) {
@@ -38,7 +38,7 @@ int main() {
     });
     // The assignment ends the old storage of the run.  Then the kept address
     // names freed storage.
-    run = fc::mint_heap_array(allocation(), 8, 2);
+    run = fc::mint_heap_array(allocation(), fc::ElementCount{8}, 2);
     fc::Option<fc::ErasedAddress> taken = kept_option;
     return std::move(taken).expect("the body kept an address").restore<int>();
 }

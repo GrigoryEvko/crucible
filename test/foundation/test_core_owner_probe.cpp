@@ -444,7 +444,9 @@ struct HeapArrayProbe : ElementArms<HeapArrayProbe> {
     using Tag = HeapArrayTag;
     using Owner = HeapArray<Elem<Tag>>;
 
-    static Owner make(unsigned count) { return ::foundation::core::mint_heap_array(kAlloc, count, Elem<Tag>{}); }
+    static Owner make(unsigned count) {
+        return ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{count}, Elem<Tag>{});
+    }
 
     static void linear() { CRUCIBLE_FATAL_INVARIANT(keeps_its_linear_element<HeapArray<LinearElement>>()); }
 
@@ -466,7 +468,9 @@ struct MaskedArrayProbe : ElementArms<MaskedArrayProbe> {
     using Tag = MaskedArrayTag;
     using Owner = MaskedArray<Elem<Tag>>;
 
-    static Owner make(unsigned count) { return ::foundation::core::mint_masked_array<Elem<Tag>>(kAlloc, count); }
+    static Owner make(unsigned count) {
+        return ::foundation::core::mint_masked_array<Elem<Tag>>(kAlloc, ::foundation::core::ElementCount{count});
+    }
 
     static void linear() { CRUCIBLE_FATAL_INVARIANT(keeps_its_linear_element<MaskedArray<LinearElement>>()); }
 

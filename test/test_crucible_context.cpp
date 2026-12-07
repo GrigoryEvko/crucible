@@ -919,9 +919,10 @@ template <class Body>
 [[nodiscard]] static auto in_block_scope(crucible::CompiledScope& scope, crucible::ExternalWindow const& window,
                                          ::foundation::AlignedBytes& block, Body&& body) noexcept {
     auto [answer, externals] = scope.with_external_blocks(
-        crucible::ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
-                                     g_test.alloc, 1, [&block](std::size_t) noexcept { return std::move(block); }),
-                                 .windows = ::fixy::mint_heap_array(g_test.alloc, 1, window)},
+        crucible::ExternalBlocks{
+            .blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
+                g_test.alloc, ::fixy::ElementCount{1}, [&block](std::size_t) noexcept { return std::move(block); }),
+            .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, window)},
         static_cast<Body&&>(body));
     CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 1 && externals.windows.size() == 1);
     block = externals.blocks.exchange(0, ::foundation::AlignedBytes{});
@@ -1251,9 +1252,10 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     int runs = 0;
     const auto refusal_of = [&scope, &runs](::fixy::View<const ExternalWindow> windows) noexcept {
         auto [answer, externals] = scope.with_external_blocks(
-            ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
-                               g_test.alloc, 2, [](std::size_t) noexcept { return make_external_block(); }),
-                           .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, windows)},
+            ExternalBlocks{
+                .blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
+                    g_test.alloc, ::fixy::ElementCount{2}, [](std::size_t) noexcept { return make_external_block(); }),
+                .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, windows)},
             [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
         CRUCIBLE_TEST_ASSERT(kTest, externals.windows.size() == windows.size());
         CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 2);
@@ -1293,7 +1295,8 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     const ::fixy::FixedArray<ExternalWindow, 2> one_block{slot_one, slot_two};
     const auto make_block = [](std::size_t) noexcept { return make_external_block(); };
     ExternalBlocks one_block_of_two{
-        .blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(g_test.alloc, 1, make_block),
+        .blocks =
+            ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(g_test.alloc, ::fixy::ElementCount{1}, make_block),
         .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, one_block.view())};
     const auto reads_both = [](crucible::CompiledScope const& scoped) noexcept {
         return reads_input(scoped, InputPosition{0}) && reads_input(scoped, InputPosition{1});

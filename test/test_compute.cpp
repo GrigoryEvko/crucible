@@ -341,7 +341,7 @@ int main() {
             run_iteration(scoped);
     };
     ExternalBlocks blocks{.blocks = ::fixy::mint_heap_array_with<::foundation::AlignedBytes>(
-                              test.alloc, 3,
+                              test.alloc, ::fixy::ElementCount{3},
                               [&x_block, &w1_block, &w2_block](std::size_t position) noexcept {
                                   return std::move(position == 0 ? x_block : position == 1 ? w1_block : w2_block);
                               }),

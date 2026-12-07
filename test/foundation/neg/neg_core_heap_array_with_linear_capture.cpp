@@ -26,7 +26,7 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 int main() {
     End end{9};
     auto const built = ::foundation::core::mint_heap_array_with<int>(
-        ::foundation::effects::testing::test().alloc, 4,
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
         [held = std::move(end)](std::size_t) noexcept { return held.handle; });
     static_cast<void>(built);
     return 0;

@@ -190,7 +190,7 @@ template <class Out, class Source>
 template <std::size_t Source, std::size_t Target>
 [[nodiscard]] ::fixy::HeapArray<float> negate_through_two_owners() noexcept {
     ::fixy::HeapArray<float> run =
-        ::fixy::mint_heap_array_with<float>(::foundation::effects::testing::test().alloc, 81,
+        ::fixy::mint_heap_array_with<float>(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{81},
                                             [](std::size_t position) noexcept { return static_cast<float>(position); });
     return ::fixy::with_mut(std::move(run), [](auto whole) noexcept {
         SharedFloats const all = SharedFloats::of(std::move(whole));
@@ -254,12 +254,11 @@ void borrowed_elements(::fixy::TestRunnerCtx const& test) noexcept {
     static_assert(!::foundation::core::detail::RestrictPointwise<int, ::fixy::View<int const> const>);
     static_assert(::foundation::core::detail::RestrictPointwise<float, float const, double const>);
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(alloc, 33, 0);
+    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{33}, 0);
     ::fixy::View<int const> const elements{out.view()};
-    ::fixy::HeapArray<::fixy::View<int const>> const before =
-        ::fixy::mint_heap_array_with<::fixy::View<int const>>(alloc, 32, [elements](std::size_t position) noexcept {
-            return elements.window(position, 1).expect("one element fits");
-        });
+    ::fixy::HeapArray<::fixy::View<int const>> const before = ::fixy::mint_heap_array_with<::fixy::View<int const>>(
+        alloc, ::fixy::ElementCount{32},
+        [elements](std::size_t position) noexcept { return elements.window(position, 1).expect("one element fits"); });
     ::fixy::FixedArray<std::size_t, 1> const sizes{32};
     ::fixy::FixedArray<std::size_t, 1> const dense{1};
     ::fixy::StridedView<::fixy::View<int const> const, 1> const views =

@@ -336,9 +336,9 @@ void run_level(Level const& level, RowNames names, Placement const& placement,
                ::fixy::FixedList<bench::Report, kRows>& all) {
     auto const alloc = eff::testing::test().alloc;
     auto const fill = [](std::size_t position) noexcept { return static_cast<float>(position % 1021) * 0.25f + 0.5f; };
-    Storage out = ::fixy::mint_heap_array_with<float, 64>(alloc, level.count(), fill);
-    Storage const left = ::fixy::mint_heap_array_with<float, 64>(alloc, level.count(), fill);
-    Storage const right = ::fixy::mint_heap_array_with<float, 64>(alloc, level.count(), fill);
+    Storage out = ::fixy::mint_heap_array_with<float, 64>(alloc, ::fixy::ElementCount{level.count()}, fill);
+    Storage const left = ::fixy::mint_heap_array_with<float, 64>(alloc, ::fixy::ElementCount{level.count()}, fill);
+    Storage const right = ::fixy::mint_heap_array_with<float, 64>(alloc, ::fixy::ElementCount{level.count()}, fill);
     Walk const walk{
         .placement = placement,
         .left = plane_of(::fixy::View<float const>{left.view()}, level),

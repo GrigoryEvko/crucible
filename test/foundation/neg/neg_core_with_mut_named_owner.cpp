@@ -8,7 +8,8 @@
 
 int main() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::foundation::core::HeapArray<int> array = ::foundation::core::mint_heap_array(alloc, 4, 1);
+    ::foundation::core::HeapArray<int> array =
+        ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 1);
     static_cast<void>(::foundation::core::with_mut(array, [](auto out) noexcept { static_cast<void>(out.size()); }));
     return 0;
 }

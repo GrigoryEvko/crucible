@@ -902,7 +902,7 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
             if (!is_in_global(entry.hash)) write_entry(entry);
     };
     return ::fixy::Option<::fixy::HeapArray<std::byte>>::some(
-        ::fixy::mint_heap_array_written<std::byte>(alloc, file_bytes, write_image));
+        ::fixy::mint_heap_array_written<std::byte>(alloc, ::fixy::ElementCount{file_bytes}, write_image));
 }
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")

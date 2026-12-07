@@ -46,7 +46,8 @@ struct RecipeWords {
 [[nodiscard]] inline SeedList seeds_recipe() noexcept {
     SeedWriter image{};
     image.append_raw(NumericalRecipe{});
-    SeedBytes all_ones = ::fixy::mint_heap_array(test_alloc(), sizeof(NumericalRecipe), std::byte{0xFF});
+    SeedBytes all_ones =
+        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{sizeof(NumericalRecipe)}, std::byte{0xFF});
     SeedList seeds = empty_seed_list();
     add_seed(seeds, image.finish());
     add_seed(seeds, std::move(all_ones));

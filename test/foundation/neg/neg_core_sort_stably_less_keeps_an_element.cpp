@@ -29,8 +29,8 @@ bool sort_and_keep(Run run, Room room) noexcept {
 
 int main() {
     namespace core = ::foundation::core;
-    auto values = core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 1);
-    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    auto values = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 1);
+    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 0);
     bool is_kept = false;
     values = core::with_mut(std::move(values), [&](auto run) noexcept {
         scratch = core::with_mut(std::move(scratch),

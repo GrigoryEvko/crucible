@@ -254,15 +254,17 @@ int main() {
         constexpr std::size_t encoded_bytes = Rs42::encoded_size_for(payload.size());
         auto const alloc = ::foundation::effects::testing::test().alloc;
         auto owned_payload = ::fixy::mint_linear<Bytes<payload.size()>>(payload);
-        auto [is_encoded, encoded] = rs42.encode_owned(std::move(owned_payload),
-                                                       ::fixy::mint_heap_array_zeroed<std::byte>(alloc, encoded_bytes));
+        auto [is_encoded, encoded] =
+            rs42.encode_owned(std::move(owned_payload),
+                              ::fixy::mint_heap_array_zeroed<std::byte>(alloc, ::fixy::ElementCount{encoded_bytes}));
         CRUCIBLE_TEST_ASSERT(kTest, is_encoded.is_ok() && encoded.size() == encoded_bytes);
 
         // An owner of unsigned chars lends its bytes through byte_view, and
         // gets the same bytes.
         auto payload_again = ::fixy::mint_linear<Bytes<payload.size()>>(payload);
         auto [are_chars_encoded, encoded_chars] = rs42.encode_owned(
-            std::move(payload_again), ::fixy::mint_heap_array_zeroed<unsigned char>(alloc, encoded_bytes));
+            std::move(payload_again),
+            ::fixy::mint_heap_array_zeroed<unsigned char>(alloc, ::fixy::ElementCount{encoded_bytes}));
         CRUCIBLE_TEST_ASSERT(kTest, are_chars_encoded.is_ok());
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(::foundation::core::byte_view(encoded_chars.view()), encoded.view()));
 
@@ -270,7 +272,7 @@ int main() {
         Flags<Rs42::total_shards> erasures{};
         auto [is_decoded, decoded] =
             rs42.decode_owned(std::move(owned_encoded), erasures.view(),
-                              ::fixy::mint_heap_array_zeroed<std::byte>(alloc, payload.size()));
+                              ::fixy::mint_heap_array_zeroed<std::byte>(alloc, ::fixy::ElementCount{payload.size()}));
         CRUCIBLE_TEST_ASSERT(kTest, is_decoded.is_ok() && ::fixy::equal(payload.view(), decoded.view()));
     }
 

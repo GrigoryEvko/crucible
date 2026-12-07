@@ -37,8 +37,8 @@ bool evaluate_and_keep(::foundation::core::View<int const> leaves, Scratch scrat
 int main() {
     namespace core = ::foundation::core;
     core::FixedArray<int, 4> const leaves{1, 2, 3, 4};
-    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, 3, 0);
-    auto outputs = core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{3}, 0);
+    auto outputs = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 0);
     bool is_kept = false;
     scratch = core::with_mut(std::move(scratch), [&](auto step_out) noexcept {
         outputs = core::with_mut(std::move(outputs), [&](auto out) noexcept {

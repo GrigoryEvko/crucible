@@ -71,7 +71,7 @@ constexpr std::uint64_t kSumOfSteps = std::uint64_t{kCount} * (kCount + 1) / 2;
 constexpr ::fixy::TextView kNoWindow{"the window fits"};
 
 [[nodiscard]] ::fixy::HeapArray<float> ones() noexcept {
-    return ::fixy::mint_heap_array(eff::testing::test().alloc, kCount, 1.0f);
+    return ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{kCount}, 1.0f);
 }
 
 [[nodiscard]] std::uint64_t sum_of(::fixy::View<float const> run) noexcept {
@@ -208,7 +208,8 @@ void sort_into_the_old_name(::fixy::TestRunnerCtx const& test, Lent& lent, Lent&
 // sort moves none.
 void test_sort_gets_no_run_two_times(::fixy::TestRunnerCtx const& test) {
     auto const falling = [](std::size_t position) noexcept { return static_cast<float>(kCount - position); };
-    ::fixy::HeapArray<float> items = ::fixy::mint_heap_array_with<float>(eff::testing::test().alloc, kCount, falling);
+    ::fixy::HeapArray<float> items =
+        ::fixy::mint_heap_array_with<float>(eff::testing::test().alloc, ::fixy::ElementCount{kCount}, falling);
     items = ::fixy::with_mut(std::move(items), [&test](auto lent) noexcept {
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
         sort_into_the_old_name(test, lent, lent);
@@ -304,7 +305,8 @@ void test_given_up_run_ends_the_process(::fixy::TestRunnerCtx const& test) {
         [] noexcept {
             give_the_old_name([](auto& old_name) noexcept {
                 BgCtx const ctx{eff::testing::bg()};
-                ::fixy::HeapArray<float> sums = ::fixy::mint_heap_array(eff::testing::test().alloc, kFixed, 0.0f);
+                ::fixy::HeapArray<float> sums =
+                    ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{kFixed}, 0.0f);
                 sums = ::fixy::with_mut(std::move(sums), [&ctx, &old_name](auto out) noexcept {
                     ::fixy::concurrent::scan_sums_in_parallel<BodyCoupling::WaitOnEachOther, 2>(
                         ctx, eff::testing::test().alloc, core::ScanKind::Inclusive, old_name, std::move(out))
@@ -319,7 +321,8 @@ void test_given_up_run_ends_the_process(::fixy::TestRunnerCtx const& test) {
             give_the_old_name([](auto& old_name) noexcept {
                 BgCtx const ctx{eff::testing::bg()};
                 ::fixy::FixedArray<std::size_t, 2> const offsets{0, kFixed};
-                ::fixy::HeapArray<float> sums = ::fixy::mint_heap_array(eff::testing::test().alloc, 1, 0.0f);
+                ::fixy::HeapArray<float> sums =
+                    ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{1}, 0.0f);
                 sums = ::fixy::with_mut(std::move(sums), [&ctx, &offsets, &old_name](auto out) noexcept {
                     ::fixy::concurrent::sum_segments_by_tree_in_parallel<BodyCoupling::WaitOnEachOther, 2>(
                         ctx, old_name, offsets.view(), std::move(out))

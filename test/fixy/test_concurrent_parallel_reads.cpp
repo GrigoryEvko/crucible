@@ -68,7 +68,7 @@ constexpr ::fixy::TextView kSharedFirst{
 
 // The elements offset, offset + 1, and so on.
 [[nodiscard]] HeapArray<Word> count_from(Word offset) noexcept {
-    return ::fixy::mint_heap_array_with<Word>(test_alloc(), kCount,
+    return ::fixy::mint_heap_array_with<Word>(test_alloc(), ::fixy::ElementCount{kCount},
                                               [offset](std::size_t position) noexcept { return offset + position; });
 }
 
@@ -182,7 +182,7 @@ struct SumsOneInput {
 
 // A masked array gives its run: 8 elements of 5.
 [[nodiscard]] bool lends_a_masked_array() {
-    ::fixy::MaskedArray<Word> masked = ::fixy::mint_masked_array<Word>(test_alloc(), 8);
+    ::fixy::MaskedArray<Word> masked = ::fixy::mint_masked_array<Word>(test_alloc(), ::fixy::ElementCount{8});
     masked = ::fixy::with_mut(std::move(masked), [](auto run) noexcept { ::fixy::fill(std::move(run), Word{5}); });
     HeapArray<Word> written = count_from(0);
     written = ::fixy::with_region<Written>(std::move(written), [&masked](auto region) noexcept {
@@ -297,7 +297,8 @@ public:
 [[nodiscard]] bool admits_a_region_of_boxes() {
     auto const alloc = test_alloc();
     HeapArray<::fixy::Box<Word>> boxes = ::fixy::mint_heap_array_with<::fixy::Box<Word>>(
-        alloc, kCount, [alloc](std::size_t) noexcept { return ::fixy::mint_box<Word>(alloc, Word{0}); });
+        alloc, ::fixy::ElementCount{kCount},
+        [alloc](std::size_t) noexcept { return ::fixy::mint_box<Word>(alloc, Word{0}); });
     HeapArray<Word> apart = count_from(3);
     auto const over_boxes = [&boxes](auto const& read) noexcept {
         boxes = ::fixy::with_region<Written>(std::move(boxes), [&read](auto region) noexcept {

@@ -102,7 +102,7 @@ enum class RegionPhase : uint8_t {
 template <class Element, std::size_t Count>
 struct CallerBytes {
     ::fixy::HeapArray<std::byte, alignof(Element)> bytes = ::fixy::mint_heap_array_zeroed<std::byte, alignof(Element)>(
-        ::foundation::effects::testing::test().alloc, sizeof(Element) * Count + 1);
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{sizeof(Element) * Count + 1});
 };
 
 // The C entries take and give the raw pointers of the C interface, and a

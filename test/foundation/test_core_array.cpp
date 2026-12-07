@@ -348,9 +348,9 @@ void test_fixed_array_value_doors_write_one_element() {
 
     auto const alloc = ::foundation::effects::testing::test().alloc;
     FixedArray<::foundation::core::HeapArray<int>, 2> runs{};
-    runs.set(index<1>(), ::foundation::core::mint_heap_array(alloc, 3, 5));
+    runs.set(index<1>(), ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{3}, 5));
     ::foundation::core::HeapArray<int> const taken =
-        runs.exchange(index<1>(), ::foundation::core::mint_heap_array(alloc, 1, 6));
+        runs.exchange(index<1>(), ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{1}, 6));
     CRUCIBLE_TEST_ASSERT(kTest,
                          taken.size() == 3 && runs.at(index<1>()).size() == 1 && runs.at(index<0>()).size() == 0);
 }

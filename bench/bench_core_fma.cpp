@@ -72,12 +72,13 @@ template <typename Body>
 // gives the same values as a loop.
 [[nodiscard]] HeapArray<double> draw_triples() noexcept {
     std::uint64_t state = 0x9E3779B97F4A7C15u;
-    return ::foundation::core::mint_heap_array_with<double>(kAlloc, kValues, [&state](std::size_t index) noexcept {
-        state = state * 6364136223846793005u + 1442695040888963407u;
-        std::uint64_t const fraction = state >> 12;
-        std::uint64_t const sign = index % 3 == 2 ? (state & 1u) << 63 : 0u;
-        return ::fixy::bit_cast<double>(sign | (std::uint64_t{1023} << 52) | fraction);
-    });
+    return ::foundation::core::mint_heap_array_with<double>(
+        kAlloc, ::foundation::core::ElementCount{kValues}, [&state](std::size_t index) noexcept {
+            state = state * 6364136223846793005u + 1442695040888963407u;
+            std::uint64_t const fraction = state >> 12;
+            std::uint64_t const sign = index % 3 == 2 ? (state & 1u) << 63 : 0u;
+            return ::fixy::bit_cast<double>(sign | (std::uint64_t{1023} << 52) | fraction);
+        });
 }
 
 // The bits of a double, for the check of the units.

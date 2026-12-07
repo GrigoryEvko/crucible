@@ -25,8 +25,8 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 }  // namespace
 
 int main() {
-    ::foundation::core::HeapArray<int> array =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    ::foundation::core::HeapArray<int> array = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 0);
     auto back =
         ::foundation::core::with_mut(std::move(array), [held = End{1}](auto run) noexcept { static_cast<void>(run); });
     static_cast<void>(back);

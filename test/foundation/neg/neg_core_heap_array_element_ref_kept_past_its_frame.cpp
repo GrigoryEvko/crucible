@@ -28,7 +28,8 @@ struct Node {
 
 int main() {
     ::foundation::core::HeapArray<Node> array = ::foundation::core::mint_heap_array_with<Node>(
-        ::foundation::effects::testing::test().alloc, 4, [](std::size_t) noexcept { return Node{}; });
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
+        [](std::size_t) noexcept { return Node{}; });
     ::foundation::core::Option<::foundation::core::Ref<Node, NodeBrand>> kept{::foundation::core::none};
     bool const is_kept = array.with_element(
         0,

@@ -121,10 +121,10 @@ void report(::fixy::TextView label, Batch const& one_batch) {
     // Each mint calls its init in the order of the positions, so the runs and
     // their samples come one after the other, as in a loop.
     Percentiles last{};
-    ::fixy::HeapArray<double> run_p50s =
-        ::fixy::mint_heap_array_with<double>(kAlloc, kRuns, [&one_batch, &last](std::size_t) noexcept {
+    ::fixy::HeapArray<double> run_p50s = ::fixy::mint_heap_array_with<double>(
+        kAlloc, ::fixy::ElementCount{kRuns}, [&one_batch, &last](std::size_t) noexcept {
             last = percentiles_of(::fixy::mint_heap_array_with<double>(
-                kAlloc, kSamples, [&one_batch](std::size_t) noexcept { return one_batch(); }));
+                kAlloc, ::fixy::ElementCount{kSamples}, [&one_batch](std::size_t) noexcept { return one_batch(); }));
             return last.p50;
         });
     ::fixy::HeapArray<double> const sorted_p50s = bench::sorted_samples(std::move(run_p50s));

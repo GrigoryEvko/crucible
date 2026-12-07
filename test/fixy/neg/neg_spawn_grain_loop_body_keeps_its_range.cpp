@@ -21,7 +21,8 @@ int main() {
     rig::BgCtx const ctx{rig::eff::testing::bg()};
     ::fixy::HeapArray<rig::Word> const items = rig::make_items();
     ::fixy::View<rig::Word const> const run{items.view()};
-    ::fixy::HeapArray<rig::Word> slots = ::fixy::mint_heap_array(rig::eff::testing::test().alloc, 1, rig::Word{0});
+    ::fixy::HeapArray<rig::Word> slots =
+        ::fixy::mint_heap_array(rig::eff::testing::test().alloc, ::fixy::ElementCount{1}, rig::Word{0});
     slots = ::fixy::with_mut(std::move(slots), [&ctx, run](auto out) noexcept {
         using Range =
             ::foundation::core::GrainRange<::foundation::core::GrainInputs::Run, rig::kCount, rig::Word,

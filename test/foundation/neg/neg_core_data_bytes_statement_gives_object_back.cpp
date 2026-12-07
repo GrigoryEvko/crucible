@@ -42,6 +42,7 @@ struct CellsBrand final {};
 int main() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     using Cell = core::data_bytes_probe::Restores<void>;
-    core::Keyed<core::HeapArray<Cell>, CellsBrand> const cells{core::mint_heap_array(alloc, 4, Cell{})};
+    core::Keyed<core::HeapArray<Cell>, CellsBrand> const cells{
+        core::mint_heap_array(alloc, core::ElementCount{4}, Cell{})};
     return static_cast<int>(cells.size());
 }

@@ -74,7 +74,7 @@ template <class Body>
 
 template <class T, std::size_t Count>
 [[nodiscard]] HeapArray<T> draw_run(PhiloxStream& stream) noexcept {
-    return ::fixy::mint_heap_array_with<T>(tree::test_alloc(), Count,
+    return ::fixy::mint_heap_array_with<T>(tree::test_alloc(), ::fixy::ElementCount{Count},
                                            [&stream](std::size_t) noexcept { return draw_value<T>(stream); });
 }
 
@@ -93,7 +93,8 @@ template <class T>
 // The tree plan of a run: one step for each leaf after the first.
 template <class T>
 [[nodiscard]] HeapArray<core::TreeStep> plan_tree_of(View<T const> run) noexcept {
-    HeapArray<core::TreeStep> steps = ::fixy::mint_heap_array(tree::test_alloc(), run.size() - 1, core::TreeStep{});
+    HeapArray<core::TreeStep> steps =
+        ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{run.size() - 1}, core::TreeStep{});
     bool is_written = false;
     steps = ::fixy::with_mut(std::move(steps),
                              [&](auto out) noexcept { is_written = core::write_tree_plan(std::move(out)).is_ok(); });
@@ -106,7 +107,7 @@ template <class T>
 template <class T>
 [[nodiscard]] T sum_by_plan(View<T const> run) noexcept {
     HeapArray<core::TreeStep> const steps = plan_tree_of(run);
-    HeapArray<T> scratch = ::fixy::mint_heap_array(tree::test_alloc(), steps.size(), T{});
+    HeapArray<T> scratch = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{steps.size()}, T{});
     T sum{};
     scratch = ::fixy::with_mut(std::move(scratch), [&sum, &steps, run](auto values) noexcept {
         sum = core::evaluate_tree_plan(View<core::TreeStep const>{steps.view()}, run, std::move(values), AddValues{})
@@ -120,16 +121,18 @@ template <class T>
 template <class T>
 [[nodiscard]] HeapArray<T> scan_by_plan(core::ScanKind kind, View<T const> run) noexcept {
     std::size_t const step_count = core::count_scan_plan_steps(run.size(), kind).expect("a run below the plan limit");
-    HeapArray<core::TreeStep> steps = ::fixy::mint_heap_array(tree::test_alloc(), step_count, core::TreeStep{});
-    HeapArray<core::PlanNode> outputs = ::fixy::mint_heap_array(tree::test_alloc(), run.size(), core::PlanNode{});
+    HeapArray<core::TreeStep> steps =
+        ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{step_count}, core::TreeStep{});
+    HeapArray<core::PlanNode> outputs =
+        ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{run.size()}, core::PlanNode{});
     bool is_written = false;
     steps = ::fixy::with_mut(std::move(steps), [&](auto step_out) noexcept {
         outputs = ::fixy::with_mut(std::move(outputs), [&](auto output_out) noexcept {
             is_written = core::write_scan_plan(kind, std::move(step_out), std::move(output_out)).is_ok();
         });
     });
-    HeapArray<T> scratch = ::fixy::mint_heap_array(tree::test_alloc(), step_count, T{});
-    HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), run.size(), T{});
+    HeapArray<T> scratch = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{step_count}, T{});
+    HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{run.size()}, T{});
     bool is_evaluated = false;
     scratch =
         ::fixy::with_mut(std::move(scratch), [&scanned, &is_evaluated, &steps, &outputs, run](auto values) noexcept {
@@ -194,13 +197,13 @@ struct PlanCombine {
     HeapArray<core::TreeStep> const steps = plan_tree_of(run);
     View<core::TreeStep const> const planned{steps.view()};
     HeapArray<Atomic<std::uint32_t>> right_of_step = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
-        tree::test_alloc(), steps.size(), [planned](std::size_t index) noexcept {
+        tree::test_alloc(), ::foundation::core::ElementCount{steps.size()}, [planned](std::size_t index) noexcept {
             return Atomic<std::uint32_t>{static_cast<std::uint32_t>(
                 planned.get(index).expect("a test reads an element at or past the count of its View")->right)};
         });
     auto const zero = [](std::size_t) noexcept { return Atomic<std::uint32_t>{0}; };
     HeapArray<Atomic<std::uint32_t>> step_of_left = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
-        tree::test_alloc(), ::fixy::strict_add(run.size(), steps.size()), zero);
+        tree::test_alloc(), ::foundation::core::ElementCount{::fixy::strict_add(run.size(), steps.size())}, zero);
     std::uint32_t step = 0;
     step_of_left = ::fixy::with_mut(std::move(step_of_left), [planned, &step](auto lefts) noexcept {
         for (core::TreeStep const& one : planned) {
@@ -214,10 +217,10 @@ struct PlanCombine {
     std::uint32_t const root = leaves + step - 1;
     return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
-        HeapArray<Atomic<std::uint32_t>> fired =
-            ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(tree::test_alloc(), steps.size(), zero);
-        HeapArray<Atomic<std::uint32_t>> strays =
-            ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(tree::test_alloc(), 1, zero);
+        HeapArray<Atomic<std::uint32_t>> fired = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
+            tree::test_alloc(), ::foundation::core::ElementCount{steps.size()}, zero);
+        HeapArray<Atomic<std::uint32_t>> strays = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
+            tree::test_alloc(), ::foundation::core::ElementCount{1}, zero);
         // The combine keeps a View of each table of counts, so each call of
         // the combine runs in the frames of the two tables.
         Symbol result{};
@@ -246,8 +249,8 @@ struct PlanCombine {
 
 [[nodiscard]] bool does_each_parallel_reduce_follow() noexcept {
     std::uint32_t node = 0;
-    HeapArray<Symbol> const symbols =
-        ::fixy::mint_heap_array_with<Symbol>(tree::test_alloc(), kLongest, [&node](std::size_t) noexcept {
+    HeapArray<Symbol> const symbols = ::fixy::mint_heap_array_with<Symbol>(
+        tree::test_alloc(), ::fixy::ElementCount{kLongest}, [&node](std::size_t) noexcept {
             Symbol const symbol{node};
             ++node;
             return symbol;
@@ -282,7 +285,7 @@ template <class T>
     HeapArray<T> const from_plan = scan_by_plan(kind, run);
     return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
-        HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), run.size(), T{});
+        HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{run.size()}, T{});
         scanned = ::fixy::with_mut(std::move(scanned), [&ctx, kind, run](auto out) noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
                                              ctx, tree::test_alloc(), kind, run, std::move(out))
@@ -314,7 +317,7 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
 // kSegmentElements elements.
 [[nodiscard]] HeapArray<std::size_t> draw_segment_offsets(PhiloxStream& stream) noexcept {
     std::size_t end = 0;
-    return ::fixy::mint_heap_array_with<std::size_t>(tree::test_alloc(), kSegments + 1,
+    return ::fixy::mint_heap_array_with<std::size_t>(tree::test_alloc(), ::fixy::ElementCount{kSegments + 1},
                                                      [&stream, &end](std::size_t) noexcept {
                                                          std::size_t const offset = end;
                                                          end += stream.below(4) == 0 ? 0 : stream.below(2 * kGrain);
@@ -333,7 +336,7 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
             .window(0, *checked.get(kSegments).expect("a test reads an element at or past the count of its View"))
             .expect("the segments fit the draws");
     HeapArray<float> const from_plan = ::fixy::mint_heap_array_with<float>(
-        tree::test_alloc(), kSegments, [checked, elements](std::size_t segment) noexcept {
+        tree::test_alloc(), ::fixy::ElementCount{kSegments}, [checked, elements](std::size_t segment) noexcept {
             std::size_t const first =
                 *checked.get(segment).expect("a test reads an element at or past the count of its View");
             std::size_t const count =
@@ -342,7 +345,7 @@ inline constexpr std::size_t kSegmentElements = kSegments * 2 * kGrain;
         });
     return is_each_coupling([&]<spawn::BodyCoupling Coupling, std::size_t Shards>() noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
-        HeapArray<float> sums = ::fixy::mint_heap_array(tree::test_alloc(), kSegments, 0.0f);
+        HeapArray<float> sums = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{kSegments}, 0.0f);
         sums = ::fixy::with_mut(std::move(sums), [&](auto out) noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::sum_segments_by_tree_in_parallel<Coupling, Shards>(
                                              ctx, elements, checked, std::move(out))
@@ -376,8 +379,9 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
     using ::crucible::test::golden::kFnvOffset;
     PhiloxStream stream{0x601D0101u};
     HeapArray<float> const floats = draw_run<float, kSegmentElements>(stream);
-    HeapArray<std::uint64_t> const words = ::fixy::mint_heap_array_with<std::uint64_t>(
-        tree::test_alloc(), kLongest, [&stream](std::size_t) noexcept { return stream.next_wide(); });
+    HeapArray<std::uint64_t> const words =
+        ::fixy::mint_heap_array_with<std::uint64_t>(tree::test_alloc(), ::fixy::ElementCount{kLongest},
+                                                    [&stream](std::size_t) noexcept { return stream.next_wide(); });
     HeapArray<std::size_t> const offsets = draw_segment_offsets(stream);
     View<float const> const float_view{floats.view()};
     View<std::uint64_t const> const word_view{words.view()};
@@ -398,7 +402,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
     View<float const> const scan_run = float_view.window(0, 3 * kGrain + 37).expect("the run fits");
     for (core::ScanKind const kind :
          ::fixy::FixedArray<core::ScanKind, 2>{core::ScanKind::Inclusive, core::ScanKind::Exclusive}) {
-        HeapArray<float> scanned = ::fixy::mint_heap_array(tree::test_alloc(), scan_run.size(), 0.0f);
+        HeapArray<float> scanned =
+            ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{scan_run.size()}, 0.0f);
         scanned = ::fixy::with_mut(std::move(scanned), [&](auto out) noexcept {
             CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Coupling, Shards>(
                                              ctx, tree::test_alloc(), kind, scan_run, std::move(out))
@@ -408,7 +413,7 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards>
     }
 
     View<std::size_t const> const checked{offsets.view()};
-    HeapArray<float> segment_sums = ::fixy::mint_heap_array(tree::test_alloc(), kSegments, 0.0f);
+    HeapArray<float> segment_sums = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{kSegments}, 0.0f);
     segment_sums = ::fixy::with_mut(std::move(segment_sums), [&](auto out) noexcept {
         View<float const> const elements =
             float_view

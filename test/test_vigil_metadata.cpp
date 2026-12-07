@@ -85,7 +85,8 @@ divrig::OpData op_with_parameter(uint32_t iter, uint32_t op_idx) {
 // buffer that holds it.
 [[nodiscard]] auto serialize_image(crucible::RegionNode const& region) noexcept {
     return ::fixy::with_mut(
-        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, size_t{1} << 16, std::byte{0}),
+        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{size_t{1} << 16},
+                                std::byte{0}),
         [&region](auto run) noexcept { return crucible::serialize_region(::fixy::to(region), std::move(run)); });
 }
 

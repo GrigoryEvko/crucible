@@ -10,8 +10,8 @@
 namespace fc = ::foundation::core;
 
 int main() {
-    fc::Option<fc::HeapArray<int>> held =
-        fc::Option<fc::HeapArray<int>>::some(fc::mint_heap_array(::foundation::effects::testing::test().alloc, 64, 5));
+    fc::Option<fc::HeapArray<int>> held = fc::Option<fc::HeapArray<int>>::some(
+        fc::mint_heap_array(::foundation::effects::testing::test().alloc, fc::ElementCount{64}, 5));
     int size = -1;
     for (fc::HeapArray<int> const& array : held) {
         held = fc::none;

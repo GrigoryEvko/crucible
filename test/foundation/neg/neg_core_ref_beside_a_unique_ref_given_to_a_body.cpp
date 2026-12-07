@@ -30,7 +30,7 @@ unsigned long lend_a_ref(Holder& holder, Borrow kept, Body&& body) noexcept {
 
 int main() {
     Holder holder{};
-    holder.items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, 4, 7);
+    holder.items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::ElementCount{4}, 7);
     Items const& items = holder.items;
     auto const kept = fc::to(items);
     return static_cast<int>(lend_a_ref(holder, kept, [](auto&& lent, auto&& read) noexcept {

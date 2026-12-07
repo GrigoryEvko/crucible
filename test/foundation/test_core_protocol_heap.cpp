@@ -107,7 +107,8 @@ void put_byte(Bytes& image, ByteOffset offset, std::byte byte) noexcept { image.
 // The image of a value, by encode, in storage of exactly its size.
 template <HeapEncodable T>
 [[nodiscard]] Bytes image_of(T const& value) noexcept {
-    Bytes image = mint_heap_array_zeroed<std::byte>(test_alloc(), encoded_size(value));
+    Bytes image =
+        mint_heap_array_zeroed<std::byte>(test_alloc(), ::foundation::core::ElementCount{encoded_size(value)});
     image = ::foundation::core::with_mut(std::move(image),
                                          [&value](auto bytes) noexcept { encode(value, std::move(bytes)); });
     return image;
@@ -116,12 +117,12 @@ template <HeapEncodable T>
 [[nodiscard]] Message sample_message() noexcept {
     Message value{};
     value.id = 0x01020304U;
-    value.values = mint_heap_array_with<std::uint16_t>(test_alloc(), 2, [](std::size_t position) noexcept {
-        return position == 0 ? std::uint16_t{0x0A0B} : std::uint16_t{0x0C0D};
-    });
+    value.values = mint_heap_array_with<std::uint16_t>(
+        test_alloc(), ::foundation::core::ElementCount{2},
+        [](std::size_t position) noexcept { return position == 0 ? std::uint16_t{0x0A0B} : std::uint16_t{0x0C0D}; });
     value.name = text_of(TextView{"a\"b"});
-    value.points =
-        mint_heap_array_with<Point>(test_alloc(), 1, [](std::size_t) noexcept { return Point{0x0102, true}; });
+    value.points = mint_heap_array_with<Point>(test_alloc(), ::foundation::core::ElementCount{1},
+                                               [](std::size_t) noexcept { return Point{0x0102, true}; });
     value.kind = Kind::second;
     return value;
 }
@@ -250,9 +251,10 @@ template <class Leaf>
 // The elements of a drawn list in a HeapArray of exactly their count.
 template <class T, std::size_t N>
 [[nodiscard]] HeapArray<T> copy_into_heap_array(FixedList<T, N> const& list) noexcept {
-    return mint_heap_array_with<T>(test_alloc(), list.size(), [&list](std::size_t position) noexcept {
-        return *list.get(position).expect("a position below the size holds an element");
-    });
+    return mint_heap_array_with<T>(test_alloc(), ::foundation::core::ElementCount{list.size()},
+                                   [&list](std::size_t position) noexcept {
+                                       return *list.get(position).expect("a position below the size holds an element");
+                                   });
 }
 
 // decode gives back random values, and the hash of each is the hand fold of
@@ -301,7 +303,7 @@ void test_heap_decode_refuses_each_fault() {
     CRUCIBLE_FATAL_INVARIANT(
         (fault_of(whole.window(0, 38).expect("a prefix")) == DecodeFault{DecodeRefusal::image_end, 38}));
 
-    Bytes longer = mint_heap_array_zeroed<std::byte>(test_alloc(), whole.size() + 1);
+    Bytes longer = mint_heap_array_zeroed<std::byte>(test_alloc(), ::foundation::core::ElementCount{whole.size() + 1});
     longer = ::foundation::core::with_mut(std::move(longer), [&whole](auto bytes) noexcept {
         encode(sample_message(), take_window(std::move(bytes), 0, whole.size()).expect("the image fits"));
     });
@@ -343,7 +345,8 @@ void test_heap_hash_of_an_array_of_lists(TestRunnerCtx const& test, PropertyPlan
                  value.tags = copy_into_heap_array(draw.list<8>([](Draw& source) noexcept {
                      return source.list<3>([](Draw& inner) noexcept { return draw_leaf<std::uint8_t>(inner); });
                  }));
-                 Bytes image = mint_heap_array_zeroed<std::byte>(test_alloc(), encoded_size(value));
+                 Bytes image = mint_heap_array_zeroed<std::byte>(test_alloc(),
+                                                                 ::foundation::core::ElementCount{encoded_size(value)});
                  image = ::foundation::core::with_mut(
                      std::move(image), [&value](auto bytes) noexcept { encode(value, std::move(bytes)); });
                  Bytes const& read = image;
@@ -380,7 +383,8 @@ struct[[= derive_protocol{}]] OddWide {
 // The hash of value is the hand fold of its image.
 template <class T>
 [[nodiscard]] bool hashes_as_its_image(T const& value) noexcept {
-    Bytes image = mint_heap_array_zeroed<std::byte>(test_alloc(), encoded_size(value));
+    Bytes image =
+        mint_heap_array_zeroed<std::byte>(test_alloc(), ::foundation::core::ElementCount{encoded_size(value)});
     image = ::foundation::core::with_mut(std::move(image),
                                          [&value](auto bytes) noexcept { encode(value, std::move(bytes)); });
     Bytes const& read = image;
@@ -531,7 +535,8 @@ void test_heap_decode_agrees_with_an_oracle(TestRunnerCtx const& test, PropertyP
                  bool const is_small_budget = draw.integer<std::uint8_t>(0, 3) == 3;
                  Budget const budget = is_small_budget ? Budget{draw.integer<std::size_t>(0, 15)} : kWideBudget;
                  Bytes bytes = mint_heap_array_with<std::byte>(
-                     test_alloc(), size, [&seed, seed_size, filler](std::size_t at) noexcept {
+                     test_alloc(), ::foundation::core::ElementCount{size},
+                     [&seed, seed_size, filler](std::size_t at) noexcept {
                          if (at < seed_size) return *seed.view().get(at).expect("a byte of the seed");
                          return static_cast<std::byte>(static_cast<std::uint8_t>(filler >> (8 * (at % 8))));
                      });
@@ -594,11 +599,12 @@ static_assert(sizeof(Sampled) == 64 && HeapDecodable<Samples> && HeapDecodable<C
 [[nodiscard]] Samples sample_samples() noexcept {
     Samples value{};
     value.head = 7;
-    value.samples = mint_heap_array_with<Sampled>(test_alloc(), 3, [](std::size_t position) noexcept {
-        Sampled sample{};
-        sample.value = static_cast<std::uint16_t>(0x0100U + position);
-        return sample;
-    });
+    value.samples = mint_heap_array_with<Sampled>(test_alloc(), ::foundation::core::ElementCount{3},
+                                                  [](std::size_t position) noexcept {
+                                                      Sampled sample{};
+                                                      sample.value = static_cast<std::uint16_t>(0x0100U + position);
+                                                      return sample;
+                                                  });
     value.label = text_of(TextView{"hello"});
     return value;
 }
@@ -635,7 +641,8 @@ struct[[= derive_protocol{}]] Lined {
 void test_heap_decode_charges_the_rounded_storage() {
     Lined value{};
     value.line = mint_heap_array_with<std::uint8_t, 64>(
-        test_alloc(), 3, [](std::size_t position) noexcept { return static_cast<std::uint8_t>(position + 1); });
+        test_alloc(), ::foundation::core::ElementCount{3},
+        [](std::size_t position) noexcept { return static_cast<std::uint8_t>(position + 1); });
     Bytes const image = image_of(value);
     CRUCIBLE_FATAL_INVARIANT(decodes_back_with(Budget{64}, value));
     CRUCIBLE_FATAL_INVARIANT(
@@ -648,13 +655,14 @@ void test_heap_decode_charges_the_rounded_storage() {
 // refuses the count before it allocates.  One element takes its 16 MiB and
 // one byte when the budget holds them.
 void test_heap_decode_refuses_a_hostile_count() {
-    Bytes hostile = mint_heap_array_zeroed<std::byte>(test_alloc(), 8 + (std::size_t{1} << 23));
+    Bytes hostile =
+        mint_heap_array_zeroed<std::byte>(test_alloc(), ::foundation::core::ElementCount{8 + (std::size_t{1} << 23)});
     put_byte(hostile, ByteOffset{2}, std::byte{0x80});
     Bytes const& read = hostile;
     CRUCIBLE_FATAL_INVARIANT((fault_with<CachedList>(Budget{std::size_t{1} << 30}, read.view())
                               == DecodeFault{DecodeRefusal::allocation_budget, 0}));
 
-    Bytes single = mint_heap_array_zeroed<std::byte>(test_alloc(), 9);
+    Bytes single = mint_heap_array_zeroed<std::byte>(test_alloc(), ::foundation::core::ElementCount{9});
     put_byte(single, ByteOffset{0}, std::byte{1});
     put_byte(single, ByteOffset{8}, std::byte{0x5A});
     Bytes const& single_read = single;

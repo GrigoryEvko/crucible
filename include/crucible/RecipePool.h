@@ -121,7 +121,7 @@ private:
     [[gnu::cold, gnu::noinline]] RecipePool(body_door_, ArenaBorrow arena, ::foundation::effects::Init init,
                                             Capacity initial_capacity) noexcept
         : arena_{arena}, capacity_{initial_capacity}, size_{::fixy::mint_monotonic<uint32_t>(0)} {
-        slots_ = ::fixy::mint_masked_array<Slot>(init.alloc, initial_capacity.value());
+        slots_ = ::fixy::mint_masked_array<Slot>(init.alloc, ::fixy::ElementCount{initial_capacity.value()});
         // A post clause whose predicate reads a member through `this` is
         // skipped at consteval, so these route through the macro. The leading
         // 0 is the placeholder return value for a function returning void.
@@ -156,7 +156,7 @@ private:
         const ::fixy::MaskedArray<Slot> old_slots = std::move(slots_);
         const uint32_t new_cap = capacity_.value() * 2;
 
-        slots_ = ::fixy::mint_masked_array<Slot>(a, new_cap);
+        slots_ = ::fixy::mint_masked_array<Slot>(a, ::fixy::ElementCount{new_cap});
         capacity_ = ::fixy::mint_refined<::fixy::power_of_two>(new_cap);
 
         // Each probe reads its slot of the new table, and the first empty slot

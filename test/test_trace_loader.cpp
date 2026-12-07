@@ -922,7 +922,8 @@ static ::fixy::HeapArray<std::byte> make_widest_name_table(HashAt hash_at) {
     constexpr std::size_t kImageBytes =
         TRACE_HEADER_BYTES + sizeof(uint32_t) + std::size_t{TRACE_NAMES_MAX} * kNameBytes;
     return ::fixy::mint_heap_array_written<std::byte>(
-        kTest.cap().alloc, kImageBytes, [&hash_at](::fixy::WriteLease<std::byte>& lease) noexcept {
+        kTest.cap().alloc, ::fixy::ElementCount{kImageBytes},
+        [&hash_at](::fixy::WriteLease<std::byte>& lease) noexcept {
             const auto put_le = [&lease](auto value) noexcept {
                 for (std::size_t shift = 0; shift < sizeof(value) * 8; shift += 8)
                     lease.put(static_cast<std::byte>(static_cast<uint8_t>(value >> shift)));

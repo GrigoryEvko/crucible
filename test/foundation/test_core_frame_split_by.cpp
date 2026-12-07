@@ -83,7 +83,7 @@ template <std::size_t Parts>
     std::size_t const count = split.count;
     DrawnCuts<Parts> const& cuts = split.cuts;
     HeapArray<std::size_t> const positions = ::foundation::core::mint_heap_array_with<std::size_t>(
-        allocation(), count, [](std::size_t position) noexcept { return position; });
+        allocation(), ::foundation::core::ElementCount{count}, [](std::size_t position) noexcept { return position; });
     auto const [... parts] = ::foundation::core::split_by<Parts>(View<std::size_t const>{positions.view()}, cuts);
     std::size_t next = 0;
     std::size_t part = 0;
@@ -98,7 +98,8 @@ template <std::size_t Parts>
     (check_part(parts), ...);
     is_covered = is_covered && next == count && part == Parts;
 
-    HeapArray<std::size_t> marks = ::foundation::core::mint_heap_array(allocation(), count, Parts);
+    HeapArray<std::size_t> marks =
+        ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{count}, Parts);
     marks = with_mut(std::move(marks), [&cuts](auto whole) noexcept {
         auto [... pieces] = ::foundation::core::split_by<Parts>(std::move(whole), cuts);
         std::size_t number = 0;

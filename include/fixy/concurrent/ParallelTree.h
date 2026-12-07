@@ -391,7 +391,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
     // The slots live in the frame of a region scope door, which gives the
     // storage back after the sum.
     auto [sum, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
-        ::foundation::core::mint_heap_array(alloc, count_parallel_tree_partials(elements.size()), T{}),
+        ::foundation::core::mint_heap_array(
+            alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, T{}),
         [&ctx, elements](auto slots) noexcept {
             auto parts = sum_by_tree_in_parallel<Coupling, Shards>(ctx, elements, std::move(slots));
             return ::foundation::core::Record{std::move(parts.sum), std::move(parts.partials)};
@@ -421,7 +422,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
     if (elements.size() == 0) return ::foundation::core::none;
     T const& fill = *elements.get(0).expect("the run has a first element");
     auto [value, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
-        ::foundation::core::mint_heap_array(alloc, count_parallel_tree_partials(elements.size()), fill),
+        ::foundation::core::mint_heap_array(
+            alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, fill),
         [&ctx, elements, combine](auto slots) noexcept {
             auto parts = reduce_by_tree_in_parallel<Coupling, Shards>(ctx, elements, std::move(slots), combine);
             return ::foundation::core::Record{std::move(parts.value), std::move(parts.partials)};
@@ -445,7 +447,8 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
 scan_sums_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
                       In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
     auto [result, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
-        ::foundation::core::mint_heap_array(alloc, count_parallel_tree_partials(input.size()), T{}),
+        ::foundation::core::mint_heap_array(
+            alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(input.size())}, T{}),
         [&ctx, kind, &input, &out](auto carries) noexcept {
             auto parts = scan_sums_in_parallel<Coupling, Shards>(ctx, kind, input, std::move(out), std::move(carries));
             return ::foundation::core::Record{std::move(parts.result), std::move(parts.carries)};

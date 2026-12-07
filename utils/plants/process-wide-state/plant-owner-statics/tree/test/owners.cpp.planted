@@ -50,7 +50,7 @@ int read_held() noexcept {
 // A static data member that holds a HeapArray, and a class of the program
 // with a Box member in a global.
 struct Table {
-    static inline core::HeapArray<int> rows = core::mint_heap_array(allocation(), 4, 0);
+    static inline core::HeapArray<int> rows = core::mint_heap_array(allocation(), core::ElementCount{4}, 0);
 };
 
 struct Holder {

@@ -19,7 +19,8 @@ template <class Body>
 }  // namespace
 
 int main() {
-    Items items = ::fixy::mint_heap_array<int>(::foundation::effects::testing::test().alloc, 4, 7);
+    Items items =
+        ::fixy::mint_heap_array<int>(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{4}, 7);
     auto view = call_by_value([&items]() noexcept { return items.view(); });
     items = Items{};
     return *view.get(0).expect("the view holds an element");

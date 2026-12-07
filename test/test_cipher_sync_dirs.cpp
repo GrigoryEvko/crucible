@@ -274,7 +274,7 @@ TraceLog g_trace_log{};
         });
     const crucible::ContentHash stored = cipher.store(ctx, view, crucible::Cipher::content_addressed(region));
     const fixy::HeapArray<crucible::Cipher::SessionEvent> events =
-        fixy::mint_heap_array(ctx.cap().alloc, 1,
+        fixy::mint_heap_array(ctx.cap().alloc, fixy::ElementCount{1},
                               crucible::Cipher::SessionEvent::cipher_event(
                                   fixy::session::SessionOp::StoreCommitted, fixy::session::StepId{1},
                                   fixy::session::StateHash{0x5E55}, fixy::session::CipherEventOrder{1}));

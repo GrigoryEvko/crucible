@@ -93,8 +93,8 @@ struct HugePageAllocationFailed : tag_base {
     static constexpr tag_text_literal correct_example =
         "// Increase memory.max of the container, or decrease the capacity of the log";
     static constexpr tag_text_literal violating_example =
-        "auto log = mint_heap_array<TensorMeta, huge_page_bytes>(alloc, 1u << 20, TensorMeta{});  // memory.max is "
-        "128M";
+        "auto log = mint_heap_array<TensorMeta, huge_page_bytes>(alloc, ElementCount{1u << 20}, TensorMeta{});  // "
+        "memory.max is 128M";
 };
 
 struct PublishOnceDoublePublish : tag_base {
@@ -234,7 +234,8 @@ struct AllocationSizeOverflow : tag_base {
     static constexpr tag_text_literal correct_example =
         "if (count > kMaxSlots) return std::unexpected(Error::TooLarge);  // bounded first";
     static constexpr tag_text_literal violating_example =
-        "auto block = mint_heap_array<std::uint64_t>(alloc, header.count, 0);  // a count read from the file";
+        "auto block = mint_heap_array<std::uint64_t>(alloc, ElementCount{header.count}, 0);  // a count read from "
+        "the file";
 };
 
 }  // namespace foundation::diag

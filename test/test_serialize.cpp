@@ -145,9 +145,10 @@ template <class MakePlan>
 // The image of a region.
 [[nodiscard]] static auto image_of(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::RegionNode> region) {
     const crucible::DagRef<crucible::RegionNode const> region_reader = region;
-    return ::fixy::with_mut(::fixy::mint_heap_array(alloc, 65536, std::byte{0}), [&region_reader](auto run) noexcept {
-        return crucible::serialize_region(::fixy::to(*region_reader), std::move(run));
-    });
+    return ::fixy::with_mut(::fixy::mint_heap_array(alloc, ::fixy::ElementCount{65536}, std::byte{0}),
+                            [&region_reader](auto run) noexcept {
+                                return crucible::serialize_region(::fixy::to(*region_reader), std::move(run));
+                            });
 }
 
 // The load of the image of the region that reader names.  The writer writes
@@ -157,10 +158,9 @@ template <class MakePlan>
 // the region, or the reason of its refusal.
 [[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
 reload_region(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::RegionNode const> const& reader) {
-    auto [n, buf] =
-        ::fixy::with_mut(::fixy::mint_heap_array(alloc, size_t{1} << 20, std::byte{0}), [&reader](auto run) noexcept {
-            return crucible::serialize_region(::fixy::to(*reader), std::move(run));
-        });
+    auto [n, buf] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{size_t{1} << 20}, std::byte{0}),
+        [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, n > 0 && "the writer writes the image of the region");
     ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
     using Loaded = ::fixy::Result<::fixy::Unit, crucible::LoadError>;
@@ -348,10 +348,9 @@ static void check_descriptor_images_agree() {
     const crucible::MerkleHash original_merkle_hash = region->merkle_hash;
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(original_content_hash));
 
-    auto [n, buf] =
-        ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, 65536, std::byte{0}), [&reader](auto run) noexcept {
-            return crucible::serialize_region(::fixy::to(*reader), std::move(run));
-        });
+    auto [n, buf] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{65536}, std::byte{0}),
+        [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, n > 0 && "serialize_region returned 0 — buffer too small or bad region");
     const ::fixy::View<const std::byte> wire = buf.view().window(0, n).expect("the writer writes inside its image");
 
@@ -444,14 +443,12 @@ static void check_descriptor_images_agree() {
     // structural round-trip above cannot see.  Each call writes a
     // separately poisoned buffer, so neither can bias the other.
     {
-        auto [na, buf_a] =
-            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, 65536, std::byte{0xAA}), [&reader](auto run) noexcept {
-                return crucible::serialize_region(::fixy::to(*reader), std::move(run));
-            });
-        auto [nb, buf_b] =
-            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, 65536, std::byte{0xBB}), [&reader](auto run) noexcept {
-                return crucible::serialize_region(::fixy::to(*reader), std::move(run));
-            });
+        auto [na, buf_a] = ::fixy::with_mut(
+            ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{65536}, std::byte{0xAA}),
+            [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
+        auto [nb, buf_b] = ::fixy::with_mut(
+            ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{65536}, std::byte{0xBB}),
+            [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
         CRUCIBLE_TEST_ASSERT(kTest, na == nb && "serialize_region byte count must be deterministic");
         CRUCIBLE_TEST_ASSERT(kTest, na > 0);
         CRUCIBLE_TEST_ASSERT(kTest,
@@ -514,10 +511,9 @@ static void check_descriptor_images_agree() {
         }
     }
 
-    auto [n_tiny, tiny_buf] =
-        ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, 4, std::byte{0}), [&reader](auto run) noexcept {
-            return crucible::serialize_region(::fixy::to(*reader), std::move(run));
-        });
+    auto [n_tiny, tiny_buf] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{4}, std::byte{0}),
+        [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, n_tiny == 0 && "serialize_region must return 0 on buffer overflow");
 
     ::fixy::BumpArena<DagArena> arena3 = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
@@ -594,9 +590,10 @@ static void check_descriptor_images_agree() {
             frame.store(branch, &crucible::BranchNode::arm_run, arms);
             crucible::BranchNode const& branch_read = *branch;
             auto [branch_bytes, branch_buf] =
-                ::fixy::with_mut(::fixy::mint_heap_array(alloc, 256, std::byte{0}), [&branch_read](auto run) noexcept {
-                    return crucible::serialize_branch(::fixy::to(branch_read), std::move(run));
-                });
+                ::fixy::with_mut(::fixy::mint_heap_array(alloc, ::fixy::ElementCount{256}, std::byte{0}),
+                                 [&branch_read](auto run) noexcept {
+                                     return crucible::serialize_branch(::fixy::to(branch_read), std::move(run));
+                                 });
             CRUCIBLE_TEST_ASSERT(kTest, branch_bytes > 0);
             const ::fixy::View<const std::byte> branch_image =
                 branch_buf.view().window(0, branch_bytes).expect("the writer writes inside its image");
@@ -620,8 +617,8 @@ static void check_descriptor_images_agree() {
         // 16..23 merkle; 24..31 content; 32..35 num_ops.
         // The writer holds the ViewMut of the array, so the writer stays in
         // the frame of the array.
-        const ::fixy::HeapArray<std::byte> adv =
-            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, 128, std::byte{0}), [](auto run) noexcept {
+        const ::fixy::HeapArray<std::byte> adv = ::fixy::with_mut(
+            ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{128}, std::byte{0}), [](auto run) noexcept {
                 using Run = decltype(run);
                 crucible::detail_ser::Writer<typename Run::brand_type, Run::extent> adv_writer{.image = std::move(run)};
                 // merkle_hash + content_hash stay zero.
@@ -834,10 +831,11 @@ static void check_descriptor_images_agree() {
         const crucible::RegionNode& scalar_region = *scalar_node;
         const crucible::TraceEntry& scalar_op = scalar_region.op_at(0);
 
-        auto [scalar_bytes, scalar_buf] = ::fixy::with_mut(
-            ::fixy::mint_heap_array(test.alloc, 4096, std::byte{0}), [&scalar_region](auto run) noexcept {
-                return crucible::serialize_region(::fixy::to(scalar_region), std::move(run));
-            });
+        auto [scalar_bytes, scalar_buf] =
+            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{4096}, std::byte{0}),
+                             [&scalar_region](auto run) noexcept {
+                                 return crucible::serialize_region(::fixy::to(scalar_region), std::move(run));
+                             });
         CRUCIBLE_TEST_ASSERT(kTest,
                              scalar_bytes > 0 && "the region of an op with scalars and no tensors must serialize");
         ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
@@ -878,10 +876,11 @@ static void check_descriptor_images_agree() {
         crucible::RegionNode& policy_region = *policy_node;
 
         auto const& policy_reader = policy_region;
-        auto [policy_bytes, policy_buf] = ::fixy::with_mut(
-            ::fixy::mint_heap_array(test.alloc, 4096, std::byte{0}), [&policy_reader](auto run) noexcept {
-                return crucible::serialize_region(::fixy::to(policy_reader), std::move(run));
-            });
+        auto [policy_bytes, policy_buf] =
+            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{4096}, std::byte{0}),
+                             [&policy_reader](auto run) noexcept {
+                                 return crucible::serialize_region(::fixy::to(policy_reader), std::move(run));
+                             });
         CRUCIBLE_TEST_ASSERT(kTest, policy_bytes > 0);
         ::fixy::BumpArena<DagArena> policy_load = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
         const crucible::RegionNode& loaded_policy =
@@ -901,7 +900,7 @@ static void check_descriptor_images_agree() {
         // The image with the numerics word replaced by word.
         const auto image_with_numerics = [&test, policy_image, policy_bytes](crucible::NumericsHash word) noexcept {
             return ::fixy::with_mut(
-                ::fixy::mint_heap_array(test.alloc, policy_bytes, std::byte{0}),
+                ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{policy_bytes}, std::byte{0}),
                 [policy_image, word](auto run) noexcept {
                     run = ::fixy::reborrow(std::move(run), [policy_image](auto lent) noexcept {
                         ::fixy::copy(std::move(lent), policy_image).expect("the two runs hold the image");
@@ -971,10 +970,11 @@ static void check_descriptor_images_agree() {
         crucible::RegionNode& flip_region = *flip_node;
 
         auto const& flip_reader = flip_region;
-        auto [flip_bytes, flip_buf] = ::fixy::with_mut(
-            ::fixy::mint_heap_array(test.alloc, 4096, std::byte{0}), [&flip_reader](auto run) noexcept {
-                return crucible::serialize_region(::fixy::to(flip_reader), std::move(run));
-            });
+        auto [flip_bytes, flip_buf] =
+            ::fixy::with_mut(::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{4096}, std::byte{0}),
+                             [&flip_reader](auto run) noexcept {
+                                 return crucible::serialize_region(::fixy::to(flip_reader), std::move(run));
+                             });
         CRUCIBLE_TEST_ASSERT(kTest, flip_bytes > 0);
         const ::fixy::View<const std::byte> flip_image =
             flip_buf.view().window(0, flip_bytes).expect("the writer writes inside its image");

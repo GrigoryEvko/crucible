@@ -21,7 +21,7 @@ namespace fc = ::foundation::core;
 namespace ft = ::fixy::thread;
 
 [[nodiscard]] inline fc::MaskedArray<std::uint64_t> fresh_storage(std::size_t count) noexcept {
-    return fc::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, count);
+    return fc::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, fc::ElementCount{count});
 }
 
 // A base class with no holder and no key.

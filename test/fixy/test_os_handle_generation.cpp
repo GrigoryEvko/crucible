@@ -92,7 +92,8 @@ template <typename T>
 // sync and file_size.
 [[nodiscard]] int refuses_each_door(IoBlockCtx const& ctx, FileRef const& borrow, fixy::TextView route) {
     if (borrow.is_open()) return answered(route, "is_open");
-    fixy::HeapArray<std::byte> buffer = fixy::mint_heap_array(eff::testing::test().alloc, std::size_t{4}, std::byte{0});
+    fixy::HeapArray<std::byte> buffer =
+        fixy::mint_heap_array(eff::testing::test().alloc, fixy::ElementCount{std::size_t{4}}, std::byte{0});
     [[maybe_unused]] auto [is_refused, returned] =
         fixy::with_mut(std::move(buffer), [&ctx, &borrow](auto run) noexcept {
             return refuses_with(fs::read_full(ctx, borrow, std::move(run)), Errno::ebadf);

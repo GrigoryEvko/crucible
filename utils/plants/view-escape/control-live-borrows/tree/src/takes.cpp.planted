@@ -19,7 +19,7 @@ struct Holder {
 };
 
 int read_while_the_result_lives(Alloc alloc) noexcept {
-    Holder holder{fc::mint_heap_array<int>(alloc, 8, 1)};
+    Holder holder{fc::mint_heap_array<int>(alloc, fc::ElementCount{8}, 1)};
     fc::View<int const> const before = holder.view();
     fc::HeapArray<int> const given = holder.take();
     return *before.get(3).expect("the View holds 8 elements") + static_cast<int>(given.size());

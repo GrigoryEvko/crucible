@@ -13,8 +13,8 @@
 
 int main() {
     ::foundation::core::Option<::foundation::core::View<int const>> kept{::foundation::core::none};
-    ::foundation::core::HeapArray<int> array =
-        ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc, 4, 0);
+    ::foundation::core::HeapArray<int> array = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 0);
     ::foundation::core::HeapArray<int> back =
         ::foundation::core::with_mut(std::move(array), [&kept](auto run) noexcept {
             kept = ::foundation::core::Option<::foundation::core::View<int const>>::some(run.view());

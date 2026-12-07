@@ -15,7 +15,7 @@
 int main() {
     ::foundation::core::Option<::foundation::core::View<std::uint64_t const>> kept{::foundation::core::none};
     auto const values = ::foundation::core::mint_heap_array_written<std::uint64_t>(
-        ::foundation::effects::testing::test().alloc, std::size_t{4},
+        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{std::size_t{4}},
         [&kept](::foundation::core::WriteLease<std::uint64_t>& lease) noexcept {
             static_cast<void>(kept.is_some());
             while (lease.remaining() != 0)

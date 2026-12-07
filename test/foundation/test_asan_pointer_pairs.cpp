@@ -101,8 +101,8 @@ void test_a_compare_across_two_arrays_is_reported(TestRunnerCtx const& test) {
 void test_a_subtraction_across_two_heap_arrays_is_reported(TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report = run_in_child(test, [] noexcept {
         ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-        HeapArray<int> const left = mint_heap_array(alloc, 4, 1);
-        HeapArray<int> const right = mint_heap_array(alloc, 4, 2);
+        HeapArray<int> const left = mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 1);
+        HeapArray<int> const right = mint_heap_array(alloc, ::foundation::core::ElementCount{4}, 2);
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the child makes the pair that the sanitizer must report")
         std::ptrdiff_t const gap =
             &*right.get(0).expect("the array holds an element") - &*left.get(0).expect("the array holds an element");
