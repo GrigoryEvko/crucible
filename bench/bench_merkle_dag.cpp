@@ -610,6 +610,4 @@ int run_bench(::fixy::os::Args const& arguments) {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: main takes the arguments of the C runtime as a count and an array of texts")
-int main(int argc, char** argv) { return run_bench(::fixy::os::args(argc, argv)); }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+int main() { return run_bench(::fixy::os::args()); }

@@ -1009,8 +1009,8 @@ def wire_shards(blocks: list[list[WireEntry]], budget: int | None = None) -> lis
                    "}  // namespace session_oracle::fixy_wire\n")
         if index == 0:
             calls = "".join(f"            ::session_oracle::fixy_wire::shard_rows_{k}(),\n" for k in range(len(ranges)))
-            out.append("\nint main(int argc, char** argv) {\n    return ::session_oracle::wire::check_all(\n"
-                       f"        {{\n{calls}        }},\n        ::fixy::os::args(argc, argv));\n}}\n")
+            out.append("\nint main() {\n    return ::session_oracle::wire::check_all(\n"
+                       f"        {{\n{calls}        }},\n        ::fixy::os::args());\n}}\n")
         shards.append("".join(out))
     return shards
 

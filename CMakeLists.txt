@@ -493,6 +493,7 @@ add_library(fixy STATIC
   src/fixy/check/Property.cpp
   src/fixy/concurrent/Dispatch.cpp
   src/fixy/concurrent/StageCpus.cpp
+  src/fixy/os/Args.cpp
   src/fixy/os/CpuPinned.cpp
   src/fixy/os/ExitHooks.cpp
   src/fixy/os/Fd.cpp

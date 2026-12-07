@@ -135,9 +135,8 @@ void check_mtls_private_key(Tally& tally) noexcept {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: main takes the arguments of the C runtime as a count and an array of texts")
-int main(int argc, char** argv) {
-    return ct_taint::run(::fixy::os::args(argc, argv), [](Tally& tally) noexcept {
+int main() {
+    return ct_taint::run(::fixy::os::args(), [](Tally& tally) noexcept {
         ct_taint::check_scalars<FixyCt>(tally);
         ct_taint::check_eq<FixyCt>(tally);
         check_session_payload(tally);
@@ -145,4 +144,3 @@ int main(int argc, char** argv) {
         check_mtls_private_key(tally);
     });
 }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

@@ -11,9 +11,9 @@
 
 #include <cstddef>
 
-int main(int argc, char** argv) {
+int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    ::fixy::os::Args const arguments = ::fixy::os::args(argc, argv);
+    ::fixy::os::Args const arguments = ::fixy::os::args();
 
     CRUCIBLE_TEST_ASSERT(test, arguments.size() == 1 || arguments.size() == 4);
     ::fixy::TextView const program = arguments.get(0).expect("the C runtime gives main the name of the program").view();

@@ -701,6 +701,7 @@ witness <fixy/os/TimingSink.h> private | fixy::observe::TimingSink<2>::Span | fi
 # A spin deadline comes only from a read of the counter through after, with
 # a context that holds Nondet, or from passed.
 witness <fixy/os/SpinBudget.h> private | fixy::time::SpinDeadline | fixy::time::SpinDeadline{std::uint64_t{1}}
+witness <fixy/os/Args.h> private | fixy::os::Args | fixy::os::Args{forge::rvalue<char const* const*>(), forge::rvalue<std::size_t>()}
 # The hold of a bare lock comes only from a door of a Gate or of a Locked,
 # after the door took the lock, so each hold gives back a lock that it took.
 witness <fixy/os/SpinLock.h> private | fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock> | fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>{forge::lvalue<fixy::spin::UnwitnessedBlockingLock>()}

@@ -379,9 +379,9 @@ void test_static_tls_holds_the_rule_threshold() {
 // With no argument, every case runs.  One argument names the one case to run,
 // so that each case can be seen to fail on its own.  The argument door of
 // fixy/os/Args.h reads the argument.
-int main(int argc, char** argv) {
+int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    ::fixy::os::Args const arguments = ::fixy::os::args(argc, argv);
+    ::fixy::os::Args const arguments = ::fixy::os::args();
     const auto is_selected = [&arguments](::fixy::TextView const name) noexcept {
         return arguments.get(1).match([name](::fixy::CText const argument) noexcept { return argument.view() == name; },
                                       [] noexcept { return true; });

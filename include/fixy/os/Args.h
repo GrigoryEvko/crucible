@@ -1,13 +1,13 @@
 #pragma once
 
-// The argument door of fixy: the arguments of main.
+// The argument door of fixy: the arguments of the process.
 //
-//   args(argc, argv)   gives Args, a view of the array that the C runtime
-//                      gives main
+//   args()             gives Args, a view of the array of the arguments that
+//                      the C runtime gives the process
 //   Args::size()       the count of the arguments
 //   Args::get(i)       the CText of argument i, or no value at or past the
 //                      count: one compare and a walk to the zero
-//   for (CText a : args(argc, argv))
+//   for (CText a : args())
 //                      each argument, in order
 //
 // Args copies nothing and allocates nothing.  The C runtime keeps the array
@@ -16,14 +16,15 @@
 // which the door counts with a walk to the zero: the base calls no strlen
 // of the C library.
 //
-// The constructor of Args checks the two parameters of main, and args is
-// its spelling at the call in main.  The door takes no context: it reads no
-// state of the kernel and changes nothing.
+// The door takes no count and no array from a caller.  A start-up hook of
+// the door file src/fixy/os/Args.cpp keeps the two words that the C library
+// gives each function of the init array, and args() reads them.  So no caller
+// can give the door a count past its array.  The door takes no context: it
+// reads no state of the kernel and changes nothing.
 //
 // This header includes no system header.
 
 #include <foundation/core/Choice.h>
-#include <foundation/core/Fatal.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 
@@ -47,17 +48,27 @@ namespace detail {
 
 }  // namespace detail
 
+class Args;
 class ArgsCursor;
 
-// The arguments of main: a view of argv with its count.
+// The arguments of the process (the door).  The first call after the start of
+// the process gives them.  A call before the start-up hook of the door file
+// ends the process.
+[[nodiscard]] Args args() noexcept;
+
+// The arguments of the process: a view of argv with its count.  Only args()
+// makes one, from the two words that the start-up hook checked.
 class Args {
 public:
-    // A view of the two parameters of main.  The C runtime gives a count of
-    // zero or more, and a text that a zero ends for each position below the
-    // count.  A count below zero, a null argv, or a null text below the
-    // count is no array of the runtime, and it ends the process.
-    // Complexity: O(n) in the count.
-    Args(int argc, char const* const* argv) noexcept : first_{argv}, count_{count_of_(argc, argv)} {}
+    // Each copy is user-provided, so an Args is neither trivially copyable
+    // nor an implicit-lifetime type, and no copy of bytes builds one.
+    Args(Args const& other) noexcept : first_{other.first_}, count_{other.count_} {}
+    Args& operator=(Args const& other) noexcept {
+        first_ = other.first_;
+        count_ = other.count_;
+        return *this;
+    }
+    ~Args() = default;
 
     [[nodiscard]] std::size_t size() const noexcept { return count_; }
 
@@ -75,18 +86,8 @@ public:
     [[nodiscard]] ArgsCursor end() const noexcept;
 
 private:
-    [[nodiscard]] static std::size_t count_of_(int argc, char const* const* argv) noexcept {
-        if (argc < 0 || argv == nullptr) [[unlikely]] {
-            ::foundation::core::fatal("fixy::os::Args got a negative count or a null argv, which main does not get");
-        }
-        auto const count = static_cast<std::size_t>(argc);
-        for (std::size_t position = 0; position < count; ++position) {
-            if (argv[position] == nullptr) [[unlikely]] {
-                ::foundation::core::fatal("fixy::os::Args got a null text below the count, which main does not get");
-            }
-        }
-        return count;
-    }
+    Args(char const* const* first, std::size_t count) noexcept : first_{first}, count_{count} {}
+    friend Args args() noexcept;
 
     char const* const* first_ = nullptr;
     std::size_t count_ = 0;
@@ -118,9 +119,5 @@ private:
 
 inline ArgsCursor Args::begin() const noexcept { return ArgsCursor{*this, 0}; }
 inline ArgsCursor Args::end() const noexcept { return ArgsCursor{*this, count_}; }
-
-// The arguments of main, from the two parameters of main: the constructor of
-// Args, with the name of the door from main.
-[[nodiscard]] inline Args args(int argc, char const* const* argv) noexcept { return Args{argc, argv}; }
 
 }  // namespace fixy::os

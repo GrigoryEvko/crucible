@@ -1432,6 +1432,11 @@
       "constructor": "(?<!~)\\bOrderedAppendOnly\\("
     },
     {
+      "name": "neg_witness_os_args_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bArgs\\("
+    },
+    {
       "name": "neg_witness_os_committedrange_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bCommittedRange\\("
@@ -2067,6 +2072,10 @@
     {
       "type": "fixy::time::SpinDeadline",
       "header": "fixy/os/SpinBudget.h"
+    },
+    {
+      "type": "fixy::os::Args",
+      "header": "fixy/os/Args.h"
     },
     {
       "type": "fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>",

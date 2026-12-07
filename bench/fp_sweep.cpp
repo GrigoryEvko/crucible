@@ -807,6 +807,4 @@ constexpr std::uint64_t kSubnormalCount = std::uint64_t{1} << 28;
 
 }  // namespace fp_sweep
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: main takes the arguments of the C runtime as a count and an array of texts")
-int main(int argc, char** argv) { return fp_sweep::run_sweep(::fixy::os::args(argc, argv)); }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+int main() { return fp_sweep::run_sweep(::fixy::os::args()); }

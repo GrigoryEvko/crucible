@@ -13,10 +13,8 @@
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: main takes the arguments of the C runtime as a count and an array of texts")
-int main(int argc, char** argv) {
+int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    auto const flags = ::fixy::check::read_plan_flags(::fixy::os::args(argc, argv));
+    auto const flags = ::fixy::check::read_plan_flags(::fixy::os::args());
     return ::crucible::test::run_properties(test, ::fixy::check::mint_property_plan(test, flags.view()));
 }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

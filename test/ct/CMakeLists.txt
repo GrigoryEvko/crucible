@@ -109,11 +109,13 @@ set(CRUCIBLE_CT_TAINT_FLAGS
 # runs with no DEBUGINFOD_URLS, and the harness refuses a run that has one.
 # The harness reads the variable through the environment door of fixy, so
 # each binary also compiles the source of that door
-# (src/fixy/os/ExitHooks.cpp) with its own flags.
+# (src/fixy/os/ExitHooks.cpp) with its own flags.  It reads its arguments
+# through the argument door, so it compiles src/fixy/os/Args.cpp too.
 function(ct_taint_test source opt)
   set(name ${source}_${opt})
   add_executable(${name} ${source}.cpp ${CMAKE_SOURCE_DIR}/src/fixy/check/Check.cpp
-                 ${CMAKE_SOURCE_DIR}/src/fixy/os/ExitHooks.cpp ${CRUCIBLE_HANDLER_SOURCES})
+                 ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp ${CMAKE_SOURCE_DIR}/src/fixy/os/ExitHooks.cpp
+                 ${CRUCIBLE_HANDLER_SOURCES})
   # valgrind.h comes from outside the tree, and its client-request macros
   # hold casts of C, so its directory is a system directory: the warnings of
   # crucible_warnings stop at that header, as at each header of the toolchain.

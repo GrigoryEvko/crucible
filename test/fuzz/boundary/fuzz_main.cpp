@@ -147,13 +147,10 @@ void crucible::fuzz::boundary::arm_crash_file(::fixy::TextView path) noexcept {
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: main takes the arguments of the C runtime as a count and an array of texts")
-
-int main(int argc, char** argv) {
+int main() {
+    ::fixy::os::Args const arguments = ::fixy::os::args();
 #ifdef __AFL_HAVE_MANUAL_CONTROL
-    if (argc < 2) return ::run_persistent_loop();
+    if (arguments.size() < 2) return ::run_persistent_loop();
 #endif
-    return ::crucible::fuzz::boundary::run_fuzz_main(::fixy::os::args(argc, argv));
+    return ::crucible::fuzz::boundary::run_fuzz_main(arguments);
 }
-
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

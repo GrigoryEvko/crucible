@@ -6983,6 +6983,12 @@ crucible_test_reads_emulator(test_os_time)
 # never contains.  The third fixture is the drain context of the
 # background thread: the atom of the thread is no evidence, so a
 # background context with no Nondet reads no clock.
+# The argument door takes no count and no array from a caller: args() reads
+# the two words that the C library gave the process.  The witness row of
+# Args holds its private constructor.
+fixy_neg_compile_test(neg_os_args_of_a_count_and_an_array
+  "too many arguments to function .fixy::os::Args fixy::os::args\\(\\)."
+  "error: too many arguments")
 fixy_neg_compile_test(neg_os_clock_reader_foreground_ctx
   "no matching function for call to .mint_clock_reader<foundation::algebra::lattices::ClockSource::Monotonic>\\(const \\{anonymous\\}::ForegroundCtx&\\)"
   "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"

@@ -250,7 +250,7 @@ std::span<const ::session_oracle::wire::Row> shard_rows_0() { return rows; }
 
 }  // namespace session_oracle::fixy_wire
 
-int main(int argc, char** argv) {
+int main() {
     return ::session_oracle::wire::check_all(
         {
             ::session_oracle::fixy_wire::shard_rows_0(),
@@ -291,5 +291,5 @@ int main(int argc, char** argv) {
             ::session_oracle::fixy_wire::shard_rows_35(),
             ::session_oracle::fixy_wire::shard_rows_36(),
         },
-        ::fixy::os::args(argc, argv));
+        ::fixy::os::args());
 }
