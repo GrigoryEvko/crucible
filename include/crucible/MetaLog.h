@@ -179,7 +179,7 @@ public:
     [[nodiscard]] constexpr uint32_t count() const noexcept {
         const uint64_t records = end_.raw() - start_.raw();
         [[assume(records <= kMetaLogCapacity)]];
-        return static_cast<uint32_t>(records);
+        return ::fixy::narrow<uint32_t>(records).expect("a published run holds at most CAPACITY records");
     }
 
     // True when the position names a record of the run.  O(1).
