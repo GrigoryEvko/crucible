@@ -1,0 +1,125 @@
+// A closure that captures an object of its caller by reference and stores into
+// it a borrow of its own parameter by value or of its own local keeps a borrow
+// of an object that ends with the frame of the closure.  The caller reads the
+// object after the call, so each such store is a finding, as the same store in
+// a function with a parameter by reference is.  A store of a borrow of an
+// object of the caller, through a parameter by reference or a second capture
+// by reference, keeps an object of the caller in an object of the caller, and
+// the rule admits it.
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Outside {
+    int count = 0;
+};
+
+using OutsideRef = decltype(fc::erase_brand(fc::to(std::declval<Outside const&>())));
+
+struct Keeper {
+    fc::Option<OutsideRef> kept{fc::none};
+};
+
+void stash_part(Keeper& keeper, Outside part) noexcept {
+    keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+}
+
+void stash_local(Keeper& keeper) noexcept {
+    Outside local{8};
+    keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(local))));
+}
+
+int arm_of_an_option(fc::Option<Outside>&& held) noexcept {
+    Keeper keeper{};
+    int const sum = std::move(held).match(
+        [&keeper](Outside part) noexcept {
+            keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+            return 0;
+        },
+        []() noexcept { return 0; });
+    return sum + (keeper.kept.is_some() ? 1 : 0);
+}
+
+int generic_arm(fc::Option<Outside>&& held) noexcept {
+    Keeper keeper{};
+    int const sum = std::move(held).match(
+        [&keeper](auto part) noexcept {
+            keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+            return 0;
+        },
+        []() noexcept { return 0; });
+    return sum + (keeper.kept.is_some() ? 1 : 0);
+}
+
+int fill_of_a_captured_option(fc::Option<Outside>&& held) noexcept {
+    fc::Option<OutsideRef> kept{fc::none};
+    int const sum = std::move(held).match(
+        [&kept](Outside part) noexcept {
+            kept.fill(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+            return 0;
+        },
+        []() noexcept { return 0; });
+    return sum + (kept.is_some() ? 1 : 0);
+}
+
+int arm_of_a_result(fc::Result<Outside, fc::Unit>&& held) noexcept {
+    Keeper keeper{};
+    int const sum = std::move(held).match(
+        [&keeper](Outside part) noexcept {
+            keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+            return 0;
+        },
+        [](fc::Unit) noexcept { return 0; });
+    return sum + (keeper.kept.is_some() ? 1 : 0);
+}
+
+bool closure_called_at_once() noexcept {
+    Keeper keeper{};
+    [&keeper](Outside part) noexcept {
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+    }(Outside{7});
+    return keeper.kept.is_some();
+}
+
+bool closure_with_a_local() noexcept {
+    Keeper keeper{};
+    [&keeper]() noexcept {
+        Outside local{9};
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(local))));
+    }();
+    return keeper.kept.is_some();
+}
+
+bool named_closure() noexcept {
+    Keeper keeper{};
+    auto const stash = [&keeper](Outside part) noexcept {
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+    };
+    stash(Outside{10});
+    return keeper.kept.is_some();
+}
+
+bool closure_with_a_reference_parameter(Outside const& outside) noexcept {
+    Keeper keeper{};
+    auto const stash = [&keeper](Outside const& part) noexcept {
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(part)));
+    };
+    stash(outside);
+    return keeper.kept.is_some();
+}
+
+bool closure_with_two_captures() noexcept {
+    Keeper keeper{};
+    Outside outside{11};
+    [&keeper, &outside]() noexcept {
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(outside))));
+    }();
+    return keeper.kept.is_some();
+}
+
+}  // namespace planted

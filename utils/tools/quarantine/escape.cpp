@@ -160,15 +160,18 @@
 // Stores
 //   A function can also keep a borrow past its frame with no return: it
 //   stores the borrow into an object that outlives the frame.  Such an object
-//   is the object of a parameter by reference, a member of the object of a
-//   member function or of a constructor, or an object of static or thread
-//   storage, through its members and its elements.  The rule reads each
-//   assignment and initialization of such an object, each call of its
-//   assignment operator, each constructor that builds it in place, and each
-//   call that can store into it (the stores into a holder), when its type
-//   holds a borrow.  The stored value has the origins of a returned value.  A store through a capture by reference of a closure, through a
-//   local pointer or through a local reference names no such object, so the
-//   rule does not read it.
+//   is the object of a parameter by reference, an object of the caller that a
+//   closure captures by reference, a member of the object of a member function
+//   or of a constructor, or an object of static or thread storage, through its
+//   members and its elements.  The rule reads each assignment and
+//   initialization of such an object, each call of its assignment operator,
+//   each constructor that builds it in place, and each call that can store
+//   into it (the stores into a holder), when its type holds a borrow.  The
+//   stored value has the origins of a returned value.  So an arm of a match
+//   that stores a borrow of its payload into a keeper that it captures by
+//   reference is a finding, as the same store through a parameter by
+//   reference is.  A store through a local pointer or through a local
+//   reference names no such object, so the rule does not read it.
 //   An object of static or thread storage also outlives each caller.  So for a
 //   store into such an object, the walk gives the objects of the caller as
 //   origins too: a parameter by reference, a capture by reference and the
@@ -2212,9 +2215,9 @@ void check_return(const ReturnWalk& walk, tree current) {
 }
 
 // One store of a value that holds a borrow into an object that outlives the
-// frame (the stores).  PLACE is the parameter by reference, the object
-// parameter this, or the object of static or thread storage that the store
-// writes.  VALUE is the stored value, or the call of a constructor that
+// frame (the stores).  PLACE is the parameter by reference, the proxy of a
+// capture by reference, the object parameter this, or the object of static or
+// thread storage that the store writes.  VALUE is the stored value, or the call of a constructor that
 // builds the object in place.
 struct Store {
     tree place = NULL_TREE;
@@ -2230,13 +2233,22 @@ struct Store {
     tree holder = NULL_TREE;
 };
 
+// True for the proxy of a capture by reference of a closure.  It names an
+// object of the caller of the closure, as a parameter by reference does, and
+// the front end reads it through a dereference too.
+bool is_reference_capture(tree decl) {
+    return decl != NULL_TREE && VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) && is_capture_proxy(decl)
+        && !OriginWalk::is_value_capture(decl);
+}
+
 // The object outside the frame that the lvalue TARGET names, through its
 // members and its elements: a parameter by reference, the object parameter
-// this, or an object of static or thread storage.  Null for each other
-// target, such as a local.  With IS_ADDRESS, TARGET is the address of the
-// object, as the object argument of an assignment operator or a constructor
-// is.  The front end reads a parameter by reference through a dereference,
-// and its address is the parameter itself.
+// this, an object of the caller that a closure captures by reference, or an
+// object of static or thread storage.  Null for each other target, such as a
+// local.  With IS_ADDRESS, TARGET is the address of the object, as the object
+// argument of an assignment operator or a constructor is.  The front end reads
+// a parameter by reference and a capture by reference through a dereference,
+// and the address of the object is the parameter or the proxy itself.
 tree outer_place_of(tree target, bool is_address) {
     target = strip_conversions(target);
     if (target == NULL_TREE) {
@@ -2245,6 +2257,9 @@ tree outer_place_of(tree target, bool is_address) {
     if (is_address) {
         if (TREE_CODE(target) == PARM_DECL) {
             return is_this_parameter(target) || TREE_CODE(TREE_TYPE(target)) == REFERENCE_TYPE ? target : NULL_TREE;
+        }
+        if (is_reference_capture(target)) {
+            return target;
         }
         if (TREE_CODE(target) != ADDR_EXPR) {
             return NULL_TREE;
@@ -2262,8 +2277,9 @@ tree outer_place_of(tree target, bool is_address) {
     }
     if (TREE_CODE(target) == INDIRECT_REF) {
         tree object = strip_conversions(TREE_OPERAND(target, 0));
-        bool const is_outer = object != NULL_TREE && TREE_CODE(object) == PARM_DECL
-                           && (is_this_parameter(object) || TREE_CODE(TREE_TYPE(object)) == REFERENCE_TYPE);
+        bool const is_outer = (object != NULL_TREE && TREE_CODE(object) == PARM_DECL
+                               && (is_this_parameter(object) || TREE_CODE(TREE_TYPE(object)) == REFERENCE_TYPE))
+                           || is_reference_capture(object);
         return is_outer ? object : NULL_TREE;
     }
     bool const is_static =
@@ -2338,6 +2354,9 @@ std::string place_text(tree place) {
     if (TREE_CODE(place) == PARM_DECL) {
         return "the parameter " + name;
     }
+    if (is_reference_capture(place)) {
+        return "the capture " + name;
+    }
     return (DECL_THREAD_LOCAL_P(place) ? "the thread_local " : "the static ") + name;
 }
 
@@ -2367,7 +2386,7 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
         } else {
             origins.add_origins(store.value, found, 0);
         }
-        bool const is_static_place = VAR_P(store.place);
+        bool const is_static_place = VAR_P(store.place) && !is_reference_capture(store.place);
         for (tree origin : found) {
             if (origin == NULL_TREE || origin == store.place) {
                 continue;
