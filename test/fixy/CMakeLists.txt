@@ -8258,7 +8258,7 @@ fixy_neg_compile_test(neg_os_stream_halves_ctx_lacks_block
   "with_stream_halves\\(const \\{anonymous\\}::IoOnlyCtx&")
 fixy_neg_compile_test(neg_os_stream_halves_spelled_brand
   "no matching function for call to .with_stream_halves<\\{anonymous\\}::SpelledBrand>"
-  "the expression .sizeof ... \\(Refused ...\\) == 0 \\[with Refused = \\{<unnamed>::SpelledBrand\\}\\]. evaluated to .false.")
+  "required for the satisfaction of .NamesNoArgument<Refused ...>. \\[with Refused = \\{<unnamed>::SpelledBrand\\}\\]")
 fixy_neg_compile_test(neg_os_stream_halves_of_two_frames
   "use of deleted function .void fixy::net::with_stream_halves"
   "A capture by a reference that is not const holds the value too")

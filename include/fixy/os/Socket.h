@@ -726,8 +726,8 @@ concept StreamHalvesBody = ::foundation::core::FrameGates<Body>
 // its friend.
 template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0
-             && CtxFitsStreamHalves<Ctx, Kind, Rights> && StreamHalvesBody<Body, Kind, Rights, Fresh>)
+    requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
+             && StreamHalvesBody<Body, Kind, Rights, Fresh>)
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::stream_halves_result_t<Body, Kind, Rights, Fresh>>
 with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept;
 
@@ -765,7 +765,8 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
 
     template <class... Refused, class FriendKind, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx,
               class FriendBody, ::foundation::brand::IsBrand FriendFresh>
-        requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<FriendCtx, FriendKind, FriendRights>
+        requires(::foundation::core::NamesNoArgument<Refused...>
+                 && CtxFitsStreamHalves<FriendCtx, FriendKind, FriendRights>
                  && StreamHalvesBody<FriendBody, FriendKind, FriendRights, FriendFresh>)
     friend ::foundation::core::scope_result_t<
         FriendFresh, detail::stream_halves_result_t<FriendBody, FriendKind, FriendRights, FriendFresh>>
@@ -945,8 +946,8 @@ struct stream_halves_result<Body, Kind, Rights, Brand, true> {
 // join, and the body.
 template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0
-             && CtxFitsStreamHalves<Ctx, Kind, Rights> && StreamHalvesBody<Body, Kind, Rights, Fresh>)
+    requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
+             && StreamHalvesBody<Body, Kind, Rights, Fresh>)
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::stream_halves_result_t<Body, Kind, Rights, Fresh>>
 with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
     constexpr bool is_shaped = detail::is_halves_back_<
@@ -966,14 +967,16 @@ with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&&
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body>
-    requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<Ctx, Kind, Rights> && ::foundation::core::LinearBody<Body>)
+    requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
+             && ::foundation::core::LinearBody<Body>)
 void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
                         Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the frame binds to this overload, so
 // the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
 template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body>
-    requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<Ctx, Kind, Rights> && ::foundation::core::StoringBody<Body>)
+    requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
+             && ::foundation::core::StoringBody<Body>)
 void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
                         Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
