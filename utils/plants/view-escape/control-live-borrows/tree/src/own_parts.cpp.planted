@@ -51,6 +51,10 @@ unsigned long tick_and_run(Parts& parts, Body&& body) noexcept {
     return body();
 }
 
+// The result is built in the place of the object of the caller, so its borrow of
+// itself names that object.
+Parts make_parts() noexcept { return Parts{}; }
+
 unsigned long read_while_alive() noexcept {
     Parts parts{};
     return parts.ref_->size();

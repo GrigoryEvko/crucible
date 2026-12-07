@@ -237,3 +237,12 @@ error erased src/erased.cpp:40 | this function gives back a borrow of the parame
 error erased src/erased.cpp:52 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error erased src/erased.cpp:71 | this function gives back a borrow of the local local, and that object ends with the frame of the function
 error erased src/erased.cpp:86 | this function gives back a borrow of the local local, and that object ends with the frame of the function
+
+# In the unit own_parts a constructor stores a borrow of a member of its object in a
+# different member, so the object holds a borrow of itself.  A function that gives
+# back a copy of that member of a local gives back a borrow of the local (28).
+compile own_parts src/own_parts.cpp
+flag own_parts -freflection
+exit own_parts fail
+finding own_parts view-escape escaped-borrow src/own_parts.cpp:28:18 | borrow of the local parts
+error own_parts src/own_parts.cpp:28 | this function gives back a borrow of the local parts, and that object ends with the frame of the function

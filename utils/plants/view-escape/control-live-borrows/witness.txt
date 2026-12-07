@@ -363,7 +363,9 @@ exit member_pointees pass
 # the borrow comes while the object lives: a read of the member, a copy that ends
 # before the object, a read after a call that changes a different member, also
 # after a member function of a class template that stores the borrow, and a
-# closure that captures the object beside a callee that changes the object.
+# closure that captures the object beside a callee that changes the object.  A
+# function that gives back such an object by value builds it in the place of the
+# object of its caller.
 compile own_parts src/own_parts.cpp
 flag own_parts -freflection
 exit own_parts pass

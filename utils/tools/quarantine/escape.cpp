@@ -1631,6 +1631,22 @@ public:
         bool is_lend_taken = false;
         std::size_t const first_found = out.size();
         std::vector<tree> moved;
+        // A constructor that stores an address of its own object in a member of
+        // it lends the object that it builds (stores_own_part).  The route of a
+        // class to itself is a copy of its borrows, so the built object is an
+        // origin here, as the object of a door of a part of it is.  Only a named
+        // local counts: a temporary that the call builds in the place of its
+        // result, as return Runs{} does, carries the borrow of itself to the
+        // object of the caller, which it is.
+        if (is_constructor && stores_own_part(callee)) {
+            tree const built = strip_conversions(built_object_address(call));
+            tree const object = built != NULL_TREE && TREE_CODE(built) == ADDR_EXPR
+                                  ? strip_conversions(TREE_OPERAND(built, 0))
+                                  : NULL_TREE;
+            if (object != NULL_TREE && VAR_P(object) && !DECL_ARTIFICIAL(object)) {
+                add_object(object, out, depth + 1);
+            }
+        }
         for (int index = 0; index < count; ++index) {
             if (is_built_object_argument(callee, index)) {
                 continue;
