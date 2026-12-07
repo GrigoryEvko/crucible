@@ -6104,6 +6104,31 @@ private:
         return false;
     }
 
+    // A member function that stores an address of its own object, or of a member
+    // of it, in a member of that object (stores_own_part) gives the local of its
+    // object a shared loan of that object, as a constructor of such a class does
+    // (loans_of_call).  The holder of a store keeps no loan of its own storage
+    // (give_stored_loans), so this loan is made here.
+    void note_own_part_store(const CallFacts& facts, const std::vector<Argument>& arguments) {
+        if (!state_.is_reachable || facts.callee == NULL_TREE || arguments.empty() || facts.is_assignment
+            || DECL_CONSTRUCTOR_P(facts.callee) || !is_holder_argument(arguments[0])
+            || !stores_own_part(facts.callee)) {
+            return;
+        }
+        for (int place : arguments[0].places) {
+            if (places_.has_dereference(place) || !VAR_P(places_.root_decl(place))) {
+                continue;
+            }
+            Loan loan;
+            loan.place = place;
+            loan.named = place;
+            loan.source = LoanSource::call;
+            loan.is_class_borrow = true;
+            loan.is_self = true;
+            add_index(state_.loans[root_id(place)], add_loan(std::move(loan)));
+        }
+    }
+
     // A call that can store a borrow of one argument in the object of a different
     // argument, a holder (the stores of a borrow).  A holder of the caller, through a
     // parameter by a reference or a pointer, gives the effect on that parameter a
@@ -6112,6 +6137,7 @@ private:
     // keeps a use of the loan only when the callee stores that argument there.
     // Complexity: the square of the arguments, times the loans of an argument.
     void note_stores(const CallFacts& facts, const std::vector<Argument>& arguments) {
+        note_own_part_store(facts, arguments);
         if (!state_.is_reachable || facts.callee == NULL_TREE || facts.is_assignment || arguments.size() < 2
             || DECL_DESTRUCTOR_P(facts.callee) || fndecl_built_in_p(facts.callee)) {
             return;

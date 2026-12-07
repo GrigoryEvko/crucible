@@ -1,8 +1,9 @@
-// An object whose constructor stores a borrow of a member of the object in a
-// different member holds a borrow of itself, and each use of that borrow comes
+// An object whose member function stores a borrow of a member of the object in
+// a different member holds a borrow of itself, and each use of that borrow comes
 // while the object lives: a read of the member, a copy that ends before the
-// object, a read after a call that changes a different member, and a closure
-// that captures the object beside a callee that changes the object.
+// object, a read after a call that changes a different member, also after a
+// member function of a class template that stores the borrow, and a closure that
+// captures the object beside a callee that changes the object.
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
@@ -24,6 +25,23 @@ public:
     ~Parts() = default;
     void tick() noexcept { ++count_; }
     ItemsRef ref_;
+    int count_ = 0;
+};
+
+template <class Element>
+class RebindOf {
+    fc::HeapArray<Element> items_;
+
+public:
+    RebindOf() noexcept : items_{}, ref_{fc::none} {}
+    RebindOf(RebindOf const&) = delete("the parts hold a Ref of their own member");
+    RebindOf(RebindOf&&) = delete("the parts hold a Ref of their own member");
+    ~RebindOf() = default;
+    void bind() noexcept {
+        ref_ = fc::Option<ItemsRef>::some(fc::erase_brand(fc::to(static_cast<fc::HeapArray<Element> const&>(items_))));
+    }
+    void tick() noexcept { ++count_; }
+    fc::Option<ItemsRef> ref_;
     int count_ = 0;
 };
 
@@ -52,6 +70,13 @@ unsigned long read_after_a_change() noexcept {
     Parts parts{};
     parts.tick();
     return parts.ref_->size();
+}
+
+unsigned long member_store_then_a_change() noexcept {
+    RebindOf<int> parts{};
+    parts.bind();
+    parts.tick();
+    return parts.ref_.match([](ItemsRef ref) noexcept { return ref->size(); }, []() noexcept { return 0UL; });
 }
 
 unsigned long closure_beside_a_change() noexcept {

@@ -1,7 +1,8 @@
-// An object whose constructor stores a borrow of a member of the object in a
-// different member holds a borrow of itself.  A copy of that borrow member read
+// An object whose member function stores a borrow of a member of the object in
+// a different member holds a borrow of itself.  A copy of that borrow member read
 // after the end of the object is the kind stale-borrow: a constructor that stores
-// the borrow, and the constructor of a class template.
+// the borrow, the constructor of a class template, a member function that stores
+// it later, and the member function of a class template.
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
@@ -36,6 +37,33 @@ public:
     ItemsRef ref_;
 };
 
+class Rebind {
+    Items items_;
+
+public:
+    Rebind() noexcept : items_{}, ref_{fc::none} {}
+    Rebind(Rebind const&) = delete("the parts hold a Ref of their own member");
+    Rebind(Rebind&&) = delete("the parts hold a Ref of their own member");
+    ~Rebind() = default;
+    void bind() noexcept { ref_ = fc::Option<ItemsRef>::some(fc::erase_brand(fc::to(static_cast<Items const&>(items_)))); }
+    fc::Option<ItemsRef> ref_;
+};
+
+template <class Element>
+class RebindOf {
+    fc::HeapArray<Element> items_;
+
+public:
+    RebindOf() noexcept : items_{}, ref_{fc::none} {}
+    RebindOf(RebindOf const&) = delete("the parts hold a Ref of their own member");
+    RebindOf(RebindOf&&) = delete("the parts hold a Ref of their own member");
+    ~RebindOf() = default;
+    void bind() noexcept {
+        ref_ = fc::Option<ItemsRef>::some(fc::erase_brand(fc::to(static_cast<fc::HeapArray<Element> const&>(items_))));
+    }
+    fc::Option<ItemsRef> ref_;
+};
+
 static unsigned long count_of(fc::Option<ItemsRef> const& kept) noexcept {
     return kept.match([](ItemsRef ref) noexcept { return ref->size(); }, []() noexcept { return 0UL; });
 }
@@ -54,6 +82,26 @@ unsigned long template_constructor_store() noexcept {
     {
         PartsOf<int> parts{};
         outer = fc::Option<ItemsRef>::some(parts.ref_);
+    }
+    return count_of(outer);
+}
+
+unsigned long member_store() noexcept {
+    fc::Option<ItemsRef> outer{fc::none};
+    {
+        Rebind parts{};
+        parts.bind();
+        outer = parts.ref_;
+    }
+    return count_of(outer);
+}
+
+unsigned long template_member_store() noexcept {
+    fc::Option<ItemsRef> outer{fc::none};
+    {
+        RebindOf<int> parts{};
+        parts.bind();
+        outer = parts.ref_;
     }
     return count_of(outer);
 }
