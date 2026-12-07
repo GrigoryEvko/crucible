@@ -395,7 +395,10 @@ CRUCIBLE_KIND(stale_borrow, "stale-borrow", view_escape, each_mode, place, direc
 CRUCIBLE_KIND(two_names, "two-names", view_escape, each_mode, place, directory, no_owner)
 // A borrow class that names no object: it states refers{}, refers_unique{} or
 // refers_deep{}, holds no pointer, and states no refers_by_number{}
-// (route.cpp, the numbers).
+// (route.cpp, the numbers).  check_refers_number_statement_ of
+// foundation/core/TypeParts.h stops the build at each such class that a walk
+// of a gate reads, and at no specialization of a class template, so the kind
+// finds the classes that no gate reads and each such specialization.
 CRUCIBLE_KIND(number_borrow, "number-borrow", view_escape, each_mode, place, directory, no_owner)
 // A use of an object after an event that can leave it moved from or unbound,
 // on a route that the rule use-after-move does not see: a call whose body
