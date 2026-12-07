@@ -1,0 +1,5 @@
+# The preset observe turns CRUCIBLE_WERROR off, and a row of the ledger admits it.  The build of that preset sets
+# the option off in its cache, so its compile with no -Werror gives no error either.  The rule gives no error.
+format 1
+cache CRUCIBLE_WERROR type=BOOL | OFF
+compile a.o src/a.cpp | g++ -Wall -Wconversion -Wsign-conversion -fanalyzer -c src/a.cpp

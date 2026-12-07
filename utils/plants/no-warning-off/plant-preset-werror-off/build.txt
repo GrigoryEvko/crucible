@@ -1,0 +1,4 @@
+# The preset quiet inherits the preset strict and turns CRUCIBLE_WERROR off.  The build is clean, and the rule gives
+# one error at the presets file.
+format 1
+compile a.o src/a.cpp | g++ -Werror -Wall -Wconversion -Wsign-conversion -c src/a.cpp

@@ -1,0 +1,4 @@
+# The cache variable CMAKE_CXX_FLAGS of the preset quiet of CMakePresets.json holds -Wno-dangling-reference.  The
+# build is clean, and the rule gives one error at the presets file.
+format 1
+compile a.o src/a.cpp | g++ -Werror -Wall -Wconversion -Wsign-conversion -c src/a.cpp

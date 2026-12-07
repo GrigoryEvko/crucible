@@ -1,0 +1,5 @@
+# The cache of the build sets CRUCIBLE_WERROR on, and the compile of src/x.cpp comes from a target that links
+# neither crucible_dialect nor crucible_warnings: it has no -Werror and no -Wconversion.  The rule gives one error.
+format 1
+cache CRUCIBLE_WERROR type=BOOL | ON
+compile x.o src/x.cpp | g++ -O2 -Wall -Wsign-conversion -c src/x.cpp

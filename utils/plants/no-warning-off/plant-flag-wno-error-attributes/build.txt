@@ -1,0 +1,4 @@
+# The compile of src/x.cpp makes -Wattributes a warning that is no error, so a misplaced attribute stops no build.
+# The rule gives one error.
+format 1
+compile x.o src/x.cpp | g++ -Werror -Wall -Wconversion -Wsign-conversion -Wno-error=attributes -c src/x.cpp

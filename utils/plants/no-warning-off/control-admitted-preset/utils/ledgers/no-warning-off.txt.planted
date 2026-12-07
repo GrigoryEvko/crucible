@@ -1,0 +1,4 @@
+# A planted ledger of the rule no-warning-off.
+format 1
+rule no-warning-off
+CMakePresets.json | werror-off | admit | observe | a planted preset whose build only observes its warnings

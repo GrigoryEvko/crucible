@@ -1,0 +1,1 @@
+{"version": 6, "configurePresets": [{"name": "observe", "cacheVariables": {"CRUCIBLE_WERROR": "OFF"}}]}

@@ -1,0 +1,1 @@
+{"version": 6, "configurePresets": [{"name": "strict", "cacheVariables": {"CRUCIBLE_WERROR": "ON"}}, {"name": "quiet", "inherits": "strict", "cacheVariables": {"CRUCIBLE_WERROR": "OFF"}}]}

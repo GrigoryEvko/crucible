@@ -1,0 +1,9 @@
+# The flags of the floor, and the -Wno- flags of the build that name no warning of the set: -Wno-psabi, -Wno-tsan
+# and -Wno-missing-profile.  A compile of a vendored tree and of a build tree, and a compile of a source outside the
+# tree, such as a pinned reference of a bench, are out of the scope of the rule.  The rule gives no error.
+format 1
+cache CRUCIBLE_WERROR type=BOOL | ON
+compile kept.o src/kept.cpp | g++ -Werror -Wall -Wconversion -Wsign-conversion -Wno-psabi -Wno-tsan -Wno-missing-profile -c src/kept.cpp
+compile v.o third_party/v.cpp | g++ -w -c third_party/v.cpp
+compile g.o build-gen/g.cpp | g++ -Wno-conversion -c build-gen/g.cpp
+compile r.o /opt/reference/sort.cpp | g++ -w -c /opt/reference/sort.cpp

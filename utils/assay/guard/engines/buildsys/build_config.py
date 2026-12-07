@@ -1,4 +1,5 @@
-"""build-config — a unity build, a precompiled header, and a build flag that turns on a fast-math option.
+"""build-config — a unity build, a precompiled header, a build flag that turns on a fast-math option, and a build flag
+that stops a warning that carries a fact.
 
 The rules of this family read the result of the configure of a build.  They
 read the compile database (assay.readers.compdb), the replies of the CMake
@@ -71,6 +72,50 @@ Rule no-ffast-math
     compiles with the flag by design.  A link flag and a preset flag have no
     such row, because a row with a kind is a `ledger-row` finding.
 
+Rule no-warning-off
+    The build makes each warning an error (crucible_dialect gives -Werror
+    when CRUCIBLE_WERROR is on).  The C++ surface counts on some warnings in
+    place of a check of the quarantine plugin: -Wattributes, the conversion
+    family (-Wconversion, -Wsign-conversion, -Wfloat-conversion) and the
+    dangling family (-Wdangling-pointer, -Wdangling-reference,
+    -Wreturn-local-addr), and the groups -Wall and -Wextra that turn on some
+    of them (FACT_WARNINGS).  A flag can stop such a warning or make it less
+    than an error, so the rule gives:
+      no kind        a flag of a compile of the compile database: -w,
+                     -Wno-error, and -Wno-NAME, -Wno-NAME=VALUE or
+                     -Wno-error=NAME for a name of FACT_WARNINGS.  The path is
+                     the source, and the entity is the flag
+      `warning-floor`
+                     a compile of a source of the tree, in a build whose
+                     cache sets CRUCIBLE_WERROR on, that lacks a flag of the
+                     floor: -Wconversion, -Wsign-conversion, -Wall (or
+                     -Wdangling-pointer and -Wdangling-reference), and
+                     -Werror (or -Werror=NAME for each warning of
+                     FACT_WARNINGS).  The INTERFACE library crucible_warnings
+                     gives the floor, so a target then links neither it nor
+                     crucible_dialect, or a unit drops a flag.  The entity is
+                     the missing flags
+      `preset-flag`  such a flag in a cache variable or the environment of a
+                     preset of CMakePresets.json
+      `werror-off`   a configure preset of CMakePresets.json whose
+                     CRUCIBLE_WERROR is off, after the presets that it
+                     inherits.  The entity is the name of the preset
+      `ledger-row`   a row of the ledger that has neither the shape of a flag
+                     row nor the shape `PATH | werror-off | admit | PRESET |
+                     REASON`
+      `input`        the compile database or the presets file cannot be read,
+                     or the database compiles no file of the tree
+    A build whose cache sets CRUCIBLE_WERROR off gives no `warning-floor`
+    finding, because the kind `werror-off` judges the preset of that build.
+    A compile of a source outside the tree, such as a pinned reference of a
+    bench, of a vendored tree or of a build tree is out of scope.  The rule
+    banned of the engine tsast refuses a pragma of a source that stops such
+    a warning.  Two routes stay open by intent, because each one needs an
+    author who builds it on purpose:
+      * a configure by hand with -DCRUCIBLE_WERROR=OFF, which no gate run makes
+      * a wrapper script of the compiler outside the build files, which can
+        add a flag that no compile database shows.
+
 Plants
     plant_context() makes the planted build of a plant
     (assay.guard.engines.buildsys.planted).  Then it writes each file of the
@@ -85,8 +130,11 @@ Complexity: one read of the compile database, of the replies and of the presets 
 """
 
 import shlex
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from assay.core import configuration
 from assay.core import ledger as rule_ledger
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
@@ -135,6 +183,33 @@ BANNED_FLAGS = frozenset(
     }
 )
 FLOOR = "Keep the floor crucible_fp_strict of cmake/FpStrict.cmake, and remove the flag"
+WARNING_RULE = "no-warning-off"
+# The warnings that carry a fact for the C++ surface, by the name after -W (the rule no-warning-off): -Wattributes,
+# the conversion family, the dangling family, and the two groups that turn on some of them.
+FACT_WARNINGS = frozenset(
+    {
+        "attributes",
+        "conversion",
+        "sign-conversion",
+        "float-conversion",
+        "dangling-pointer",
+        "dangling-reference",
+        "return-local-addr",
+        "all",
+        "extra",
+    }
+)
+# The flags that stop each warning or make each warning less than an error, with no name after them.
+ALL_WARNINGS_OFF = frozenset({"-w", "-Wno-error"})
+NO_PREFIX = "-Wno-"
+NO_ERROR_PREFIX = "-Wno-error="
+ERROR_FLAG = "-Werror"
+ERROR_PREFIX = "-Werror="
+WERROR_OPTION = "CRUCIBLE_WERROR"
+KEEP_WARNINGS = (
+    "Keep the warning on and an error, as crucible_dialect gives it, and correct the code that it refuses.  A unit "
+    "that compiles with the flag by design gets a row of the ledger"
+)
 OVERLAY = "planted-overlay"
 REMOVED_SUFFIX = ".removed"
 
@@ -361,9 +436,57 @@ def unity_findings(context: BuildContext) -> list[check_report.Finding]:
 # ── no-ffast-math ──────────────────────────────────────────────────────────
 
 
-def fast_math_error(path: str, line: int, message: str, kind: str, entity: str) -> check_report.Finding:
-    """Return one error of the rule no-ffast-math."""
-    return check_report.Finding("error", path, line, FAST_MATH_RULE, message, kind, entity)
+def is_warning_off_flag(flag: str) -> bool:
+    """Return True when a flag stops a warning of FACT_WARNINGS or makes it less than an error (no-warning-off).
+
+    The flags are -w and -Wno-error, which act on each warning, and -Wno-NAME, -Wno-NAME=VALUE and
+    -Wno-error=NAME for a name of FACT_WARNINGS, such as -Wno-attributes=vendor::name.
+    """
+    if flag in ALL_WARNINGS_OFF:
+        return True
+    if flag.startswith(NO_ERROR_PREFIX):
+        return flag.removeprefix(NO_ERROR_PREFIX) in FACT_WARNINGS
+    return flag.startswith(NO_PREFIX) and flag.removeprefix(NO_PREFIX).partition("=")[0] in FACT_WARNINGS
+
+
+@dataclass(frozen=True, slots=True)
+class FlagBan:
+    """The flags that one rule bans, and the text of its findings (the rules no-ffast-math and no-warning-off).
+
+    The kind of each finding of a flag of a compile is no kind, as a row of the ledger names it.  A row of a kind of
+    ROW_KINDS names a preset with the entity, and only the rule no-warning-off has such rows.
+    """
+
+    rule: str
+    is_banned: Callable[[str], bool]
+    effect: str
+    advice: str
+    row_kinds: frozenset[str] = frozenset()
+
+    def error(self, path: str, line: int, message: str, kind: str, entity: str) -> check_report.Finding:
+        """Return one error of the rule."""
+        return check_report.Finding("error", path, line, self.rule, message, kind, entity)
+
+
+FAST_MATH_BAN = FlagBan(
+    FAST_MATH_RULE,
+    BANNED_FLAGS.__contains__,
+    "",
+    f"{FLOOR}.  A test that compiles with the flag by design gets a row of the ledger",
+)
+WERROR_OFF_KIND = "werror-off"
+WARNING_FLOOR_KIND = "warning-floor"
+# The flags of the floor that turn on a warning of FACT_WARNINGS that is off by default (warning-floor).  -Wall
+# also turns on the dangling family, and DANGLING_FLAGS can stand in its place.
+FLOOR_FLAGS = ("-Wconversion", "-Wsign-conversion")
+DANGLING_FLAGS = frozenset({"-Wdangling-pointer", "-Wdangling-reference"})
+WARNING_BAN = FlagBan(
+    WARNING_RULE,
+    is_warning_off_flag,
+    ", which stops a warning that carries a fact or makes it less than an error",
+    KEEP_WARNINGS,
+    frozenset({WERROR_OFF_KIND}),
+)
 
 
 def is_under(path: Path, root: Path) -> bool:
@@ -385,50 +508,63 @@ def words_of(text: str) -> list[str]:
         return text.split()
 
 
-def ledger_row_findings(context: BuildContext) -> list[check_report.Finding]:
+def is_flag_row(ban: FlagBan, key: rule_ledger.Key) -> bool:
+    """Return True when a row of the ledger admits a banned flag on the compile of one source, or names a preset
+    with a kind of the row kinds of the rule."""
+    if key.kind:
+        return key.kind in ban.row_kinds and bool(key.path) and bool(key.entity)
+    return bool(key.path) and ban.is_banned(key.entity)
+
+
+def ledger_row_findings(context: BuildContext, ban: FlagBan) -> list[check_report.Finding]:
     """Return one error for each row of the ledger that does not admit a banned flag on the compile of one source.
 
     A ledger that cannot be read gives no finding here, because the judge of
     the ledger (assay.guard.engines.meta.runner.judged) gives that error.
     """
-    rule = context.rule if context.rule is not None else rule_ledger.rule_of(FAST_MATH_RULE)
+    rule = context.rule if context.rule is not None else rule_ledger.rule_of(ban.rule)
     try:
         ledger = rule_ledger.read(rule, context.root)
     except OSError, rows_grammar.RowsError, rule_ledger.LedgerError:
         return []
-    shown = rule_ledger.shown_path(FAST_MATH_RULE)
+    shown = rule_ledger.shown_path(ban.rule)
+    kinds = "".join(
+        f"  A row 'PATH | {kind} | admit | PRESET | REASON' names a preset." for kind in sorted(ban.row_kinds)
+    )
     return [
-        fast_math_error(
+        ban.error(
             shown,
             entry.line,
             "a row of the ledger is 'PATH | - | admit | FLAG | REASON', with the path "
-            "of a source and a banned flag in FLAG.  A link flag and a preset flag "
+            f"of a source and a banned flag in FLAG.{kinds}  A link flag and a preset flag "
             "have no row.  Correct the row, or remove it",
             "ledger-row",
             key.entity or key.kind or key.path,
         )
         for key, entry in sorted(ledger.base.items())
-        if key.kind or not key.path or key.entity not in BANNED_FLAGS
+        if not is_flag_row(ban, key)
     ]
 
 
-def compile_flag_findings(context: BuildContext) -> list[check_report.Finding]:
-    """Return one error for each banned flag of the compile of a source of the tree, from the compile database.
+def tree_compiles(
+    context: BuildContext, ban: FlagBan
+) -> tuple[list[tuple[str, tuple[str, ...]]], list[check_report.Finding]]:
+    """Return the path and the words of each compile of a source of the tree in scope, and each error of the input.
 
-    The key of each finding is the source and the flag, with no kind, as a
-    row of the ledger names it.  Complexity: linear in the bytes of the
-    database, with one resolve of each source.
+    A source outside the tree, such as a pinned reference of a bench, a source of a vendored tree and a source of a
+    build tree are out of scope.  An empty database, an unreadable one and a database of a different tree give one
+    error of the kind input.  Complexity: linear in the bytes of the database, with one resolve of each source.
     """
     shown = context.shown(compdb.database_file(context.require_build()))
     try:
         entries = context.entries()
     except compdb.CompdbError as problem:
-        return [
-            fast_math_error(shown, 0, f"the compile database cannot be read: {problem}", "input", compdb.DATABASE_NAME)
+        return [], [
+            ban.error(shown, 0, f"the compile database cannot be read: {problem}", "input", compdb.DATABASE_NAME)
         ]
     if not entries:
-        return [
-            fast_math_error(
+        return [], [
+            ban.error(
                 shown,
                 0,
                 "the compile database holds no entry, and the rule read no flag",
@@ -437,7 +573,8 @@ def compile_flag_findings(context: BuildContext) -> list[check_report.Finding]:
             )
         ]
     root = context.root
-    found: dict[tuple[str, str], check_report.Finding] = {}
+    compiles: list[tuple[str, tuple[str, ...]]] = []
+    problems: list[check_report.Finding] = []
     under_root = 0
     for entry in entries:
         source = Path(entry.file)
@@ -448,29 +585,20 @@ def compile_flag_findings(context: BuildContext) -> list[check_report.Finding]:
             continue
         relative = source.resolve().relative_to(root.resolve()).as_posix()
         try:
-            words = entry.argv()
+            compiles.append((relative, tuple(entry.argv())))
         except ValueError as problem:
-            found[(relative, "")] = fast_math_error(
-                relative,
-                0,
-                f"the rule cannot divide the compile command of {relative} into words: {problem}",
-                "input",
-                compdb.DATABASE_NAME,
-            )
-            continue
-        for flag in words:
-            if flag in BANNED_FLAGS and (relative, flag) not in found:
-                found[(relative, flag)] = fast_math_error(
+            problems.append(
+                ban.error(
                     relative,
                     0,
-                    f"the compile of {relative} has the banned flag {flag}.  {FLOOR}.  A test that "
-                    f"compiles with the flag by design gets a row of the ledger",
-                    "",
-                    flag,
+                    f"the rule cannot divide the compile command of {relative} into words: {problem}",
+                    "input",
+                    compdb.DATABASE_NAME,
                 )
+            )
     if under_root == 0:
-        return [
-            fast_math_error(
+        return [], [
+            ban.error(
                 shown,
                 0,
                 f"no entry of the compile database compiles a file of {root}.  The "
@@ -480,6 +608,28 @@ def compile_flag_findings(context: BuildContext) -> list[check_report.Finding]:
                 compdb.DATABASE_NAME,
             )
         ]
+    return compiles, problems
+
+
+def compile_flag_findings(context: BuildContext, ban: FlagBan) -> list[check_report.Finding]:
+    """Return one error for each banned flag of the compile of a source of the tree, from the compile database.
+
+    The key of each finding is the source and the flag, with no kind, as a
+    row of the ledger names it.  Complexity: linear in the bytes of the
+    database, with one resolve of each source.
+    """
+    compiles, problems = tree_compiles(context, ban)
+    found: dict[tuple[str, str], check_report.Finding] = {(problem.path, ""): problem for problem in problems}
+    for relative, words in compiles:
+        for flag in words:
+            if ban.is_banned(flag) and (relative, flag) not in found:
+                found[(relative, flag)] = ban.error(
+                    relative,
+                    0,
+                    f"the compile of {relative} has the banned flag {flag}{ban.effect}.  {ban.advice}",
+                    "",
+                    flag,
+                )
     return [found[key] for key in sorted(found)]
 
 
@@ -494,7 +644,7 @@ def link_flag_findings(context: BuildContext) -> list[check_report.Finding]:
         model = context.codemodel()
     except cmake_reader.CmakeError as problem:
         return [
-            fast_math_error(
+            FAST_MATH_BAN.error(
                 shown,
                 0,
                 f"the reply codemodel-v2 of the CMake file API cannot be read, and the rule "
@@ -507,7 +657,7 @@ def link_flag_findings(context: BuildContext) -> list[check_report.Finding]:
     source = Path(model.source)
     if not source.is_dir() or source.resolve() != root.resolve():
         return [
-            fast_math_error(
+            FAST_MATH_BAN.error(
                 shown,
                 0,
                 f"the reply is of the source tree {source} and not of {root}, and the rule "
@@ -525,7 +675,7 @@ def link_flag_findings(context: BuildContext) -> list[check_report.Finding]:
         for fragment, _ in target.link_fragments:
             for flag in words_of(fragment):
                 if flag in BANNED_FLAGS and (target.name, flag) not in found:
-                    found[(target.name, flag)] = fast_math_error(
+                    found[(target.name, flag)] = FAST_MATH_BAN.error(
                         path,
                         line,
                         f"the link line of the target {target.name} has the banned flag {flag}, which "
@@ -536,7 +686,7 @@ def link_flag_findings(context: BuildContext) -> list[check_report.Finding]:
     return [found[key] for key in sorted(found)]
 
 
-def preset_flag_findings(context: BuildContext) -> list[check_report.Finding]:
+def preset_flag_findings(context: BuildContext, ban: FlagBan) -> list[check_report.Finding]:
     """Return one error for each banned flag in a cache variable or the environment of a preset of CMakePresets.json.
 
     The rule reads the presets file of the tree, and not a
@@ -547,23 +697,111 @@ def preset_flag_findings(context: BuildContext) -> list[check_report.Finding]:
         return []
     shown = context.shown(presets.path)
     if presets.problem is not None:
-        return [fast_math_error(shown, 0, f"the presets file cannot be read: {presets.problem}", "input", PRESETS)]
+        return [ban.error(shown, 0, f"the presets file cannot be read: {presets.problem}", "input", PRESETS)]
     found: list[check_report.Finding] = []
     for preset in presets.configure:
         values = [(f"cacheVariables.{name}", text) for name, text in preset.cache_variables.items()]
         values += [(f"environment.{name}", text) for name, text in preset.environment.items()]
         for label, text in values:
             for flag in words_of(text or ""):
-                if flag in BANNED_FLAGS:
+                if ban.is_banned(flag):
                     found.append(
-                        fast_math_error(
+                        ban.error(
                             shown,
                             0,
-                            f"the preset {preset.name} holds the banned flag {flag} in {label}.  {FLOOR}",
+                            f"the preset {preset.name} holds the banned flag {flag}{ban.effect} in {label}.  "
+                            f"{ban.advice}",
                             "preset-flag",
                             flag,
                         )
                     )
+    return found
+
+
+def missing_floor_flags(words: tuple[str, ...]) -> list[str]:
+    """Return the flags of the floor that the words of a compile lack (warning-floor).
+
+    The floor turns on each warning of FACT_WARNINGS that is off by default and makes it an error: -Wconversion
+    (which turns on -Wfloat-conversion), -Wsign-conversion, -Wall (or -Wdangling-pointer and -Wdangling-reference
+    in its place), and -Werror (or -Werror=NAME for each warning of FACT_WARNINGS other than the two groups).
+    -Wattributes and -Wreturn-local-addr are on by default, and only a flag of compile_flag_findings stops them.
+    Complexity: linear in the words.
+    """
+    present = frozenset(words)
+    named = {word.removeprefix(ERROR_PREFIX) for word in words if word.startswith(ERROR_PREFIX)}
+    missing = [flag for flag in FLOOR_FLAGS if flag not in present]
+    if "-Wall" not in present and not DANGLING_FLAGS <= present:
+        missing.append("-Wall")
+    if ERROR_FLAG not in present and not FACT_WARNINGS - {"all", "extra"} <= named:
+        missing.append(ERROR_FLAG)
+    return missing
+
+
+def warning_floor_findings(context: BuildContext) -> list[check_report.Finding]:
+    """Return one error for each compile of a source of the tree that does not turn on each warning of
+    FACT_WARNINGS and make it an error (warning-floor).
+
+    The rule reads the rows of a build whose CMake cache sets CRUCIBLE_WERROR on: crucible_warnings then gives the
+    floor to each target that links it or crucible_dialect, so a row with no floor comes from a target that links
+    neither, or from a unit that drops a flag.  A build whose cache sets the option off gives no such error here,
+    because the kind werror-off judges the preset that turns it off.  The input errors are the errors of
+    compile_flag_findings, so this function gives none.  Complexity: linear in the words of the database.
+    """
+    value = cmake_reader.cache_value(context.require_build(), WERROR_OPTION)
+    if value is None or configuration.normalized("BOOL", value) != "on":
+        return []
+    compiles, _ = tree_compiles(context, WARNING_BAN)
+    found: list[check_report.Finding] = []
+    for relative, words in compiles:
+        missing = missing_floor_flags(words)
+        if missing:
+            found.append(
+                WARNING_BAN.error(
+                    relative,
+                    0,
+                    f"the compile of {relative} lacks {' '.join(missing)}, so a warning that carries a fact is off "
+                    f"or less than an error.  The target links neither crucible_dialect nor crucible_warnings, or a "
+                    f"unit drops a flag.  Link crucible_warnings.  {KEEP_WARNINGS}",
+                    WARNING_FLOOR_KIND,
+                    " ".join(missing),
+                )
+            )
+    return found
+
+
+def werror_off_findings(context: BuildContext) -> list[check_report.Finding]:
+    """Return one error for each configure preset of CMakePresets.json whose CRUCIBLE_WERROR is off (werror-off).
+
+    The value of a preset comes from the preset and then from the presets that it inherits (cmake_reader.effective).
+    The entity is the name of the preset, and a row of the ledger admits a preset whose build only observes its
+    warnings, such as the preset of the analyzer.  A presets file that cannot be read gives its error in
+    preset_flag_findings.  Complexity: linear in the presets times the depth of the inherits.
+    """
+    presets = next((item for item in cmake_reader.presets(context.root) if item.path.name == PRESETS), None)
+    if presets is None or presets.problem is not None:
+        return []
+    shown = context.shown(presets.path)
+    found: list[check_report.Finding] = []
+    for preset in presets.configure:
+        try:
+            value = cmake_reader.effective(presets.configure, preset.name).cache_variables.get(WERROR_OPTION)
+        except cmake_reader.CmakeError as problem:
+            found.append(
+                WARNING_BAN.error(shown, 0, f"the preset {preset.name} cannot be read: {problem}", "input", PRESETS)
+            )
+            continue
+        if value is not None and configuration.normalized("BOOL", value) == "off":
+            found.append(
+                WARNING_BAN.error(
+                    shown,
+                    0,
+                    f"the preset {preset.name} sets {WERROR_OPTION} to {value}, so each warning that carries a fact "
+                    f"is less than an error in its build.  Remove the value, or give the ledger a row with the reason "
+                    f"of a build that only observes its warnings",
+                    WERROR_OFF_KIND,
+                    preset.name,
+                )
+            )
     return found
 
 
@@ -579,10 +817,30 @@ def fast_math_findings(context: BuildContext) -> list[check_report.Finding]:
     """
     context.require_build()
     return [
-        *ledger_row_findings(context),
-        *compile_flag_findings(context),
+        *ledger_row_findings(context, FAST_MATH_BAN),
+        *compile_flag_findings(context, FAST_MATH_BAN),
         *link_flag_findings(context),
-        *preset_flag_findings(context),
+        *preset_flag_findings(context, FAST_MATH_BAN),
+    ]
+
+
+def warning_off_findings(context: BuildContext) -> list[check_report.Finding]:
+    """Give each flag of a compile and of a preset that stops a warning that carries a fact or makes it less than an
+    error, each compile under the warning floor, each preset that turns -Werror off, and each ledger row of an
+    incorrect shape.
+
+    The rule no-warning-off of the module text tells the rule.
+
+    Raises:
+        NotApplicable: If the call gives no build directory
+    """
+    context.require_build()
+    return [
+        *ledger_row_findings(context, WARNING_BAN),
+        *compile_flag_findings(context, WARNING_BAN),
+        *warning_floor_findings(context),
+        *preset_flag_findings(context, WARNING_BAN),
+        *werror_off_findings(context),
     ]
 
 
@@ -618,4 +876,5 @@ def plant_context(plant: Path, scratch: Path) -> BuildContext:
 RULES = {
     "no-unity-pch": meta_runner.Member(unity_findings),
     "no-ffast-math": meta_runner.Member(fast_math_findings),
+    "no-warning-off": meta_runner.Member(warning_off_findings),
 }

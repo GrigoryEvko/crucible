@@ -1,0 +1,4 @@
+# A row of the ledger admits -Wno-conversion on the compile of src/admitted.cpp, and that compile has the flag.  The
+# rule gives the finding, the ledger admits it, and the run gives no finding.
+format 1
+compile admitted.o src/admitted.cpp | g++ -Werror -Wall -Wconversion -Wsign-conversion -Wno-conversion -c src/admitted.cpp

@@ -1,0 +1,1 @@
+{"version": 6, "configurePresets": [{"name": "quiet", "cacheVariables": {"CMAKE_CXX_FLAGS": "-O2 -Wno-dangling-reference"}}]}

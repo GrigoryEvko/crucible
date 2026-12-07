@@ -1,0 +1,4 @@
+# The compile of src/x.cpp has -Wno-conversion after the flags of the floor, and GCC takes the last of the two.  The
+# rule gives one error.
+format 1
+compile x.o src/x.cpp | g++ -Werror -Wall -Wconversion -Wsign-conversion -Wno-conversion -c src/x.cpp
