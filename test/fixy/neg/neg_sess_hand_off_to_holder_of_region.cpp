@@ -38,8 +38,8 @@ int main() {
     namespace s = ::fixy::session;
     using namespace neg_sess_hand_off_to_holder_of_region_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto head = s::mint_permissioned_session<TakesParcel>(ctx, Wire{},
-                                                          ::foundation::permissions::mint_permission_root<Region>());
+    auto head = s::mint_permissioned_session<TakesParcel>(
+        ctx, Wire{}, s::mint_permission_hold(::foundation::permissions::mint_permission_root<Region>()));
     std::move(head).detach(s::detach_reason::TestInstrumentation{});
     return 0;
 }

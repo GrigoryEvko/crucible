@@ -295,7 +295,8 @@ concept Delegates = requires(H handle) { s::mint_delegated_session(std::move(han
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Brand = ::foundation::brand::brand_of_t<decltype(root)>;
-    auto handle = s::mint_permissioned_session<SendsRegion<Brand>>(ctx, Wire{}, std::move(root));
+    auto handle =
+        s::mint_permissioned_session<SendsRegion<Brand>>(ctx, Wire{}, s::mint_permission_hold(std::move(root)));
     static_assert(Delegates<decltype(handle)>, "a handle whose set holds a tag carries its token in its slots");
 
     auto parcel = s::mint_delegated_session(std::move(handle));
@@ -348,7 +349,8 @@ template <class Brand>
     auto [sender, recipient] =
         s::mint_test_channel<HandsRegion<Brand>>(ctx, SenderEndOf<Parcel>{&slot}, RecipientEndOf<Parcel>{&slot});
     static_assert(std::is_same_v<typename decltype(sender)::perm_set, fp::EmptyPermSet>);
-    auto inner = s::mint_permissioned_session<SendsRegion<Brand>>(ctx, Wire{}, std::move(root));
+    auto inner =
+        s::mint_permissioned_session<SendsRegion<Brand>>(ctx, Wire{}, s::mint_permission_hold(std::move(root)));
     auto sender_done = std::move(sender).send(s::mint_delegated_session(std::move(inner)), PutEndpoint<Parcel>{});
     static_assert(std::is_same_v<typename decltype(sender_done)::perm_set, fp::EmptyPermSet>,
                   "the sender holds no token of the endpoint, before the send and after it");

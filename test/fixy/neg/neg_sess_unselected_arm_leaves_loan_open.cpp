@@ -33,7 +33,7 @@ using Proto =
 int main() {
     using namespace unselected_arm_fixture;
     const eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
-    auto head = s::mint_permissioned_session<Proto>(ctx, Wire{}, mint_region_root());
+    auto head = s::mint_permissioned_session<Proto>(ctx, Wire{}, s::mint_permission_hold(mint_region_root()));
     auto at_end = std::move(head).select<0>([](Wire&, std::size_t) noexcept { return true; });
     auto [wire, token] = std::move(at_end).close();
     ::foundation::linear::drop(std::move(token));

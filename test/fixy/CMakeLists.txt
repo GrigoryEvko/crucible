@@ -3731,13 +3731,19 @@ fixy_neg_compile_test(neg_sess_permissioned_session_row_refused
   "CtxAdmitsPermission<typename std::remove_cvref<Tokens>::remove_cvref_t<Tokens>::tag_type, Ctx> && \\.\\.\\.\\) .with Tokens = \\{foundation::permissions::Permission<row_refused_fixture::DiskRegion, "
   "evaluated to .false.")
 fixy_neg_compile_test(neg_sess_permissioned_session_no_tokens
-  "no matching function for call to .mint_permissioned_session<no_tokens_fixture::SendsPing>\\(const foundation::effects::detail::ctx_witnesses::BgWitness&, no_tokens_fixture::Wire\\)"
+  "no matching function for call to .mint_permissioned_session<no_tokens_fixture::SendsPing>\\(const foundation::effects::detail::ctx_witnesses::BgWitness&, no_tokens_fixture::Wire, fixy::session::PermHold<foundation::permissions::PermSet<> >\\)"
   "sizeof \\.\\.\\. \\(Tokens \\.\\.\\.\\) != 0 .with Tokens = \\{\\}"
   "evaluated to .false.")
 fixy_neg_compile_test(neg_sess_permissioned_session_token_kept
   "use of deleted function .foundation::permissions::Permission<Tag, Brand>::Permission\\(const foundation::permissions::Permission<Tag, Brand>&\\) .with Tag = token_kept_fixture::Region"
   "duplicating creates two simultaneous owners of the same region"
-  "initializing argument 3 of .constexpr auto fixy::session::mint_permissioned_session")
+  "initializing argument 1 of .constexpr fixy::session::PermHold<foundation::permissions::PermSet<foundation::permissions::Permission<Tags, Brands>...> > fixy::session::mint_permission_hold")
+# The mint spends a hold whose set holds only tokens, so a hold that lent
+# its region and holds a loan state is refused.
+fixy_neg_compile_test(neg_sess_permissioned_session_hold_with_open_loan
+  "no matching function for call to .mint_permissioned_session<open_loan_fixture::SendsPing>"
+  "the expression .\\(IsPermission<Tokens> && \\.\\.\\.\\) .with Tokens = \\{fixy::session::LentOut<open_loan_fixture::Region, "
+  "evaluated to .false.")
 # The handle keeps the tokens of its set in its slots, and each step that
 # moves a token takes it out of the slots or puts it in.  A send takes no
 # marker and no token from the caller, a receive gives no token to the

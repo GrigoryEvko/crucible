@@ -40,7 +40,7 @@ int main() {
     namespace s = ::fixy::session;
     using namespace neg_sess_token_in_a_member_of_a_payload_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto head = s::mint_permissioned_session<SendsCarrier>(ctx, Wire{}, mint_region_root());
+    auto head = s::mint_permissioned_session<SendsCarrier>(ctx, Wire{}, s::mint_permission_hold(mint_region_root()));
     std::move(head).detach(s::detach_reason::TestInstrumentation{});
     return 0;
 }

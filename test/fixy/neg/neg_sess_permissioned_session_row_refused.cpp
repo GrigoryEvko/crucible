@@ -37,7 +37,8 @@ int main() {
     using namespace row_refused_fixture;
     const TestCtx test_ctx{eff::testing::test()};
     const eff::detail::ctx_witnesses::BgWitness drain_ctx{eff::testing::bg()};
-    auto head = s::mint_permissioned_session<SendsRegion>(drain_ctx, Wire{}, mint_disk_root(test_ctx));
+    auto head =
+        s::mint_permissioned_session<SendsRegion>(drain_ctx, Wire{}, s::mint_permission_hold(mint_disk_root(test_ctx)));
     std::move(head).detach(s::detach_reason::TestInstrumentation{});
     return 0;
 }

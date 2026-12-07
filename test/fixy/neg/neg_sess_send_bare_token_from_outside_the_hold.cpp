@@ -39,7 +39,8 @@ int main() {
     namespace fp = ::foundation::permissions;
     using namespace neg_sess_send_bare_token_from_outside_the_hold_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto sender = s::mint_permissioned_session<s::Send<Token, s::End>>(ctx, OneSlot{}, mint_region_root());
+    auto sender = s::mint_permissioned_session<s::Send<Token, s::End>>(ctx, OneSlot{},
+                                                                       s::mint_permission_hold(mint_region_root()));
     Token foreign = mint_region_root();
     auto done = std::move(sender).send(std::move(foreign), [](OneSlot& slot, Token& token) noexcept {
         ::foundation::linear::drop(std::move(token));

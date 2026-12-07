@@ -71,8 +71,8 @@ constexpr auto kForeground = ::foundation::effects::testing::foreground();
 using SendLoop = s::Loop<s::Send<Item, s::Continue>>;
 
 using EmptySetLoopHandle = decltype(s::mint_session<SendLoop>(kForeground, std::declval<FakeChannel>()));
-using PermittedLoopHandle = decltype(s::mint_permissioned_session<SendLoop>(kForeground, std::declval<FakeChannel>(),
-                                                                            perm::mint_permission_root<BenchRegion>()));
+using PermittedLoopHandle = decltype(s::mint_permissioned_session<SendLoop>(
+    kForeground, std::declval<FakeChannel>(), s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 
 static_assert(sizeof(PermittedLoopHandle) == sizeof(EmptySetLoopHandle),
               "a permission set must take no storage in the handle");
@@ -203,7 +203,8 @@ template <CallerForm Form, typename Handle>
 [[nodiscard]] bench::Report permitted_send_local() {
     return send_loop<CallerForm::LocalHandle>(
         "send, one permission in the set, local handle (64 sends a body)",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{}, perm::mint_permission_root<BenchRegion>()));
+        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+                                               s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 [[nodiscard]] bench::Report empty_set_send_in_caller_memory() {
@@ -214,7 +215,8 @@ template <CallerForm Form, typename Handle>
 [[nodiscard]] bench::Report permitted_send_in_caller_memory() {
     return send_loop<CallerForm::CallerMemory>(
         "send, one permission in the set, handle in caller memory",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{}, perm::mint_permission_root<BenchRegion>()));
+        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+                                               s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 [[nodiscard]] bench::Report empty_set_send_pinned() {
@@ -225,7 +227,8 @@ template <CallerForm Form, typename Handle>
 [[nodiscard]] bench::Report permitted_send_pinned() {
     return send_loop<CallerForm::PinnedHandle>(
         "send, one permission in the set, pinned handle (64 sends a body)",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{}, perm::mint_permission_root<BenchRegion>()));
+        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+                                               s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 [[nodiscard]] bench::Report empty_set_pin_alone() {
@@ -236,7 +239,8 @@ template <CallerForm Form, typename Handle>
 [[nodiscard]] bench::Report permitted_pin_alone() {
     return send_loop<CallerForm::PinAlone>(
         "pin and turn back, one permission in the set, no send",
-        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{}, perm::mint_permission_root<BenchRegion>()));
+        s::mint_permissioned_session<SendLoop>(kForeground, FakeChannel{},
+                                               s::mint_permission_hold(perm::mint_permission_root<BenchRegion>())));
 }
 
 // Prints the time of one send of a row: the time of a body over the sends of

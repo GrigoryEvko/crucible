@@ -3204,20 +3204,18 @@ public:
                          ::foundation::permissions::EmptyPermSet>(std::forward<Resource>(r), no_slots_{}, site);
     }
 
-    // mint_permissioned_session: consumes one token for each tag, and
-    // opens the session with the set of those tokens, each with its brand.
-    // The first handle keeps the tokens in its slots, so the set of the handle
-    // and its tokens are one ledger from the first step on.
-    template <typename Proto, AbandonmentPolicy Policy, typename Ctx, typename Resource, typename... Tags,
-              typename... Brands>
-        requires CtxFitsPermissionedSession<Ctx, Proto, Resource,
-                                            ::foundation::permissions::Permission<Tags, Brands>...>
+    // mint_permissioned_session: spends a hold of tokens, and opens the
+    // session with the set of those tokens, each with its brand.  The first
+    // handle keeps the tokens in the slots of the hold, so the set of the
+    // handle and its tokens are one ledger from the first step on.
+    template <typename Proto, AbandonmentPolicy Policy, typename Ctx, typename Resource, typename... Tokens>
+        requires CtxFitsPermissionedSession<Ctx, Proto, Resource, Tokens...>
     [[nodiscard]] static constexpr auto
-    open_permissioned(Ctx const&, Resource resource,
-                      ::foundation::permissions::Permission<Tags, Brands>... tokens) noexcept {
-        using Set = ::foundation::permissions::PermSet<::foundation::permissions::Permission<Tags, Brands>...>;
-        return open_end_<Proto, detail::one_end_peer, Resource, Resource, Policy, Set>(
-            std::forward<Resource>(resource), HoldFactory::slots_of(std::move(tokens)...), MintSite{});
+    open_permissioned(Ctx const&, Resource resource, PermHold<::foundation::permissions::PermSet<Tokens...>>&& hold,
+                      MintSite site) noexcept {
+        return open_end_<Proto, detail::one_end_peer, Resource, Resource, Policy,
+                         ::foundation::permissions::PermSet<Tokens...>>(std::forward<Resource>(resource),
+                                                                        HoldFactory::slots_of(std::move(hold)), site);
     }
 
     // mint_substrate_session of fixy/channels/SubstrateSessionBridge.h and

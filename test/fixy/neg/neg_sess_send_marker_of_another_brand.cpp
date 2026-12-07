@@ -37,7 +37,7 @@ int main() {
     namespace types = neg_sess_send_marker_of_another_brand_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto sender = types::s::mint_permissioned_session<types::s::Send<types::Message, types::s::End>>(
-        ctx, types::Mailbox{}, types::fp::mint_permission_root<types::Region>());
+        ctx, types::Mailbox{}, types::s::mint_permission_hold(types::fp::mint_permission_root<types::Region>()));
     static_cast<void>(sender);
     return 0;
 }

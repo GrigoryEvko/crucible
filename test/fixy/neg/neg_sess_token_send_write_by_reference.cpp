@@ -35,7 +35,8 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Token = decltype(root);
-    auto sender = s::mint_permissioned_session<s::Send<Token, s::End>>(ctx, Wire{}, std::move(root));
+    auto sender =
+        s::mint_permissioned_session<s::Send<Token, s::End>>(ctx, Wire{}, s::mint_permission_hold(std::move(root)));
     auto sender_done = std::move(sender).send([](Wire& wire, Token& /*token*/) noexcept -> bool {
         wire.tokens = 1;
         return true;

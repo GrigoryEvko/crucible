@@ -103,7 +103,8 @@ template <template <class, class, class> class Marker>
     auto root = fp::mint_permission_root<Region>();
     using Brand = ::foundation::brand::brand_of_t<decltype(root)>;
     using Message = Marker<int, Region, Brand>;
-    auto sender = s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, Mailbox<Message>{}, std::move(root));
+    auto sender = s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, Mailbox<Message>{},
+                                                                         s::mint_permission_hold(std::move(root)));
     static_assert(std::is_same_v<typename decltype(sender)::perm_set, HoldsRegion<Brand>>);
     auto sender_done = std::move(sender).send(value, PutMessage<Message>{});
     static_assert(std::is_same_v<typename decltype(sender_done)::perm_set, NoTags>,
@@ -171,8 +172,8 @@ template <class Message>
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Message = s::Transferable<int, Region, ::foundation::brand::brand_of_t<decltype(root)>>;
-    auto sender =
-        s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, SlowBox<Message>{.refusals = 2}, std::move(root));
+    auto sender = s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, SlowBox<Message>{.refusals = 2},
+                                                                         s::mint_permission_hold(std::move(root)));
     auto sender_done = std::move(sender).send(11, PutSlowly<Message>{});
     static_assert(std::is_same_v<typename decltype(sender_done)::perm_set, NoTags>);
     SlowBox<Message> wire = std::move(sender_done).close();
@@ -190,8 +191,8 @@ template <class Message>
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Message = s::Transferable<int, Region, ::foundation::brand::brand_of_t<decltype(root)>>;
-    auto sender =
-        s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, SlowBox<Message>{.refusals = 2}, std::move(root));
+    auto sender = s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, SlowBox<Message>{.refusals = 2},
+                                                                         s::mint_permission_hold(std::move(root)));
     int stop_tests = 0;
     auto sent = s::HandleFactory::send(std::move(sender), 12, PutSlowly<Message>{}, [&stop_tests]() noexcept {
         ++stop_tests;
@@ -214,8 +215,8 @@ template <class Message>
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Message = s::Transferable<int, Region, ::foundation::brand::brand_of_t<decltype(root)>>;
-    auto sender =
-        s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, SlowBox<Message>{.refusals = 100}, std::move(root));
+    auto sender = s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, SlowBox<Message>{.refusals = 100},
+                                                                         s::mint_permission_hold(std::move(root)));
     int stop_tests = 0;
     auto sent = s::HandleFactory::send(std::move(sender), 13, PutSlowly<Message>{},
                                        [&stop_tests]() noexcept { return ++stop_tests == 3; });
@@ -306,7 +307,8 @@ void end_lender(Handle lender_done) noexcept {
     using Lends = s::Send<Lend, s::Recv<Release, s::End>>;
     using Borrows = s::Recv<Lend, s::Send<Release, s::End>>;
     using Wire = LoanWire<Brand>;
-    auto lender = s::mint_permissioned_session<Lends>(ctx, Wire{.region_value = 40}, std::move(root));
+    auto lender =
+        s::mint_permissioned_session<Lends>(ctx, Wire{.region_value = 40}, s::mint_permission_hold(std::move(root)));
     auto lender_waits = std::move(lender).send(1, PutLend<Brand>{});
     static_assert(
         fp::perm_set_equal(^^typename decltype(lender_waits)::perm_set, ^^fp::PermSet<s::LentOut<Region, Brand>>),
@@ -377,8 +379,8 @@ template <ReleaseOrder order, class... First>
     using Brand = ::foundation::brand::brand_of_t<decltype(root)>;
     using Lend = s::Borrowed<int, Region, Brand>;
     using Release = s::Released<int, Region, Brand>;
-    auto lender =
-        s::mint_permissioned_session<s::Send<Lend, s::Recv<Release, s::End>>>(ctx, LoanWire<Brand>{}, std::move(root));
+    auto lender = s::mint_permissioned_session<s::Send<Lend, s::Recv<Release, s::End>>>(
+        ctx, LoanWire<Brand>{}, s::mint_permission_hold(std::move(root)));
     auto lender_waits = std::move(lender).send(1, PutLend<Brand>{});
     auto borrower = s::mint_session<s::Recv<Lend, s::Send<Release, s::End>>>(ctx, LoanWire<Brand>{});
     carry(lender_waits.resource().lent, borrower.resource().lent);

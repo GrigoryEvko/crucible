@@ -1353,6 +1353,16 @@ public:
         return HoldSlots<Set>{detail::hold_from_slots{}, typename HoldSlots<Set>::parts_type{std::move(tokens)...}};
     }
 
+    // Spends a live hold whose set holds only tokens, and gives its slots,
+    // for the first handle of a permissioned session.  A hold with an open
+    // loan or a share holds an element that is no token, and it stays out.
+    template <class... Tokens>
+        requires(::foundation::permissions::IsPermission<Tokens> && ...)
+    [[nodiscard]] static constexpr HoldSlots<::foundation::permissions::PermSet<Tokens...>>
+    slots_of(PermHold<::foundation::permissions::PermSet<Tokens...>>&& hold) noexcept {
+        return spend_(std::move(hold));
+    }
+
     // The slots of a set under another spelling of the same set.  A step
     // of a payload that moves nothing gives its next handle the set that
     // the delta of the payload spells.

@@ -31,7 +31,7 @@ using Forever = s::Loop<s::Send<Token, s::Continue>>;
 int main() {
     using namespace loop_iteration_fixture;
     const eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
-    auto head = s::mint_permissioned_session<Forever>(ctx, Wire{}, mint_region_root());
+    auto head = s::mint_permissioned_session<Forever>(ctx, Wire{}, s::mint_permission_hold(mint_region_root()));
     std::move(head).detach(s::detach_reason::InfiniteLoopProtocol{});
     return 0;
 }

@@ -4,7 +4,8 @@
 // session, and the door of the mints of fixy/session/Handle.h opens the
 // session.
 //
-// mint_permissioned_session consumes a token for each tag of its set.
+// mint_permissioned_session spends a hold of a token for each tag of its
+// set.
 // mint_forked_channel makes a channel and starts its two sides on two
 // threads, and mint_test_channel gives a test the two ends of a channel.
 // mint_session and with_session of fixy/session/Entry.h open a session
@@ -34,8 +35,8 @@ namespace fixy::session {
 //
 // The permission set of a handle names the regions whose tokens its
 // messages can move.  mint_session starts with the empty set.
-// mint_permissioned_session consumes one token for each tag, and starts
-// the session with the set of those tokens.  Each element of the set is the
+// mint_permissioned_session spends a hold of one token for each tag, and
+// starts the session with the set of those tokens.  Each element of the set is the
 // type of its token, with its brand (fixy/session/Classification.h).  It
 // returns the first handle, which carries the set as a type and keeps the
 // tokens in its slots.  Each step that moves a token takes it out of the
@@ -56,19 +57,21 @@ namespace fixy::session {
 // asks for one token or more.  mint_session of fixy/session/Entry.h reads
 // the same concept with no token.
 //
-// The tokens are the last parameters, so the mint cannot take a site after
-// them.  The session records a site in the door of the mints of
-// fixy/session/Handle.h.
+// The tokens come in one PermHold of fixy/session/Flow.h, which
+// mint_permission_hold makes from the tokens.  A hold whose set holds an
+// open loan or a share holds an element that is no token, and the gate
+// refuses it.  So the site of the mint is the last parameter, as for each
+// other mint, and the session records the place of the call of the mint.
 // Complexity: linear in the size of the protocol, at compile time.
 
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource,
-          typename... Tags, typename... Brands>
-    requires CtxFitsPermissionedSession<Ctx, Proto, Resource, ::foundation::permissions::Permission<Tags, Brands>...>
-[[nodiscard]] constexpr auto
-mint_permissioned_session(Ctx const& ctx, Resource resource,
-                          ::foundation::permissions::Permission<Tags, Brands>... tokens) noexcept {
+          typename... Tokens>
+    requires CtxFitsPermissionedSession<Ctx, Proto, Resource, Tokens...>
+[[nodiscard]] constexpr auto mint_permissioned_session(Ctx const& ctx, Resource resource,
+                                                       PermHold<::foundation::permissions::PermSet<Tokens...>> hold,
+                                                       MintSite site = {}) noexcept {
     return detail::late_door_t<SessionMintDoor, Proto>::template open_permissioned<Proto, Policy>(
-        ctx, std::forward<Resource>(resource), std::move(tokens)...);
+        ctx, std::forward<Resource>(resource), std::move(hold), site);
 }
 
 // ── Channels ─────────────────────────────────────────────────────────

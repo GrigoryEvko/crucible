@@ -30,7 +30,7 @@ using SendsTwice = s::Send<Token, s::Send<Token, s::End>>;
 int main() {
     using namespace flow_open_fixture;
     const eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
-    auto head = s::mint_permissioned_session<SendsTwice>(ctx, Wire{}, mint_region_root());
+    auto head = s::mint_permissioned_session<SendsTwice>(ctx, Wire{}, s::mint_permission_hold(mint_region_root()));
     std::move(head).detach(s::detach_reason::TestInstrumentation{});
     return 0;
 }

@@ -731,7 +731,8 @@ static_assert(!::fixy::CarrierDeclaresViewState<AtSend, int>, "a tag outside the
     auto root = ::foundation::permissions::mint_permission_root<Region>();
     using RootSet = ::foundation::permissions::PermSet<
         ::foundation::permissions::Permission<Region, ::foundation::brand::brand_of_t<decltype(root)>>>;
-    auto head = s::mint_permissioned_session<Forever, s::check::Enforced>(ctx, ValueWire{}, std::move(root));
+    auto head = s::mint_permissioned_session<Forever, s::check::Enforced>(ctx, ValueWire{},
+                                                                          s::mint_permission_hold(std::move(root)));
     static_assert(std::is_same_v<typename decltype(head)::perm_set, RootSet>);
     static_assert(std::is_same_v<typename decltype(head)::loop_ctx, s::detail::PermLoopFrame<Forever, RootSet>>);
     for (int round = 0; round < 3; ++round) {
@@ -820,8 +821,13 @@ struct TokenWire {
     auto root = ::foundation::permissions::mint_permission_root<Region>();
     using RootToken = decltype(root);
     using Wire = TokenWire<RootToken>;
-    auto sender =
-        s::mint_permissioned_session<s::Send<RootToken, s::End>, s::check::Enforced>(ctx, Wire{}, std::move(root));
+    auto sender = s::mint_permissioned_session<s::Send<RootToken, s::End>, s::check::Enforced>(
+        ctx, Wire{}, s::mint_permission_hold(std::move(root)));
+    // The record of the session keeps the site of the call of the mint, and
+    // no line of the base.
+    const s::watch::record_site site = s::watch::site_of(sender.watch_endpoint());
+    const bool names_this_file = site.file.is_some_and(
+        [](::foundation::core::StaticText file) noexcept { return file.view() == ::fixy::TextView{__FILE__}; });
     auto sender_done = std::move(sender).send([](Wire& w, RootToken&& token) noexcept -> ::fixy::Option<RootToken> {
         static_cast<void>(w.slot.append(std::move(token)).expect("the wire is empty"));
         return ::fixy::none;
@@ -839,7 +845,7 @@ struct TokenWire {
                   "the token leaves the session with the brand of its root");
     ::foundation::linear::drop(std::move(token));
     std::move(back.slot).expect_empty("the receive takes the token off the wire");
-    return 0;
+    return names_this_file ? 0 : 1;
 }
 
 // ── Runtime: the two channel mints ───────────────────────────────────

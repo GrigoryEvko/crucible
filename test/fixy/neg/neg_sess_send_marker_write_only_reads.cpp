@@ -36,7 +36,8 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto root = fp::mint_permission_root<Region>();
     using Message = s::Transferable<int, Region, ::foundation::brand::brand_of_t<decltype(root)>>;
-    auto sender = s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, Wire{}, std::move(root));
+    auto sender =
+        s::mint_permissioned_session<s::Send<Message, s::End>>(ctx, Wire{}, s::mint_permission_hold(std::move(root)));
     auto sender_done = std::move(sender).send(1, [](Wire& wire, Message& message) noexcept -> bool {
         wire.value = message.peek();
         return true;

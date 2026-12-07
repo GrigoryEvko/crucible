@@ -43,7 +43,7 @@ int main() {
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(channel_root());
     c::with_producer(channel, std::move(tokens.at(::foundation::core::index<0>())), [&ctx](auto producer) noexcept {
         auto session = s::mint_permissioned_session<s::Loop<s::Send<long, s::Continue>>>(
-            ctx, std::move(producer), perm::mint_permission_root<Region>());
+            ctx, std::move(producer), s::mint_permission_hold(perm::mint_permission_root<Region>()));
         std::move(session).detach(s::detach_reason::TestInstrumentation{});
     });
     return 0;
