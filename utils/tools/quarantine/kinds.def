@@ -242,8 +242,9 @@ CRUCIBLE_KIND(forged_tag, "forged-tag", quarantine, each_mode, place, directory,
 // expression.cpp).
 CRUCIBLE_KIND(enum_cast, "enum-cast", quarantine, by_rule, place, directory, no_owner)
 // A sum or a product of an unsigned type of 64 bits with no constant operand,
-// as the size argument of a door of a size-door row or as the index of a
-// subscript of a class of a base file, in a quarantined file.  The argument
+// as the size argument of a door of a size-door row, as the number of a count
+// of elements (ElementCount{a * b}), or as the index of a subscript of a class
+// of a base file, in a quarantined file.  The argument
 // can pass through conversions and one const local.  A sum or a product that
 // wraps gives a wrong size or a wrong index with no report.  The entity is
 // the door and the operator (the raw sizes of expression.cpp).

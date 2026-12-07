@@ -266,8 +266,13 @@
 //
 // Raw sizes (the rule quarantine)
 //     A size door takes a size or an index as one argument: a function of a
-//     size-door row of the rule table, at the position of its row, and the
-//     subscript operator of a class of a base file, at its index.  A sum or a
+//     size-door row of the rule table, at the position of its row, the
+//     constructor of a count of elements (a Quantity of the unit Element,
+//     such as ElementCount) from its number, and the subscript operator of a
+//     class of a base file, at its index.  So each door that takes an
+//     ElementCount reads its count at the constructor, and the pattern of a
+//     template keeps ElementCount{a * b} as a functional cast that the walk
+//     reads the same way.  A sum or a
 //     product of an unsigned type of 64 bits with no constant operand as that
 //     argument is the kind raw-size-arithmetic, in a quarantined file only.
 //     Such a sum can wrap with no report, and the door then sizes an
@@ -412,6 +417,9 @@ struct Names {
     // The last name of the function of each primitive row, which a call
     // compares before it makes a qualified name (the grants).
     std::unordered_set<tree> primitive_last_names;
+    // The name of the template Quantity of foundation/core/Quantity.h, whose
+    // instance with the unit Element is a count of elements (the raw sizes).
+    tree quantity = NULL_TREE;
 };
 
 Names names;
@@ -2457,10 +2465,41 @@ void collect_macro_facts(tree node, location_t location) {
 
 // ── The raw sizes (the rule quarantine) ─────────────────────────────────
 
+// True when TYPE is a Quantity of foundation/core/Quantity.h whose unit is
+// unit::Element, such as ElementCount: a count of elements (the raw sizes).
+// A class that is no instance of a template named Quantity costs one compare.
+bool is_element_quantity(tree type) {
+    type = type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(type) == NULL_TREE) {
+        return false;
+    }
+    tree template_decl = CLASSTYPE_TI_TEMPLATE(type);
+    tree arguments = INNERMOST_TEMPLATE_ARGS(CLASSTYPE_TI_ARGS(type));
+    if (template_decl == NULL_TREE || DECL_NAME(template_decl) != names.quantity || arguments == NULL_TREE
+        || TREE_VEC_LENGTH(arguments) < 1) {
+        return false;
+    }
+    tree unit = TREE_VEC_ELT(arguments, 0);
+    return TYPE_P(unit) && TYPE_NAME(unit) != NULL_TREE && qualified_name(template_decl) == "foundation::core::Quantity"
+        && qualified_name(TYPE_NAME(unit)) == "foundation::core::unit::Element";
+}
+
+// The entity of a finding of the kind raw-size-arithmetic at the number of a
+// count of elements of the type TYPE: the class and the operator.
+std::string count_entity(tree type, const char* operation) {
+    return qualified_name(TYPE_MAIN_DECL(TYPE_MAIN_VARIANT(type))) + " (" + operation + ")";
+}
+
 // The place of the size or index argument of FUNCTION, from 0 and with no
 // object of a member function, or -1 when FUNCTION is no size door (the raw
-// sizes).  A function whose last name no size-door row has costs one lookup.
+// sizes).  The constructor of a count of elements from its number is a size
+// door, so each door that takes an ElementCount reads its count there.  A
+// function whose last name no size-door row has costs one lookup.
 int size_argument_of(tree function) {
+    if (DECL_CONSTRUCTOR_P(function) && is_element_quantity(DECL_CONTEXT(function))) {
+        tree first = FUNCTION_FIRST_USER_PARM(function);
+        return first != NULL_TREE && INTEGRAL_TYPE_P(TREE_TYPE(first)) ? 0 : -1;
+    }
     if (names.size_door_last_names.count(DECL_NAME(function)) != 0) {
         std::string const name = qualified_name(function);
         for (const SizeDoorRow& row : state.table.size_doors) {
@@ -2597,7 +2636,37 @@ void check_raw_size(tree call, location_t location, const BodyWalk& walk) {
         return;
     }
     if (const char* operation = raw_size_operation(argument_at(call, position), walk, false)) {
-        record(Kind::raw_size_arithmetic, location, qualified_name(door) + " (" + operation + ")");
+        bool const is_count = DECL_CONSTRUCTOR_P(door);
+        record(Kind::raw_size_arithmetic, location,
+               is_count ? count_entity(DECL_CONTEXT(door), operation) : qualified_name(door) + " (" + operation + ")");
+    }
+}
+
+// A sum or a product of the kind raw-size-arithmetic as the one value of a
+// functional cast to a count of elements, in a quarantined file (the raw
+// sizes).  The pattern of a template keeps ElementCount{a * b} with a
+// dependent operand as a functional cast or as a braced list of the type, and
+// a body that is no template holds a call of the constructor, which
+// check_raw_size reads.
+void check_raw_count(tree node, location_t location, const BodyWalk& walk) {
+    if (!is_element_quantity(TREE_TYPE(node)) || !is_quarantined(location)) {
+        return;
+    }
+    tree value = node;
+    if (TREE_CODE(node) == CAST_EXPR) {
+        tree operands = TREE_OPERAND(node, 0);
+        value = operands != NULL_TREE && TREE_CODE(operands) == TREE_LIST && TREE_CHAIN(operands) == NULL_TREE
+                  ? TREE_VALUE(operands)
+                  : operands;
+    }
+    if (value != NULL_TREE && TREE_CODE(value) == CONSTRUCTOR) {
+        value = CONSTRUCTOR_NELTS(value) == 1 ? CONSTRUCTOR_ELT(value, 0)->value : NULL_TREE;
+    }
+    if (value == NULL_TREE || TREE_CODE(value) == TREE_LIST) {
+        return;
+    }
+    if (const char* operation = raw_size_operation(value, walk, false)) {
+        record(Kind::raw_size_arithmetic, location, count_entity(TREE_TYPE(node), operation));
     }
 }
 
@@ -2935,6 +3004,9 @@ void check_named_operands(tree node, location_t location) {
 // The expression shapes of the rules of the proof routes and the refined
 // parameters at one node.
 void check_expression_rules(tree node, BodyWalk& walk) {
+    if (TREE_CODE(node) == CAST_EXPR || TREE_CODE(node) == CONSTRUCTOR) {
+        check_raw_count(node, EXPR_P(node) && EXPR_HAS_LOCATION(node) ? EXPR_LOCATION(node) : walk.last, walk);
+    }
     switch (TREE_CODE(node)) {
         case NOP_EXPR:
         case CONVERT_EXPR:
@@ -3697,6 +3769,7 @@ void register_expressions(const char* plugin_name) {
     names.refinement = get_identifier("Refinement");
     names.decide = get_identifier("decide");
     names.syscall = get_identifier("syscall");
+    names.quantity = get_identifier("Quantity");
     for (const CiteRow& cite : state.table.cites) {
         for (const std::string& procedure : cite.procedures) {
             names.cited.insert(get_identifier(procedure.c_str()));

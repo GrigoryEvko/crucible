@@ -650,12 +650,9 @@ deny exit exit_group | an exit with no run of the exit handlers of the C library
 
 # The doors that take a size or an index of the rule quarantine.  A raw sum or
 # product of two unsigned words as such an argument can wrap with no report,
-# so a quarantined file computes it with the strict family.
-size-door foundation::core::mint_heap_array 1 | the count of the elements of a new HeapArray, which sizes its allocation
-size-door foundation::core::mint_heap_array_with 1 | the count of the elements of a new HeapArray, which sizes its allocation
-size-door foundation::core::mint_heap_array_zeroed 1 | the count of the elements of a new HeapArray, which sizes its allocation
-size-door foundation::core::mint_heap_array_written 1 | the count of the elements of a new HeapArray, which sizes its allocation
-size-door foundation::core::mint_masked_array 1 | the count of the elements of a new MaskedArray, which sizes its allocation
+# so a quarantined file computes it with the strict family.  A door that takes
+# an ElementCount needs no row: the plugin reads the constructor of each count
+# of elements as a size door.
 size-door foundation::core::Index::check 0 | the raw position that the check compares with the count of the Index
 
 # The witness rows.  Each class of the base that attests to a fact that it

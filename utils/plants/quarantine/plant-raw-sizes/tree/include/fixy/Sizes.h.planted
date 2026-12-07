@@ -33,3 +33,32 @@ constexpr Room mint_square(Count side) { return mint_room<int>(0, side * side); 
 constexpr Count measure(Count value) { return value; }
 
 }  // namespace fixy
+
+// A count of elements of the shape of foundation/core/Quantity.h: a Quantity
+// of the unit Element.  Its constructor from a number is a size door, so a
+// door that takes the count, such as mint_counted, needs no row.
+namespace foundation::core {
+
+namespace unit {
+struct Element {};
+}  // namespace unit
+
+template <class UnitTag, class Rep>
+class Quantity {
+public:
+    constexpr explicit Quantity(Rep value) : value_{value} {}
+    constexpr Rep raw() const { return value_; }
+
+private:
+    Rep value_ = 0;
+};
+
+using ElementCount = Quantity<unit::Element, decltype(sizeof(0))>;
+
+}  // namespace foundation::core
+
+namespace fixy {
+
+constexpr Room mint_counted(::foundation::core::ElementCount count) { return Room{count.raw()}; }
+
+}  // namespace fixy
