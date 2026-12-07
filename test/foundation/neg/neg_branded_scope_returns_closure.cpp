@@ -1,8 +1,7 @@
 // The body of a branded scope gives a closure that captures a BrandedIndex.
-// The type of a closure has no template argument, so the gate of the mint
-// does not see the brand in it, and the index leaves the scope of its view.
-// The rule brand-escape refuses each result of a scope mint that holds its
-// own scope brand, also in a capture of a closure.
+// The type of a closure has no template argument, but the gate of the mint
+// (LeavesScope of foundation/core/ScopeMint.h) reads the captures of a
+// closure, so the index cannot leave the scope of its view.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>

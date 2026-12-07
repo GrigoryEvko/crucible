@@ -6786,14 +6786,30 @@ foundation_neg_compile_test(neg_core_branded_index_of_other_scope
 
 # The brand of a branded scope is a scope brand, so no value of it outlives a
 # call of the mint: the rule brand-escape refuses a static local of the body
-# that keeps an index for the next call, and a result that holds an index in a
-# capture of a closure, which the gate of the mint does not see.
+# that keeps an index for the next call.  The gate of the mint (LeavesScope of
+# foundation/core/ScopeMint.h) refuses a result that holds an index in a
+# capture of a closure.
 foundation_neg_compile_test(neg_branded_scope_static_local
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
   "KeepsLastIndex::operator\\(\\): kept")
 foundation_neg_compile_test(neg_branded_scope_returns_closure
-  "a scope mint gives a result that holds its own scope brand"
-  "foundation::core::mint_branded_scope: the result .anonymous.::ReturnsClosure::operator\\(\\)")
+  "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, [0-9]+>, .anonymous.::ReturnsClosure\\)."
+  "required for the satisfaction of .LeavesScope<")
+# The gate of the mint reads the fields of a local class that the body gives,
+# and it refuses the body before the return type of the mint reads the result.
+foundation_neg_compile_test(neg_branded_scope_returns_local_class
+  "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, [0-9]+>, .anonymous.::ReturnsLocalClass\\)."
+  "required for the satisfaction of .LeavesScope<")
+# The return type scope_result_t of foundation/core/ScopeMint.h refuses a
+# result that holds the brand of the mint, directly or at a depth of the
+# template arguments, when the own gate of the mint states nothing about its
+# result.
+foundation_neg_compile_test(neg_scope_mint_result_holds_brand
+  "scope_result_t: the result of a scope mint holds the brand of the mint"
+  "neg_scope_mint_result_holds_brand\\.cpp:[0-9]+:[0-9]+:   required from here")
+foundation_neg_compile_test(neg_scope_mint_result_names_brand_deep
+  "scope_result_t: the result of a scope mint holds the brand of the mint"
+  "neg_scope_mint_result_names_brand_deep\\.cpp:[0-9]+:[0-9]+:   required from here")
 
 # The door of a strided view takes sizes and strides of std::size_t, of one
 # rank.  An int can be negative, and two fixed extents that differ name no
