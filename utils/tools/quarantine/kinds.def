@@ -497,9 +497,6 @@ CRUCIBLE_KIND(combine_outside_home, "combine-outside-home", home, by_rule, entit
 CRUCIBLE_KIND(combine_second_body, "second-body", home, by_rule, entity, directory, no_owner)
 // A declaration with a name that holds combine_ids and more.
 CRUCIBLE_KIND(combine_derived_name, "derived-name", home, by_rule, entity, directory, no_owner)
-// A specialization of the template of a split row that is not in the file
-// that defines each of its arguments, and not in a path of its row.
-CRUCIBLE_KIND(split_away_from_arguments, "away-from-arguments", home, by_rule, entity, directory, no_owner)
 // A specialization of a template of a trait row, or a declaration of a
 // namespace of a trait row, outside its home.
 CRUCIBLE_KIND(trait_outside_home, "outside-home", home, by_rule, entity, directory, no_owner)

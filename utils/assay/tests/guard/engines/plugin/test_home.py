@@ -39,7 +39,7 @@ RULE = home.RULE
 REGISTRY_ROWS = (
     (
         "rule home engine=plugin scope=tracked ledger=count kinds=outside-home,federation-outside-home,"
-        "owner-outside-home,combine-outside-home,second-body,derived-name,away-from-arguments,open-read,at-home "
+        "owner-outside-home,combine-outside-home,second-body,derived-name,open-read,at-home "
         "doc=XVI | a planted rule home | move the site to its home"
     ),
 )
@@ -212,10 +212,6 @@ def message_cases(expect: testing.Expect) -> None:
     expect(
         "a host owner with no row of its own asks for a row",
         "no home row names it" in text_of(home.Kind.OWNER_OUTSIDE_HOME, "foundation::effects::host::Forged"),
-    )
-    expect(
-        "a split away from its tags asks for the file of its tags",
-        "the file that defines its tags" in text_of(home.Kind.AWAY_FROM_ARGUMENTS, "planted::can_split_into"),
     )
     expect(
         "each kind of the rule has a text of its own",

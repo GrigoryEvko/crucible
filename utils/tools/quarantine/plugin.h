@@ -724,13 +724,12 @@ enum class HomeClass : std::uint8_t {
     federation,
     owner,
     combine,
-    split,
     trait,
 };
 
 // The word of each class in a home row, in the order of the enumeration.
 inline constexpr HomeClass kHomeClasses[] = {HomeClass::federation, HomeClass::owner, HomeClass::combine,
-                                             HomeClass::split, HomeClass::trait};
+                                             HomeClass::trait};
 
 inline const char* home_class_name(HomeClass home_class) {
     switch (home_class) {
@@ -740,21 +739,18 @@ inline const char* home_class_name(HomeClass home_class) {
             return "owner";
         case HomeClass::combine:
             return "combine";
-        case HomeClass::split:
-            return "split";
         case HomeClass::trait:
             return "trait";
     }
     return "unknown";
 }
 
-// One home row or home-args row of the family home (home.cpp, the rows).  The
-// entity is a qualified name, or one name for each namespace of that name.
+// One home row of the family home (home.cpp, the rows).  The entity is a
+// qualified name, or one name for each namespace of that name.
 struct HomeRow {
     HomeClass home_class = HomeClass::trait;
     std::string entity;
     bool is_one_name = false;  // the entity names each namespace of that name
-    bool is_args = false;  // a home-args row
     std::vector<std::string> paths;
     int line = 0;
 };

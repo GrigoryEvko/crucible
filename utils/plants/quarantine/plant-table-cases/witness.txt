@@ -6,7 +6,7 @@
 
 table-unit plant_std.cpp
 
-table tables/an-unknown-row-kind.txt refused 1 | the row kind is unknown; the kinds are layer, allow, door, admit, quarantine, host, kernel, enforce, language, seal, heavy, light, cite, grant, home, home-args, witness, owner, syscall, primitive, deny, linear-door, size-door and region
+table tables/an-unknown-row-kind.txt refused 1 | the row kind is unknown; the kinds are layer, allow, door, admit, quarantine, host, kernel, enforce, language, seal, heavy, light, cite, grant, home, witness, owner, syscall, primitive, deny, linear-door, size-door and region
 table tables/a-host-row-with-no-reason.txt refused 1 | a host row is 'host PATH... \| REASON', with each PATH of a host build tool that links a foreign API, and the reason is necessary
 table tables/a-kernel-row-with-a-path-of-the-build-directory.txt refused 1 | a kernel row is 'kernel PATH... \| REASON', with each PATH of kernel C that a different compiler compiles, and the reason is necessary
 table tables/an-exempt-path-in-the-base.txt refused 2 | the path a/tool/ of an exempt row holds a file of the base, and the base is never exempt
@@ -76,11 +76,10 @@ table tables/a-witness-header-with-no-angle-brackets.txt refused 1 | a witness r
 table tables/a-witness-row-with-an-empty-expression.txt refused 1 | a witness row is 'witness HEADER REFUSAL \| TYPE \| EXPRESSION', with the HEADER of the type in angle brackets, a REFUSAL of private, deleted or no-match, the class TYPE with its template arguments, and the expression of a forger
 table tables/a-class-with-two-witness-rows.txt refused 2 | the class fixy::Door has a second witness row, and its first witness row is on line 1
 table tables/witness-rows-accepted.txt accepted
-table tables/a-home-row-with-no-reason.txt refused 1 | a home row is 'home CLASS ENTITY [PATH...] \| REASON', and a home-args row is 'home-args CLASS ENTITY [PATH...] \| REASON'.  CLASS is a class of the rule home, ENTITY is a qualified name or one name, and the reason is necessary
-table tables/a-home-row-with-no-entity.txt refused 1 | a home row is 'home CLASS ENTITY [PATH...] \| REASON', and a home-args row is 'home-args CLASS ENTITY [PATH...] \| REASON'.  CLASS is a class of the rule home, ENTITY is a qualified name or one name, and the reason is necessary
-table tables/a-home-row-of-no-class.txt refused 1 | the class quarantine is no class of the rule home; the classes are federation, owner, combine, split and trait
+table tables/a-home-row-with-no-reason.txt refused 1 | a home row is 'home CLASS ENTITY [PATH...] \| REASON'.  CLASS is a class of the rule home, ENTITY is a qualified name or one name, and the reason is necessary
+table tables/a-home-row-with-no-entity.txt refused 1 | a home row is 'home CLASS ENTITY [PATH...] \| REASON'.  CLASS is a class of the rule home, ENTITY is a qualified name or one name, and the reason is necessary
+table tables/a-home-row-of-no-class.txt refused 1 | the class quarantine is no class of the rule home; the classes are federation, owner, combine and trait
 table tables/a-home-entity-that-is-no-qualified-name.txt refused 2 | the entity fixy::::retag is not a qualified name: each part is an identifier
-table tables/a-home-args-row-of-one-name.txt refused 1 | a home-args row names a template by its qualified name, and can_split_into is one name
 table tables/a-home-path-with-a-parent.txt refused 1 | a path of a home row must be relative to the source root, with no '.', '..' or empty component, and not in the build directory
 table tables/a-home-path-in-the-build-directory.txt refused 1 | a path of a home row must be relative to the source root, with no '.', '..' or empty component, and not in the build directory
 table tables/two-home-rows-of-one-entity.txt refused 2 | the entity fixy::retag_policy has a second home row, and its first home row is on line 1

@@ -30,12 +30,6 @@ Rule
       derived-name             a declaration with a name that holds
                                combine_ids and more, such as
                                combine_ids_runtime
-      away-from-arguments      a specialization of a split trait, such as
-                               can_split_into, that is not in the file that
-                               defines each of its tags and not in a path of
-                               its row (the class split).  A split for tags of
-                               a different file gives authority over a region
-                               that the file does not own
       outside-home             a specialization of a template of a trait row
                                outside the paths of the row, and a
                                declaration of a fail-closed namespace outside
@@ -126,7 +120,6 @@ class Kind(enum.StrEnum):
     COMBINE_OUTSIDE_HOME = "combine-outside-home"
     SECOND_BODY = "second-body"
     DERIVED_NAME = "derived-name"
-    AWAY_FROM_ARGUMENTS = "away-from-arguments"
     OPEN_READ = "open-read"
     AT_HOME = "at-home"
 
@@ -267,13 +260,6 @@ def message(item: quarantine_sections.Finding, homes: Sequence[ruletable.Home]) 
             return (
                 f"the name {item.entity} holds combine_ids and more, the name of a copy of combine_ids.  Call "
                 f"{CANONICAL_COMBINE}, or give the declaration a name that does not hold combine_ids"
-            )
-        case Kind.AWAY_FROM_ARGUMENTS:
-            return (
-                f"a specialization of {item.entity} stands here, and the file does not define each of its tags.  Its "
-                f"home row admits only {paths_text(row_of(item.entity, homes))}.  A split for tags of a different "
-                f"file gives authority over a region that the file does not own.  Specialize the trait in the file "
-                f"that defines its tags"
             )
         case Kind.OPEN_READ:
             return (

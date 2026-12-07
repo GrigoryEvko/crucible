@@ -1,5 +1,0 @@
-#include <foundation/permissions/Permission.h>
-
-namespace crucible { struct P; }
-
-template <> struct foundation::permissions::has_split_pack_authoring_witness<crucible::P>;

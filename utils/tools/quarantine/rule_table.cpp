@@ -473,14 +473,13 @@ constexpr const char* kWitnessFormat =
 // The error of a home row that does not obey the format of its words.
 // ruletable.HOME_FORMAT gives the same text.
 constexpr const char* kHomeFormat =
-    "a home row is 'home CLASS ENTITY [PATH...] | REASON', and a home-args row is 'home-args CLASS ENTITY [PATH...] "
-    "| REASON'.  CLASS is a class of the rule home, ENTITY is a qualified name or one name, and the reason is "
-    "necessary";
+    "a home row is 'home CLASS ENTITY [PATH...] | REASON'.  CLASS is a class of the rule home, ENTITY is a "
+    "qualified name or one name, and the reason is necessary";
 
-// The words of one home row or home-args row after the row kind: class, entity
-// and the paths.  Returns the error of the row, or an empty text when the row
-// obeys the format.
-std::string parse_home(const std::vector<std::string>& args, bool is_args, HomeRow& row) {
+// The words of one home row after the row kind: class, entity and the paths.
+// Returns the error of the row, or an empty text when the row obeys the
+// format.
+std::string parse_home(const std::vector<std::string>& args, HomeRow& row) {
     if (args.size() < 2) {
         return kHomeFormat;
     }
@@ -493,17 +492,13 @@ std::string parse_home(const std::vector<std::string>& args, bool is_args, HomeR
     }
     if (!is_class) {
         return "the class " + args[0]
-             + " is no class of the rule home; the classes are federation, owner, combine, split and trait";
+             + " is no class of the rule home; the classes are federation, owner, combine and trait";
     }
     row.entity = args[1];
-    row.is_args = is_args;
     if (!is_qualified_name(row.entity)) {
         return "the entity " + row.entity + " is not a qualified name: each part is an identifier";
     }
     row.is_one_name = row.entity.find("::") == std::string::npos;
-    if (row.is_one_name && is_args) {
-        return "a home-args row names a template by its qualified name, and " + row.entity + " is one name";
-    }
     for (std::size_t index = 2; index < args.size(); ++index) {
         if (!is_plain_path(args[index]) || has_prefix(args[index], kBuildPrefix)) {
             return "a path of a home row must be relative to the source root, with no '.', '..' or empty "
@@ -709,7 +704,7 @@ bool load_rule_table(const std::string& path) {
     crucible_rows::KeyLines cost_lines;
     crucible_rows::KeyLines cite_lines;
     crucible_rows::KeyLines grant_lines;
-    // The entity of each home row and home-args row, and its line.
+    // The entity of each home row, and its line.
     crucible_rows::KeyLines home_lines;
     crucible_rows::KeyLines witness_lines;  // the class name of each witness row, and its line
     crucible_rows::KeyLines owner_lines;  // the rule and the entity of each owner row, and its line
@@ -974,9 +969,9 @@ bool load_rule_table(const std::string& path) {
             }
             table.witnesses.push_back(
                 WitnessRow{args[0].substr(1, args[0].size() - 2), args[1], row.cells[0], std::move(name)});
-        } else if (kind == "home" || kind == "home-args") {
+        } else if (kind == "home") {
             HomeRow home;
-            std::string problem = reason.empty() ? std::string(kHomeFormat) : parse_home(args, kind == "home-args", home);
+            std::string problem = reason.empty() ? std::string(kHomeFormat) : parse_home(args, home);
             if (!problem.empty()) {
                 refuse(problem);
                 continue;
@@ -1109,7 +1104,7 @@ bool load_rule_table(const std::string& path) {
         } else {
             refuse(
                 "the row kind is unknown; the kinds are layer, allow, door, admit, quarantine, host, kernel, enforce, "
-                "language, seal, heavy, light, cite, grant, home, home-args, witness, owner, syscall, primitive, "
+                "language, seal, heavy, light, cite, grant, home, witness, owner, syscall, primitive, "
                 "deny, linear-door, size-door and region");
         }
     }

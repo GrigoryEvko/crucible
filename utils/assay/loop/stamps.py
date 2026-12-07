@@ -126,7 +126,7 @@ def facts_text(table: layer_rules.RuleTable) -> str:
         for grant in table.grants
     ]
     lines += [
-        f"{'home-args' if home.is_args else 'home'} {home.home_class} {home.entity} "
+        f"home {home.home_class} {home.entity} "
         f"{' '.join(sorted(home.paths))}".rstrip()
         for home in table.homes
     ]

@@ -9,7 +9,6 @@
 // Rows
 //     The rule table (utils/rule-table.txt) gives each home in a row:
 //         home CLASS ENTITY [PATH...] | REASON
-//         home-args CLASS ENTITY [PATH...] | REASON
 //     CLASS is a class of the classes, and ENTITY is a qualified name.  An
 //     ENTITY of one name names each namespace of that name.  A PATH admits
 //     each file that it holds: a directory each file under it, and a file that
@@ -17,9 +16,10 @@
 //     governs each declaration inside the entity: a member of a class, and a
 //     declaration of a namespace and of the namespaces in it.  The innermost
 //     row decides: the row of a class decides for the class, and the row of
-//     its namespace decides for each class with no row of its own.
-//     A home-args row also admits a specialization in the file that defines
-//     each of its arguments (the arguments).
+//     its namespace decides for each class with no row of its own.  No row
+//     admits a specialization beside its arguments: a type states such a fact
+//     with the members of its own definition, as the niche protocol of
+//     foundation/core/Choice.h does.
 //
 // Classes
 //     The class of a row selects the sites of its entity and the kind of a
@@ -30,8 +30,6 @@
 //       owner       the definition of a class: owner-outside-home
 //       combine     the definition of a function named combine_ids:
 //                   combine-outside-home, and the body of combine_ids
-//       split       each explicit or partial specialization, and each explicit
-//                   specialization of a member: away-from-arguments
 //       trait       each explicit or partial specialization, each explicit
 //                   specialization of a member, and each declaration of a
 //                   namespace of a row: outside-home
@@ -75,14 +73,6 @@
 //     test/layer/checks/LAYER/PATH.cpp, stands where include/LAYER/PATH.h
 //     stands, because it holds the checks of that header (misc/GUIDE.md
 //     section XV, "Compile time", rule 1).
-//
-// Arguments
-//     A specialization of a home-args row is beside its arguments when each
-//     top-level template argument is a class type that does not depend on a
-//     template parameter, and the file that defines the class is the file of
-//     the specialization.  A class template instance is defined where its
-//     template is defined.  A pointer, a reference, an enumeration, a value
-//     and a pack are no tags.
 //
 // Scope
 //     The hooks and the lists cost little, so each unit reads each site that
@@ -200,8 +190,6 @@ Kind outside_kind_of(HomeClass home_class) {
             return Kind::owner_outside_home;
         case HomeClass::combine:
             return Kind::combine_outside_home;
-        case HomeClass::split:
-            return Kind::split_away_from_arguments;
         case HomeClass::trait:
             return Kind::trait_outside_home;
     }
@@ -387,9 +375,8 @@ void add_home_finding(Kind kind, const Place& place, const std::string& entity) 
 std::unordered_set<std::string> at_home_keys;
 
 // One site of an entity at LOCATION: an at-home line when a path of its row
-// admits the place, and a finding when nothing admits it.  BESIDE says that
-// the specialization is beside its arguments (the arguments).
-void record_site(const Home& home, location_t location, bool is_beside = false) {
+// admits the place, and a finding when nothing admits it.
+void record_site(const Home& home, location_t location) {
     Place place = site_place(location);
     if (place.file == nullptr) {
         return;
@@ -399,9 +386,6 @@ void record_site(const Home& home, location_t location, bool is_beside = false) 
         if (at_home_keys.insert(std::to_string(home.row->line) + ' ' + place.file->relative).second) {
             add_home_finding(Kind::home_at_home, place, home.row->entity);
         }
-        return;
-    }
-    if (home.row != nullptr && home.row->is_args && is_beside) {
         return;
     }
     add_home_finding(outside_kind_of(home.home_class), place, home.entity);
@@ -463,74 +447,12 @@ const Home& home_of_template(tree template_decl) {
     return template_homes.emplace(general, std::move(home)).first->second;
 }
 
-// The file that defines a class type that is a template argument, or null for
-// a type that is no tag (the arguments).  A template parameter, a pack
-// expansion and a dependent name are no tags.
-const FileEntry* tag_file(tree argument) {
-    if (argument == NULL_TREE || !TYPE_P(argument)) {
-        return nullptr;
-    }
-    tree type = TYPE_MAIN_VARIANT(argument);
-    if (!CLASS_TYPE_P(type) || LAMBDA_TYPE_P(type) || TYPE_UNNAMED_P(type)) {
-        return nullptr;
-    }
-    tree decl = TYPE_MAIN_DECL(type);
-    if (decl == NULL_TREE || DECL_FUNCTION_SCOPE_P(decl)) {
-        return nullptr;
-    }
-    // An instance, also one with dependent arguments such as Whole<UserTag>,
-    // is defined where its template is defined.
-    if (CLASSTYPE_TEMPLATE_INFO(type) != NULL_TREE
-        && (CLASSTYPE_IMPLICIT_INSTANTIATION(type) || uses_template_parms(type))) {
-        tree general = most_general_template(CLASSTYPE_TI_TEMPLATE(type));
-        if (general == NULL_TREE || !is_class_template(general)
-            || !COMPLETE_TYPE_P(TREE_TYPE(DECL_TEMPLATE_RESULT(general)))) {
-            return nullptr;
-        }
-        return file_at(defining_location(general));
-    }
-    if (uses_template_parms(type)) {
-        return nullptr;
-    }
-    return COMPLETE_TYPE_P(type) ? file_at(DECL_SOURCE_LOCATION(decl)) : nullptr;
-}
-
-// True when ARGUMENT is a tag that SITE defines, or a pack of such tags.
-bool is_tag_of(tree argument, const FileEntry* site) {
-    if (argument != NULL_TREE && TREE_CODE(argument) == TYPE_ARGUMENT_PACK) {
-        tree elements = ARGUMENT_PACK_ARGS(argument);
-        for (int index = 0; index < TREE_VEC_LENGTH(elements); ++index) {
-            if (!is_tag_of(TREE_VEC_ELT(elements, index), site)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    return tag_file(argument) == site;
-}
-
-// True when each top-level argument of ARGUMENTS is a tag that the file of
-// LOCATION defines (the arguments).
-bool is_beside_arguments(tree arguments, location_t location) {
-    const FileEntry* site = file_at(location);
-    tree inner = arguments != NULL_TREE ? INNERMOST_TEMPLATE_ARGS(arguments) : NULL_TREE;
-    if (site == nullptr || inner == NULL_TREE || TREE_CODE(inner) != TREE_VEC || TREE_VEC_LENGTH(inner) == 0) {
-        return false;
-    }
-    for (int index = 0; index < TREE_VEC_LENGTH(inner); ++index) {
-        if (!is_tag_of(TREE_VEC_ELT(inner, index), site)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// One site of TEMPLATE_DECL with the template arguments ARGUMENTS at
-// LOCATION: a site of its row, or a site of the rule specialization-home for
-// a template with no row (the templates with no row).
-void record_template_site(const Home& home, tree template_decl, tree arguments, location_t location) {
+// One site of TEMPLATE_DECL at LOCATION: a site of its row, or a site of the
+// rule specialization-home for a template with no row (the templates with no
+// row).
+void record_template_site(const Home& home, tree template_decl, location_t location) {
     if (home.is_set()) {
-        record_site(home, location, home.row->is_args && is_beside_arguments(arguments, location));
+        record_site(home, location);
     } else {
         note_template_site(template_decl, location);
     }
@@ -550,7 +472,7 @@ void read_specializations(tree template_decl) {
         if (partial == NULL_TREE || TREE_CODE(partial) != TEMPLATE_DECL) {
             continue;
         }
-        record_template_site(home, template_decl, TREE_PURPOSE(entry), defining_location(partial));
+        record_template_site(home, template_decl, defining_location(partial));
     }
     bool is_class = is_class_template(template_decl);
     for (tree entry = DECL_TEMPLATE_INSTANTIATIONS(template_decl); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
@@ -564,8 +486,7 @@ void read_specializations(tree template_decl) {
         if (!is_explicit || uses_template_parms(value)) {
             continue;
         }
-        record_template_site(home, template_decl, TREE_PURPOSE(entry),
-                             DECL_SOURCE_LOCATION(is_class ? TYPE_MAIN_DECL(value) : value));
+        record_template_site(home, template_decl, DECL_SOURCE_LOCATION(is_class ? TYPE_MAIN_DECL(value) : value));
     }
 }
 
@@ -600,7 +521,7 @@ void read_member_specialization(tree decl) {
     if (home.is_set() ? home.home_class == HomeClass::combine : !reads_template_sites(template_decl)) {
         return;
     }
-    record_template_site(home, template_decl, CLASSTYPE_TI_ARGS(context), DECL_SOURCE_LOCATION(decl));
+    record_template_site(home, template_decl, DECL_SOURCE_LOCATION(decl));
 }
 
 // An explicit specialization of a function template, also of a member

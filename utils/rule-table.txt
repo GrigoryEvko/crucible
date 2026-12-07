@@ -172,15 +172,12 @@
 #       (utils/tools/quarantine/home.cpp): a definition or a specialization of
 #       ENTITY stands only in a file under a PATH.  CLASS selects the sites of
 #       ENTITY and the kind of a site outside its home: federation, owner,
-#       combine, split or trait (the classes of home.cpp).  ENTITY is a
+#       combine or trait (the classes of home.cpp).  ENTITY is a
 #       qualified name, or one name for each namespace of that name.  The row
 #       also governs each declaration inside ENTITY, and the innermost row
 #       decides.  A row with no PATH admits no file, so each declaration
 #       inside its entity needs a row of its own.  An ENTITY has one home row
 #       at most, and the reason is necessary
-#   home-args CLASS ENTITY [PATH...] | REASON
-#       A home row of a template that also admits each specialization in the
-#       file that defines each of its arguments
 #   witness HEADER REFUSAL | TYPE | EXPRESSION
 #       The class TYPE of the base attests to a fact that it cannot see, such
 #       as a pin, a mapping, a descriptor, a permission or a context.  Its

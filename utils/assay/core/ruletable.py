@@ -85,7 +85,6 @@ ROW_KINDS = (
     "cite",
     "grant",
     "home",
-    "home-args",
     "witness",
     "owner",
     "syscall",
@@ -158,14 +157,13 @@ SIZE_DOOR_FORMAT = (
 )
 # The prefix of the field of an owner row that names the function of its sites.
 BY_PREFIX = "by="
-# The classes of the rule home of the plugin (utils/tools/quarantine/home.cpp, the classes), which the home rows and
-# the home-args rows name.  The class of a row selects the sites of its entity.
-HOME_CLASSES = ("federation", "owner", "combine", "split", "trait")
+# The classes of the rule home of the plugin (utils/tools/quarantine/home.cpp, the classes), which the home rows
+# name.  The class of a row selects the sites of its entity.
+HOME_CLASSES = ("federation", "owner", "combine", "trait")
 # The error of a home row that does not obey its format.  rule_table.cpp gives the same text.
 HOME_FORMAT = (
-    "a home row is 'home CLASS ENTITY [PATH...] | REASON', and a home-args row is 'home-args CLASS ENTITY "
-    "[PATH...] | REASON'.  CLASS is a class of the rule home, ENTITY is a qualified name or one name, and "
-    "the reason is necessary"
+    "a home row is 'home CLASS ENTITY [PATH...] | REASON'.  CLASS is a class of the rule home, ENTITY is a "
+    "qualified name or one name, and the reason is necessary"
 )
 # The prefix of a path of the build directory.  A file that the build writes
 # has this prefix and its path inside the build directory, as kBuildPrefix of
@@ -311,14 +309,13 @@ class Witness:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Home:
-    """One home row or home-args row of the rule home: the class, the entity, the paths, the reason and the line.
+    """One home row of the rule home: the class, the entity, the paths, the reason and the line.
 
     An entity of one name names each namespace of that name.
     """
 
     home_class: str
     entity: str
-    is_args: bool
     paths: tuple[str, ...]
     reason: str
     line: int
@@ -491,8 +488,8 @@ def _check_path(path: str, where: str) -> None:
                          f"or empty component")
 
 
-def parse_home(args: list[str], is_args: bool, reason: str, number: int, where: str) -> Home:
-    """Parse the words of one home row or home-args row after the row kind: CLASS, ENTITY and the paths.
+def parse_home(args: list[str], reason: str, number: int, where: str) -> Home:
+    """Parse the words of one home row after the row kind: CLASS, ENTITY and the paths.
 
     Raises:
         TableError: When the row does not obey its format.  rule_table.cpp gives the same texts
@@ -503,18 +500,16 @@ def parse_home(args: list[str], is_args: bool, reason: str, number: int, where: 
     if home_class not in HOME_CLASSES:
         raise TableError(
             f"{where}: the class {home_class} is no class of the rule home; the classes are federation, owner, "
-            f"combine, split and trait"
+            f"combine and trait"
         )
     if not all(part.isascii() and part.isidentifier() for part in entity.split("::")):
         raise TableError(f"{where}: the entity {entity} is not a qualified name: each part is an identifier")
-    if is_args and "::" not in entity:
-        raise TableError(f"{where}: a home-args row names a template by its qualified name, and {entity} is one name")
     if not all(is_plain_path(path) and not path.startswith(BUILD_PREFIX) for path in paths):
         raise TableError(
             f"{where}: a path of a home row must be relative to the source root, with no '.', '..' or empty "
             f"component, and not in the build directory"
         )
-    return Home(home_class, entity, is_args, paths, reason, number)
+    return Home(home_class, entity, paths, reason, number)
 
 
 def parse_owner(args: list[str], reason: str, number: int, where: str) -> Owner:
@@ -954,8 +949,8 @@ def parse(text: str, name: str = TABLE.name) -> RuleTable:
                 )
             grant_lines[args[0]] = number
             grants.append(Grant(args[0], args[1], args[2], tuple(args[3:])))
-        elif kind in ("home", "home-args"):
-            home = parse_home(args, kind == "home-args", reason, number, where)
+        elif kind == "home":
+            home = parse_home(args, reason, number, where)
             # One row gives the home of an entity.  With a second row, the
             # sequence of the rows can change the findings.
             if home.entity in home_lines:

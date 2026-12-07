@@ -534,7 +534,7 @@ bool is_closed_template(tree template_decl) {
 const HomeRow* home_row_of(tree decl) {
     std::string name = qualified_name(decl);
     for (const HomeRow& row : state.table.homes) {
-        if (!row.is_one_name && !row.is_args && row.entity == name
+        if (!row.is_one_name && row.entity == name
             && (row.home_class == HomeClass::federation || row.home_class == HomeClass::owner)) {
             return &row;
         }
