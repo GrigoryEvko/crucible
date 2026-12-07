@@ -1,0 +1,5 @@
+# The ledger of the rule no-warning-off.  `python3 utils/bin/guard explain no-warning-off` tells the rule and its policy,
+# and `python3 utils/bin/guard write --rule no-warning-off` writes this file.
+format 1
+rule no-warning-off
+CMakePresets.json | werror-off | admit | analyzer | -fanalyzer gives findings that are no defect of the tree, and the build of the preset only observes them
