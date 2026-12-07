@@ -461,6 +461,65 @@ void test_scalars_past_the_slots_refuse_the_build() {
     ::fixy::check::pass(kTest, "  scalars_past_the_slots_refuse_the_build:   PASSED\n");
 }
 
+// A trace of 130 ops, each with 64 inputs of their own storage, holds 8320
+// storages.  The slots of a build stopped at 8192 before, and each storage
+// past that kept the slot id of no slot while the region built.  Each
+// storage now gets its slot.
+template <class Stopped>
+static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
+    using namespace meta_rig;
+    constexpr uint32_t kOps = 130;
+    constexpr uint32_t kInputs = 64;
+    constexpr uint32_t kStorages = kOps * kInputs;
+    const auto test = ::foundation::effects::testing::test();
+    const ::fixy::HeapArray<crucible::TensorMeta> records = ::fixy::mint_heap_array_with<crucible::TensorMeta>(
+        test.alloc, ::fixy::ElementCount{kStorages}, [](std::size_t position) noexcept {
+            return output_meta(::fixy::narrow<uint32_t>(position).expect("the storages fit 32 bits"));
+        });
+    const MetaIndex first = metalog.append_metas(records.view());
+    CRUCIBLE_TEST_ASSERT(kTest, first.is_valid());
+    const crucible::TraceOpColumns ops = ::fixy::mint_heap_columns(
+        test.alloc, kOps,
+        [](std::size_t position) noexcept {
+            TraceRing::Entry entry =
+                Work::output_entry(::fixy::narrow<uint32_t>(position).expect("the ops fit 32 bits"));
+            entry.num_outputs = 0;
+            entry.num_inputs = kInputs;
+            return entry;
+        },
+        [first](std::size_t position) noexcept { return MetaIndex{first.raw() + position * kInputs}; },
+        [](std::size_t /*position*/) noexcept { return crucible::ScopeHash{}; },
+        [](std::size_t /*position*/) noexcept { return crucible::CallsiteHash{}; },
+        [](std::size_t /*position*/) noexcept { return crucible::OpDepth{}; });
+    const crucible::MetaLogConsumerView log = metalog.view();
+    crucible::FoldableNumericsHash const numerics = stopped.numerics();
+    crucible::TraceScratch scratch{Bytes{size_t{1} << 20}};
+    ::fixy::Option<BuiltRegion> built{};
+    const auto build = [&ops, log, numerics, &test, &scratch, &built](BuildState& state) noexcept {
+        scratch.arena.with_epoch(
+            [&ops, &state, log, numerics, alloc = test.alloc, &built](crucible::TraceScratch::Epoch& epoch) noexcept {
+                built = ::fixy::Option<BuiltRegion>::some(
+                    BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
+                        .expect("the trace of the storages builds")
+                        .region);
+            });
+    };
+    stopped.with_trace_build_state(build);
+    BuiltRegion const region = std::move(built).expect("the epoch built the region");
+    CRUCIBLE_TEST_ASSERT(kTest, region.slots().size() == kStorages && "each storage of the trace gets a slot");
+}
+
+void test_each_storage_gets_a_slot() {
+    meta_rig::seal_global_tables();
+    crucible::test::RigLog metalog{};
+    meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   check_each_storage_gets_a_slot(log, stopped);
+                               });
+
+    ::fixy::check::pass(kTest, "  each_storage_gets_a_slot:                  PASSED\n");
+}
+
 // Two raw entries that the trust ladder refuses: a word of the data slots
 // that names slot 7, and an op of 300 inputs.  The build of the first ended
 // the process at scalar_kinds before, and the build of the second wrote the

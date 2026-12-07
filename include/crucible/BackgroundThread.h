@@ -2006,7 +2006,6 @@ public:
     };
 
     static constexpr uint32_t MIN_PTR_MAP_CAP = 4096;
-    static constexpr uint32_t MIN_SCRATCH_SLOT_CAP = 8192;
     // std::bit_ceil is undefined at 2^31, so the cap stops one power below.
     static constexpr uint32_t MAX_PTR_MAP_CAP = uint32_t{1} << 30;
 
@@ -2115,10 +2114,8 @@ public:
         ::foundation::core::Keyed<::foundation::core::MaskedArray<PtrSlot>, ScratchMapBrand> scratch_map_{};
         uint8_t map_gen_ = 0;
 
-        // Zero means not yet allocated.  The cap of the slots bounds the
-        // slots of one build.
+        // Zero means not yet allocated.
         ::fixy::Monotonic<uint32_t> map_cap_ = ::fixy::mint_monotonic<uint32_t>(0);
-        ::fixy::Monotonic<uint32_t> slot_cap_max_ = ::fixy::mint_monotonic<uint32_t>(0);
     };
 
 private:

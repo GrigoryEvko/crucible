@@ -43,6 +43,7 @@ void test_meta_out_of_order_refuses_the_build();
 void test_unpublished_meta_refuses_the_build();
 void test_scalars_past_the_slots_refuse_the_build();
 void test_raw_entries_past_the_ladder_refuse_the_build();
+void test_each_storage_gets_a_slot();
 void test_publish_stage_releases_in_order();
 void test_pipeline_releases_after_overflow();
 void test_built_graph_owns_its_metadata();

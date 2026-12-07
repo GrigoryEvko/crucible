@@ -52,18 +52,11 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
             ? MAX_PTR_MAP_CAP
             : ::fixy::bit_ceil(raw_map_size).expect("a size below MAX_PTR_MAP_CAP has a power of two in 32 bits");
 
-    // Unique storages are bounded by the outputs plus external headroom.
-    uint32_t needed_slots = ::fixy::max(MIN_SCRATCH_SLOT_CAP, ::fixy::saturating_add(outputs, uint32_t{1024}));
-
     if (needed_map > map_cap_.get()) {
         map_cap_.advance(needed_map);
         scratch_map_.replace(::fixy::mint_masked_array<PtrSlot>(a, ::fixy::ElementCount{map_cap_.get()}));
         // Each fresh slot holds generation zero, so generation zero is unused.
         map_gen_ = 0;
-    }
-
-    if (needed_slots > slot_cap_max_.get()) {
-        slot_cap_max_.advance(needed_slots);
     }
 }
 
@@ -188,11 +181,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     }
     const uint32_t total_metas = meta_records.count();
 
-    // The slots of this call: at most slot_cap slots, and at most one slot
-    // for each input and each output, because each new slot comes from one.
-    const uint32_t slot_cap =
-        ::fixy::min(state.slot_cap_max_.get(), ::fixy::max(uint32_t{256}, total_inputs + total_outputs));
-    const uint32_t most_slots = ::fixy::min(slot_cap, total_inputs + total_outputs);
+    // The slots of this call: one slot at most for each input and each
+    // output, because each new slot comes from one.  So each storage of the
+    // trace gets a slot, and no storage keeps the slot id of no slot.
+    const uint32_t slot_cap = total_inputs + total_outputs;
 
     // The arena of the region holds each part of the region in its first
     // block: the bytes of each run, and at most the alignment of its element
@@ -207,7 +199,7 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     const size_t run_bytes = size_t{count} * sizeof(TraceEntry) + size_t{total_metas} * sizeof(TensorMeta)
                            + size_t{total_scalars} * sizeof(int64_t) + size_t{total_inputs} * sizeof(OpIndex)
                            + (size_t{total_inputs} + total_outputs) * sizeof(SlotId)
-                           + size_t{most_slots} * sizeof(TensorSlot);
+                           + size_t{slot_cap} * sizeof(TensorSlot);
     ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena = ::fixy::mint_box<::fixy::BumpArena<DagArena>>(
         a, kRegionFixedBytes.plus(::fixy::Quantity<::fixy::unit::Byte, size_t>{run_bytes}));
 
@@ -517,8 +509,8 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                 [] noexcept { return false; });
             if (!is_known_storage) {
                 // The slot of the count is the next free slot.  The run holds
-                // the slot_cap slots of this call, so a build with no free slot
-                // reads no slot.
+                // one slot for each input and each output of the trace, so each
+                // new storage finds a free slot.
                 for (auto const slot_info : local_slots.get(next_slot_raw)) {
                     // First sight of an external storage, such as a parameter
                     // or a data-loader output.  The birth holds the op of the

@@ -55,7 +55,6 @@ struct BuildScratchOfBench {
     // wraps.
     static void clear_map(State& state) noexcept { state.scratch_map_.fill(BackgroundThread::PtrSlot{}); }
     [[nodiscard]] static uint8_t& map_generation(State& state) noexcept { return state.map_gen_; }
-    [[nodiscard]] static uint32_t slot_capacity(State const& state) noexcept { return state.slot_cap_max_.get(); }
     // The growth of the scratch buffers that the build makes after its scan.
     // The counts pass through as the build gives them.
     template <class... Counts>
@@ -565,8 +564,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
             const ::fixy::View<SlotId const> slot_run = slot_arena_run.view();
             BuildScratchOfBench::ensure_buffers(state, A,
                                                 ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
-            const uint32_t slot_cap = ::fixy::min(BuildScratchOfBench::slot_capacity(state),
-                                                  ::fixy::max(uint32_t{256}, total_inputs + total_outputs));
+            const uint32_t slot_cap = total_inputs + total_outputs;
             build_scratch.arena.with_epoch([slot_cap](TraceScratch::Epoch& epoch) noexcept {
                 const auto slot_infos = epoch.array(A, slot_cap, BackgroundThread::SlotInfo{});
                 bench::do_not_optimize(slot_infos);

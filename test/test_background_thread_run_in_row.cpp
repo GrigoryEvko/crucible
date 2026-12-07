@@ -435,6 +435,7 @@ int main() {
     test_unpublished_meta_refuses_the_build();
     test_scalars_past_the_slots_refuse_the_build();
     test_raw_entries_past_the_ladder_refuse_the_build();
+    test_each_storage_gets_a_slot();
     test_publish_stage_releases_in_order();
     test_pipeline_releases_after_overflow();
     test_built_graph_owns_its_metadata();
