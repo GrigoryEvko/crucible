@@ -240,7 +240,8 @@ CopiedOps copy_ops_in_frame_(DagFrame<Fresh>& frame, crucible::test::OpenLog con
         TraceEntry::set_outputs(
             frame, op,
             meta_frame_run
-                .window(::fixy::RunStart{::fixy::ElementCount{meta_offset + n_in}}, ::fixy::ElementCount{n_out})
+                .window(::fixy::RunStart{::fixy::ElementCount{::fixy::strict_add(meta_offset, uint64_t{n_in})}},
+                        ::fixy::ElementCount{n_out})
                 .expect("the copied run holds each op"),
             slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{slot_cursor}}, ::fixy::ElementCount{n_out})
                 .expect("the scan counted the outputs"));
