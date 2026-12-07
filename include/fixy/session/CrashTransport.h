@@ -1128,19 +1128,18 @@ public:
                       "crash is seen, so a dead peer blocks it for ever.  Return the payload when one is queued, and "
                       "no value otherwise.");
         using Sender = typename detail::crash_transport::payload_sender<Position, Peer>::type;
-        ::fixy::Option<T> payload = detail::crash_transport::await_payload<Position, Peer, Sender>(
-            read, watched.inner_.resource(), *watched.frame_.peer_cell, watched.counts_.received,
-            watched.inner_.watch_endpoint());
-        auto [value, next] =
-            std::move(watched.inner_)
-                .recv([&payload](Resource&) noexcept(std::is_nothrow_move_constructible_v<T>) -> ::fixy::Option<T> {
-                    return payload.take();
-                });
-        // await_payload gives a full Option, and the first read of the inner
-        // recv takes the payload out and ends the read, so the Option is empty
-        // here, in each form of the Option.  A move of a plain Option would
-        // keep its value, so the read takes it.
-        std::move(payload).expect_none("the inner recv takes the payload through its first read");
+        // The read of the inner recv waits for the payload and gives it by its
+        // result: await_payload gives a full Option, so the first read ends
+        // the reception.  The read takes no linear value of this frame.
+        auto const& cell = *watched.frame_.peer_cell;
+        auto const received = watched.counts_.received;
+        auto const endpoint = watched.inner_.watch_endpoint();
+        auto [value, next] = std::move(watched.inner_)
+                                 .recv([&read, &cell, received, endpoint](Resource& resource) noexcept(
+                                           std::is_nothrow_move_constructible_v<T>) -> ::fixy::Option<T> {
+                                     return detail::crash_transport::await_payload<Position, Peer, Sender>(
+                                         read, resource, cell, received, endpoint);
+                                 });
         // A bare reception is a new message.  The payload of a label is part
         // of the label's message, which the branch counted.
         constexpr bool is_new_message = std::is_same_v<Position, detail::crash_transport::between_messages>;
