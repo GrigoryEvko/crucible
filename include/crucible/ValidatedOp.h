@@ -51,10 +51,9 @@ inline constexpr uint32_t kMaxOpRecords = uint32_t{kMaxOpInputs} + uint32_t{kMax
 //   - num_inputs at most kMaxOpInputs and num_outputs at most
 //     kMaxOpOutputs, so the records of the op fit the slots of an
 //     OpRecordStack
-//   - num_scalar_args at most 5, the width of Entry::scalar_values.
-//     BackgroundThread asserts the same bound when it drains the ring, so
-//     a larger count ends the process there.  The validator refuses the
-//     entry first.
+//   - num_scalar_args at most 5, the width of Entry::scalar_values.  The
+//     trace build refuses a raw entry with a larger count
+//     (RunCountMismatch), and the validator refuses the entry first.
 //   - each data slot below num_scalar_args, and no bit of the word past the
 //     inline slots, because the replay binds the value of each data slot
 //     from Entry::scalar_values.
