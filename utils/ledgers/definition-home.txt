@@ -10,7 +10,7 @@ reason include/foundation/permissions/ | Fwd.h declares Permission and SharedPer
 include/fixy/ | elsewhere | 3 | - | -
 include/fixy/ | friend | 1 | - | -
 include/fixy/ | undefined | 1 | - | the deduction of the row that a surface observes is declared and never defined, because only an unevaluated decltype reads its return type
-include/fixy/os/ | elsewhere | 6 | - | -
+include/fixy/os/ | elsewhere | 7 | - | Fd.h, ClockSource.h, SchedClass.h and Handle.h declare or befriend the door classes of Fs.h, Socket.h, Time.h, Sched.h, PerfEvent.h and Io.h, and CpuPinned.h befriends the mint template mint_affinity of Sched.h.  Handle.h befriends IoRingDoor, so the ring of io_uring holds its descriptor in a Handle.  Move each door class into the header of the class that befriends it, or give it the form of an out-of-line function of src/fixy/os/, which the rule admits.  Move mint_affinity into CpuPinned.h
 include/fixy/os/ | friend | 1 | - | -
 include/foundation/core/ | elsewhere | 1 | - | -
 include/foundation/diag/ | undefined | 2 | - | each deduction of a statement of an identity and of a pointer to member is declared and never defined, because only an unevaluated decltype reads its return type

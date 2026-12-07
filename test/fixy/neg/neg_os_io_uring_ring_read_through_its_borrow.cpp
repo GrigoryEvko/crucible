@@ -1,0 +1,25 @@
+// The borrow of a ring of io_uring holds the right ring_enter alone.  A read
+// of the descriptor of a ring takes no entry of its queues and gives no
+// bytes of a file, so the full read takes no borrow of a ring.
+
+#include <fixy/os/Fs.h>
+#include <fixy/os/Io.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Keyed.h>
+
+namespace eff = foundation::effects;
+
+namespace {
+// Admits IO and Block: the row of each call of the file surface.
+using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+}  // namespace
+
+int main() {
+    IoBlockCtx ctx{eff::testing::test()};
+    fixy::io::IoUringRing const ring{};
+    auto bytes = foundation::core::mint_keyed(foundation::core::fixed_array_owner<std::byte, 4>);
+    bytes.with_mut([&ctx, &ring](auto run) noexcept {
+        [[maybe_unused]] auto read = fixy::fs::read_full(ctx, ring.ref(), std::move(run));
+    });
+    return 0;
+}

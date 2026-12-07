@@ -211,6 +211,10 @@ namespace fixy::perf {
 class PerfEventDoor;
 }  // namespace fixy::perf
 
+namespace fixy::io {
+class IoRingDoor;
+}  // namespace fixy::io
+
 namespace fixy::os {
 
 class DuplicateDoor;
@@ -229,6 +233,8 @@ enum class RightSet : std::uint64_t {
     create = std::uint64_t{1} << 7U,
     remove = std::uint64_t{1} << 8U,
     transfer = std::uint64_t{1} << 9U,
+    // io_uring_enter and io_uring_register on a ring of io_uring.
+    ring_enter = std::uint64_t{1} << 10U,
     ioctl_ptp = std::uint64_t{1} << 32U,
     ioctl_socket = std::uint64_t{1} << 33U,
     ioctl_perf = std::uint64_t{1} << 34U,
@@ -572,6 +578,7 @@ class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation:
     friend class ::fixy::net::SocketDoor;
     friend class ::fixy::time::PtpDeviceDoor;
     friend class ::fixy::perf::PerfEventDoor;
+    friend class ::fixy::io::IoRingDoor;
     friend class DuplicateDoor;
     friend struct detail::HandleDoor;
 

@@ -7470,6 +7470,12 @@ fixy_neg_compile_test(neg_os_io_uring_ring_ctx_lacks_block
 fixy_neg_compile_test(neg_os_io_uring_ring_sq_not_pow2
   "no matching function for call to .mint_io_uring_ring<\\{anonymous\\}::Engine, \\{anonymous\\}::Sq7>\\(const \\{anonymous\\}::IoBlockCtx&\\)."
   "the expression .sq_entries_is_pow2_v<Atoms ...> \\[with Atoms = \\{fixy::atom::io::engine<fixy::io::engine::IoUring>, fixy::atom::io::sq_entries<7>\\}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_os_io_uring_ring_read_through_its_borrow
+  "no matching function for call to .read_full\\(\\{anonymous\\}::IoBlockCtx&, fixy::io::IoRingRef"
+  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::ring_enter; Needed = fixy::os::RightSet::read\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_os_io_uring_ring_borrow_of_a_temporary
+  "use of deleted function .void fixy::io::IoUringRing::ref\\(\\) const &&."
+  "the borrow of a temporary ring dangles at the end of the full expression")
 fixy_neg_compile_test(neg_os_io_uring_ring_repeated_flag
   "no matching function for call to .mint_io_uring_ring<\\{anonymous\\}::Engine, \\{anonymous\\}::Sq8, \\{anonymous\\}::SqPoll, \\{anonymous\\}::SqPoll>\\(const \\{anonymous\\}::IoBlockCtx&\\)."
   "the expression .!\\(RepeatsAnAtomOf<.*, Atoms ...>\\) \\[with Atoms = \\{.*fixy::atom::io::ring_flag<fixy::io::ring_flag::SqPoll>, fixy::atom::io::ring_flag<fixy::io::ring_flag::SqPoll>\\}\\]. evaluated to .false.")

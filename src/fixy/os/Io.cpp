@@ -56,8 +56,6 @@ void unmap_part(void* address, std::size_t bytes) noexcept {
     static_cast<void>(os::raw_syscall(os::Syscall::munmap, address, bytes));
 }
 
-void close_ring(int descriptor) noexcept { static_cast<void>(os::raw_syscall(os::Syscall::close, descriptor)); }
-
 // True when a word of four bytes at OFFSET lies inside the first BYTES bytes.
 [[nodiscard]] constexpr bool holds_word(std::size_t bytes, std::uint32_t offset) noexcept {
     return static_cast<std::size_t>(offset) + sizeof(std::uint32_t) <= bytes;
@@ -113,17 +111,24 @@ template <typename MakeStep>
 
 }  // namespace
 
-core::Result<detail::RingParts, os::Errno> detail::set_up_ring_(std::uint32_t sq_entries, std::uint32_t cq_entries,
-                                                                std::uint32_t flags) noexcept {
+core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(std::uint32_t sq_entries, std::uint32_t cq_entries,
+                                                                 std::uint32_t flags) noexcept {
     ::io_uring_params params{};
     params.flags = flags;
     if (cq_entries != 0) {
         params.cq_entries = cq_entries;
         params.flags |= IORING_SETUP_CQSIZE;
     }
-    CRUCIBLE_TRY(made, os::result_of(os::raw_syscall(os::Syscall::io_uring_setup, sq_entries,
-                                                     static_cast<void const*>(&params))));
-    int const descriptor = static_cast<int>(made);
+    // The handle owns the descriptor from here on, so each error path below
+    // closes it at the end of the handle.
+    CRUCIBLE_TRY(ring, ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
+                           os::result_of(os::raw_syscall(os::Syscall::io_uring_setup, sq_entries,
+                                                         static_cast<void const*>(&params)))
+                               .map([](std::uint64_t made) noexcept { return static_cast<int>(made); }),
+                           [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> opened) noexcept {
+                               return IoRingHandle{std::move(opened)};
+                           }));
+    int const descriptor = ::fixy::os::detail::HandleDoor::owned_descriptor_of(ring);
 
     std::size_t const sq_ring_bytes = static_cast<std::size_t>(params.sq_off.array)
                                     + static_cast<std::size_t>(params.sq_entries) * sizeof(std::uint32_t);
@@ -142,66 +147,44 @@ core::Result<detail::RingParts, os::Errno> detail::set_up_ring_(std::uint32_t sq
     std::size_t const sq_map_bytes =
         cq_map == CompletionMap::in_submission_map && cq_ring_bytes > sq_ring_bytes ? cq_ring_bytes : sq_ring_bytes;
     if (!is_readable_layout(params, sq_map_bytes)) {
-        close_ring(descriptor);
         return core::err(os::Errno::eproto);
     }
 
-    // A failed map closes each part that the setup made before it, and then
-    // the error goes up.
-    CRUCIBLE_TRY(sq_address,
-                 map_part(descriptor, sq_map_bytes, IORING_OFF_SQ_RING).map_err([descriptor](os::Errno error) noexcept {
-                     close_ring(descriptor);
-                     return error;
-                 }));
+    // Each map goes into the owner of the maps at once, so a failed map
+    // returns, and the maps before it end with the owner.
+    RingMaps maps{};
+    maps.parts_.sq_entries = params.sq_entries;
+    maps.parts_.cq_entries = params.cq_entries;
+    maps.parts_.cq_map = cq_map;
+    CRUCIBLE_TRY(sq_address, map_part(descriptor, sq_map_bytes, IORING_OFF_SQ_RING));
+    maps.parts_.sq_ring = sq_address;
+    maps.parts_.sq_size = sq_map_bytes;
 
-    void* cq_address = sq_address;
+    maps.parts_.cq_size = cq_ring_bytes;
     if (cq_map == CompletionMap::own_map) {
-        CRUCIBLE_TRY(cq_mapped, map_part(descriptor, cq_ring_bytes, IORING_OFF_CQ_RING)
-                                    .map_err([descriptor, sq_address, sq_map_bytes](os::Errno error) noexcept {
-                                        unmap_part(sq_address, sq_map_bytes);
-                                        close_ring(descriptor);
-                                        return error;
-                                    }));
-        cq_address = cq_mapped;
+        CRUCIBLE_TRY(cq_address, map_part(descriptor, cq_ring_bytes, IORING_OFF_CQ_RING));
+        maps.parts_.cq_ring = cq_address;
+    } else {
+        maps.parts_.cq_ring = sq_address;
     }
 
-    CRUCIBLE_TRY(sqes_address, map_part(descriptor, sqes_bytes, IORING_OFF_SQES)
-                                   .map_err([descriptor, sq_address, sq_map_bytes, cq_address, cq_ring_bytes,
-                                             cq_map](os::Errno error) noexcept {
-                                       if (cq_map == CompletionMap::own_map) {
-                                           unmap_part(cq_address, cq_ring_bytes);
-                                       }
-                                       unmap_part(sq_address, sq_map_bytes);
-                                       close_ring(descriptor);
-                                       return error;
-                                   }));
+    CRUCIBLE_TRY(sqes_address, map_part(descriptor, sqes_bytes, IORING_OFF_SQES));
+    maps.parts_.sqes = sqes_address;
+    maps.parts_.sqes_size = sqes_bytes;
 
-    return RingParts{.descriptor = descriptor,
-                     .sq_ring = sq_address,
-                     .sq_size = sq_map_bytes,
-                     .cq_ring = cq_address,
-                     .cq_size = cq_ring_bytes,
-                     .sqes = sqes_address,
-                     .sqes_size = sqes_bytes,
-                     .sq_entries = params.sq_entries,
-                     .cq_entries = params.cq_entries,
-                     .cq_map = cq_map};
+    return mint_linear<IoUringRing>(IoUringRing{std::move(ring), std::move(maps)});
 }
 
-void IoUringRing::release_() noexcept {
+void RingMaps::unmap_() noexcept {
     if (parts_.sqes != nullptr) {
         unmap_part(parts_.sqes, parts_.sqes_size);
     }
-    if (parts_.cq_map == detail::CompletionMap::own_map && parts_.cq_ring != nullptr) {
+    if (parts_.cq_map == CompletionMap::own_map && parts_.cq_ring != nullptr) {
         unmap_part(parts_.cq_ring, parts_.cq_size);
     }
     if (parts_.sq_ring != nullptr) {
         unmap_part(parts_.sq_ring, parts_.sq_size);
     }
-    if (parts_.descriptor >= 0) {
-        close_ring(parts_.descriptor);
-    }
-    parts_ = detail::RingParts{};
 }
 
 namespace detail {

@@ -2,6 +2,11 @@
 
 #include <fixy/os/Io.h>
 
+#include <foundation/core/LendTable.h>
+
+#include <type_traits>
+#include <utility>
+
 namespace fixy::io::detail::io_surface_invariants {
 
 // The IORING_SETUP_* bits of fixy/os/Io.h, which src/fixy/os/Io.cpp
@@ -115,13 +120,55 @@ static_assert(std::is_nothrow_move_constructible_v<IoUringRing>);
 static_assert(std::is_nothrow_move_assignable_v<IoUringRing>);
 static_assert(!std::is_copy_constructible_v<IoUringRing>);
 static_assert(!std::is_copy_assignable_v<IoUringRing>);
-static_assert(!std::is_constructible_v<IoUringRing, ::fixy::io::detail::RingParts const&>,
+static_assert(!std::is_constructible_v<IoUringRing, IoRingHandle&&, RingMaps&&>,
               "the constructor that claims a descriptor and three mappings must not be public: a caller who never "
               "called io_uring_setup could hand it numbers and the destructor would close and unmap them.");
 
+// The owner of the maps is move-only, and no constructor of it takes parts,
+// so no caller gives it an address that its end unmaps.
+static_assert(std::is_nothrow_default_constructible_v<RingMaps> && std::is_nothrow_move_constructible_v<RingMaps>);
+static_assert(!std::is_copy_constructible_v<RingMaps> && !std::is_copy_assignable_v<RingMaps>);
+static_assert(!std::is_constructible_v<RingMaps, RingParts const&> && !std::is_constructible_v<RingMaps, RingParts&&>);
+
 // The statement names_data_bytes of RingParts holds: the walk of an erased
 // object trusts it, so the pointers to the maps of the kernel are no hit.
+// The friends of RingMaps give no address back: set_up_ of IoRingDoor gives
+// a ring, and no member of IoUringRing gives a pointer.
 static_assert(::foundation::core::ReachesNoErasedObject<RingParts>);
 static_assert(::foundation::core::ReachesNoErasedObject<IoUringRing>);
+
+// The ring gives the borrow of its descriptor, with the right ring_enter
+// alone, so no door of a file reads, writes or maps the ring.  The borrow of a
+// temporary ring does not compile.
+template <class Ring>
+concept GivesARef = requires(Ring const& ring) { ring.ref(); };
+template <class Ring>
+concept GivesARefOfATemporary = requires(Ring&& ring) { static_cast<Ring&&>(ring).ref(); };
+static_assert(GivesARef<IoUringRing> && !GivesARefOfATemporary<IoUringRing>);
+static_assert(std::is_same_v<decltype(std::declval<IoUringRing const&>().ref()), IoRingRef>);
+static_assert(IoRingRef::rights == ::fixy::os::RightSet::ring_enter);
+static_assert(!::fixy::os::HoldsRights<IoRingRef::rights, ::fixy::os::RightSet::read>
+              && !::fixy::os::HoldsRights<IoRingRef::rights, ::fixy::os::RightSet::write>
+              && !::fixy::os::HoldsRights<IoRingRef::rights, ::fixy::os::RightSet::map>);
+
+// The row of IoUringRing in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      ref
+//   doors that end, move or free   none (only the move assignment and the end
+//                                  close and unmap the ring)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+// The borrow holds the stamp of the descriptor, so a read after the end of
+// the ring gives ebadf at run time and makes no call.
+static_assert(!::foundation::core::GivesBorrowOut<IoUringRing>);
+static_assert(::foundation::core::holds_row<IoUringRing>(::foundation::core::LendClass::gives_out,
+                                                         ::foundation::core::StorageMark::bare,
+                                                         ::foundation::core::LendStep::flow_kind,
+                                                         ::foundation::core::LendRule::agrees));
+static_assert(!::foundation::core::holds_row<IoUringRing>(::foundation::core::LendClass::gives_out,
+                                                          ::foundation::core::StorageMark::bare,
+                                                          ::foundation::core::LendStep::storage_stays,
+                                                          ::foundation::core::LendRule::agrees));
 
 }  // namespace fixy::io::detail::io_surface_invariants

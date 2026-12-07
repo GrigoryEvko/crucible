@@ -25,6 +25,9 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/Socket.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/Text.h>
+#include <foundation/os/File.h>
 
 #include "../scratch_dir.h"
 
@@ -118,8 +121,29 @@ descriptor_of(fixy::Result<fixy::Linear<File>, foundation::os::Errno> minted) {
                        expected);
 }
 
+// The text of /proc/self/maps.  The buffer is static, so a read adds no
+// mapping of its own.
+constexpr std::size_t kMapsBytes = std::size_t{1} << 20;
+constinit foundation::core::FixedText<kMapsBytes> maps_text{};
+
+// The count of the lines of /proc/self/maps that map a ring of io_uring.
+// Complexity: O(n) in the bytes of the file.
+[[nodiscard]] std::size_t count_ring_maps() noexcept {
+    foundation::os::read_file("/proc/self/maps", maps_text).expect("/proc/self/maps reads");
+    constexpr fixy::TextView kRingName{"[io_uring]"};
+    std::size_t lines = 0;
+    fixy::TextView rest = maps_text.view();
+    for (;;) {
+        fixy::Option<std::size_t> found = foundation::core::find(rest, kRingName);
+        if (found.is_none()) return lines;
+        ++lines;
+        rest = rest.suffix_after(std::move(found).value_or(0) + kRingName.size());
+    }
+}
+
 [[nodiscard]] int ring_setup_hands_back_a_mapped_ring() {
     IoBlockCtx ctx{eff::testing::test()};
+    std::size_t const before = count_ring_maps();
 
     // The ring leaves the Linear in ring_of, and it keeps the descriptor
     // and the mappings, so the release happens once, when this returns.
@@ -133,76 +157,58 @@ descriptor_of(fixy::Result<fixy::Linear<File>, foundation::os::Errno> minted) {
     }
     fixy::io::IoUringRing owned = std::move(ring).expect("the setup gave a ring");
 
-    const auto& handle = owned;
-    if (!handle.is_valid()) {
-        std::fprintf(stderr, "a successful setup handed back a ring that reports itself invalid\n");
-        return 1;
-    }
-    if (handle.ring_fd() < 0) {
-        std::fprintf(stderr, "the ring carries no descriptor\n");
+    if (!owned.is_open() || owned.ref().abi_descriptor() < 0) {
+        fixy::report(fixy::Sink::Err, "a successful setup gave a ring with no descriptor\n");
         return 1;
     }
 
     // The kernel rounds the submission count up to a power of two and
     // may give more than asked.  Fewer would mean the ring cannot hold
     // what the caller sized it for.
-    if (handle.sq_entries() < 8) {
-        std::fprintf(stderr, "the ring reports %u submission entries, fewer than the 8 asked for\n",
-                     handle.sq_entries());
-        return 1;
-    }
-    if (handle.cq_entries() < handle.sq_entries()) {
-        std::fprintf(stderr, "the completion queue is smaller than the submission queue\n");
-        return 1;
-    }
-
-    // All three mappings have to be real, and the submission-entry array
-    // has to be big enough to hold the entries the ring claims.
-    if (handle.sq_ring() == nullptr) {
-        std::fprintf(stderr, "the submission ring is not mapped\n");
-        return 1;
-    }
-    if (handle.cq_ring() == nullptr) {
-        std::fprintf(stderr, "the completion ring is not mapped\n");
-        return 1;
-    }
-    if (handle.sqes() == nullptr) {
-        std::fprintf(stderr, "the submission-entry array is not mapped\n");
-        return 1;
-    }
-    if (handle.sqes_size() < static_cast<std::size_t>(handle.sq_entries()) * sizeof(::io_uring_sqe)) {
-        std::fprintf(stderr, "the submission-entry array is too small for the entries the ring claims\n");
+    std::uint32_t const sq_entries = owned.sq_entries().raw();
+    std::uint32_t const cq_entries = owned.cq_entries().raw();
+    if (sq_entries < 8 || cq_entries < sq_entries) {
+        fixy::report(fixy::Sink::Err, "the ring has {} submission and {} completion entries, fewer than asked for\n",
+                     sq_entries, cq_entries);
         return 1;
     }
 
-    // The mapped rings are readable.  A byte touched here would fault if
-    // the mapping were not there, which is what makes this more than a
-    // pointer comparison.
-    volatile const std::uint8_t first_sq_byte = *static_cast<const std::uint8_t*>(handle.sq_ring());
-    volatile const std::uint8_t first_sqe_byte = *static_cast<const std::uint8_t*>(handle.sqes());
-    (void)first_sq_byte;
-    (void)first_sqe_byte;
-
-    // The completion ring holds each of its entries.  When the kernel gives
+    // Each map holds the entries that the ring claims.  When the kernel gives
     // one map for the two rings (SINGLE_MMAP), that map holds the two rings.
-    if (handle.cq_ring_size() < static_cast<std::size_t>(handle.cq_entries()) * sizeof(::io_uring_cqe)) {
-        fixy::report(fixy::Sink::Err, "the completion ring is too small for the entries the ring claims\n");
-        return 1;
-    }
-    if (handle.cq_ring() == handle.sq_ring() && handle.sq_ring_size() < handle.cq_ring_size()) {
-        fixy::report(fixy::Sink::Err, "the one map of the two rings is smaller than the completion ring\n");
+    fixy::io::RingLayout const layout = owned.layout();
+    bool const is_one_map = layout.completion_map == fixy::io::CompletionMap::in_submission_map;
+    if (layout.submission_entries.raw() < std::size_t{sq_entries} * sizeof(::io_uring_sqe)
+        || layout.completion_ring.raw() < std::size_t{cq_entries} * sizeof(::io_uring_cqe)
+        || layout.submission_ring.raw() == 0
+        || (is_one_map && layout.submission_ring.raw() < layout.completion_ring.raw())) {
+        fixy::report(fixy::Sink::Err, "a map of the ring is smaller than the entries that the ring claims\n");
         return 1;
     }
 
-    // A move takes the descriptor and the three mappings, and each accessor
-    // of the ring that the move emptied gives the empty value.
-    fixy::io::IoUringRing const moved = std::move(owned);
-    bool const is_emptied = !owned.is_valid() && owned.ring_fd() < 0 && owned.sq_ring() == nullptr
-                         && owned.cq_ring() == nullptr && owned.sqes() == nullptr && owned.sq_ring_size() == 0
-                         && owned.cq_ring_size() == 0 && owned.sqes_size() == 0 && owned.sq_entries() == 0
-                         && owned.cq_entries() == 0;
-    if (!is_emptied || !moved.is_valid()) {
-        fixy::report(fixy::Sink::Err, "a moved-from ring answered an accessor with a part of the ring\n");
+    // The maps are real: the process holds one line of /proc/self/maps for
+    // each of them, two with SINGLE_MMAP and three without it.
+    if (count_ring_maps() != before + (is_one_map ? 2 : 3)) {
+        fixy::report(fixy::Sink::Err, "the process does not hold the maps of the ring\n");
+        return 1;
+    }
+
+    // A move takes the descriptor and the three maps, and the ring that the
+    // move emptied gives the empty value.
+    {
+        fixy::io::IoUringRing const moved = std::move(owned);
+        fixy::io::RingLayout const emptied = owned.layout();
+        bool const is_emptied = !owned.is_open() && owned.ref().abi_descriptor() < 0 && owned.sq_entries().raw() == 0
+                             && owned.cq_entries().raw() == 0 && emptied.submission_ring.raw() == 0
+                             && emptied.completion_ring.raw() == 0 && emptied.submission_entries.raw() == 0;
+        if (!is_emptied || !moved.is_open()) {
+            fixy::report(fixy::Sink::Err, "a moved-from ring answered with a part of the ring\n");
+            return 1;
+        }
+    }
+
+    // The end of the ring unmaps each of its maps.
+    if (count_ring_maps() != before) {
+        fixy::report(fixy::Sink::Err, "the end of a ring left a map of it in the process\n");
         return 1;
     }
     return 0;

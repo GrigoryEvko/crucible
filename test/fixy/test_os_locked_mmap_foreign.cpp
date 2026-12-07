@@ -354,7 +354,7 @@ void check_an_io_uring_ring() {
         [](::fixy::Linear<::fixy::io::IoUringRing> made) noexcept {
             ::fixy::io::IoUringRing const ring = std::move(made).consume();
             expect_the_verdict_of_the_oracle(perm::mint_permission_root<PageRegion>(),
-                                             mmap::ForeignDescriptor{ring.ring_fd()});
+                                             mmap::ForeignDescriptor{ring.ref().abi_descriptor()});
         },
         [](Errno error) noexcept {
             ::fixy::report(::fixy::Sink::Err, "[skipped] io_uring_setup is unavailable here (errno {})\n",

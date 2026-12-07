@@ -2100,6 +2100,8 @@ inline constexpr StatedZero kZeros[] = {
      "value, and it is never a template argument of a kernel signature"},
 
     {^^::fixy::io::IoUringRing, kDescriptor},
+    {^^::fixy::io::RingLayout, kPayload},
+    {^^::fixy::io::RingMaps, kDescriptor},
     {^^::fixy::io::IoRingDoor, kDescriptorDoor},
     {^^::fixy::os::Handle, kDescriptor},
     {^^::fixy::os::HandleRef, kDescriptor},

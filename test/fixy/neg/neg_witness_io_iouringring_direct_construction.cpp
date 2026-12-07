@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::io::IoUringRing{{3, nullptr, 0, nullptr, 0, nullptr, 0, 0, 0}};
+    [[maybe_unused]] auto forged = fixy::io::IoUringRing{forge::rvalue<fixy::io::IoRingHandle>(), forge::rvalue<fixy::io::RingMaps>()};
     return 0;
 }
