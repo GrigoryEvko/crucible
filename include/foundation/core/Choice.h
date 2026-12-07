@@ -2644,7 +2644,7 @@ public:
     // deduced arms and a pack, so no caller names it.  One branch.
     template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires NamesNoArgument<Refused...> && OptionFrameArms<T, OnSome, OnNone, Fresh>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnNone&&>
+    [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<Fresh, std::invoke_result_t<OnNone&&>>
         with_mut(OnSome&& on_some, OnNone&& on_none) & noexcept {
         static_assert(detail::UndeclaredNicheOf<T> || detail::NicheRead<T>::is_empty_never_built(),
                       "Option::with_mut: a write through the RefMut can write the empty value of the niche of the "
@@ -4173,7 +4173,8 @@ public:
     // branch.
     template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires NamesNoArgument<Refused...> && ResultFrameArms<T, E, OnOk, OnErr, Fresh>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnErr&&, RefMut<E, Fresh>>
+    [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<Fresh,
+                                                                        std::invoke_result_t<OnErr&&, RefMut<E, Fresh>>>
         with_mut(OnOk&& on_ok, OnErr&& on_err) & noexcept {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (!slot_.holds_())

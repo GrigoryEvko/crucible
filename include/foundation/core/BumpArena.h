@@ -1195,8 +1195,8 @@ concept RefusedBumpScopeBody =
 // the brand.
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker> && BumpScopeBody<Body, Fresh>
-detail::bump_scope_result_t<Body, Fresh> with_bump_arena(Marker /*allocation*/, ArenaBlockSize block_size,
-                                                         Body&& body) noexcept {
+scope_result_t<Fresh, detail::bump_scope_result_t<Body, Fresh>>
+with_bump_arena(Marker /*allocation*/, ArenaBlockSize block_size, Body&& body) noexcept {
     BumpArena<Fresh> arena = detail::BumpArenaDoor::open<Fresh>(block_size);
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), arena);
 }

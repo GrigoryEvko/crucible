@@ -537,14 +537,25 @@ concept OwnsLentRun =
 template <class Owner>
 concept MovedFrameOwner = LendsFrameRun<Owner> && OwnsLentRun<Owner>;
 
+namespace detail {
+
+// The result of the free frame door of an owner that moves, and of the build
+// door of a FixedArray: the owner alone for a body that gives nothing, and
+// else a Record of the value and the owner.
+template <class Body, class Owner, class Brand>
+using moved_frame_return_t = frame_return_t<body_result_t<Body&&, ViewMut<typename Owner::element_type, Brand>>, Owner>;
+template <class Body, class T, std::size_t N, class Brand>
+using built_array_return_t = frame_return_t<body_result_t<Body&&, ViewMut<T, Brand, N>>, FixedArray<T, N>>;
+
+}  // namespace detail
+
 // The free frame door of an owner that moves (the definition below).
 // ArrayFrameKeyDoor names it as a friend, so this declaration stands before
 // the door, and the default argument of the brand belongs to it.
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
           && FrameBody<Body, typename Owner::element_type, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::moved_frame_return_t<Body, Owner, Fresh>>
 with_mut(Owner&& owner, Body&& body) noexcept;
 
 // The element of an array that build_fixed_array builds: an element of a
@@ -603,7 +614,7 @@ concept BuildsFixedArray = BuildGates<Body, T, N> && FrameCallable<Body, T, Fres
 template <class T, std::size_t N, class... Refused, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && BuildsFixedArray<Body, T, N, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<T, Fresh, N>>, FixedArray<T, N>>
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::built_array_return_t<Body, T, N, Fresh>>
 build_fixed_array(Body&& body) noexcept;
 
 // The value doors and the element door of an owner of exactly N elements (the
@@ -630,11 +641,11 @@ class ArrayFrameKeyDoor final : ::foundation::NoObject<ArrayFrameKeyDoor> {
         requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
               && FrameBody<Body, typename Owner::element_type, Fresh>
     friend constexpr auto ::foundation::core::with_mut(Owner&& owner, Body&& body) noexcept
-        -> detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>;
+        -> scope_result_t<Fresh, detail::moved_frame_return_t<Body, Owner, Fresh>>;
     template <class T, std::size_t N, class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
         requires NamesNoArgument<Refused...> && BuildsFixedArray<Body, T, N, Fresh>
     friend constexpr auto ::foundation::core::build_fixed_array(Body&& body) noexcept
-        -> detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<T, Fresh, N>>, FixedArray<T, N>>;
+        -> scope_result_t<Fresh, detail::built_array_return_t<Body, T, N, Fresh>>;
 
     // The key of the frame doors, for the run of an array that a friend holds.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
@@ -1723,7 +1734,7 @@ public:
 // Complexity: O(N) for the value-initialization, and the cost of body.
 template <class T, std::size_t N, class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
     requires NamesNoArgument<Refused...> && BuildsFixedArray<Body, T, N, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<detail::body_result_t<Body&&, ViewMut<T, Fresh, N>>, FixedArray<T, N>>
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::built_array_return_t<Body, T, N, Fresh>>
 build_fixed_array(Body&& body) noexcept {
     FixedArray<T, N> held{};
     View<T, N> const run = frame_run_(ArrayFrameKeyDoor::key_(), held);
@@ -3313,8 +3324,7 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 template <class... Refused, class Owner, class Body, ::foundation::brand::IsBrand Fresh>
     requires NamesNoArgument<Refused...> && MovedOwner<Owner> && MovedFrameOwner<Owner>
           && FrameBody<Body, typename Owner::element_type, Fresh>
-[[nodiscard]] constexpr detail::frame_return_t<
-    detail::body_result_t<Body&&, ViewMut<typename Owner::element_type, Fresh>>, Owner>
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::moved_frame_return_t<Body, Owner, Fresh>>
 with_mut(Owner&& owner, Body&& body) noexcept {
     using T = typename Owner::element_type;
     using Given = detail::body_result_t<Body&&, ViewMut<T, Fresh>>;

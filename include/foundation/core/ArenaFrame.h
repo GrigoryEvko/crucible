@@ -75,8 +75,10 @@
 // Scope brand
 //   Each call site of a door gives its frame a brand of its own
 //   (CRUCIBLE_SCOPE_BRAND of foundation/Brand.h), and no caller names it.  The
-//   rule brand-escape keeps a value that names the brand in its frame: no
-//   result of a body, no member and no object of static storage holds one.  So
+//   gate LeavesScope, the return type scope_result_t of foundation/core/
+//   ScopeMint.h and the rule brand-escape keep a value that names the brand in
+//   its frame: no result of a body, no member and no object of static storage
+//   holds one.  So
 //   a class holds a FrameRef, a FrameRun or a FrameElement only when its
 //   template arguments give the brand, as FramePartition does, and no object
 //   of an arena holds one.  weaken() gives the family form of
@@ -1119,26 +1121,49 @@ concept ParcelFrameBody =
     && ArenaFrameResult<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&, FrameRun<Ts, Family, Fresh>&...>,
                         Fresh>;
 
+namespace detail {
+
+// The result of the body of a frame, and the result of the body of a frame on
+// a parcel.
+template <class Body, class Family, class Brand>
+using arena_frame_result_t = std::invoke_result_t<Body&&, ArenaFrame<Family, Brand>&>;
+template <class Body, class Family, class Brand, class... Ts>
+using parcel_frame_result_t = std::invoke_result_t<Body&&, ArenaFrame<Family, Brand>&, FrameRun<Ts, Family, Brand>&...>;
+
+// The result of a door of this header: the owner of the arena alone for a
+// body that gives nothing, and else a Record of the value and the owner.
+template <class Body, class Family, class Brand>
+using boxed_frame_return_t = frame_return_t<arena_frame_result_t<Body, Family, Brand>, Box<BumpArena<Family>>>;
+template <class Body, class Family, class Brand, class... Ts>
+using parcel_frame_return_t =
+    frame_return_t<parcel_frame_result_t<Body, Family, Brand, Ts...>, ArenaParcel<Family, Ts...>>;
+template <class Body, class Family, class Brand>
+using minted_parcel_t = typename parcel_of_<arena_frame_result_t<Body, Family, Brand>>::type;
+
+}  // namespace detail
+
 // The four doors of this header (the definitions below).  The door class
 // ArenaFrameDoor names them as friends, so these declarations stand before it.
 template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ArenaFrameBody<Body, Family, Fresh>
-std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>
+scope_result_t<Fresh, detail::arena_frame_result_t<Body, Family, Fresh>>
 with_arena_frame(BumpArena<Family>& arena CRUCIBLE_LIFETIMEBOUND, Body&& body) noexcept;
 
 template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ArenaFrameBody<Body, Family, Fresh>
-[[nodiscard]] auto with_arena_frame(Box<BumpArena<Family>>&& arena, Body&& body) noexcept;
+[[nodiscard]] scope_result_t<Fresh, detail::boxed_frame_return_t<Body, Family, Fresh>>
+with_arena_frame(Box<BumpArena<Family>>&& arena, Body&& body) noexcept;
 
 template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ArenaParcelBody<Body, Family, Fresh>
-[[nodiscard]] typename detail::parcel_of_<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>>::type
+[[nodiscard]] scope_result_t<Fresh, detail::minted_parcel_t<Body, Family, Fresh>>
 mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept;
 
 template <class... Refused, class Family, class... Ts, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ParcelFrameBody<Body, Family, Fresh, Ts...>
-[[nodiscard]] auto with_arena_frame(ArenaParcel<Family, Ts...>&& parcel, Body&& body) noexcept;
+[[nodiscard]] scope_result_t<Fresh, detail::parcel_frame_return_t<Body, Family, Fresh, Ts...>>
+with_arena_frame(ArenaParcel<Family, Ts...>&& parcel, Body&& body) noexcept;
 
 // The one builder of a frame and of a parcel.  Its members are private, and
 // the four doors of this header are its friends: each door opens a frame of
@@ -1152,17 +1177,19 @@ class ArenaFrameDoor final : ::foundation::NoObject<ArenaFrameDoor> {
     template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && ArenaFrameBody<Body, Family, Fresh>
     friend auto ::foundation::core::with_arena_frame(BumpArena<Family>& arena, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>;
+        -> scope_result_t<Fresh, detail::arena_frame_result_t<Body, Family, Fresh>>;
     template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && ArenaFrameBody<Body, Family, Fresh>
-    friend auto ::foundation::core::with_arena_frame(Box<BumpArena<Family>>&& arena, Body&& body) noexcept;
+    friend auto ::foundation::core::with_arena_frame(Box<BumpArena<Family>>&& arena, Body&& body) noexcept
+        -> scope_result_t<Fresh, detail::boxed_frame_return_t<Body, Family, Fresh>>;
     template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && ArenaParcelBody<Body, Family, Fresh>
-    friend auto ::foundation::core::mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept ->
-        typename detail::parcel_of_<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>>::type;
+    friend auto ::foundation::core::mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept
+        -> scope_result_t<Fresh, detail::minted_parcel_t<Body, Family, Fresh>>;
     template <class... Refused, class Family, class... Ts, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && ParcelFrameBody<Body, Family, Fresh, Ts...>
-    friend auto ::foundation::core::with_arena_frame(ArenaParcel<Family, Ts...>&& parcel, Body&& body) noexcept;
+    friend auto ::foundation::core::with_arena_frame(ArenaParcel<Family, Ts...>&& parcel, Body&& body) noexcept
+        -> scope_result_t<Fresh, detail::parcel_frame_return_t<Body, Family, Fresh, Ts...>>;
 
     template <class Family, class Fresh>
     [[nodiscard]] static ArenaFrame<Family, Fresh> open(BumpArena<Family>& arena) noexcept {
@@ -1208,7 +1235,7 @@ class ArenaFrameDoor final : ::foundation::NoObject<ArenaFrameDoor> {
 // arena that the result holds.
 template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && ArenaFrameBody<Body, Family, Fresh>
-std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>
+scope_result_t<Fresh, detail::arena_frame_result_t<Body, Family, Fresh>>
 with_arena_frame(BumpArena<Family>& arena CRUCIBLE_LIFETIMEBOUND, Body&& body) noexcept {
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(arena);
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
@@ -1220,17 +1247,18 @@ with_arena_frame(BumpArena<Family>& arena CRUCIBLE_LIFETIMEBOUND, Body&& body) n
 // arena while the frame is open.
 template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && ArenaFrameBody<Body, Family, Fresh>
-[[nodiscard]] auto with_arena_frame(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
+[[nodiscard]] scope_result_t<Fresh, detail::boxed_frame_return_t<Body, Family, Fresh>>
+with_arena_frame(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
     Box<BumpArena<Family>> held = static_cast<Box<BumpArena<Family>>&&>(arena);
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
-    using Result = std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>;
+    using Result = detail::arena_frame_result_t<Body, Family, Fresh>;
     if constexpr (std::is_void_v<Result>) {
         ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
         return held;
     } else {
         Result value = ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
-        return Record<Result, Box<BumpArena<Family>>>{static_cast<Result&&>(value),
-                                                      static_cast<Box<BumpArena<Family>>&&>(held)};
+        return detail::boxed_frame_return_t<Body, Family, Fresh>{static_cast<Result&&>(value),
+                                                                 static_cast<Box<BumpArena<Family>>&&>(held)};
     }
 }
 
@@ -1250,7 +1278,7 @@ void with_arena_frame(BumpArena<Family>&& arena, Body&& body) =
 // frame, so each run of the parcel is in the arena of its Box.
 template <class... Refused, class Family, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && ArenaParcelBody<Body, Family, Fresh>
-[[nodiscard]] typename detail::parcel_of_<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>>::type
+[[nodiscard]] scope_result_t<Fresh, detail::minted_parcel_t<Body, Family, Fresh>>
 mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
     Box<BumpArena<Family>> held = static_cast<Box<BumpArena<Family>>&&>(arena);
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
@@ -1266,18 +1294,19 @@ mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
 // the arena while the frame is open.
 template <class... Refused, class Family, class... Ts, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && ParcelFrameBody<Body, Family, Fresh, Ts...>
-[[nodiscard]] auto with_arena_frame(ArenaParcel<Family, Ts...>&& parcel, Body&& body) noexcept {
+[[nodiscard]] scope_result_t<Fresh, detail::parcel_frame_return_t<Body, Family, Fresh, Ts...>>
+with_arena_frame(ArenaParcel<Family, Ts...>&& parcel, Body&& body) noexcept {
     ArenaParcel<Family, Ts...> held = static_cast<ArenaParcel<Family, Ts...>&&>(parcel);
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
-    using Result = std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&, FrameRun<Ts, Family, Fresh>&...>;
+    using Result = detail::parcel_frame_result_t<Body, Family, Fresh, Ts...>;
     if constexpr (std::is_void_v<Result>) {
         ArenaFrameDoor::call_with_runs<Fresh>(held, frame, static_cast<Body&&>(body), std::index_sequence_for<Ts...>{});
         return held;
     } else {
         Result value = ArenaFrameDoor::call_with_runs<Fresh>(held, frame, static_cast<Body&&>(body),
                                                              std::index_sequence_for<Ts...>{});
-        return Record<Result, ArenaParcel<Family, Ts...>>{static_cast<Result&&>(value),
-                                                          static_cast<ArenaParcel<Family, Ts...>&&>(held)};
+        return detail::parcel_frame_return_t<Body, Family, Fresh, Ts...>{
+            static_cast<Result&&>(value), static_cast<ArenaParcel<Family, Ts...>&&>(held)};
     }
 }
 

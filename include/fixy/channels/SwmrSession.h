@@ -104,6 +104,14 @@ using writer_handle_of_t = typename Swmr::template writer_handle<Scope>;
 template <class Swmr, class Scope>
 using reader_handle_of_t = typename Swmr::template reader_handle<Scope>;
 
+// The result of the writer door, and of the reader door: the result of the
+// body, in the result of a lend for the reader door.
+template <class Body, class Swmr, class Scope>
+using writer_body_result_t = std::invoke_result_t<Body&&, writer_handle_of_t<Swmr, Scope>>;
+template <class Body, class Swmr, class Scope>
+using reader_lend_result_t =
+    ::fixy::concurrent::detail::lend_result_t<Body, std::invoke_result_t<Body&&, reader_handle_of_t<Swmr, Scope>>>;
+
 }  // namespace detail
 
 // The reader door lends a share of a pool, and the schedule decides its
@@ -144,7 +152,8 @@ template <class... Refused, class Swmr, class Body, ::foundation::brand::IsBrand
          && ::fixy::concurrent::HandleFrameLeaves<Body, Scope, detail::writer_handle_of_t<Swmr, Scope>>
 auto with_writer(Swmr& session,
                  ::foundation::permissions::Permission<typename Swmr::writer_tag, typename Swmr::writer_brand>&& token,
-                 Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::writer_handle_of_t<Swmr, Scope>>;
+                 Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::writer_body_result_t<Body, Swmr, Scope>>;
 
 // The reader door (frame doors).  It lends a share of the reader pool, and it
 // gives no value while the reader root is out of the pool.  Then a body that
@@ -160,8 +169,7 @@ template <class... Refused, class Ctx, class Swmr, class Body,
          && ::fixy::concurrent::HandleFrameLeaves<Body, Scope, detail::reader_handle_of_t<Swmr, Scope>>
          && ::fixy::concurrent::LendDoorBody<Body>
 [[nodiscard]] auto with_reader(Ctx const& ctx, Swmr& session, Body&& body) noexcept
-    -> ::fixy::concurrent::detail::lend_result_t<Body,
-                                                 std::invoke_result_t<Body&&, detail::reader_handle_of_t<Swmr, Scope>>>;
+    -> ::foundation::core::scope_result_t<Scope, detail::reader_lend_result_t<Body, Swmr, Scope>>;
 
 // A body that the caller names binds to these overloads, so the refusal
 // gives its reason.
@@ -202,7 +210,8 @@ class SwmrFrameKey final {
     friend auto
     with_writer(Swmr& session,
                 ::foundation::permissions::Permission<typename Swmr::writer_tag, typename Swmr::writer_brand>&& token,
-                Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::writer_handle_of_t<Swmr, Scope>>;
+                Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Scope, detail::writer_body_result_t<Body, Swmr, Scope>>;
 
     template <class... Refused, class Ctx, class Swmr, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0)
@@ -210,8 +219,7 @@ class SwmrFrameKey final {
              && ::fixy::concurrent::HandleFrameLeaves<Body, Scope, detail::reader_handle_of_t<Swmr, Scope>>
              && ::fixy::concurrent::LendDoorBody<Body>
     friend auto with_reader(Ctx const& ctx, Swmr& session, Body&& body) noexcept
-        -> ::fixy::concurrent::detail::lend_result_t<
-            Body, std::invoke_result_t<Body&&, detail::reader_handle_of_t<Swmr, Scope>>>;
+        -> ::foundation::core::scope_result_t<Scope, detail::reader_lend_result_t<Body, Swmr, Scope>>;
 
 public:
     SwmrFrameKey(SwmrFrameKey const&) = delete("a key of the frame doors lives in the frame of one door call");
@@ -563,7 +571,8 @@ template <class... Refused, class Swmr, class Body, ::foundation::brand::IsBrand
          && ::fixy::concurrent::HandleFrameLeaves<Body, Scope, detail::writer_handle_of_t<Swmr, Scope>>
 auto with_writer(Swmr& session,
                  ::foundation::permissions::Permission<typename Swmr::writer_tag, typename Swmr::writer_brand>&& token,
-                 Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::writer_handle_of_t<Swmr, Scope>> {
+                 Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::writer_body_result_t<Body, Swmr, Scope>> {
     SwmrFrameKey const key{};
     return ::foundation::linear::call_once(
         static_cast<Body&&>(body),
@@ -575,8 +584,8 @@ template <class... Refused, class Ctx, class Swmr, class Body, ::foundation::bra
          && SwmrSessionSurface<Swmr> && ::foundation::permissions::PoolCtx<typename Swmr::reader_tag, Ctx>
          && ::fixy::concurrent::HandleFrameLeaves<Body, Scope, detail::reader_handle_of_t<Swmr, Scope>>
          && ::fixy::concurrent::LendDoorBody<Body>
-auto with_reader(Ctx const& ctx, Swmr& session, Body&& body) noexcept -> ::fixy::concurrent::detail::lend_result_t<
-    Body, std::invoke_result_t<Body&&, detail::reader_handle_of_t<Swmr, Scope>>> {
+auto with_reader(Ctx const& ctx, Swmr& session, Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::reader_lend_result_t<Body, Swmr, Scope>> {
     using handle_type = detail::reader_handle_of_t<Swmr, Scope>;
     using result_type = std::invoke_result_t<Body&&, handle_type>;
     SwmrFrameKey const key{};

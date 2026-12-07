@@ -325,6 +325,11 @@ using PolicyProof = sf::SchedClass<Policy, ProofUnit, RuntimeNs, DeadlineNs, Per
 template <class Body, class Proof, class Brand>
 using frame_value_of_t = ::foundation::core::body_value_t<detail::frame_result_t<Body, Proof, Brand>>;
 
+// The result of a scheduling frame: the value of the frame, or the error of
+// the call that sets the policy or the nice value.
+template <class Body, class Proof, class Brand>
+using frame_result_of_t = ::foundation::core::Result<frame_value_of_t<Body, Proof, Brand>, ::foundation::os::Errno>;
+
 // Deadline admission requires runtime < deadline <= period. The SchedClass
 // proof asserts that ordering, so a budget that violates it is a compile
 // error inside the mint and needs no separate concept.
@@ -344,15 +349,15 @@ template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t R
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
           && ::foundation::core::NamesNoArgument<Refused...> && RealTimePriorityFits<Policy, RtPriority>
           && detail::SchedFrameLeaves<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
-[[nodiscard]] ::foundation::core::Result<
-    frame_value_of_t<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Fresh, frame_result_of_t<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>>
 mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) noexcept;
 
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
           && detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>
-[[nodiscard]] ::foundation::core::Result<frame_value_of_t<Body, SchedPriority<Nice>, Fresh>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, frame_result_of_t<Body, SchedPriority<Nice>, Fresh>>
 mint_priority(Ctx const&, ::fixy::GrantKey<sc::SyscallId::setpriority> key, Body&& body) noexcept;
 
 // A body that passes the gates of a frame and that the mint refuses binds to
@@ -467,18 +472,18 @@ class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
                                           PolicyProof<FriendPolicy, FriendRuntimeNs, FriendDeadlineNs, FriendPeriodNs>,
                                           FriendFresh>
     friend auto mint_scheduler_policy(FriendCtx const&, ::fixy::GrantKey<FriendCall>, FriendBody&&) noexcept
-        -> ::foundation::core::Result<
-            frame_value_of_t<FriendBody, PolicyProof<FriendPolicy, FriendRuntimeNs, FriendDeadlineNs, FriendPeriodNs>,
-                             FriendFresh>,
-            ::foundation::os::Errno>;
+        -> ::foundation::core::scope_result_t<
+            FriendFresh,
+            frame_result_of_t<FriendBody, PolicyProof<FriendPolicy, FriendRuntimeNs, FriendDeadlineNs, FriendPeriodNs>,
+                              FriendFresh>>;
 
     template <int FriendNice, class... FriendRefused, eff::IsExecCtx FriendCtx, class FriendBody,
               ::foundation::brand::IsBrand FriendFresh>
         requires CtxFitsPriorityMint<FriendCtx, FriendNice> && ::foundation::core::NamesNoArgument<FriendRefused...>
               && detail::SchedFrameLeaves<FriendBody, SchedPriority<FriendNice>, FriendFresh>
     friend auto mint_priority(FriendCtx const&, ::fixy::GrantKey<sc::SyscallId::setpriority>, FriendBody&&) noexcept
-        -> ::foundation::core::Result<frame_value_of_t<FriendBody, SchedPriority<FriendNice>, FriendFresh>,
-                                      ::foundation::os::Errno>;
+        -> ::foundation::core::scope_result_t<FriendFresh,
+                                              frame_result_of_t<FriendBody, SchedPriority<FriendNice>, FriendFresh>>;
 
     using key_ = ::foundation::algebra::grade_key<SchedProofDoor>;
 
@@ -497,8 +502,8 @@ template <SchedulerPolicy_v Policy, std::uint8_t RtPriority, std::uint64_t Runti
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
           && ::foundation::core::NamesNoArgument<Refused...> && RealTimePriorityFits<Policy, RtPriority>
           && detail::SchedFrameLeaves<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
-[[nodiscard]] ::foundation::core::Result<
-    frame_value_of_t<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Fresh, frame_result_of_t<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>>
 mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) noexcept {
     CRUCIBLE_TRY(_, detail::apply_scheduler_policy<Policy>(key, RtPriority, RuntimeNs, DeadlineNs, PeriodNs));
     return SchedProofDoor::frame_<PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>(
@@ -510,7 +515,7 @@ mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) noexc
 template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body, ::foundation::brand::IsBrand Fresh>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
           && detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>
-[[nodiscard]] ::foundation::core::Result<frame_value_of_t<Body, SchedPriority<Nice>, Fresh>, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, frame_result_of_t<Body, SchedPriority<Nice>, Fresh>>
 mint_priority(Ctx const&, ::fixy::GrantKey<sc::SyscallId::setpriority> key, Body&& body) noexcept {
     CRUCIBLE_TRY(_, detail::setpriority_sys(key, Nice));
     return SchedProofDoor::frame_<SchedPriority<Nice>, Fresh>(static_cast<Body&&>(body));

@@ -214,8 +214,9 @@ public:
     // Complexity: O(1), and the cost of the arm.
     template <class... Refused, class OnOpen, class OnClosed, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && WindowArms<OnOpen, OnClosed, T, Fresh, dynamic_extent>
-    constexpr auto with_window(WindowCount count, OnOpen&& on_open, OnClosed&& on_closed) & noexcept(
-        window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, dynamic_extent>) {
+    constexpr scope_result_t<Fresh, std::decay_t<window_open_result_t<OnOpen, T, Fresh, dynamic_extent>>> with_window(
+        WindowCount count, OnOpen&& on_open,
+        OnClosed&& on_closed) & noexcept(window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, dynamic_extent>) {
         ::foundation::linear::lend_kept(on_open);
         ::foundation::linear::lend_kept(on_closed);
         return WindowLoan<T, N>::template lend_<Fresh, dynamic_extent>(*this, count, static_cast<OnOpen&&>(on_open),
@@ -239,7 +240,7 @@ public:
     template <std::size_t Count, class... Refused, class OnOpen, class OnClosed,
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && WindowExtent<T, Count, N> && WindowArms<OnOpen, OnClosed, T, Fresh, Count>
-    constexpr auto
+    constexpr scope_result_t<Fresh, std::decay_t<window_open_result_t<OnOpen, T, Fresh, Count>>>
     with_window(OnOpen&& on_open,
                 OnClosed&& on_closed) & noexcept(window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, Count>) {
         ::foundation::linear::lend_kept(on_open);
@@ -268,8 +269,9 @@ public:
     // cost of the arm.
     template <class... Refused, class OnOpen, class OnClosed, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && ForeignWindowArms<OnOpen, OnClosed, T, Fresh, dynamic_extent>
-    constexpr decltype(auto) with_foreign_window(WindowCount count, OnOpen&& on_open, OnClosed&& on_closed) & noexcept(
-        window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, dynamic_extent>) {
+    constexpr scope_result_t<Fresh, window_open_result_t<OnOpen, T, Fresh, dynamic_extent>> with_foreign_window(
+        WindowCount count, OnOpen&& on_open,
+        OnClosed&& on_closed) & noexcept(window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, dynamic_extent>) {
         ::foundation::linear::lend_kept(on_open);
         ::foundation::linear::lend_kept(on_closed);
         return WindowLoan<T, N>::template lend_<Fresh, dynamic_extent>(*this, count, static_cast<OnOpen&&>(on_open),
@@ -286,7 +288,7 @@ public:
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0)
              && WindowExtent<T, Count, N> && ForeignWindowArms<OnOpen, OnClosed, T, Fresh, Count>
-    constexpr decltype(auto)
+    constexpr scope_result_t<Fresh, window_open_result_t<OnOpen, T, Fresh, Count>>
     with_foreign_window(OnOpen&& on_open,
                         OnClosed&& on_closed) & noexcept(window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, Count>) {
         ::foundation::linear::lend_kept(on_open);

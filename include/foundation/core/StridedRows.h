@@ -487,8 +487,8 @@ walk_rows_(Body& body, std::index_sequence<Is...> sequence, bool const (&apart)[
 template <class... Refused, class T, std::size_t Rank, class Brand, class Body, class... Inputs,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && CanWalkRows<Body, Fresh, T, Rank, Inputs...>)
-[[nodiscard]] constexpr Result<Unit, ShapeMismatch> mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body,
-                                                                      Inputs const&... inputs) noexcept {
+[[nodiscard]] constexpr scope_result_t<Fresh, Result<Unit, ShapeMismatch>>
+mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body, Inputs const&... inputs) noexcept {
     bool const apart[1 + sizeof...(Inputs)] = {false, detail::is_branded_apart_<Inputs, Brand>()...};
     return detail::walk_rows_<Fresh>(body, std::index_sequence_for<Inputs...>{}, apart, detail::plain_view_of_(out),
                                      detail::plain_view_of_(inputs)...);

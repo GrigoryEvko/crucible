@@ -749,6 +749,18 @@ template <class Token, class Body, class Given>
     }
 }
 
+// The result of the body of a frame door: with the producer handle, with the
+// producer handle of a lane, with the consumer handle, and with the two ends.
+template <class Body, class Channel, class Scope>
+using producer_body_result_t = std::invoke_result_t<Body&&, producer_handle_of_t<Channel, Scope>>;
+template <class Body, class Token, class Scope>
+using lane_body_result_t = std::invoke_result_t<Body&&, producer_handle_of_t<typename Token::channel_type, Scope>>;
+template <class Body, class Channel, class Scope>
+using consumer_body_result_t = std::invoke_result_t<Body&&, consumer_handle_of_t<Channel, Scope>>;
+template <class Body, class Channel, class Scope>
+using ends_body_result_t =
+    std::invoke_result_t<Body&&, producer_handle_of_t<Channel, Scope>, consumer_handle_of_t<Channel, Scope>>;
+
 }  // namespace detail
 
 // The producer door of a wire (frame doors).  The producer token opens the
@@ -759,7 +771,8 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 auto with_producer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&& token,
-    Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>;
+    Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::producer_body_result_t<Body, Channel, Scope>>;
 
 // The producer door of a merge (frame doors).  It lends a share of the pool,
 // and it gives no value while the producer root is out of the pool.  Then a
@@ -771,7 +784,8 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
 [[nodiscard]] auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
-    -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>>;
+    -> ::foundation::core::scope_result_t<
+        Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>>;
 
 // The producer door of a lanes channel (frame doors).  The token of a lane
 // names its channel, so the door takes no channel (lane tokens).  It lends a
@@ -788,8 +802,8 @@ template <class... Refused, class Token, class Body, ::foundation::brand::IsBran
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
          && LendDoorBody<Body>
 [[nodiscard]] auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
-    -> detail::lane_lend_result_t<
-        Token, Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>>;
+    -> ::foundation::core::scope_result_t<
+        Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>>;
 
 // The producer door of a lanes channel whose lend does not refuse, such as
 // the parked form (LaneLendCanRefuse).  It gives the result of the body, as
@@ -798,7 +812,7 @@ template <class... Refused, class Token, class Body, ::foundation::brand::IsBran
     requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
 auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>;
+    -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>>;
 
 // The consumer door of each form (frame doors).  The consumer token opens the
 // end, and the body gets its handle.
@@ -807,7 +821,8 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 auto with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
-    Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::consumer_handle_of_t<Channel, Scope>>;
+    Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::consumer_body_result_t<Body, Channel, Scope>>;
 
 // The door of the two ends of a wire (frame doors).  The body gets the
 // producer handle and the consumer handle of one frame.
@@ -820,8 +835,8 @@ auto with_ends(Channel& channel,
                    producer_token,
                ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&&
                    consumer_token,
-               Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>,
-                                                             detail::consumer_handle_of_t<Channel, Scope>>;
+               Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::ends_body_result_t<Body, Channel, Scope>>;
 
 // A body that the caller names binds to these overloads, so the refusal
 // gives its reason.
@@ -899,28 +914,29 @@ class ChannelFrameKey final {
     friend auto with_producer(
         Channel& channel,
         ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&& token,
-        Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>;
+        Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Scope, detail::producer_body_result_t<Body, Channel, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
     friend auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
-        -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>>;
+        -> ::foundation::core::scope_result_t<
+            Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>>;
 
     template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
              && LendDoorBody<Body>
     friend auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
-        -> detail::lane_lend_result_t<
-            Token, Body,
-            std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>>;
+        -> ::foundation::core::scope_result_t<
+            Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>>;
 
     template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
     friend auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>;
+        -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0)
@@ -928,7 +944,8 @@ class ChannelFrameKey final {
     friend auto with_consumer(
         Channel& channel,
         ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
-        Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::consumer_handle_of_t<Channel, Scope>>;
+        Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Scope, detail::consumer_body_result_t<Body, Channel, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
@@ -940,8 +957,8 @@ class ChannelFrameKey final {
                   producer_token,
               ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&&
                   consumer_token,
-              Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>,
-                                                            detail::consumer_handle_of_t<Channel, Scope>>;
+              Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Scope, detail::ends_body_result_t<Body, Channel, Scope>>;
 
 public:
     ChannelFrameKey(ChannelFrameKey const&) = delete("a key of the frame doors lives in the frame of one door call");
@@ -2321,7 +2338,8 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 auto with_producer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&& token,
-    Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>> {
+    Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::producer_body_result_t<Body, Channel, Scope>> {
     ChannelFrameKey const key{};
     return ::foundation::linear::call_once(static_cast<Body&&>(body),
                                            ChannelFrameKey::build_handle_<detail::producer_handle_of_t<Channel, Scope>>(
@@ -2332,7 +2350,8 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::merge>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
 auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
-    -> detail::lend_result_t<Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>>> {
+    -> ::foundation::core::scope_result_t<
+        Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>> {
     using handle_type = detail::producer_handle_of_t<Channel, Scope>;
     using result_type = std::invoke_result_t<Body&&, handle_type>;
     ChannelFrameKey const key{};
@@ -2353,8 +2372,8 @@ template <class... Refused, class Token, class Body, ::foundation::brand::IsBran
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
          && LendDoorBody<Body>
 auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
-    -> detail::lane_lend_result_t<
-        Token, Body, std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>>> {
+    -> ::foundation::core::scope_result_t<
+        Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>> {
     using Channel = typename Token::channel_type;
     using handle_type = detail::producer_handle_of_t<Channel, Scope>;
     using result_type = std::invoke_result_t<Body&&, handle_type>;
@@ -2377,7 +2396,7 @@ template <class... Refused, class Token, class Body, ::foundation::brand::IsBran
     requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
 auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<typename Token::channel_type, Scope>> {
+    -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>> {
     using Channel = typename Token::channel_type;
     ChannelFrameKey const key{};
     auto lent = Channel::lend_producer(key, nondet, token);
@@ -2391,7 +2410,8 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 auto with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
-    Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::consumer_handle_of_t<Channel, Scope>> {
+    Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::consumer_body_result_t<Body, Channel, Scope>> {
     ChannelFrameKey const key{};
     return ::foundation::linear::call_once(static_cast<Body&&>(body),
                                            ChannelFrameKey::build_handle_<detail::consumer_handle_of_t<Channel, Scope>>(
@@ -2407,8 +2427,8 @@ auto with_ends(Channel& channel,
                    producer_token,
                ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&&
                    consumer_token,
-               Body&& body) noexcept -> std::invoke_result_t<Body&&, detail::producer_handle_of_t<Channel, Scope>,
-                                                             detail::consumer_handle_of_t<Channel, Scope>> {
+               Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<Scope, detail::ends_body_result_t<Body, Channel, Scope>> {
     ChannelFrameKey const key{};
     // The producer end opens first, so the claims of the two roles come in
     // one order on each call.

@@ -271,7 +271,8 @@ template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Bod
 [[nodiscard]] auto with_library(Ctx const& ctx, ::foundation::core::CText path,
                                 ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic,
                                 Body&& body) noexcept
-    -> ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>;
+    -> ::foundation::core::scope_result_t<
+        Fresh, ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>>;
 
 // The lookup door of a function, declared here for the same reason.
 template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
@@ -294,7 +295,8 @@ class LoaderDoor final : ::foundation::NoObject<LoaderDoor> {
     friend auto ::fixy::os::with_library(Ctx const& ctx, ::foundation::core::CText path,
                                          ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic,
                                          Body&& body) noexcept
-        -> ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>;
+        -> ::foundation::core::scope_result_t<
+            Fresh, ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>>;
 
     template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
         requires CtxFitsLibraryLoad<Ctx> && std::is_function_v<Signature>
@@ -369,7 +371,8 @@ template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Bod
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && LibraryScopeBody<Body, Fresh>
 auto with_library(Ctx const& /*ctx*/, ::foundation::core::CText path,
                   ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic, Body&& body) noexcept
-    -> ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure> {
+    -> ::foundation::core::scope_result_t<
+        Fresh, ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>> {
     using Value = detail::library_scope_value_t<Body, Fresh>;
     detail::LoaderDoor::clear_(*diagnostic);
     return detail::LoaderDoor::open_library_(path, *diagnostic)

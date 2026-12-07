@@ -255,11 +255,20 @@ concept CanMintHeapScope =
     && !std::is_void_v<std::invoke_result_t<Body&&, HeapScope<Brand>&>>
     && ::foundation::core::LeavesScope<std::invoke_result_t<Body&&, HeapScope<Brand>&>, Brand>;
 
+namespace detail {
+
+// The result of mint_heap_scope: the result of the body, as a value.
+template <class Body, class Brand>
+using heap_scope_result_t = std::decay_t<std::invoke_result_t<Body&&, HeapScope<Brand>&>>;
+
+}  // namespace detail
+
 // The mint of a heap scope.  HeapScopeDoor names it as its one friend, and
 // this header defines it after the door.
 template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && CanMintHeapScope<Fresh, Body>)
-[[nodiscard]] auto mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept;
+[[nodiscard]] foundation::core::scope_result_t<Fresh, detail::heap_scope_result_t<Body, Fresh>>
+mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept;
 
 namespace detail {
 
@@ -271,7 +280,8 @@ namespace detail {
 class HeapScopeDoor final : ::foundation::NoObject<HeapScopeDoor> {
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0 && CanMintHeapScope<Fresh, Body>)
-    friend auto foundation::heap::mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept;
+    friend foundation::core::scope_result_t<Fresh, detail::heap_scope_result_t<Body, Fresh>>
+    foundation::heap::mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept;
 
     template <::foundation::brand::IsBrand Brand>
     [[nodiscard]] static HeapScope<Brand> open(::foundation::alloc::HeapState& heap) noexcept {
@@ -289,7 +299,8 @@ class HeapScopeDoor final : ::foundation::NoObject<HeapScopeDoor> {
 // The pack refuses each explicit argument, so no caller names the brand.
 template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintHeapScope<Fresh, Body>)
-auto mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept {
+foundation::core::scope_result_t<Fresh, detail::heap_scope_result_t<Body, Fresh>>
+mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept {
     static_cast<void>(capability);
     HeapScope<Fresh> scope = detail::HeapScopeDoor::open<Fresh>(::foundation::alloc::thread_heap());
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), scope);

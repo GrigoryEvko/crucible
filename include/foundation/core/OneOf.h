@@ -410,7 +410,8 @@ public:
                                std::invoke_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>
                   && ...)
               && FrameResult<std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>, Fresh>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>
+    [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<
+        Fresh, std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>>
         with_mut(Arms&&... arms) & noexcept {
         using Result = std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>;
         [[maybe_unused]] auto const lend = slot_.lend_(detail::SumDoor::key());

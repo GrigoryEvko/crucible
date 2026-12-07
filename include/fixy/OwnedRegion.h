@@ -538,6 +538,17 @@ template <typename T, typename Tag, typename Brand>
 constexpr ::foundation::core::View<T const> mint_borrowed(OwnedRegion<T, Tag, Brand> const&&) =
     delete("a borrow of a temporary region outlives it; bind the region to a name that outlives the borrow");
 
+namespace detail {
+
+// The result of the frame door of a region: the region alone for a body that
+// gives nothing, and else a Record of the value and the region.
+template <class Body, class T, class Tag, class Brand, class Fresh>
+using region_frame_return_t = ::foundation::core::detail::frame_return_t<
+    ::foundation::core::detail::body_result_t<Body&&, ::foundation::core::ViewMut<T, Fresh>>,
+    OwnedRegion<T, Tag, Brand>>;
+
+}  // namespace detail
+
 // The frame door of a region (foundation/core/Frame.h).  The region moves
 // into the frame, body gets the ViewMut of its elements with the scope brand
 // of the frame, and the door gives the region back: alone for a body that
@@ -553,9 +564,8 @@ constexpr ::foundation::core::View<T const> mint_borrowed(OwnedRegion<T, Tag, Br
 template <class... Refused, class T, class Tag, class Brand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && ::foundation::core::FrameBody<Body, T, Fresh>
-[[nodiscard]] constexpr ::foundation::core::detail::frame_return_t<
-    ::foundation::core::detail::body_result_t<Body&&, ::foundation::core::ViewMut<T, Fresh>>,
-    OwnedRegion<T, Tag, Brand>>
+[[nodiscard]] constexpr ::foundation::core::scope_result_t<Fresh,
+                                                           detail::region_frame_return_t<Body, T, Tag, Brand, Fresh>>
 with_mut(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept;
 
 // A body that is no frame callable binds to this overload, the refused twin
@@ -634,6 +644,14 @@ struct region_scope_value<::foundation::core::Record<Value, Region>, Region> {
     using type = Value;
 };
 
+// The result of a region scope door: the storage alone for a body that gives
+// the region alone, and else a Record of the value and the storage.
+template <class Body, class T, class Tag, class Brand, class Storage>
+using region_scope_return_t = ::foundation::core::detail::frame_return_t<
+    typename region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Brand>&&>,
+                                OwnedRegion<T, Tag, Brand>>::type,
+    Storage>;
+
 }  // namespace detail
 
 // A body of a region scope door: it takes the region by value with no throw,
@@ -660,13 +678,17 @@ concept RegionScopeBody =
 template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-[[nodiscard]] auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>>
+with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
 
 // The region scope door over a ViewMut, declared here for the same reason.
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-[[nodiscard]] auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept;
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::ViewMut<T, RunBrand, Extent>>>
+with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept;
 
 // A body that holds a linear value by value binds to these overloads, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
@@ -701,12 +723,16 @@ class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
     template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-    friend auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
+    friend ::foundation::core::scope_result_t<
+        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>>
+    with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
 
     template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-    friend auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept;
+    friend ::foundation::core::scope_result_t<
+        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::ViewMut<T, RunBrand, Extent>>>
+    with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept;
 
     // The region over the run of the frame, with the token of Tag on the scope
     // brand.  The run comes from storage that the frame holds, so its first
@@ -751,13 +777,13 @@ class OwnedRegionFrameKeyDoor final : ::foundation::NoObject<OwnedRegionFrameKey
     template <class... Refused, class T, class Tag, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
         requires NamesNoArgument<Refused...> && FrameBody<Body, T, Fresh>
     friend constexpr auto ::fixy::with_mut(::fixy::OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept
-        -> ::foundation::core::detail::frame_return_t<
-            ::foundation::core::detail::body_result_t<Body&&, ::foundation::core::ViewMut<T, Fresh>>,
-            ::fixy::OwnedRegion<T, Tag, Brand>>;
+        -> ::foundation::core::scope_result_t<Fresh, ::fixy::detail::region_frame_return_t<Body, T, Tag, Brand, Fresh>>;
     template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && ::fixy::RegionScopeTag<Tag> && ::fixy::RegionScopeBody<Body, T, Tag, Fresh>
-    friend auto ::fixy::with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
+    friend auto ::fixy::with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<
+            Fresh, ::fixy::detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>>;
 
     // The key of the frame doors, for the run of what a door holds.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
@@ -769,9 +795,8 @@ namespace fixy {
 
 template <class... Refused, class T, class Tag, class Brand, class Body, ::foundation::brand::IsBrand Fresh>
     requires ::foundation::core::NamesNoArgument<Refused...> && ::foundation::core::FrameBody<Body, T, Fresh>
-[[nodiscard]] constexpr ::foundation::core::detail::frame_return_t<
-    ::foundation::core::detail::body_result_t<Body&&, ::foundation::core::ViewMut<T, Fresh>>,
-    OwnedRegion<T, Tag, Brand>>
+[[nodiscard]] constexpr ::foundation::core::scope_result_t<Fresh,
+                                                           detail::region_frame_return_t<Body, T, Tag, Brand, Fresh>>
 with_mut(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
     using Run = ::foundation::core::ViewMut<T, Fresh>;
     using Given = ::foundation::core::detail::body_result_t<Body&&, Run>;
@@ -796,7 +821,9 @@ with_mut(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
 template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept {
+auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<
+        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>> {
     ::foundation::core::HeapArray<T, Align> held{std::move(storage)};
     using Value = typename detail::region_scope_value<std::invoke_result_t<Body&&, OwnedRegion<T, Tag, Fresh>&&>,
                                                       OwnedRegion<T, Tag, Fresh>>::type;
@@ -809,8 +836,8 @@ auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body)
         return held;
     } else {
         Value value = RegionScopeDoor::run(std::move(region), static_cast<Body&&>(body));
-        return ::foundation::core::Record<Value, ::foundation::core::HeapArray<T, Align>>{std::move(value),
-                                                                                          std::move(held)};
+        return detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>{
+            std::move(value), std::move(held)};
     }
 }
 
@@ -822,7 +849,9 @@ auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body)
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept {
+auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body) noexcept
+    -> ::foundation::core::scope_result_t<
+        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::ViewMut<T, RunBrand, Extent>>> {
     using Run = ::foundation::core::ViewMut<T, RunBrand, Extent>;
     ::foundation::core::detail::require_run_(run);
     Run held{std::move(run)};
@@ -835,7 +864,7 @@ auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& 
         return held;
     } else {
         Value value = RegionScopeDoor::run(std::move(region), static_cast<Body&&>(body));
-        return ::foundation::core::Record<Value, Run>{std::move(value), std::move(held)};
+        return detail::region_scope_return_t<Body, T, Tag, Fresh, Run>{std::move(value), std::move(held)};
     }
 }
 

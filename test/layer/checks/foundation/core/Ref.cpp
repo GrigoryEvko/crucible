@@ -4,6 +4,7 @@
 
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/Verbs.h>
 
@@ -405,7 +406,7 @@ static_assert(two_gets_reach_one_element());
 template <class Inner, std::size_t Position>
 struct WrapsBrand final {};
 template <class... Refused, class Scope = CRUCIBLE_SCOPE_BRAND>
-consteval bool scope_brand_erases() {
+consteval scope_result_t<Scope, bool> scope_brand_erases() {
     return ErasableBrand<Scope> || ErasableBrand<WrapsBrand<Scope, 0>>
         || ErasableBrand<WrapsBrand<WrapsBrand<Scope, 1>, 0>>;
 }

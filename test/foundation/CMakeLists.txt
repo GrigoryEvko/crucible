@@ -7259,7 +7259,7 @@ foundation_neg_compile_test(neg_core_strided_scope_const_unique
   "a const StridedViewMut writes nothing, so it gives no writer to a scope: give its view\\(\\) to read")
 foundation_neg_compile_test(neg_core_strided_scope_gives_writer
   "no matching function for call to .mint_strided_scope\\(foundation::core::StridedViewMut<int, 2, main\\(\\)::<lambda\\(\\)> >&, "
-  "CanMintUniqueStridedScope<T, Rank, Body, Fresh>\\)\\) constexpr auto foundation::core::mint_strided_scope\\(StridedViewMut<T, Rank, Brand>&, Body&&\\)")
+  "CanMintUniqueStridedScope<T, Rank, Body, Fresh>\\)\\) constexpr foundation::core::scope_result_t<Fresh, .*> foundation::core::mint_strided_scope\\(StridedViewMut<T, Rank, Brand>&, Body&&\\)")
 # The plain view of a branded view reads, so a body that holds it writes
 # nothing.  erase_brand consumes the one writer, so it refuses a named and a
 # const unique view.

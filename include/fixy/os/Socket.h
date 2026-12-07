@@ -705,6 +705,20 @@ template <class Back, class Kind, ::fixy::os::RightSet Rights, class Brand>
     }
 }
 
+// The result of with_stream_halves: void for a body of another shape, which
+// stops at the static_assert of the door, and else the result of the split of
+// SocketDoor.  The definitions follow SocketDoor, whose type of the split
+// they read.
+template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand, bool IsShaped>
+struct stream_halves_result;
+
+template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand>
+using stream_halves_result_t =
+    typename stream_halves_result<Body, Kind, Rights, Brand,
+                                  is_halves_back_<std::invoke_result_t<Body&&, StreamReadHalf<Kind, Rights, Brand>&&,
+                                                                       StreamWriteHalf<Kind, Rights, Brand>&&>,
+                                                  Kind, Rights, Brand>()>::type;
+
 }  // namespace detail
 
 // A body of a frame of halves (halves of a stream): it passes the gates of a
@@ -724,7 +738,8 @@ template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExec
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0
              && CtxFitsStreamHalves<Ctx, Kind, Rights> && StreamHalvesBody<Body, Kind, Rights, Fresh>)
-[[nodiscard]] auto with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept;
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::stream_halves_result_t<Body, Kind, Rights, Fresh>>
+with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept;
 
 // The Kind parameter precedes Ctx because the caller names it explicitly
 // and Ctx deduces from the argument.
@@ -762,8 +777,10 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
               class FriendBody, ::foundation::brand::IsBrand FriendFresh>
         requires(sizeof...(Refused) == 0 && CtxFitsStreamHalves<FriendCtx, FriendKind, FriendRights>
                  && StreamHalvesBody<FriendBody, FriendKind, FriendRights, FriendFresh>)
-    friend auto with_stream_halves(FriendCtx const&, ::fixy::os::Handle<FriendKind, FriendRights>&& socket,
-                                   FriendBody&& body) noexcept;
+    friend ::foundation::core::scope_result_t<
+        FriendFresh, detail::stream_halves_result_t<FriendBody, FriendKind, FriendRights, FriendFresh>>
+    with_stream_halves(FriendCtx const&, ::fixy::os::Handle<FriendKind, FriendRights>&& socket,
+                       FriendBody&& body) noexcept;
 
     // The Handle of the parts that a body of a frame gives back (halves of a
     // stream).  Two halves are the join: the number of the write half closes,
@@ -846,6 +863,15 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
         return Split{value_of_back_<Kind, Rights, Brand>(std::move(back))};
     }
 
+public:
+    // The type of the result of the split of a frame (halves of a stream),
+    // for the return type of with_stream_halves.  A type names no value, so
+    // it gives no route around the door.
+    template <class Kind, ::fixy::os::RightSet Rights, class Brand, class Body>
+    using stream_halves_split_t = decltype(run_stream_halves_<Kind, Rights, Brand>(
+        std::declval<::fixy::os::Handle<Kind, Rights>&&>(), std::declval<Body&&>()));
+
+private:
     // The open door of src/fixy/os/Socket.cpp adds SOCK_CLOEXEC, because a
     // descriptor that survives execve leaks into each child process.  It
     // gives the error of the kernel on failure and no handle.
@@ -908,6 +934,20 @@ mint_socket(Ctx const&) noexcept {
     return SocketDoor::open_<Kind>();
 }
 
+namespace detail {
+
+template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand>
+struct stream_halves_result<Body, Kind, Rights, Brand, false> {
+    using type = void;
+};
+
+template <class Body, class Kind, ::fixy::os::RightSet Rights, class Brand>
+struct stream_halves_result<Body, Kind, Rights, Brand, true> {
+    using type = SocketDoor::stream_halves_split_t<Kind, Rights, Brand, Body>;
+};
+
+}  // namespace detail
+
 // The frame of the two halves of a stream socket (halves of a stream).  The
 // result is the value of the shape that the body gives back, or the refusal
 // of the duplicate with the Handle.  Complexity: one duplicate call and one
@@ -917,7 +957,8 @@ template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExec
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0
              && CtxFitsStreamHalves<Ctx, Kind, Rights> && StreamHalvesBody<Body, Kind, Rights, Fresh>)
-[[nodiscard]] auto with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::stream_halves_result_t<Body, Kind, Rights, Fresh>>
+with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
     constexpr bool is_shaped = detail::is_halves_back_<
         std::invoke_result_t<Body&&, StreamReadHalf<Kind, Rights, Fresh>&&, StreamWriteHalf<Kind, Rights, Fresh>&&>,
         Kind, Rights, Fresh>();

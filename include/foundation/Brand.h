@@ -27,11 +27,12 @@
 //     once.  The two kinds of mint follow from this fact.
 //
 //     A scope mint gives its brand to a body and to no result.  Its brand
-//     is CRUCIBLE_SCOPE_BRAND, and the rule brand-escape refuses each result
-//     of the mint and each object of static or thread storage duration that
-//     holds the brand.  So no value of the brand outlives the call, two runs
-//     of one site never hold two values of the brand at one time, and the
-//     brand is fresh for each scope instance.  A fact that the brand proves
+//     is CRUCIBLE_SCOPE_BRAND, and its return type scope_result_t of
+//     foundation/core/ScopeMint.h refuses a result that holds the brand.  The
+//     rule brand-escape refuses each object of static or thread storage
+//     duration that holds the brand.  So no value of the brand outlives the
+//     call, two runs of one site never hold two values of the brand at one
+//     time, and the brand is fresh for each scope instance.  A fact that the brand proves
 //     for one run, such as an index below the count of a view, then holds
 //     in that run.  mint_branded_scope of foundation/core/Branded.h and the
 //     frame doors with_mut of foundation/core/Frame.h are scope mints.
@@ -185,9 +186,11 @@ using undeducible_brand_t = typename undeducible_brand<Brand>::type;
 // value that one call keeps would stand in for a value of the next call.
 // CRUCIBLE_SCOPE_BRAND puts this annotation on the call operator of its
 // lambda, and reflection and the rule brand-escape of the quarantine plugin
-// read it.  The plugin makes each object of static or thread storage duration
-// that holds the brand a compile error, and each result of the mint that holds
-// it.
+// read it.  The return type scope_result_t of foundation/core/ScopeMint.h
+// refuses a result of the mint that holds the brand.  The plugin makes each
+// object of static or thread storage duration that holds the brand a compile
+// error, and each mint whose result does not go through scope_result_t of the
+// brand.
 struct scope_brand {};
 
 // The mark of a fresh brand.  CRUCIBLE_FRESH_BRAND puts this annotation on the

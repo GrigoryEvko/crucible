@@ -43,8 +43,10 @@
 // no check.  The brand is a scope brand (CRUCIBLE_SCOPE_BRAND of
 // foundation/Brand.h), so the rule brand-escape of the quarantine plugin
 // makes each object of static or thread storage duration that holds it a
-// compile error, and each result of the mint that holds it in a capture or a
-// field (neg_branded_scope_static_local, neg_branded_scope_returns_closure).
+// compile error (neg_branded_scope_static_local).  The gate of the mint and
+// its return type (scope_result_t of foundation/core/ScopeMint.h) refuse each
+// result that holds it, also in a capture or a field
+// (neg_branded_scope_returns_closure).
 //
 // with_rows of foundation/core/Columns.h opens the same scope over the
 // columns of one count: one BrandedView of each column, with one brand, so
@@ -369,12 +371,21 @@ concept CanMintBrandedScope =
     && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>
     && LeavesScope<std::invoke_result_t<Body&&, BrandedView<T, Brand>>, Brand>;
 
+namespace detail {
+
+// The result of mint_branded_scope: the result of the body, as a value.
+template <class Body, class T, class Brand>
+using branded_scope_result_t = std::decay_t<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>;
+
+}  // namespace detail
+
 // The mint of a branded scope.  BrandedView names it as a friend, and this
 // header defines it after BrandedView.
 template <class... Refused, class T, std::size_t Extent, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && CanMintBrandedScope<T, Body, Fresh>)
-[[nodiscard]] constexpr auto mint_branded_scope(View<T, Extent> view, Body&& body) noexcept;
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::branded_scope_result_t<Body, T, Fresh>>
+mint_branded_scope(View<T, Extent> view, Body&& body) noexcept;
 
 // The View of one branded scope.  It comes only from mint_branded_scope,
 // and its count never changes, so each BrandedIndex<Brand> stays below it.
@@ -389,7 +400,8 @@ class BrandedView final {
 
     template <class... Refused, class U, std::size_t Extent, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0 && CanMintBrandedScope<U, Body, Fresh>)
-    friend constexpr auto mint_branded_scope(View<U, Extent> view, Body&& body) noexcept;
+    friend constexpr scope_result_t<Fresh, detail::branded_scope_result_t<Body, U, Fresh>>
+    mint_branded_scope(View<U, Extent> view, Body&& body) noexcept;
     template <class U, ::foundation::brand::IsBrand OtherBrand>
     friend class BrandedView;
     template <::foundation::brand::IsBrand OtherBrand, class... Columns>
@@ -461,7 +473,8 @@ public:
 // argument, so no caller names the brand.
 template <class... Refused, class T, std::size_t Extent, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintBrandedScope<T, Body, Fresh>)
-constexpr auto mint_branded_scope(View<T, Extent> view, Body&& body) noexcept {
+constexpr scope_result_t<Fresh, detail::branded_scope_result_t<Body, T, Fresh>>
+mint_branded_scope(View<T, Extent> view, Body&& body) noexcept {
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), BrandedView<T, Fresh>{View<T>{view}});
 }
 

@@ -842,10 +842,11 @@ mint_permission_root(Args const&...) noexcept;
 // Scope mint
 //   A scope door gives its body the token of a tag on a scope brand: the
 //   brand CRUCIBLE_SCOPE_BRAND of foundation/Brand.h in the last template
-//   parameter of the door, fresh for each call site.  The rule brand-escape
-//   refuses each result of the door and each object of static or thread
-//   storage duration that holds that brand, so no value of the scope outlives
-//   the call.  A root mint gives the fresh brand of its own site, and no rule
+//   parameter of the door, fresh for each call site.  The return type
+//   scope_result_t of foundation/core/ScopeMint.h refuses each result of the
+//   door that holds that brand, and the rule brand-escape refuses each object
+//   of static or thread storage duration that holds it, so no value of the
+//   scope outlives the call.  A root mint gives the fresh brand of its own site, and no rule
 //   bounds a value of that brand to a scope.  So the door mints the token on
 //   its own brand, with mint_scope_permission.
 //

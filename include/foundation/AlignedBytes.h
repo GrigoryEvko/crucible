@@ -651,6 +651,15 @@ template <class T, std::size_t N>
 concept KeyedWindowElement =
     (N <= max_block_windows) && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>;
 
+// The result of a frame door of the windows of a block, for windows of the
+// form of a list and for a static count of windows.
+template <class Body, class T, class Brand, std::size_t N>
+using listed_window_return_t =
+    window_frame_return_t<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Brand>, N>&>, AlignedBytes>;
+template <class Body, class T, class Brand, std::size_t N>
+using fixed_window_return_t =
+    window_frame_return_t<window_body_result_t<Body&&, core::ViewMut<T, Brand>, N>, AlignedBytes>;
+
 }  // namespace detail
 
 // The frame doors of the windows of a block (the definitions below).
@@ -663,8 +672,7 @@ template <class T, class... Refused, std::size_t N, class Body,
          && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
          && core::FrameResult<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] detail::window_frame_return_t<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
-                                            AlignedBytes>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>
 with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
 
 template <class T, class... Refused, std::size_t N, class Body,
@@ -673,8 +681,7 @@ template <class T, class... Refused, std::size_t N, class Body,
          && lifetime::ImplicitLifetimeThroughout<T> && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] detail::window_frame_return_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>,
-                                            AlignedBytes>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>
 with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
 
 namespace core {
@@ -731,8 +738,7 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     friend auto ::foundation::with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows,
                                                Body&& body) noexcept
-        -> detail::window_frame_return_t<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
-                                         AlignedBytes>;
+        -> ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>;
     template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
              && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>
@@ -741,8 +747,7 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     friend auto ::foundation::with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows,
                                                Body&& body) noexcept
-        -> detail::window_frame_return_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>,
-                                         AlignedBytes>;
+        -> ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>;
     template <class Brand>
         requires IsKeyBrand<Brand>
     friend class ::foundation::KeyedBytes;
@@ -839,8 +844,7 @@ template <class T, class... Refused, std::size_t N, class Body, ::foundation::br
          && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
          && core::FrameResult<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] detail::window_frame_return_t<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
-                                            AlignedBytes>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>
 with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
     AlignedBytes held{std::move(block)};
     return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), held, windows,
@@ -1028,8 +1032,7 @@ template <class T, class... Refused, std::size_t N, class Body, ::foundation::br
          && lifetime::ImplicitLifetimeThroughout<T> && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] detail::window_frame_return_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>,
-                                            AlignedBytes>
+[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>
 with_mut_windows(AlignedBytes&& block, core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept {
     AlignedBytes held{std::move(block)};
     return {detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
@@ -1132,7 +1135,8 @@ public:
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
              && detail::KeyedListedWindowBody<Body, T, key_brand, Fresh, N> && core::ReachesNoErasedObject<Body>
-    [[nodiscard]] core::Result<core::body_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
+    [[nodiscard]] ::foundation::core::scope_result_t<
+        Fresh, core::Result<core::body_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>>
     with_mut_windows(core::FixedList<ByteWindow, N> const& windows, Body&& body) & noexcept {
         return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), bytes_, windows,
                                                       static_cast<Body&&>(body));
@@ -1144,8 +1148,9 @@ public:
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && detail::KeyedWindowElement<T, N>
              && detail::KeyedFixedWindowBody<Body, T, key_brand, Fresh, N> && core::ReachesNoErasedObject<Body>
-    [[nodiscard]] core::Result<core::body_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
-                               WindowRefusal>
+    [[nodiscard]] ::foundation::core::scope_result_t<
+        Fresh, core::Result<core::body_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
+                            WindowRefusal>>
     with_mut_windows(core::FixedArray<ByteWindow, N> const& windows, Body&& body) & noexcept {
         return detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(), windows,
                                                          static_cast<Body&&>(body));

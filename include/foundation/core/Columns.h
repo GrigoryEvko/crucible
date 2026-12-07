@@ -382,6 +382,14 @@ concept ReadsRows = ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invoc
                  && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, Rows, Args...>>
                  && LeavesScope<std::invoke_result_t<Body&&, Rows, Args...>, Brand>;
 
+namespace detail {
+
+// The result of a scope of rows: the result of the body, as a value.
+template <class Body, class Rows, class... Args>
+using rows_result_t = std::decay_t<std::invoke_result_t<Body&&, Rows, Args...>>;
+
+}  // namespace detail
+
 // The scope door of the rows of a ColumnsView.  ColumnRows names it as a
 // friend, and this header defines it after ColumnRows.  The gate: a body of
 // ReadsRows, and no writer of the columns in the body (ReachesNoColumnsWriter)
@@ -392,7 +400,9 @@ template <class... Refused, class... Ts, class Body, class... Args,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
-[[nodiscard]] CRUCIBLE_INLINE constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept;
+[[nodiscard]]
+CRUCIBLE_INLINE constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Ts...>, Args...>>
+with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept;
 
 // A body of the rows of a FixedColumns that reaches, through its captures, no
 // writer of a FixedColumns of the types and the capacity of the columns
@@ -430,8 +440,9 @@ template <class... Refused, std::size_t N, class... Ts, class Body, class... Arg
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
-[[nodiscard]] CRUCIBLE_INLINE constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
-                                                       Args&&... args) noexcept;
+[[nodiscard]]
+CRUCIBLE_INLINE constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Ts...>, Args...>>
+with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept;
 
 // The rows of one scope over the columns of a ColumnsView: one BrandedView of
 // each column, each with the brand of the scope.  The columns have one count,
@@ -448,12 +459,14 @@ class ColumnRows final {
     template <class... Refused, class... Us, class Body, class... Args, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Us...>, Args...>
                  && ReachesNoColumnsWriter<Body, Us...> && (GivesNoColumnsWriter<Args, Us...> && ...))
-    friend constexpr auto with_rows(ColumnsView<Us...> view, Body&& body, Args&&... args) noexcept;
+    friend constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Us...>, Args...>>
+    with_rows(ColumnsView<Us...> view, Body&& body, Args&&... args) noexcept;
     template <class... Refused, std::size_t M, class... Us, class Body, class... Args,
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Us...>, Args...>
                  && ReachesNoFixedColumnsWriter<Body, M, Us...> && (GivesNoFixedColumnsWriter<Args, M, Us...> && ...))
-    friend constexpr auto with_rows(FixedColumns<M, Us...> const& columns, Body&& body, Args&&... args) noexcept;
+    friend constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Us...>, Args...>>
+    with_rows(FixedColumns<M, Us...> const& columns, Body&& body, Args&&... args) noexcept;
 
     // The BrandedView of each column of view, with the brand of the scope.
     template <std::size_t... Is>
@@ -506,7 +519,8 @@ public:
 template <class... Refused, class... Ts, class Body, class... Args, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
-CRUCIBLE_INLINE constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
+CRUCIBLE_INLINE constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Ts...>, Args...>>
+with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{view},
                                            static_cast<Args&&>(args)...);
 }
@@ -939,7 +953,7 @@ public:
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires(sizeof...(Refused) == 0) && is_fill_body_<Body, Fresh> && FrameGates<Body>
              && ReachesNoLoanKey<Body, key_brand> && ReachesNoErasedObject<Body>
-    std::size_t fill_tail(Body&& body) & noexcept {
+    scope_result_t<Fresh, std::size_t> fill_tail(Body&& body) & noexcept {
         ::foundation::linear::lend_kept(body);
         std::size_t const count = size();
         detail::FrameKey const key = ColumnsFrameKeyDoor::key_();
@@ -1002,7 +1016,8 @@ public:
 template <class... Refused, std::size_t N, class... Ts, class Body, class... Args, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
-CRUCIBLE_INLINE constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
+CRUCIBLE_INLINE constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Ts...>, Args...>>
+with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{columns.view()},
                                            static_cast<Args&&>(args)...);
 }

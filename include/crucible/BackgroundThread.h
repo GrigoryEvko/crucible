@@ -2725,7 +2725,8 @@ template <class... Refused, class Body, ::foundation::brand::IsBrand Scope = CRU
 auto with_background_thread(::foundation::effects::Alloc allocation, BackgroundThread::TraceRingSide& ring_side,
                             BackgroundThread::MetaLogSide& meta_log_side, BackgroundThread::Setup const& setup,
                             Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>>;
+    -> ::foundation::core::scope_result_t<
+        Scope, std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>>>;
 
 // A body that the caller names keeps a second name that can call it again.
 template <class... Refused, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
@@ -2757,7 +2758,8 @@ class[[= ::foundation::linear::authority{}]] BackgroundThreadKey final {
                                        BackgroundThread::TraceRingSide& ring_side,
                                        BackgroundThread::MetaLogSide& meta_log_side,
                                        BackgroundThread::Setup const& setup, Body&& body) noexcept
-        -> std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>>;
+        -> ::foundation::core::scope_result_t<
+            Scope, std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>>>;
 
 public:
     BackgroundThreadKey(BackgroundThreadKey const&) = delete("the key of a BackgroundThread stays in its frame door");
@@ -2771,7 +2773,8 @@ template <class... Refused, class Body, ::foundation::brand::IsBrand Scope>
 auto with_background_thread(::foundation::effects::Alloc allocation, BackgroundThread::TraceRingSide& ring_side,
                             BackgroundThread::MetaLogSide& meta_log_side, BackgroundThread::Setup const& setup,
                             Body&& body) noexcept
-    -> std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>> {
+    -> ::foundation::core::scope_result_t<
+        Scope, std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>>> {
     BackgroundThreadKey const key{};
     BackgroundThread thread{key, allocation, ring_side, meta_log_side, setup};
     return ::foundation::linear::call_once(static_cast<Body&&>(body), static_cast<BackgroundThread const&>(thread),

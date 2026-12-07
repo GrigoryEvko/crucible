@@ -2025,16 +2025,26 @@ template <class T, std::size_t Rank, class Body, class Brand>
 concept CanMintUniqueStridedScope = CanMintStridedScope<T, Rank, Body, Brand>
                                  && HoldsNoBorrow<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
 
+namespace detail {
+
+// The result of mint_strided_scope: the result of the body, as a value.
+template <class Body, class T, std::size_t Rank, class Brand>
+using strided_scope_result_t = std::decay_t<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>;
+
+}  // namespace detail
+
 // The two mints of a strided scope.  BrandedStridedView names them as
 // friends, and this header defines them after BrandedStridedView.
 template <class... Refused, class T, std::size_t Rank, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && CanMintStridedScope<T, Rank, Body, Fresh>)
-[[nodiscard]] constexpr auto mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexcept;
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::strided_scope_result_t<Body, T, Rank, Fresh>>
+mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexcept;
 template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBrand Brand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0 && CanMintUniqueStridedScope<T, Rank, Body, Fresh>)
-[[nodiscard]] constexpr auto mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept;
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::strided_scope_result_t<Body, T, Rank, Fresh>>
+mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept;
 
 // The strided view of one scope.  It comes only from mint_strided_scope and
 // from parallel(), and its sizes never change, so each StridedIndex<Rank,
@@ -2050,11 +2060,13 @@ class BrandedStridedView final {
 
     template <class... Refused, class U, std::size_t OtherRank, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0 && CanMintStridedScope<U, OtherRank, Body, Fresh>)
-    friend constexpr auto mint_strided_scope(StridedView<U, OtherRank> view, Body&& body) noexcept;
+    friend constexpr scope_result_t<Fresh, detail::strided_scope_result_t<Body, U, OtherRank, Fresh>>
+    mint_strided_scope(StridedView<U, OtherRank> view, Body&& body) noexcept;
     template <class... Refused, class U, std::size_t OtherRank, ::foundation::brand::IsBrand ViewBrand, class Body,
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0 && CanMintUniqueStridedScope<U, OtherRank, Body, Fresh>)
-    friend constexpr auto mint_strided_scope(StridedViewMut<U, OtherRank, ViewBrand>& view, Body&& body) noexcept;
+    friend constexpr scope_result_t<Fresh, detail::strided_scope_result_t<Body, U, OtherRank, Fresh>>
+    mint_strided_scope(StridedViewMut<U, OtherRank, ViewBrand>& view, Body&& body) noexcept;
     template <class U, std::size_t OtherRank, ::foundation::brand::IsBrand OtherBrand>
         requires ViewElement<U> && StridedRank<OtherRank>
     friend class BrandedStridedView;
@@ -2170,7 +2182,8 @@ constexpr StridedView<T, Rank> writable_view_of_(BrandedStridedView<T, Rank, Bra
 // explicit argument, so no caller names the brand.
 template <class... Refused, class T, std::size_t Rank, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintStridedScope<T, Rank, Body, Fresh>)
-constexpr auto mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexcept {
+constexpr scope_result_t<Fresh, detail::strided_scope_result_t<Body, T, Rank, Fresh>>
+mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexcept {
     return ::foundation::linear::call_lent(static_cast<Body&&>(body), BrandedStridedView<T, Rank, Fresh>{view});
 }
 
@@ -2203,7 +2216,8 @@ void mint_strided_scope(StridedView<T, Rank> view, Body&& body) = delete(CRUCIBL
 template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBrand Brand, class Body,
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintUniqueStridedScope<T, Rank, Body, Fresh>)
-constexpr auto mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept {
+constexpr scope_result_t<Fresh, detail::strided_scope_result_t<Body, T, Rank, Fresh>>
+mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept {
     return ::foundation::linear::call_lent(static_cast<Body&&>(body),
                                            BrandedStridedView<T, Rank, Fresh>{detail::writable_view_of_(view)});
 }

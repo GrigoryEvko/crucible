@@ -595,7 +595,8 @@ public:
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
               && KeyedFrameBody<Body, T, key_brand, Fresh, extent_> && ReachesNoErasedObject<Body>
-    constexpr auto with_mut(Body&& body) & noexcept {
+    constexpr scope_result_t<Fresh, std::decay_t<std::invoke_result_t<Body&&, ViewMut<T, Fresh, extent_>>>>
+    with_mut(Body&& body) & noexcept {
         return ::foundation::linear::call_lent(
             static_cast<Body&&>(body), ViewMut<T, Fresh, extent_>{KeyedMintFrameKeyDoor::key_(),
                                                                   frame_run_(KeyedMintFrameKeyDoor::key_(), owner_)});
