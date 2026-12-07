@@ -5386,6 +5386,13 @@ crucible_neg_compile_test(neg_metalog_consumer_append
     "has no member named .try_append."
     ".class crucible::MetaLogConsumerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >. has no member")
 
+# The consumer handle moves its tail only through the release of a read,
+# which checks the floor against the head.  A step door with no compare moved
+# the tail past the head, and the next drain copied unpublished slots.
+crucible_neg_compile_test(neg_metalog_consumer_advance_tail
+    "has no member named .advance_tail."
+    ".class crucible::MetaLogConsumerHandle<.anonymous.::Tag, foundation::permissions::<lambda\\(\\)>, .* >. has no member")
+
 # Each append of the producer endpoint takes the context of the caller, so
 # the gate binds each caller.  The two fixtures call an append with no
 # context, which an endpoint with an ungated append beside its gate admitted.
@@ -5448,6 +5455,11 @@ crucible_neg_compile_test(neg_meta_log_copy_run_raw_start
 crucible_neg_compile_test(neg_meta_log_copy_record_raw_index
     "neg_meta_log_copy_record_raw_index\\.cpp:[0-9]+:[0-9]+: error: cannot convert .uint64_t. .aka .long unsigned int.. to .crucible::MetaIndex."
     "initializing argument 1 of .crucible::TensorMeta crucible::MetaLog::copy_record\\(crucible::MetaIndex\\) const.")
+# The step door of the tail compares nothing with the head, so it is private,
+# and each release from outside goes through release_to.
+crucible_neg_compile_test(neg_meta_log_advance_tail_by_a_step
+    "is private within this context"
+    "advance_tail_")
 
 # HS14 for the two MetaLog session mints.  Each gate is one concept, and
 # each fixture fails one clause of it: the context, the handle passed as

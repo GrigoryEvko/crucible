@@ -414,22 +414,14 @@ public:
         return MetaIndex{consumer.owner_->head_.get()};
     }
 
-    // Releases the step records after the tail, so the producer can write new
-    // records over their slots.  The step is at least one record and at most
-    // CAPACITY, so the release moves the tail forward with no compare, and
-    // it loads nothing from tail (the wide counter of fixy/Mutation.h).  A
-    // release of a run follows the copy of the run in the program order of
-    // the consumer, and the release store of tail carries that order to the
-    // producer.
-    static void advance_tail(Consumer& consumer, ::fixy::WideStep<CAPACITY> step) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        consumer.owner_->tail_.publish(consumer, step);
-    }
-
-    // Releases each record before floor.  A floor at or before the tail
-    // releases nothing.  The floor is a position that another stage
-    // computed, such as the floor of a commit marker, so the door checks it
-    // against the head in each build: a tail past the head would give the
-    // producer slots that it did not write.  The step from the tail to the
+    // Releases each record before floor, so the producer can write new
+    // records over their slots.  This is the one door that moves the tail.
+    // A floor at or before the tail releases nothing.  The floor is a
+    // position that another stage or a drain computed, such as the floor of
+    // a commit marker, so the door checks it against the head in each build:
+    // a tail past the head would give the producer slots that it did not
+    // write, and the next drain would read slots that no producer published.
+    // The step from the tail to the
     // floor is then at least one, and at most CAPACITY, because the log
     // holds at most CAPACITY records from the tail to the head.  No load
     // shows that second bound to the compiler, so the door of the step
@@ -438,7 +430,7 @@ public:
         const MetaIndex tail = released(consumer);
         if (is_at_or_after(tail, floor)) return;
         CRUCIBLE_FATAL_INVARIANT(is_at_or_after(produced(consumer), floor));
-        advance_tail(consumer, ::fixy::WideStep<CAPACITY>::check_within_bound(floor.raw() - tail.raw()));
+        advance_tail_(consumer, ::fixy::WideStep<CAPACITY>::check_within_bound(floor.raw() - tail.raw()));
     }
 
     // Empties the log: each counter and each copy of a counter go back to
@@ -562,6 +554,18 @@ private:
     [[nodiscard]] static constexpr head_writer prove_head_writer_() noexcept { return {}; }
 
     [[nodiscard]] static constexpr tail_writer prove_tail_writer_() noexcept { return {}; }
+
+    // Releases the step records after the tail.  The step is at least one
+    // record and at most CAPACITY, so the release moves the tail forward with
+    // no compare, and it loads nothing from tail (the wide counter of
+    // fixy/Mutation.h).  The door is private, because a step compares
+    // nothing with the head: release_to checks the floor and then calls it.
+    // A release of a run follows the copy of the run in the program order of
+    // the consumer, and the release store of tail carries that order to the
+    // producer.
+    static void advance_tail_(Consumer& consumer, ::fixy::WideStep<CAPACITY> step) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        consumer.owner_->tail_.publish(consumer, step);
+    }
 
     // A run that fill_run_ wrote: the index of its first record, and its
     // count as the step of the wide copy of the head.  fill_run_ is the one

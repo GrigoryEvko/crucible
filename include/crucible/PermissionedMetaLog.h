@@ -262,6 +262,15 @@ public:
                 [](::crucible::MetaLog::Consumer& end) noexcept { return ::crucible::MetaLog::released(end); });
         }
 
+        // Releases each record before floor (MetaLog::release_to), which
+        // checks the floor against the head.  So no read of the consumer
+        // moves the tail past a record that the producer did not publish.
+        void release_to_(::crucible::MetaIndex floor) {
+            ch_->log_.consumer_side().with_end(
+                ConsumerSideProof{},
+                [floor](::crucible::MetaLog::Consumer& end) noexcept { ::crucible::MetaLog::release_to(end, floor); });
+        }
+
     public:
         using value_type = ::crucible::TensorMeta;
         using tag_type = consumer_tag;
@@ -297,8 +306,8 @@ public:
         // out.  The consumer reads each record between the tail that only it
         // moves and the head that it acquired, so each read is of a record
         // that the producer published and that no release freed.  The tail
-        // is the copy of the consumer end (released_), so the release steps
-        // from the value of that read.
+        // is the copy of the consumer end (released_), and each release goes
+        // to the position past the records of the read (release_to_).
         [[nodiscard, gnu::hot]] ::fixy::Option<value_type> try_drain_one() {
             const auto log = ch_->log_.consumer_side().owner_view();
             const ::crucible::MetaIndex t = released_();
@@ -307,7 +316,7 @@ public:
             }
 
             const value_type meta = log->copy_record(t);
-            advance_tail(::fixy::WideStep<::crucible::MetaLog::CAPACITY>::one());
+            release_to_(::crucible::MetaIndex{t.raw() + 1});
             return ::fixy::some(meta);
         }
 
@@ -325,11 +334,7 @@ public:
                 const value_type meta = log->copy_record(::crucible::MetaIndex{t.raw() + i});
                 body(meta);
             }
-            if (count != 0) {
-                // The log holds at most CAPACITY records, so the count of a
-                // drain is a step of the tail.
-                advance_tail(::fixy::WideStep<::crucible::MetaLog::CAPACITY>::check_within_bound(count));
-            }
+            release_to_(::crucible::MetaIndex{t.raw() + count});
             return count;
         }
 
@@ -345,13 +350,6 @@ public:
             CRUCIBLE_FATAL_INVARIANT(::crucible::is_at_or_after(index, log->total_released())
                                      && ::crucible::is_before(index, log->total_produced()));
             return log->copy_record(index);
-        }
-
-        // Releases the step records after the tail (MetaLog::advance_tail).
-        void advance_tail(::fixy::WideStep<::crucible::MetaLog::CAPACITY> step) {
-            ch_->log_.consumer_side().with_end(
-                ConsumerSideProof{},
-                [step](::crucible::MetaLog::Consumer& end) noexcept { ::crucible::MetaLog::advance_tail(end, step); });
         }
 
         [[nodiscard]] ::crucible::MetaIndex head_index() const {
@@ -472,7 +470,6 @@ public:
     operator=(MetaLogConsumerHandle&&) = delete("a MetaLog consumer handle binds to one MetaLog for its life");
     ~MetaLogConsumerHandle() = default;
 
-    using End::advance_tail;
     using End::copy_at;
     using End::drain;
     using End::head_index;
