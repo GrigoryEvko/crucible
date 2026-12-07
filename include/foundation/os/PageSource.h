@@ -20,12 +20,16 @@
 //   byte and a count of bytes, each a whole count of pages.  Only range() and
 //   whole() of a Reservation make one.  commit() of a ReservedRange gives a
 //   CommittedRange, and only commit() makes one.  A range holds no address:
-//   each call of a Reservation compares the origin of the range with its own
-//   first byte, and checks that the part of the range lies inside it.  A
-//   range of a different reservation, or of an ended reservation whose
-//   address a smaller one took, ends the process.  So no range reaches
-//   memory outside a live reservation.  grow() can move the first byte, and
-//   each range of the old place then ends the process at its next use.
+//   it holds the Identity of its reservation (foundation/core/Identity.h),
+//   which the reserve takes from the counter of the process, and the first
+//   byte of the reservation when the range was made.  Each call of a
+//   Reservation compares the two with its own.  A range of a different
+//   reservation, or of an ended reservation whose address a later one took,
+//   ends the process, because no two reservations of the process have one
+//   Identity.  The size of a reservation only grows, so a range of this
+//   reservation lies inside it.  So no range reaches memory outside a live
+//   reservation.  grow() can move the first byte, and each range of the old
+//   place then ends the process at its next use.
 //
 // Calls
 //   commit(range)          mprotect to read and write.  The pages fault in
@@ -84,6 +88,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/Identity.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
@@ -295,8 +300,9 @@ struct PageSourceDoor;
 class ReservedRange final {
 public:
     ReservedRange(ReservedRange const& other) noexcept
-        : origin_{other.origin_}, offset_{other.offset_}, bytes_{other.bytes_} {}
+        : owner_{other.owner_}, origin_{other.origin_}, offset_{other.offset_}, bytes_{other.bytes_} {}
     ReservedRange& operator=(ReservedRange const& other) noexcept {
+        owner_ = other.owner_;
         origin_ = other.origin_;
         offset_ = other.offset_;
         bytes_ = other.bytes_;
@@ -312,9 +318,11 @@ private:
     friend class CommittedRange;
     friend struct detail::PageSourceDoor;
 
-    ReservedRange(std::uintptr_t origin, std::size_t offset, std::size_t bytes) noexcept
-        : origin_{origin}, offset_{offset}, bytes_{bytes} {}
+    ReservedRange(core::Identity owner, std::uintptr_t origin, std::size_t offset, std::size_t bytes) noexcept
+        : owner_{owner}, origin_{origin}, offset_{offset}, bytes_{bytes} {}
 
+    // The Identity of the reservation that made the range (the ranges).
+    core::Identity owner_;
     std::uintptr_t origin_ = 0;
     std::size_t offset_ = 0;
     std::size_t bytes_ = 0;
@@ -324,39 +332,37 @@ private:
 // RANGES).  Each copy is user-provided, as for a ReservedRange.
 class CommittedRange final {
 public:
-    CommittedRange(CommittedRange const& other) noexcept
-        : origin_{other.origin_}, offset_{other.offset_}, bytes_{other.bytes_} {}
+    CommittedRange(CommittedRange const& other) noexcept : reserved_{other.reserved_} {}
     CommittedRange& operator=(CommittedRange const& other) noexcept {
-        origin_ = other.origin_;
-        offset_ = other.offset_;
-        bytes_ = other.bytes_;
+        reserved_ = other.reserved_;
         return *this;
     }
     ~CommittedRange() = default;
 
-    [[nodiscard]] ByteCount size() const noexcept { return ByteCount{bytes_}; }
-    [[nodiscard]] RangeStart start() const noexcept { return core::side_as<side::RangeStart>(ByteCount{offset_}); }
+    [[nodiscard]] ByteCount size() const noexcept { return reserved_.size(); }
+    [[nodiscard]] RangeStart start() const noexcept { return reserved_.start(); }
 
     // The reserved range of the same bytes.
-    [[nodiscard]] ReservedRange reserved() const noexcept { return ReservedRange{origin_, offset_, bytes_}; }
+    [[nodiscard]] ReservedRange reserved() const noexcept { return reserved_; }
 
 private:
     friend class Reservation;
     friend struct detail::PageSourceDoor;
 
-    CommittedRange(std::uintptr_t origin, std::size_t offset, std::size_t bytes) noexcept
-        : origin_{origin}, offset_{offset}, bytes_{bytes} {}
+    explicit CommittedRange(ReservedRange const& reserved) noexcept : reserved_{reserved} {}
 
-    std::uintptr_t origin_ = 0;
-    std::size_t offset_ = 0;
-    std::size_t bytes_ = 0;
+    ReservedRange reserved_;
 };
 
 // The owner of one range of address space (the reservation).
 class [[nodiscard]] Reservation final {
 public:
     Reservation(Reservation&& other) noexcept
-        : first_{other.first_}, bytes_{other.bytes_}, page_bytes_{other.page_bytes_}, alignment_{other.alignment_} {
+        : identity_{other.identity_},
+          first_{other.first_},
+          bytes_{other.bytes_},
+          page_bytes_{other.page_bytes_},
+          alignment_{other.alignment_} {
         other.first_ = nullptr;
         other.bytes_ = 0;
     }
@@ -442,14 +448,24 @@ private:
     friend struct detail::PageSourceDoor;
 
     Reservation(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes, ReserveAlignment alignment) noexcept
-        : first_{first}, bytes_{bytes}, page_bytes_{page_bytes}, alignment_{alignment} {}
+        : identity_{core::mint_identity()},
+          first_{first},
+          bytes_{bytes},
+          page_bytes_{page_bytes},
+          alignment_{alignment} {}
+
+    // A range of this reservation at offset of bytes.
+    [[nodiscard]] ReservedRange range_at_(std::size_t offset, std::size_t bytes) const noexcept;
 
     // The first byte of a range of this reservation.  A range of a different
-    // reservation, or a part that does not lie inside this one, ends the
+    // reservation, of an ended one, or of the place that a grow left ends the
     // process.
     [[nodiscard]] std::uint8_t* first_of_(ReservedRange const& range) const noexcept;
     [[nodiscard]] std::uint8_t* first_of_(CommittedRange const& range) const noexcept;
 
+    // The Identity of the reservation, which no other reservation of the
+    // process has (the ranges).  A move gives it to the target.
+    core::Identity identity_;
     std::uint8_t* first_ = nullptr;
     std::size_t bytes_ = 0;
     std::size_t page_bytes_ = 0;

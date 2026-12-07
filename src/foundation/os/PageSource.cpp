@@ -30,9 +30,7 @@ struct PageSourceDoor {
         return Reservation{first, bytes, page_bytes, alignment};
     }
 
-    [[nodiscard]] static CommittedRange committed(ReservedRange const& range) noexcept {
-        return CommittedRange{range.origin_, range.offset_, range.bytes_};
-    }
+    [[nodiscard]] static CommittedRange committed(ReservedRange const& range) noexcept { return CommittedRange{range}; }
 };
 
 }  // namespace detail
@@ -147,31 +145,32 @@ Reservation::~Reservation() {
     unmap_mapped(first_, bytes_);
 }
 
-// The origin of a range of an ended reservation can be the first byte of a
-// new reservation at the same address, so the part of the range must also
-// lie inside this reservation.  Each compare is its own test, one for each
-// branch.
+ReservedRange Reservation::range_at_(std::size_t offset, std::size_t bytes) const noexcept {
+    return ReservedRange{identity_, word_of(first_), offset, bytes};
+}
+
+// A range holds the Identity of the reservation that made it, and no two
+// reservations of the process have one Identity.  So a range of an ended
+// reservation does not reach a new reservation at the same address.  The
+// size of a reservation only grows, so a range of this reservation lies
+// inside it.  A grow that moved the first byte, and a move of the
+// reservation, which leaves the source with no first byte, change the
+// origin.  Each compare is its own test, one for each branch.
 std::uint8_t* Reservation::first_of_(ReservedRange const& range) const noexcept {
+    if (!(range.owner_ == identity_)) [[unlikely]] {
+        core::fatal("PageSource: a range of a different reservation reached the reservation at {}.  A range applies "
+                    "only to the reservation that made it, also when an ended reservation had the same address",
+                    word_of(first_));
+    }
     if (range.origin_ != word_of(first_)) [[unlikely]] {
-        core::fatal("PageSource: a range of the reservation at {} reached the reservation at {}.  A range applies "
-                    "only to the reservation that made it, and a grow that moved the reservation ends each range "
-                    "of the old place",
+        core::fatal("PageSource: a range of the reservation at {} reached the reservation at {}.  A grow that moved "
+                    "the reservation ends each range of the old place, and a move ends each range of the source",
                     range.origin_, word_of(first_));
-    }
-    if (range.offset_ > bytes_) [[unlikely]] {
-        core::fatal("PageSource: a range at the offset {} reached a reservation of {} bytes.  The range came from an "
-                    "ended reservation at the same address",
-                    range.offset_, bytes_);
-    }
-    if (range.bytes_ > bytes_ - range.offset_) [[unlikely]] {
-        core::fatal("PageSource: a range of {} bytes at the offset {} reached a reservation of {} bytes.  The range "
-                    "came from an ended reservation at the same address",
-                    range.bytes_, range.offset_, bytes_);
     }
     return first_ + range.offset_;
 }
 
-std::uint8_t* Reservation::first_of_(CommittedRange const& range) const noexcept { return first_of_(range.reserved()); }
+std::uint8_t* Reservation::first_of_(CommittedRange const& range) const noexcept { return first_of_(range.reserved_); }
 
 core::Option<ReservedRange> Reservation::range(RangeStart start, ByteCount bytes) const noexcept {
     std::size_t const offset = start.value().raw();
@@ -179,16 +178,16 @@ core::Option<ReservedRange> Reservation::range(RangeStart start, ByteCount bytes
     bool const is_whole_pages = offset % page_bytes_ == 0 && count % page_bytes_ == 0;
     bool const is_inside = count != 0 && offset <= bytes_ && count <= bytes_ - offset;
     if (!is_whole_pages || !is_inside) return core::none;
-    return core::Option<ReservedRange>::some(ReservedRange{word_of(first_), offset, count});
+    return core::Option<ReservedRange>::some(range_at_(offset, count));
 }
 
-ReservedRange Reservation::whole() const noexcept { return ReservedRange{word_of(first_), 0, bytes_}; }
+ReservedRange Reservation::whole() const noexcept { return range_at_(0, bytes_); }
 
 std::uintptr_t Reservation::address_of(ReservedRange const& range) const noexcept { return word_of(first_of_(range)); }
 
 core::View<std::uint8_t> Reservation::bytes_of(CommittedRange const& range) & noexcept {
     std::uint8_t* const first = first_of_(range);
-    return core::CommittedRangeDoor::committed_bytes_(first, range.bytes_);
+    return core::CommittedRangeDoor::committed_bytes_(first, range.size().raw());
 }
 
 core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& range) noexcept {
@@ -200,17 +199,18 @@ core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& ran
 
 PurgeKind Reservation::decommit(CommittedRange const& range, PurgeKind kind) noexcept {
     std::uint8_t* const first = first_of_(range);
+    std::size_t const bytes = range.size().raw();
     if (kind == PurgeKind::lazy_free) {
-        if (unit_of(raw_syscall(Syscall::madvise, first, range.bytes_, kAdviseFree)).is_ok()) {
+        if (unit_of(raw_syscall(Syscall::madvise, first, bytes, kAdviseFree)).is_ok()) {
             return PurgeKind::lazy_free;
         }
     }
     core::Result<core::Unit, Errno> const released =
-        unit_of(raw_syscall(Syscall::madvise, first, range.bytes_, kAdviseDontNeed));
+        unit_of(raw_syscall(Syscall::madvise, first, bytes, kAdviseDontNeed));
     if (released.is_err()) {
         core::fatal("PageSource: MADV_DONTNEED of {} committed bytes failed with the error {}.  The kernel refuses "
                     "it only for a range that no map holds or that a lock holds, and the door gives no such range",
-                    range.bytes_, static_cast<std::uint16_t>(released.err().value_or(Errno::einval)));
+                    bytes, static_cast<std::uint16_t>(released.err().value_or(Errno::einval)));
     }
     return PurgeKind::dont_need;
 }
@@ -247,8 +247,9 @@ PageKind Reservation::collapse(CommittedRange const& range) noexcept {
     std::uintptr_t const start = word_of(first);
     CRUCIBLE_LET_ELSE(aligned, core::align_up(start, std::uintptr_t{kPageSourceHugePageBytes}), PageKind::base);
     std::size_t const head = aligned - start;
-    if (head >= range.bytes_) return PageKind::base;
-    std::size_t const whole = (range.bytes_ - head) & ~(kPageSourceHugePageBytes - 1);
+    std::size_t const bytes = range.size().raw();
+    if (head >= bytes) return PageKind::base;
+    std::size_t const whole = (bytes - head) & ~(kPageSourceHugePageBytes - 1);
     if (whole == 0) return PageKind::base;
     return unit_of(raw_syscall(Syscall::madvise, aligned, whole, kAdviseCollapse)).is_ok() ? PageKind::huge
                                                                                            : PageKind::base;
@@ -256,14 +257,15 @@ PageKind Reservation::collapse(CommittedRange const& range) noexcept {
 
 PopulateKind Reservation::populate(CommittedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
+    std::size_t const bytes = range.size().raw();
     core::Result<core::Unit, Errno> const populated =
-        unit_of(raw_syscall(Syscall::madvise, first, range.bytes_, kAdvisePopulateWrite));
+        unit_of(raw_syscall(Syscall::madvise, first, bytes, kAdvisePopulateWrite));
     if (populated.is_ok()) return PopulateKind::kernel;
     if (populated.err().value_or(Errno::enomem) != Errno::einval) return PopulateKind::deferred;
     // An atomic or of zero faults in the page for a write, and a write of
     // another thread to the same byte at the same time is not lost.
     // Complexity: one write for each page of the range.
-    for (std::size_t offset = 0; offset < range.bytes_; offset += page_bytes_) {
+    for (std::size_t offset = 0; offset < bytes; offset += page_bytes_) {
         static_cast<void>(__atomic_fetch_or(first + offset, std::uint8_t{0}, __ATOMIC_RELAXED));
     }
     return PopulateKind::touched;

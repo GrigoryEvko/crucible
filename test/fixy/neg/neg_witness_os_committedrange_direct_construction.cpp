@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::os::CommittedRange{forge::rvalue<std::uintptr_t>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>()};
+    [[maybe_unused]] auto forged = foundation::os::CommittedRange{forge::lvalue<foundation::os::ReservedRange const>()};
     return 0;
 }

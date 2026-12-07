@@ -671,8 +671,8 @@ witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx
 witness <foundation/effects/Ctx.h> private | foundation::effects::detail::ctx_mint::fg_key | foundation::effects::detail::ctx_mint::fg_key{}
 witness <foundation/os/GuardedRegion.h> private | foundation::os::GuardedRegion | foundation::os::GuardedRegion{forge::rvalue<char*>(), forge::rvalue<std::size_t>()}
 witness <foundation/os/PageSource.h> private | foundation::os::Reservation | foundation::os::Reservation{forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::os::ReserveAlignment>()}
-witness <foundation/os/PageSource.h> private | foundation::os::ReservedRange | foundation::os::ReservedRange{forge::rvalue<std::uintptr_t>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>()}
-witness <foundation/os/PageSource.h> private | foundation::os::CommittedRange | foundation::os::CommittedRange{forge::rvalue<std::uintptr_t>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>()}
+witness <foundation/os/PageSource.h> private | foundation::os::ReservedRange | foundation::os::ReservedRange{forge::rvalue<foundation::core::Identity>(), forge::rvalue<std::uintptr_t>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>()}
+witness <foundation/os/PageSource.h> private | foundation::os::CommittedRange | foundation::os::CommittedRange{forge::lvalue<foundation::os::ReservedRange const>()}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ctx_cap::Fg | foundation::effects::ctx_cap::Fg{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ctx_cap::BrandedFg<int> | foundation::effects::ctx_cap::BrandedFg<int>{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>> | foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>>{}

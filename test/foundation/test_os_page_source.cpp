@@ -14,7 +14,8 @@
 // count and a reservation of two kinds of access.
 //
 // The children: a read of a reserved page that no commit opened faults, a
-// range of a different reservation ends the process, a range of the place that
+// range of a different reservation ends the process, also of an ended one at
+// the address of a new reservation of the same size, a range of the place that
 // a grow left ends the process, and a range of a moved reservation ends the
 // process under the old name.
 
@@ -445,7 +446,23 @@ void test_range_of_another_reservation_dies(::fixy::TestRunnerCtx const& test) {
             os::Reservation second = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
             static_cast<void>(second.commit(first.whole()));
         },
-        ::fixy::TextView{"PageSource: a range of the reservation at"});
+        ::fixy::TextView{"PageSource: a range of a different reservation reached"});
+    // A range of an ended reservation reached a new reservation of the same
+    // size at the same address before: its first byte and its size passed
+    // each check of the door.
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            ::fixy::Option<os::CommittedRange> kept{};
+            {
+                os::Reservation ended = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+                kept = ::fixy::Option<os::CommittedRange>::some(commit_whole(ended));
+            }
+            os::Reservation next = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+            os::CommittedRange const old = std::move(kept).expect("the range of the ended reservation");
+            static_cast<void>(next.bytes_of(old));
+        },
+        ::fixy::TextView{"PageSource: a range of a different reservation reached"});
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
@@ -456,7 +473,8 @@ void test_range_of_another_reservation_dies(::fixy::TestRunnerCtx const& test) {
             static_cast<void>(reservation.bytes_of(old));
         },
         ::fixy::TextView{"PageSource: a range of the reservation at"});
-    ::fixy::check::pass(test, "a range of a different reservation, or of the old place of a grow, ends the process\n");
+    ::fixy::check::pass(test, "a range of a different or an ended reservation, or of the old place of a grow, ends "
+                              "the process\n");
 }
 
 // Two parameters of each of the next two functions name one reservation, so the
