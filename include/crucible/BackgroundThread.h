@@ -2405,10 +2405,9 @@ private:
     // of its region, and the numerics that the content hash folds.
     struct RegionTotals {
         uint32_t count = 0;
-        // The run of the records of the ops, or no value when no op has
+        // The run of the records of the ops, which is empty when no op has
         // records.
-        ::fixy::Option<PublishedRun> meta_records{};
-        uint32_t total_metas = 0;
+        PublishedRun meta_records = PublishedRun::empty();
         uint32_t total_scalars = 0;
         uint32_t total_inputs = 0;
         uint32_t total_outputs = 0;

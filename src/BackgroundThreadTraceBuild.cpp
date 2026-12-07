@@ -168,14 +168,13 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // release of that work.  The mint checks that the log holds the run: the
     // producer published each record, and the consumer released none.  So
     // the run is at most CAPACITY records, and its count fits 32 bits.
-    ::fixy::Option<PublishedRun> meta_records{};
-    uint32_t total_metas = 0;
+    PublishedRun meta_records = PublishedRun::empty();
     if (first_meta.is_valid()) {
         CRUCIBLE_LET_ELSE(run, mint_published_run(meta_log, first_meta, MetaIndex{max_meta_end}),
                           ::fixy::err(BuildRefusal::MetaRunNotPublished));
-        total_metas = run.count();
-        meta_records = ::fixy::some(run);
+        meta_records = run;
     }
+    const uint32_t total_metas = meta_records.count();
 
     // The slots of this call: at most slot_cap slots, and at most one slot
     // for each input and each output, because each new slot comes from one.
@@ -212,7 +211,6 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // moves into the parcel, and a move of a Box moves no byte of the arena.
     const RegionTotals totals{.count = count,
                               .meta_records = meta_records,
-                              .total_metas = total_metas,
                               .total_scalars = total_scalars,
                               .total_inputs = total_inputs,
                               .total_outputs = total_outputs,
@@ -255,7 +253,7 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
                                     CallsiteColumn callsite_data, DepthColumn depth_data, RegionTotals totals,
                                     Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
     const uint32_t count = totals.count;
-    const uint32_t total_metas = totals.total_metas;
+    const uint32_t total_metas = totals.meta_records.count();
     const uint32_t total_scalars = totals.total_scalars;
     const uint32_t total_inputs = totals.total_inputs;
     const uint32_t total_outputs = totals.total_outputs;
@@ -274,8 +272,7 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     auto meta_frame_run = frame.array(a, total_metas, TensorMeta{});
     ::fixy::ArenaRun<TensorMeta, DagArena> meta_arena_run = meta_frame_run.weaken();
     const ::fixy::View<TensorMeta> meta_run = meta_arena_run.view();
-    totals.meta_records.match([&meta_log, meta_run](PublishedRun run) noexcept { meta_log.copy_run(run, meta_run); },
-                              [] noexcept {});
+    meta_log.copy_run(totals.meta_records, meta_run);
 
     // The other runs of the ops: the scalars, the producer of each input,
     // and the slot ids of the inputs and then the outputs of each op.

@@ -169,6 +169,10 @@ public:
     PublishedRun(PublishedRun const&) = default;
     PublishedRun& operator=(PublishedRun const&) = default;
 
+    // The run of no record.  It holds no position, so no door reads a slot
+    // through it, and a copy of it copies nothing.  O(1).
+    [[nodiscard]] static constexpr PublishedRun empty() noexcept { return PublishedRun{MetaIndex{}, MetaIndex{}}; }
+
     // The position of the first record.  O(1).
     [[nodiscard]] constexpr MetaIndex start() const noexcept { return start_; }
 
