@@ -1253,7 +1253,7 @@ public:
                               && std::is_nothrow_invocable_v<
                                   Body,
                                   SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>>) {
-        return release(std::forward<Body>(body)(bind(ctx, std::move(handle))));
+        return release(::foundation::linear::call_lent(std::forward<Body>(body), bind(ctx, std::move(handle))));
     }
 
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
@@ -1489,6 +1489,7 @@ public:
                                    && (ChannelPole<Resource>
                                        || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
                                            && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>))) {
+        ::foundation::linear::lend_kept(source);
         static_assert(
             PayloadTransfers<T>,
             "fixy::session::diagnostic [Payload_Not_Owned]: the payload cannot move to another thread, or it "
@@ -2138,6 +2139,7 @@ public:
     [[nodiscard]] constexpr auto send(detail::sent_value_t<T> value, Transport transport) && noexcept(
         detail::write_is_nothrow<Transport, Resource, T>()
         && std::is_nothrow_move_constructible_v<Resource> && std::is_nothrow_move_constructible_v<T>) {
+        ::foundation::linear::lend_kept(transport);
         return HandleFactory::send(std::move(*this), std::move(value), std::move(transport));
     }
 
@@ -2318,6 +2320,7 @@ public:
         && (ChannelPole<Resource>
             || (detail::read_is_nothrow<std::remove_cvref_t<Source>, Resource, T>()
                 && std::is_nothrow_constructible_v<std::remove_cvref_t<Source>, Source>))) {
+        ::foundation::linear::lend_kept(source);
         return HandleFactory::recv(std::move(*this), std::forward<Source>(source));
     }
 
@@ -2359,6 +2362,7 @@ public:
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return HandleFactory::recv(std::move(*this), std::move(transport));
     }
 
@@ -3172,7 +3176,7 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
             auto head = open_end_<Proto, PeerProto, Resource, PeerResource, check::detail::owned_policy_t<Policy>,
                                   ::foundation::permissions::EmptyPermSet, detail::brand_ctx_t<Body>>(
                 std::forward<Resource>(resource), no_slots_{}, site, endpoint);
-            auto at_end = std::invoke(std::move(body), std::move(head), view, ctx);
+            auto at_end = ::foundation::linear::call_lent(std::move(body), std::move(head), view, ctx);
             static_cast<void>(std::move(at_end).close());
         }
     };
@@ -3250,6 +3254,8 @@ public:
     fork_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                  ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
                  MintSite site = {}) noexcept {
+        ::foundation::linear::lend_kept(self_body);
+        ::foundation::linear::lend_kept(peer_body);
         using SelfSide = forked_endpoint_<SelfProto, PeerProto, Policy, ResourceSelf, ResourcePeer, SelfBody>;
         using PeerSide = forked_endpoint_<PeerProto, SelfProto, Policy, ResourcePeer, ResourceSelf, PeerBody>;
         const auto [self_endpoint, peer_endpoint] =

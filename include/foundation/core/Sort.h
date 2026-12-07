@@ -396,7 +396,7 @@ template <class T, class Less>
 CRUCIBLE_INLINE constexpr void compare_exchange_(T* elements, Comparator step, Less& less) noexcept {
     std::size_t const low = step.low;
     std::size_t const high = step.high;
-    std::size_t const is_swapped = select_bit_(less(elements[high], elements[low]));
+    std::size_t const is_swapped = select_bit_(::foundation::linear::call_lent(less, elements[high], elements[low]));
     std::size_t const shift = (high - low) & (std::size_t{0} - is_swapped);
     T const smaller = elements[low + shift];
     T const larger = elements[high - shift];
@@ -535,12 +535,12 @@ template <class T, class Less>
 constexpr void insert_last_(View<T> run, Less& less) noexcept {
     T* const first = first_of_(BaseLayerRead{}, run);
     std::size_t position = run.size() - 1;
-    if (!less(first[position], first[position - 1])) return;
+    if (!::foundation::linear::call_lent(less, first[position], first[position - 1])) return;
     T const moving = first[position];
     do {
         first[position] = first[position - 1];
         --position;
-    } while (position > 0 && less(moving, first[position - 1]));
+    } while (position > 0 && ::foundation::linear::call_lent(less, moving, first[position - 1]));
     first[position] = moving;
 }
 
@@ -561,14 +561,14 @@ template <class T, class Less>
 CRUCIBLE_INLINE constexpr void sort_four_(View<T const, 4> source, View<T, 4> target, Less& less) noexcept {
     T const* const from = first_of_(BaseLayerRead{}, source);
     T* const to = first_of_(BaseLayerRead{}, target);
-    std::size_t const first_pair = select_bit_(less(from[1], from[0]));
-    std::size_t const second_pair = select_bit_(less(from[3], from[2]));
+    std::size_t const first_pair = select_bit_(::foundation::linear::call_lent(less, from[1], from[0]));
+    std::size_t const second_pair = select_bit_(::foundation::linear::call_lent(less, from[3], from[2]));
     std::size_t const low_a = first_pair;
     std::size_t const high_a = first_pair ^ 1u;
     std::size_t const low_b = 2 + second_pair;
     std::size_t const high_b = 2 + (second_pair ^ 1u);
-    std::size_t const is_low_b = select_bit_(less(from[low_b], from[low_a]));
-    std::size_t const is_high_a = select_bit_(less(from[high_b], from[high_a]));
+    std::size_t const is_low_b = select_bit_(::foundation::linear::call_lent(less, from[low_b], from[low_a]));
+    std::size_t const is_high_a = select_bit_(::foundation::linear::call_lent(less, from[high_b], from[high_a]));
     std::size_t const smallest = low_a + ((low_b - low_a) & (std::size_t{0} - is_low_b));
     std::size_t const largest = high_b + ((high_a - high_b) & (std::size_t{0} - is_high_a));
     // The two elements between the minimum and the maximum.  The two compares
@@ -578,7 +578,8 @@ CRUCIBLE_INLINE constexpr void sort_four_(View<T const, 4> source, View<T, 4> ta
     std::size_t const inner_a = low_b + ((high_a - low_b) & (std::size_t{0} - is_low_b));
     std::size_t const unknown_left = inner_b + ((low_a - inner_b) & (std::size_t{0} - is_low_b));
     std::size_t const unknown_right = inner_a + ((high_b - inner_a) & (std::size_t{0} - is_high_a));
-    std::size_t const is_swapped = select_bit_(less(from[unknown_right], from[unknown_left]));
+    std::size_t const is_swapped =
+        select_bit_(::foundation::linear::call_lent(less, from[unknown_right], from[unknown_left]));
     std::size_t const middle_low = unknown_left + ((unknown_right - unknown_left) & (std::size_t{0} - is_swapped));
     std::size_t const middle_high = unknown_right + ((unknown_left - unknown_right) & (std::size_t{0} - is_swapped));
     to[0] = from[smallest];
@@ -612,12 +613,13 @@ constexpr void merge_halves_(View<T const> source, View<T> target, Less& less) n
     std::size_t right_back = count - 1;
     std::size_t out_back = count - 1;
     for (std::size_t step = 0; step < half; ++step) {
-        std::size_t const is_right = select_bit_(less(from[right], from[left]));
+        std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
         to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
         ++out;
         right += is_right;
         left += 1 - is_right;
-        std::size_t const is_left = select_bit_(less(from[right_back], from[left_back]));
+        std::size_t const is_left =
+            select_bit_(::foundation::linear::call_lent(less, from[right_back], from[left_back]));
         to[out_back] = from[right_back + ((left_back - right_back) & (std::size_t{0} - is_left))];
         --out_back;
         left_back -= is_left;
@@ -747,12 +749,13 @@ private:
         std::size_t out_end = count;
         std::size_t const shorter = left_end < count - left_end ? left_end : count - left_end;
         for (std::size_t step = 0; step < shorter; ++step) {
-            std::size_t const is_right = select_bit_(less(from[right], from[left]));
+            std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
             to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
             ++out;
             right += is_right;
             left += 1 - is_right;
-            std::size_t const is_left = select_bit_(less(from[right_end - 1], from[left_end - 1]));
+            std::size_t const is_left =
+                select_bit_(::foundation::linear::call_lent(less, from[right_end - 1], from[left_end - 1]));
             --out_end;
             to[out_end] = from[right_end - 1 + ((left_end - right_end) & (std::size_t{0} - is_left))];
             left_end -= is_left;
@@ -760,7 +763,7 @@ private:
         }
         CRUCIBLE_FATAL_INVARIANT(left <= left_end && right <= right_end);
         while (left < left_end && right < right_end) {
-            std::size_t const is_right = select_bit_(less(from[right], from[left]));
+            std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
             to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
             ++out;
             right += is_right;
@@ -861,7 +864,9 @@ private:
         std::size_t const count = rest.size();
         if (count < 2) return InputRun{count, RunOrder::ascending};
         T const* const first = first_of_(BaseLayerRead{}, rest);
-        if (less_(first[1], first[0])) return InputRun{extend_run_<RunOrder::descending>(rest), RunOrder::descending};
+        if (::foundation::linear::call_lent(less_, first[1], first[0])) {
+            return InputRun{extend_run_<RunOrder::descending>(rest), RunOrder::descending};
+        }
         return InputRun{extend_run_<RunOrder::ascending>(rest), RunOrder::ascending};
     }
 
@@ -879,9 +884,9 @@ private:
         // of Order with the element before it.
         auto const is_break = [&](ElementCount position) constexpr noexcept {
             if constexpr (Order == RunOrder::descending) {
-                return !less_(first[position.raw()], first[position.raw() - 1]);
+                return !::foundation::linear::call_lent(less_, first[position.raw()], first[position.raw() - 1]);
             } else {
-                return less_(first[position.raw()], first[position.raw() - 1]);
+                return ::foundation::linear::call_lent(less_, first[position.raw()], first[position.raw() - 1]);
             }
         };
         std::size_t length = 2;
@@ -948,7 +953,8 @@ private:
     constexpr void merge_(View<T> run, ElementCount middle) noexcept {
         std::size_t const count = run.size();
         T* const first = first_of_(BaseLayerRead{}, run);
-        if (middle.raw() == 0 || middle.raw() >= count || !less_(first[middle.raw()], first[middle.raw() - 1])) {
+        if (middle.raw() == 0 || middle.raw() >= count
+            || !::foundation::linear::call_lent(less_, first[middle.raw()], first[middle.raw() - 1])) {
             return;
         }
         View<T> const room = run_of_(scratch_of_(run), ElementCount{count});
@@ -982,9 +988,11 @@ private:
             --budget_;
             T* const first = first_of_(BaseLayerRead{}, run);
             T const pivot = first[choose_pivot_(View<T const>{run})];
-            bool is_equal_partition =
-                Option<T>{ancestor}.match([&](T ancestor_pivot) noexcept { return !less_(ancestor_pivot, pivot); },
-                                          []() noexcept { return false; });
+            bool is_equal_partition = Option<T>{ancestor}.match(
+                [&](T ancestor_pivot) noexcept {
+                    return !::foundation::linear::call_lent(less_, ancestor_pivot, pivot);
+                },
+                []() noexcept { return false; });
             std::size_t left_count = 0;
             if (!is_equal_partition) {
                 left_count = partition_<PivotSide::right>(run, pivot);
@@ -1021,13 +1029,13 @@ private:
     // three pointers can swap with no change of the meaning: each order gives
     // a median of the three.
     [[nodiscard]] constexpr T const* median_of_three_(T const* first, T const* second, T const* third) const noexcept {
-        bool const is_below_second = less_(*first, *second);
-        bool const is_below_third = less_(*first, *third);
+        bool const is_below_second = ::foundation::linear::call_lent(less_, *first, *second);
+        bool const is_below_third = ::foundation::linear::call_lent(less_, *first, *third);
         // first lies between the other two.
         if (is_below_second != is_below_third) return first;
         // first is below both or not below both: the median is the smaller of
         // the two in the first case and the larger in the second.
-        bool const is_second_below_third = less_(*second, *third);
+        bool const is_second_below_third = ::foundation::linear::call_lent(less_, *second, *third);
         return is_second_below_third != is_below_second ? third : second;
     }
 
@@ -1082,9 +1090,11 @@ private:
             T const* const block = first + index;
             for (std::size_t offset = 0; offset < partition_block; ++offset) {
                 if constexpr (Pivot == PivotSide::right) {
-                    is_left[offset] = static_cast<std::uint8_t>(less_(block[offset], pivot));
+                    is_left[offset] =
+                        static_cast<std::uint8_t>(::foundation::linear::call_lent(less_, block[offset], pivot));
                 } else {
-                    is_left[offset] = static_cast<std::uint8_t>(!less_(pivot, block[offset]));
+                    is_left[offset] =
+                        static_cast<std::uint8_t>(!::foundation::linear::call_lent(less_, pivot, block[offset]));
                 }
             }
             for (std::size_t offset = 0; offset < partition_block; ++offset) {
@@ -1097,9 +1107,9 @@ private:
         for (; index < count; ++index) {
             std::size_t is_left = 0;
             if constexpr (Pivot == PivotSide::right) {
-                is_left = static_cast<std::size_t>(less_(first[index], pivot));
+                is_left = static_cast<std::size_t>(::foundation::linear::call_lent(less_, first[index], pivot));
             } else {
-                is_left = static_cast<std::size_t>(!less_(pivot, first[index]));
+                is_left = static_cast<std::size_t>(!::foundation::linear::call_lent(less_, pivot, first[index]));
             }
             scratch[front] = first[index];
             scratch[count - 1 - index + front] = first[index];
@@ -1361,6 +1371,7 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
 [[nodiscard]] constexpr Result<Unit, LengthMismatch> sort_stably(ViewMut<T, Brand, Extent> elements,
                                                                  ViewMut<T, ScratchBrand, ScratchExtent> scratch,
                                                                  Less less = Less{}) noexcept {
+    ::foundation::linear::lend_kept(less);
     std::size_t const count = elements.size();
     if (scratch.size() != count) return err(LengthMismatch{});
     View<T> const run{detail::run_of_(elements)};
@@ -1435,7 +1446,7 @@ template <class T, std::size_t Extent, class Less = Ascending>
     std::size_t high = sorted.size();
     while (low < high) {
         std::size_t const middle = low + (high - low) / 2;
-        if (less(first[middle], value)) {
+        if (::foundation::linear::call_lent(less, first[middle], value)) {
             low = middle + 1;
         } else {
             high = middle;
@@ -1462,7 +1473,7 @@ template <class T, std::size_t Extent, class Less = Ascending>
                                                             Less less = Less{}) noexcept {
     std::size_t const position = find_lower_bound(sorted, value, less);
     if (position == sorted.size()) return none;
-    if (less(value, first_of_(detail::BaseLayerRead{}, sorted)[position])) return none;
+    if (::foundation::linear::call_lent(less, value, first_of_(detail::BaseLayerRead{}, sorted)[position])) return none;
     return Option<std::size_t>::some(position);
 }
 

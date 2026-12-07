@@ -1306,12 +1306,13 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             __builtin_bit_cast(__UINTPTR_TYPE__, first_of_(::foundation::core::detail::BaseLayerRead{}, run));
         ShardPlace<N> const place{::foundation::core::index<I>(), (first - whole_first) / sizeof(Element)};
         if constexpr (std::is_const_v<Element>) {
-            static_cast<void>(body(run, place, inputs...));
+            static_cast<void>(::foundation::linear::call_lent(body, run, place, inputs...));
         } else {
-            static_cast<void>(body(
-                ::foundation::core::ViewMut<Element, typename Shard::tag_type>{
-                    ::foundation::core::ParallelForFrameKeyDoor::key_(), run},
-                place, inputs...));
+            static_cast<void>(
+                ::foundation::linear::call_lent(body,
+                                                ::foundation::core::ViewMut<Element, typename Shard::tag_type>{
+                                                    ::foundation::core::ParallelForFrameKeyDoor::key_(), run},
+                                                place, inputs...));
         }
     }
 
@@ -1696,13 +1697,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         if (::fixy::detail::shard_start(loop.grains, Loop::ranges, Range + 1) == first) return;
         auto& slot = loop.slots->at(core::index<Range>());
         if constexpr (Loop::inputs == core::GrainInputs::Run) {
-            static_cast<void>(body(
+            static_cast<void>(::foundation::linear::call_lent(
+                body,
                 core::GrainRangeKeyDoor::make_run_range_<Loop::grain>(loop.run, core::GrainId{first}, std::move(slot)),
                 std::move(loop.outs->at(core::index<Os>()).at(core::index<Range>()))...));
         } else {
-            static_cast<void>(body(core::GrainRangeKeyDoor::make_scan_range_<Loop::grain>(
-                loop.run, core::GrainId{first}, core::side_as<core::side::Carries>(core::View<T const>{slot.view()}),
-                std::move(loop.outs->at(core::index<0>()).at(core::index<Range>())))));
+            static_cast<void>(::foundation::linear::call_lent(
+                body, core::GrainRangeKeyDoor::make_scan_range_<Loop::grain>(
+                          loop.run, core::GrainId{first},
+                          core::side_as<core::side::Carries>(core::View<T const>{slot.view()}),
+                          std::move(loop.outs->at(core::index<0>()).at(core::index<Range>())))));
         }
     }
 
@@ -1715,8 +1719,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         namespace core = ::foundation::core;
         std::size_t const first = ::fixy::detail::shard_start(loop.units, Loop::ranges, Range);
         if (::fixy::detail::shard_start(loop.units, Loop::ranges, Range + 1) == first) return;
-        static_cast<void>(body(std::move(loop.outs->at(core::index<Os>()).at(core::index<Range>()))...,
-                               loop.ins->at(core::index<Ws>()).at(core::index<Range>())...));
+        static_cast<void>(::foundation::linear::call_lent(
+            body, std::move(loop.outs->at(core::index<Os>()).at(core::index<Range>()))...,
+            loop.ins->at(core::index<Ws>()).at(core::index<Range>())...));
     }
 
     // The range Range of a loop of either kind.

@@ -202,7 +202,7 @@ public:
         while (is_popped) {
             is_popped = pop_one_().match(
                 [&drop](T item) noexcept {
-                    drop(static_cast<T&&>(item));
+                    ::foundation::linear::call_lent(drop, static_cast<T&&>(item));
                     return true;
                 },
                 [] noexcept { return false; });

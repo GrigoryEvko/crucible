@@ -4,6 +4,7 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -284,6 +285,7 @@ public:
     template <class Marker, class Make>
         requires ::foundation::core::MakesSegmentElement<T, Marker, Make>
     [[= ::foundation::linear::borrow_match{}]] void append_with(Marker allocation, Make&& make) & noexcept {
+        ::foundation::linear::lend_kept(make);
         impl_.peek_mut(key_{}).append_with(allocation, static_cast<Make&&>(make));
     }
 

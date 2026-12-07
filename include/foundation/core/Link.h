@@ -41,6 +41,7 @@
 // two threads can read the object.
 
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
@@ -149,6 +150,8 @@ public:
         requires std::is_invocable_v<OnSome, Ref<T, Brand> const&> && std::is_invocable_v<OnNone>
               && ArmsHoldNoLinearValue<OnSome, OnNone> && LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) & {
+        ::foundation::linear::lend_kept(on_some);
+        ::foundation::linear::lend_kept(on_none);
         const Option<Ref<T, Brand>> target = target_;
         return target.match(std::forward<OnSome>(on_some), std::forward<OnNone>(on_none));
     }
@@ -156,6 +159,8 @@ public:
         requires std::is_invocable_v<OnSome, Ref<T, Brand> const&> && std::is_invocable_v<OnNone>
               && ArmsHoldNoLinearValue<OnSome, OnNone> && LentArmStoresNoBorrow<OnSome, Ref<T, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) && {
+        ::foundation::linear::lend_kept(on_some);
+        ::foundation::linear::lend_kept(on_none);
         const Option<Ref<T, Brand>> target = target_;
         return target.match(std::forward<OnSome>(on_some), std::forward<OnNone>(on_none));
     }
@@ -163,6 +168,8 @@ public:
         requires std::is_invocable_v<OnSome, Ref<T const, Brand> const&> && std::is_invocable_v<OnNone>
               && ArmsHoldNoLinearValue<OnSome, OnNone> && LentArmStoresNoBorrow<OnSome, Ref<T const, Brand>>
     constexpr auto match(OnSome&& on_some, OnNone&& on_none) const& {
+        ::foundation::linear::lend_kept(on_some);
+        ::foundation::linear::lend_kept(on_none);
         const Option<Ref<T const, Brand>> target = option();
         return target.match(std::forward<OnSome>(on_some), std::forward<OnNone>(on_none));
     }
@@ -206,6 +213,7 @@ public:
         requires std::is_invocable_r_v<bool, Holds&, Ref<T const, Brand> const&> && ArmsHoldNoLinearValue<Holds>
               && LentArmStoresNoBorrow<Holds, Ref<T const, Brand>>
     [[nodiscard]] constexpr bool is_some_and(Holds&& holds) const {
+        ::foundation::linear::lend_kept(holds);
         return option().is_some_and(holds);
     }
 

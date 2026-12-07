@@ -993,6 +993,7 @@ public:
     [[nodiscard]] static constexpr auto send(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                              detail::sent_value_t<typename Head::message_type> value,
                                              Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         return wrap_<typename Head::next, HeadLoop, Frame>(
             std::move(handle.inner_).send(std::move(value), std::move(transport)));
     }
@@ -1002,6 +1003,7 @@ public:
               && ReadTransport<Transport, typename Inner::resource_type, typename Head::message_type>
     [[nodiscard]] static constexpr auto recv(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                              Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         auto [value, next] = std::move(handle.inner_).recv(std::move(transport));
         return ::foundation::core::Record{std::move(value),
                                           wrap_<typename Head::next, HeadLoop, Frame>(std::move(next))};
@@ -1016,6 +1018,7 @@ public:
               && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
     [[nodiscard]] static constexpr auto send(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                              Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         return wrap_<keyed_landing_t<Head>, HeadLoop, Frame>(std::move(handle.inner_).send(std::move(transport)));
     }
 
@@ -1024,6 +1027,7 @@ public:
               && ReadTransport<Transport, typename Inner::resource_type, std::size_t>
     [[nodiscard]] static constexpr auto recv(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                              Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         return wrap_<keyed_landing_t<Head>, HeadLoop, Frame>(std::move(handle.inner_).recv(std::move(transport)));
     }
 
@@ -1036,6 +1040,7 @@ public:
         requires is_select_v<Head> && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
     [[nodiscard]] static constexpr auto select(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                                Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         return take_branch_<branch_landing_t<Head, I>, HeadLoop, Frame>(
             std::move(handle.inner_).template select<I>(std::move(transport)));
     }
@@ -1053,6 +1058,7 @@ public:
         requires is_offer_v<Head> && ReadTransport<Transport, typename Inner::resource_type, std::size_t>
     static constexpr auto branch(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle, Transport transport,
                                  Handler handler) {
+        ::foundation::linear::lend_kept(transport);
         return std::move(handle.inner_)
             .branch_indexed(std::move(transport), [handler = std::move(handler)]<std::size_t I>(
                                                       std::integral_constant<std::size_t, I>, auto next) mutable {
@@ -1104,36 +1110,42 @@ public:
         requires is_send_v<P> && (!is_keyed_step_v<P>)
               && WriteTransport<Transport, resource_t, typename P::message_type>
     [[nodiscard]] constexpr auto send(detail::sent_value_t<typename P::message_type> value, Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::send(std::move(*this), std::move(value), std::move(transport));
     }
 
     template <typename Transport, typename P = Head>
         requires is_recv_v<P> && (!is_keyed_step_v<P>) && ReadTransport<Transport, resource_t, typename P::message_type>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::recv(std::move(*this), std::move(transport));
     }
 
     template <typename Transport, typename P = Head>
         requires is_send_v<P> && is_keyed_step_v<P> && WriteTransport<Transport, resource_t, std::size_t>
     [[nodiscard]] constexpr auto send(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::send(std::move(*this), std::move(transport));
     }
 
     template <typename Transport, typename P = Head>
         requires is_recv_v<P> && is_keyed_step_v<P> && ReadTransport<Transport, resource_t, std::size_t>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::recv(std::move(*this), std::move(transport));
     }
 
     template <std::size_t I, typename Transport, typename P = Head>
         requires is_select_v<P> && WriteTransport<Transport, resource_t, std::size_t>
     [[nodiscard]] constexpr auto select(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::template select<I>(std::move(*this), std::move(transport));
     }
 
     template <typename Transport, typename Handler, typename P = Head>
         requires is_offer_v<P> && ReadTransport<Transport, resource_t, std::size_t>
     constexpr auto branch(Transport transport, Handler handler) && {
+        ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::branch(std::move(*this), std::move(transport), std::move(handler));
     }
 

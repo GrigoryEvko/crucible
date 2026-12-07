@@ -360,7 +360,7 @@ public:
                                && std::is_nothrow_move_constructible_v<std::invoke_result_t<F, const T&>>)
         -> Computation<R, std::invoke_result_t<F, const T&>> {
         using U = std::invoke_result_t<F, const T&>;
-        return Computation<R, U>{std::forward<F>(f)(base::peek())};
+        return Computation<R, U>{::foundation::linear::call_lent(std::forward<F>(f), base::peek())};
     }
 
     template <typename F>
@@ -371,7 +371,7 @@ public:
                            && std::is_nothrow_move_constructible_v<std::invoke_result_t<F, T>>)
         -> Computation<R, std::invoke_result_t<F, T>> {
         using U = std::invoke_result_t<F, T>;
-        return Computation<R, U>{std::forward<F>(f)(std::move(*this).base::consume())};
+        return Computation<R, U>{::foundation::linear::call_lent(std::forward<F>(f), std::move(*this).base::consume())};
     }
 
     // An f that holds a linear value by value binds to these overloads, and
@@ -419,7 +419,7 @@ public:
         using R2 = typename Inner::row_type;
         using U = typename Inner::value_type;
         using Result = Computation<row_union_t<R, R2>, U>;
-        Inner intermediate = std::forward<F>(k)(base::peek());
+        Inner intermediate = ::foundation::linear::call_lent(std::forward<F>(k), base::peek());
         return Result{std::move(intermediate).Inner::base::consume()};
     }
 
@@ -435,7 +435,7 @@ public:
         using R2 = typename Inner::row_type;
         using U = typename Inner::value_type;
         using Result = Computation<row_union_t<R, R2>, U>;
-        Inner intermediate = std::forward<F>(k)(std::move(*this).base::consume());
+        Inner intermediate = ::foundation::linear::call_lent(std::forward<F>(k), std::move(*this).base::consume());
         return Result{std::move(intermediate).Inner::base::consume()};
     }
 

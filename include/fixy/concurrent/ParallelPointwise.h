@@ -61,6 +61,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/Spawn.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Choice.h>
@@ -200,6 +201,7 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, class 
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
 write_pointwise_in_parallel(Ctx const& ctx, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
                             Inputs const&... inputs) noexcept {
+    ::foundation::linear::lend_kept(op);
     auto const loop = [&ctx](WorkBudget budget, ::foundation::core::GrainPlan<1> plan, auto outputs, auto windows,
                              auto body) noexcept {
         return spawn::for_each_cut<Coupling, Shards>(ctx, budget, plan, std::move(outputs), windows, std::move(body));
@@ -225,6 +227,7 @@ write_pointwise_in_parallel_with_thread_options(Ctx const& ctx, TestCtx const& t
                                                 ::fixy::thread::ThreadOptions const& options,
                                                 ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
                                                 Inputs const&... inputs) noexcept {
+    ::foundation::linear::lend_kept(op);
     auto const loop = [&ctx, &test, &options](WorkBudget budget, ::foundation::core::GrainPlan<1> plan, auto outputs,
                                               auto windows, auto body) noexcept {
         return spawn::for_each_cut_with_thread_options<Coupling, Shards>(ctx, test, budget, plan, std::move(outputs),

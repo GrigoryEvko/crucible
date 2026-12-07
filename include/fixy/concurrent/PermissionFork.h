@@ -26,6 +26,7 @@
 // the fork cannot run them one after another in place of the threads.
 
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/DoorGates.h>
@@ -224,6 +225,7 @@ template <typename... Children, typename Ctx, typename Parent, typename Brand, t
     ::foundation::permissions::detail::fork_pack_<std::decay_t<Callables>...>>
 mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                      Callables&&... callables) noexcept {
+    (::foundation::linear::lend_kept(callables), ...);
     (detail::check_fork_body_<std::remove_cvref_t<Callables>>(), ...);
     return PermissionForkThreads::run_<Children...>(ctx, std::move(parent), std::forward<Callables>(callables)...);
 }

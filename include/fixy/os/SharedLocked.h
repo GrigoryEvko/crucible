@@ -44,6 +44,7 @@
 
 #include <fixy/os/SpinLock.h>
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Record.h>
@@ -122,10 +123,11 @@ public:
         }
         T const& data = data_;
         if constexpr (std::is_void_v<Given>) {
-            static_cast<Body&&>(body)(data);
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), data);
             return ::foundation::core::Option<Value>::some(::foundation::core::Unit{});
         } else {
-            return ::foundation::core::Option<Value>::some(static_cast<Body&&>(body)(data));
+            return ::foundation::core::Option<Value>::some(
+                ::foundation::linear::call_lent(static_cast<Body&&>(body), data));
         }
     }
 
@@ -141,11 +143,12 @@ public:
         using Value = ::foundation::core::body_value_t<Given>;
         CRUCIBLE_TRY(lease, pool_.try_upgrade(ctx));
         if constexpr (std::is_void_v<Given>) {
-            static_cast<Body&&>(body)(data_);
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), data_);
             pool_.deposit_exclusive(std::move(lease));
             return ::foundation::core::Option<Value>::some(::foundation::core::Unit{});
         } else {
-            auto value = ::foundation::core::Option<Value>::some(static_cast<Body&&>(body)(data_));
+            auto value = ::foundation::core::Option<Value>::some(
+                ::foundation::linear::call_lent(static_cast<Body&&>(body), data_));
             pool_.deposit_exclusive(std::move(lease));
             return value;
         }

@@ -524,9 +524,9 @@ struct gate_body_call<Body, BodyArgs<Args...>> : std::invoke_result<Body&&, Args
 template <class Held, class Body, class... Data>
 constexpr auto call_gate_body_(Held const& held, Body&& body, Data&... data) noexcept {
     if constexpr (std::is_invocable_v<Body&&, Held const&, Data&...>) {
-        return static_cast<Body&&>(body)(held, data...);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), held, data...);
     } else {
-        return static_cast<Body&&>(body)(data...);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), data...);
     }
 }
 

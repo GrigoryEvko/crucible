@@ -13,6 +13,7 @@
 #include <fixy/session/Registry.h>
 #include <fixy/session/Watch.h>
 #include <fixy/session/Wire.h>
+#include <foundation/Linear.h>
 #include <foundation/core/DoorGates.h>
 
 #include <array>
@@ -179,7 +180,7 @@ wait_for_arrival(Transport& transport, Resource& resource,
     -> std::invoke_result_t<Transport&, Resource&> {
     watch::wait_scope wait{endpoint};
     for (;;) {
-        auto arrived = std::invoke(transport, resource);
+        auto arrived = ::foundation::linear::call_lent(transport, resource);
         if (arrived.is_some()) return arrived;
         wait.poll();
     }
@@ -192,7 +193,7 @@ template <typename Transport, typename Resource, typename T>
 wait_for_room(Transport& transport, Resource& resource, T& value,
               watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&>) {
     watch::wait_scope wait{endpoint};
-    while (!std::invoke(transport, resource, value))
+    while (!::foundation::linear::call_lent(transport, resource, value))
         wait.poll();
 }
 
@@ -210,7 +211,9 @@ wait_for_room_moved(Transport& transport, Resource& resource, ::fixy::Option<T> 
     // A write that takes the value gives no value, and the wait ends.
     watch::wait_scope wait{endpoint};
     for (;;) {
-        CRUCIBLE_LET_ELSE(again, transport(resource, back.take().expect("the write gave the value back")), );
+        CRUCIBLE_LET_ELSE(again,
+                          ::foundation::linear::call_lent(transport, resource,
+                                                          back.take().expect("the write gave the value back")), );
         back.fill(static_cast<T&&>(again));
         wait.poll();
     }
@@ -233,8 +236,8 @@ wait_for_room_unless(Transport& transport, Stop& stop, Resource& resource, T& va
                                                            && std::is_nothrow_move_constructible_v<T>) {
     watch::wait_scope wait{endpoint};
     for (;;) {
-        if (stop()) return ::fixy::Option<T>::some(std::move(value));
-        if (transport(resource, value)) return ::fixy::none;
+        if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>::some(std::move(value));
+        if (::foundation::linear::call_lent(transport, resource, value)) return ::fixy::none;
         wait.poll();
     }
 }
@@ -251,8 +254,11 @@ wait_for_room_unless_moved(Transport& transport, Stop& stop, Resource& resource,
     // write that took it, and the wait gives it.
     watch::wait_scope wait{endpoint};
     for (;;) {
-        if (stop()) return back;
-        CRUCIBLE_LET_ELSE(again, transport(resource, back.take().expect("the write gave the value back")), back);
+        if (::foundation::linear::call_lent(stop)) return back;
+        CRUCIBLE_LET_ELSE(
+            again,
+            ::foundation::linear::call_lent(transport, resource, back.take().expect("the write gave the value back")),
+            back);
         back.fill(static_cast<T&&>(again));
         wait.poll();
     }
@@ -269,16 +275,16 @@ write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()
                                                    && std::is_nothrow_invocable_v<Stop&>
                                                    && std::is_nothrow_move_constructible_v<T>) {
-    if (stop()) [[unlikely]]
+    if (::foundation::linear::call_lent(stop)) [[unlikely]]
         return ::fixy::Option<T>::some(std::move(value));
     if constexpr (::foundation::linear::LinearValue<T>) {
-        ::fixy::Option<T> back = transport(resource, std::move(value));
+        ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
         if (back.is_none()) [[likely]]
             return back;
         return ::fixy::session::detail::wait_for_room_unless_moved(transport, stop, resource, std::move(back),
                                                                    endpoint);
     } else {
-        if (transport(resource, value)) [[likely]]
+        if (::foundation::linear::call_lent(transport, resource, value)) [[likely]]
             return ::fixy::none;
         return wait_for_room_unless(transport, stop, resource, value, endpoint);
     }
@@ -292,18 +298,18 @@ template <typename T, typename Transport, typename Resource>
 constexpr void write_through(Transport& transport, Resource& resource, T&& value,
                              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()) {
     if constexpr (TryWrite<Transport, Resource, T> && ::foundation::linear::LinearValue<T>) {
-        ::fixy::Option<T> back = transport(resource, std::move(value));
+        ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
         // The call is qualified, so argument-dependent lookup finds no
         // overload of a different file, and a gate that reads this body
         // reads no open template.
         if (back.is_some()) [[unlikely]]
             ::fixy::session::detail::wait_for_room_moved(transport, resource, std::move(back), endpoint);
     } else if constexpr (TryWrite<Transport, Resource, T>) {
-        if (!std::invoke(transport, resource, value)) [[unlikely]]
+        if (!::foundation::linear::call_lent(transport, resource, value)) [[unlikely]]
             wait_for_room(transport, resource, value, endpoint);
     } else {
         watch::wait_scope wait{endpoint};
-        std::invoke(transport, resource, std::move(value), wait);
+        ::foundation::linear::call_lent(transport, resource, std::move(value), wait);
     }
 }
 
@@ -314,13 +320,13 @@ template <typename T, typename Transport, typename Resource>
 read_through(Transport& transport, Resource& resource,
              watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
     if constexpr (PollRead<Transport, Resource, T>) {
-        ::fixy::Option<T> arrived = std::invoke(transport, resource);
+        ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
         if (arrived.is_none()) [[unlikely]]
             return wait_for_arrival(transport, resource, endpoint).expect("wait_for_arrival returns only a value");
         return std::move(arrived).expect("the first read gave a value");
     } else {
         watch::wait_scope wait{endpoint};
-        return std::invoke(transport, resource, wait);
+        return ::foundation::linear::call_lent(transport, resource, wait);
     }
 }
 
@@ -333,7 +339,7 @@ template <typename T, typename Resource, typename Read, typename Seen>
     if constexpr (PollRead<Read, Resource, T>) {
         return [read = std::move(read),
                 seen](Resource& resource) mutable noexcept(read_is_nothrow<Read, Resource, T>()) -> ::fixy::Option<T> {
-            ::fixy::Option<T> got = std::invoke(read, resource);
+            ::fixy::Option<T> got = ::foundation::linear::call_lent(read, resource);
             for (T const& value : got)
                 seen(value);
             return got;
@@ -341,7 +347,7 @@ template <typename T, typename Resource, typename Read, typename Seen>
     } else {
         return [read = std::move(read), seen](Resource& resource, watch::wait_scope& wait) mutable noexcept(
                    read_is_nothrow<Read, Resource, T>()) -> T {
-            T got = std::invoke(read, resource, wait);
+            T got = ::foundation::linear::call_lent(read, resource, wait);
             seen(got);
             return got;
         };
@@ -356,14 +362,14 @@ template <typename T, typename Resource, typename Write, typename Taken>
     if constexpr (TryWrite<Write, Resource, T> && ::foundation::linear::LinearValue<T>) {
         return [write = std::move(write), taken](Resource& resource, T&& value) mutable noexcept(
                    write_is_nothrow<Write, Resource, T>()) -> ::fixy::Option<T> {
-            ::fixy::Option<T> back = write(resource, std::move(value));
+            ::fixy::Option<T> back = ::foundation::linear::call_lent(write, resource, std::move(value));
             if (back.is_none()) taken();
             return back;
         };
     } else if constexpr (TryWrite<Write, Resource, T>) {
         return [write = std::move(write),
                 taken](Resource& resource, T& value) mutable noexcept(write_is_nothrow<Write, Resource, T>()) -> bool {
-            const bool is_taken = std::invoke(write, resource, value);
+            const bool is_taken = ::foundation::linear::call_lent(write, resource, value);
             if (is_taken) taken();
             return is_taken;
         };
@@ -371,7 +377,7 @@ template <typename T, typename Resource, typename Write, typename Taken>
         return
             [write = std::move(write), taken](Resource& resource, T&& value, watch::wait_scope& wait) mutable noexcept(
                 write_is_nothrow<Write, Resource, T>()) {
-                std::invoke(write, resource, std::move(value), wait);
+                ::foundation::linear::call_lent(write, resource, std::move(value), wait);
                 taken();
             };
     }

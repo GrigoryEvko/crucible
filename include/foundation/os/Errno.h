@@ -13,6 +13,7 @@
 // families of foundation/core.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 
 #include <cstdint>
@@ -201,7 +202,7 @@ template <class Call>
     constexpr long kInterrupted = -static_cast<long>(Errno::eintr);
     long word = kInterrupted;
     while (word == kInterrupted) {
-        word = call();
+        word = ::foundation::linear::call_lent(call);
     }
     return result_of(word);
 }

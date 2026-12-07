@@ -40,6 +40,7 @@
 #include <fixy/session/Handle.h>
 #include <fixy/session/Subtype.h>
 
+#include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/permissions/PermSet.h>
@@ -93,6 +94,8 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
 mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                           ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
                           PeerBody peer_body, MintSite site = {}) noexcept {
+    ::foundation::linear::lend_kept(self_body);
+    ::foundation::linear::lend_kept(peer_body);
     return SessionMintDoor::fork_channel<SelfProto, PeerProto, SelfTag, PeerTag, Policy>(
         ctx, std::move(parent), std::forward<ResourceSelf>(self_resource), std::forward<ResourcePeer>(peer_resource),
         std::move(self_body), std::move(peer_body), site);

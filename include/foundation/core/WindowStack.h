@@ -215,6 +215,8 @@ public:
         requires(sizeof...(Refused) == 0) && WindowArms<OnOpen, OnClosed, T, Fresh, dynamic_extent>
     constexpr auto with_window(WindowCount count, OnOpen&& on_open, OnClosed&& on_closed) & noexcept(
         window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, dynamic_extent>) {
+        ::foundation::linear::lend_kept(on_open);
+        ::foundation::linear::lend_kept(on_closed);
         return WindowLoan<T, N>::template lend_<Fresh, dynamic_extent>(*this, count, static_cast<OnOpen&&>(on_open),
                                                                        static_cast<OnClosed&&>(on_closed));
     }
@@ -239,6 +241,8 @@ public:
     constexpr auto
     with_window(OnOpen&& on_open,
                 OnClosed&& on_closed) & noexcept(window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, Count>) {
+        ::foundation::linear::lend_kept(on_open);
+        ::foundation::linear::lend_kept(on_closed);
         return WindowLoan<T, N>::template lend_<Fresh, Count>(*this, WindowCount{Count}, static_cast<OnOpen&&>(on_open),
                                                               static_cast<OnClosed&&>(on_closed));
     }
@@ -265,6 +269,8 @@ public:
         requires(sizeof...(Refused) == 0) && ForeignWindowArms<OnOpen, OnClosed, T, Fresh, dynamic_extent>
     constexpr decltype(auto) with_foreign_window(WindowCount count, OnOpen&& on_open, OnClosed&& on_closed) & noexcept(
         window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, dynamic_extent>) {
+        ::foundation::linear::lend_kept(on_open);
+        ::foundation::linear::lend_kept(on_closed);
         return WindowLoan<T, N>::template lend_<Fresh, dynamic_extent>(*this, count, static_cast<OnOpen&&>(on_open),
                                                                        static_cast<OnClosed&&>(on_closed));
     }
@@ -282,6 +288,8 @@ public:
     constexpr decltype(auto)
     with_foreign_window(OnOpen&& on_open,
                         OnClosed&& on_closed) & noexcept(window_arms_are_nothrow_v<OnOpen, OnClosed, T, Fresh, Count>) {
+        ::foundation::linear::lend_kept(on_open);
+        ::foundation::linear::lend_kept(on_closed);
         return WindowLoan<T, N>::template lend_<Fresh, Count>(*this, WindowCount{Count}, static_cast<OnOpen&&>(on_open),
                                                               static_cast<OnClosed&&>(on_closed));
     }
@@ -345,16 +353,17 @@ class [[nodiscard]] WindowLoan final {
         if constexpr (Extent == dynamic_extent) {
             for (View<T> const window : run.window(top, count.raw())) {
                 WindowLoan const loan{stack, window.size()};
-                return static_cast<OnOpen&&>(on_open)(ViewMut<T, Fresh>{WindowLoanFrameKeyDoor::key_(), window});
+                return ::foundation::linear::call_lent(static_cast<OnOpen&&>(on_open),
+                                                       ViewMut<T, Fresh>{WindowLoanFrameKeyDoor::key_(), window});
             }
         } else {
             for (View<T, Extent> const window : run.template window<Extent>(top)) {
                 WindowLoan const loan{stack, Extent};
-                return static_cast<OnOpen&&>(on_open)(
-                    ViewMut<T, Fresh, Extent>{WindowLoanFrameKeyDoor::key_(), window});
+                return ::foundation::linear::call_lent(
+                    static_cast<OnOpen&&>(on_open), ViewMut<T, Fresh, Extent>{WindowLoanFrameKeyDoor::key_(), window});
             }
         }
-        return static_cast<OnClosed&&>(on_closed)();
+        return ::foundation::linear::call_lent(static_cast<OnClosed&&>(on_closed));
     }
 
 public:

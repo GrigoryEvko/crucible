@@ -105,6 +105,7 @@
 // that states it and computes an arithmetic result for a NaN gives bits that
 // change with the host.
 
+#include <foundation/Linear.h>
 #include <foundation/Simd.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -648,7 +649,7 @@ struct ScalarStep {
 
     template <class... Es>
     constexpr void operator()(T& target, Es const&... values) const noexcept {
-        target = op(values...);
+        target = ::foundation::linear::call_lent(op, values...);
     }
 };
 
@@ -660,7 +661,7 @@ template <class Op, class T, class... Es>
 CRUCIBLE_INLINE void run_scalar_dense_restrict_(Op const& op, std::size_t length, T* __restrict out,
                                                 Es const* __restrict... inputs) noexcept {
     for (std::size_t position = 0; position < length; ++position) {
-        out[position] = op(inputs[position]...);
+        out[position] = ::foundation::linear::call_lent(op, inputs[position]...);
     }
 }
 
@@ -668,7 +669,7 @@ CRUCIBLE_INLINE void run_scalar_dense_restrict_(Op const& op, std::size_t length
 template <class Op, class T, class... Es>
 CRUCIBLE_INLINE void run_scalar_dense_(Op const& op, std::size_t length, T* out, Es const*... inputs) noexcept {
     for (std::size_t position = 0; position < length; ++position) {
-        out[position] = op(inputs[position]...);
+        out[position] = ::foundation::linear::call_lent(op, inputs[position]...);
     }
 }
 
@@ -758,7 +759,7 @@ struct CanonicalNanOp {
     template <class... Values>
         requires std::is_nothrow_invocable_r_v<T, Op const&, Values const&...>
     [[nodiscard]] constexpr T operator()(Values const&... values) const noexcept {
-        return ::foundation::core::fp::canonicalize_nan(static_cast<T>(op(values...)));
+        return ::foundation::core::fp::canonicalize_nan(static_cast<T>(::foundation::linear::call_lent(op, values...)));
     }
 
     template <int W = ::foundation::simd::native_lanes<T>, class... Es>
@@ -767,7 +768,7 @@ struct CanonicalNanOp {
                               ::foundation::simd::vec<T, W>>
     [[nodiscard]] CRUCIBLE_INLINE constexpr ::foundation::simd::vec<T, W>
     operator()(::foundation::simd::vec<Es, W>... lanes) const noexcept {
-        return ::foundation::simd::canonicalize_nans(op(lanes...));
+        return ::foundation::simd::canonicalize_nans(::foundation::linear::call_lent(op, lanes...));
     }
 };
 
@@ -942,14 +943,18 @@ CRUCIBLE_INLINE void run_lane_row_(Op const& op, std::size_t length, T* out, std
     std::size_t position = 0;
     if constexpr (!::foundation::simd::kPrefixLoadIsMasked) {
         for (; position + width < length; position += width) {
-            store_full_<OutClass, W>(out, out_step, position, op(rows.inner(position)...));
+            store_full_<OutClass, W>(out, out_step, position,
+                                     ::foundation::linear::call_lent(op, rows.inner(position)...));
         }
     }
     for (; position + width <= length; position += width) {
-        store_full_<OutClass, W>(out, out_step, position, op(rows.full(position)...));
+        store_full_<OutClass, W>(out, out_step, position, ::foundation::linear::call_lent(op, rows.full(position)...));
     }
     std::size_t const live = length - position;
-    if (live != 0) store_tail_<OutClass, W>(out, out_step, position, live, op(rows.tail(position, live)...));
+    if (live != 0) {
+        store_tail_<OutClass, W>(out, out_step, position, live,
+                                 ::foundation::linear::call_lent(op, rows.tail(position, live)...));
+    }
 }
 
 // The lane path over a plan of at least one axis, for the loops of the views.
@@ -1095,8 +1100,8 @@ run_tile_(Op const& op, std::index_sequence<Is...> /*inputs*/, T* out_row, std::
     std::size_t const width = static_cast<std::size_t>(W);
     (read_tile_(inputs, inputs.first + offsets[Is + 1], a0, b0, live_a, live_b, tiles[Is]), ...);
     for (std::size_t position = 0; position < live_b; ++position) {
-        ::foundation::simd::vec<T, W> const value =
-            op(tile_register_(inputs, inputs.first + offsets[Is + 1], tiles[Is], a0, b0, position, live_a)...);
+        ::foundation::simd::vec<T, W> const value = ::foundation::linear::call_lent(
+            op, tile_register_(inputs, inputs.first + offsets[Is + 1], tiles[Is], a0, b0, position, live_a)...);
         T* const at = out_row + (b0 + position) * out_step_b + a0;
         if (live_a == width) {
             ::foundation::simd::store(value, at);
@@ -1217,7 +1222,7 @@ CRUCIBLE_INLINE void prefetch_next_tile_(E const* first, std::size_t step_a, std
 template <int Column, class Op, class T, class... Sources>
 CRUCIBLE_INLINE void store_tile_column_(Op const& op, T* out_at, std::size_t out_step_b,
                                         Sources const&... sources) noexcept {
-    ::foundation::simd::store(op(sources.template column<Column>()...),
+    ::foundation::simd::store(::foundation::linear::call_lent(op, sources.template column<Column>()...),
                               out_at + static_cast<std::size_t>(Column) * out_step_b);
 }
 
@@ -1445,7 +1450,7 @@ struct LaneStep {
     template <class... Es>
     constexpr void operator()(T& target, Es const&... values) const noexcept {
         constexpr int lanes = ::foundation::simd::native_lanes<T>;
-        target = op(::foundation::simd::vec<Es, lanes>{values}...).raw()[0];
+        target = ::foundation::linear::call_lent(op, ::foundation::simd::vec<Es, lanes>{values}...).raw()[0];
     }
 };
 
@@ -1523,6 +1528,7 @@ template <class T, std::size_t Rank, class Brand, class Op, class... Inputs>
     requires CanWritePointwise<Op, T, Rank, Inputs...>
 [[nodiscard]] constexpr Result<Unit, ShapeMismatch> write_pointwise(StridedViewMut<T, Rank, Brand>& out, Op op,
                                                                     Inputs const&... inputs) noexcept {
+    ::foundation::linear::lend_kept(op);
     bool const apart[1 + sizeof...(Inputs)] = {false, detail::is_branded_apart_<Inputs, Brand>()...};
     return detail::write_pointwise_(detail::ruled_op_<T>(op), std::index_sequence_for<Inputs...>{}, apart,
                                     detail::plain_view_of_(out), detail::plain_view_of_(inputs)...);

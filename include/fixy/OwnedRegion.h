@@ -724,9 +724,10 @@ class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
         using Region = OwnedRegion<T, Tag, Brand>;
         using Given = std::invoke_result_t<Body&&, Region&&>;
         if constexpr (std::same_as<Given, Region>) {
-            ::foundation::linear::drop(static_cast<Body&&>(body)(std::move(region)).release());
+            ::foundation::linear::drop(
+                ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(region)).release());
         } else {
-            auto [value, back] = static_cast<Body&&>(body)(std::move(region));
+            auto [value, back] = ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(region));
             ::foundation::linear::drop(std::move(back).release());
             return value;
         }
@@ -778,11 +779,14 @@ with_mut(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
     // The body runs before the region leaves the frame: a braced list runs
     // its parts in order.
     if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(Run{::foundation::core::OwnedRegionFrameKeyDoor::key_(), run});
+        ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                        Run{::foundation::core::OwnedRegionFrameKeyDoor::key_(), run});
         return held;
     } else {
         return ::foundation::core::detail::frame_return_t<Given, OwnedRegion<T, Tag, Brand>>{
-            static_cast<Body&&>(body)(Run{::foundation::core::OwnedRegionFrameKeyDoor::key_(), run}), std::move(held)};
+            ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                            Run{::foundation::core::OwnedRegionFrameKeyDoor::key_(), run}),
+            std::move(held)};
     }
 }
 

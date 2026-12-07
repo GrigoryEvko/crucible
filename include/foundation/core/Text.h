@@ -623,7 +623,7 @@ template <::foundation::reflect::ScopedEnum E, typename F>
 constexpr void for_each_enumerator_text(F&& f) {
     ::foundation::reflect::detail::walk_enumerator_names<E>(
         [&f](E value, ::foundation::reflect::detail::NameChars name) {
-            f(value, detail::TextPartsDoor::text_(name.first, name.size));
+            ::foundation::linear::call_lent(f, value, detail::TextPartsDoor::text_(name.first, name.size));
         });
 }
 

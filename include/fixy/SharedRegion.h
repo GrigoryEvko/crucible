@@ -47,6 +47,7 @@
 
 #include <fixy/OwnedRegion.h>
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/DoorGates.h>
@@ -258,7 +259,7 @@ public:
               && ::foundation::core::FrameGates<Body>
     constexpr std::invoke_result_t<Body, ::foundation::core::View<T const>> with_view(Body&& body) const
         noexcept(std::is_nothrow_invocable_v<Body, ::foundation::core::View<T const>>) {
-        return static_cast<Body&&>(body)(run_);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), run_);
     }
 
     // A body whose result holds a borrow binds to this overload, so the
@@ -330,9 +331,10 @@ public:
     constexpr std::invoke_result_t<OnNone> with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) const
         noexcept(std::is_nothrow_invocable_v<OnSome, T const&> && std::is_nothrow_invocable_v<OnNone>) {
         if (position >= run_.size()) {
-            return static_cast<OnNone&&>(on_none)();
+            return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
-        return static_cast<OnSome&&>(on_some)(first_of_(::foundation::core::detail::BaseLayerRead{}, run_)[position]);
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some),
+                                               first_of_(::foundation::core::detail::BaseLayerRead{}, run_)[position]);
     }
 };
 

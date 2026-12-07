@@ -582,7 +582,8 @@ public:
         ::foundation::core::FixedList<std::invoke_result_t<Element&, Draw&>, Capacity> items{};
         for (std::size_t index = 0; index < length; ++index) {
             std::size_t const start = position_;
-            static_cast<void>(items.append(element(*this)).expect("the length of a list is at most its capacity"));
+            static_cast<void>(items.append(::foundation::linear::call_lent(element, *this))
+                                  .expect("the length of a list is at most its capacity"));
             record_span_(detail::ElementSpan{.length_position = length_position,
                                              .capacity = Capacity,
                                              .length = length,
@@ -817,10 +818,10 @@ private:
     template <typename Result, std::size_t Position, typename First, typename... Rest>
     [[nodiscard]] Result call_arm_(std::size_t chosen, First& first, Rest&... rest) noexcept {
         if constexpr (sizeof...(Rest) == 0) {
-            return Result{first(*this)};
+            return Result{::foundation::linear::call_lent(first, *this)};
         } else {
             if (chosen == Position) {
-                return Result{first(*this)};
+                return Result{::foundation::linear::call_lent(first, *this)};
             }
             return call_arm_<Result, Position + 1>(chosen, rest...);
         }
@@ -973,7 +974,7 @@ public:
                         ::foundation::core::Site site) noexcept {
         for (std::uint64_t run = 0; run < runs.raw(); ++run) {
             Draw draw{RunOrigin{.key = key, .run = run}};
-            if (body(draw)) [[likely]] {
+            if (::foundation::linear::call_lent(body, draw)) [[likely]] {
                 continue;
             }
             fail_(alloc, body, RunOrigin{.key = key, .run = run}, draw.position_, name, plan, site);
@@ -1009,7 +1010,7 @@ private:
         --budget_;
         failed_->edit_ = edit;
         Draw draw{*failed_};
-        bool const is_failed = !(*body_)(draw);
+        bool const is_failed = !::foundation::linear::call_lent(*body_, draw);
         if (is_failed) {
             failed_->commit_(draw.position_);
         } else {
@@ -1055,7 +1056,7 @@ private:
             --budget_;
             {
                 Draw draw{*failed_, spans};
-                static_cast<void>((*body_)(draw));
+                static_cast<void>(::foundation::linear::call_lent(*body_, draw));
             }
             for (std::size_t index = spans.size(); index-- > 0 && budget_ > 0;) {
                 detail::ElementSpan const span = *spans.get(index).expect("an index below the size holds a span");
@@ -1183,7 +1184,7 @@ private:
                               ::foundation::core::Site site) noexcept {
         detail::ShownValues shown{};
         Draw draw{*failed_, shown};
-        static_cast<void>((*body_)(draw));
+        static_cast<void>(::foundation::linear::call_lent(*body_, draw));
         detail::report_property_failure_(name, run, plan, shown, site);
     }
 
@@ -1202,6 +1203,7 @@ template <PropertyContext Ctx, typename Body>
     requires PropertyBody<Body> && ::foundation::linear::HoldsNoLinearValue<Body>
 void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count, Body&& body,
               ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
+    ::foundation::linear::lend_kept(body);
     std::uint64_t const key = detail::key_of_name_(name) ^ plan.seed();
     RunCount const runs{::foundation::core::saturating_mul<std::uint64_t>(count.raw(), plan.scale())};
     PropertyRunner<std::remove_reference_t<Body>>::run_all(eff::extract_bare_from_ctx<eff::Effect::Alloc>(test), body,
@@ -1232,8 +1234,8 @@ void oracle(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextV
     property(
         test, plan, name, count,
         [&generate, &family, &model](Draw& draw) noexcept -> bool {
-            auto const input = generate(draw);
-            return family(input) == model(input);
+            auto const input = ::foundation::linear::call_lent(generate, draw);
+            return ::foundation::linear::call_lent(family, input) == ::foundation::linear::call_lent(model, input);
         },
         site);
 }

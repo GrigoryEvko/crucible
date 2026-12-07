@@ -2408,7 +2408,7 @@ public:
         if (!slot_.holds_()) return Mapped{none};
         T taken(slot_.begin_take_());
         slot_.end_take_();
-        return Mapped::some(static_cast<Fn&&>(fn)(static_cast<T&&>(taken)));
+        return Mapped::some(::foundation::linear::call_lent(static_cast<Fn&&>(fn), static_cast<T&&>(taken)));
     }
 
     // An fn of map that takes its payload by reference binds to this
@@ -2435,7 +2435,7 @@ public:
         if (!slot_.holds_()) return none;
         T taken(slot_.begin_take_());
         slot_.end_take_();
-        return static_cast<Fn&&>(fn)(static_cast<T&&>(taken));
+        return ::foundation::linear::call_lent(static_cast<Fn&&>(fn), static_cast<T&&>(taken));
     }
 
     // An fn of and_then that takes its payload by reference binds to this
@@ -2460,7 +2460,7 @@ public:
         if (!slot_.holds_()) return Option{none};
         T taken(slot_.begin_take_());
         slot_.end_take_();
-        if (!keep(static_cast<T const&>(taken))) return Option{none};
+        if (!::foundation::linear::call_lent(keep, static_cast<T const&>(taken))) return Option{none};
         return Option{detail::SomeTag{}, static_cast<T&&>(taken)};
     }
 
@@ -2479,7 +2479,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, T const&>) {
         if (!slot_.holds_()) return false;
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return holds(slot_.payload_());
+        return ::foundation::linear::call_lent(holds, slot_.payload_());
     }
 
     template <class Holds>
@@ -2503,7 +2503,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, T const&>) {
         if (!slot_.holds_()) return true;
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return holds(slot_.payload_());
+        return ::foundation::linear::call_lent(holds, slot_.payload_());
     }
 
     template <class Holds>
@@ -2531,10 +2531,10 @@ public:
     constexpr std::invoke_result_t<OnNone> match(OnSome&& on_some,
                                                  OnNone&& on_none) && noexcept(std::is_nothrow_invocable_v<OnSome, T&&>
                                                                                && std::is_nothrow_invocable_v<OnNone>) {
-        if (!slot_.holds_()) return static_cast<OnNone&&>(on_none)();
+        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         T taken(slot_.begin_take_());
         slot_.end_take_();
-        return static_cast<OnSome&&>(on_some)(static_cast<T&&>(taken));
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some), static_cast<T&&>(taken));
     }
 
     // An arm of the rvalue match that takes its payload by reference binds
@@ -2581,9 +2581,9 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnNone>
         match(OnSome&& on_some, OnNone&& on_none) const& noexcept(std::is_nothrow_invocable_v<OnSome, T const&>
                                                                   && std::is_nothrow_invocable_v<OnNone>) {
-        if (!slot_.holds_()) return static_cast<OnNone&&>(on_none)();
+        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return static_cast<OnSome&&>(on_some)(slot_.payload_());
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some), slot_.payload_());
     }
 
     // An arm of the borrow match that takes another type binds to this
@@ -2649,9 +2649,10 @@ public:
                       "Option::with_mut: a write through the RefMut can write the empty value of the niche of the "
                       "payload, and a full Option would then read as empty.  State is_niche_empty_never_built in the "
                       "payload, or match the Option and build a new one");
-        if (!slot_.holds_()) return static_cast<OnNone&&>(on_none)();
+        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return static_cast<OnSome&&>(on_some)(RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some),
+                                               RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
     }
 
     // Arms that pass the gates and are no arms of the door bind to this
@@ -3911,7 +3912,7 @@ public:
     map(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, T&&>) {
         using Mapped = Result<std::invoke_result_t<Fn, T&&>, E>;
         if (!slot_.holds_()) return Mapped{Err<E>{slot_.take_error_()}};
-        return Mapped{static_cast<Fn&&>(fn)(slot_.take_value_())};
+        return Mapped{::foundation::linear::call_lent(static_cast<Fn&&>(fn), slot_.take_value_())};
     }
 
     // An fn of map that takes its value by reference binds to this overload,
@@ -3938,7 +3939,8 @@ public:
     map_err(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, E&&>) {
         using Failed = std::invoke_result_t<Fn, E&&>;
         using Mapped = Result<T, Failed>;
-        if (!slot_.holds_()) return Mapped{Err<Failed>{static_cast<Fn&&>(fn)(slot_.take_error_())}};
+        if (!slot_.holds_())
+            return Mapped{Err<Failed>{::foundation::linear::call_lent(static_cast<Fn&&>(fn), slot_.take_error_())}};
         return Mapped{slot_.take_value_()};
     }
 
@@ -3963,7 +3965,7 @@ public:
     [[nodiscard]] constexpr std::invoke_result_t<Fn, T&&>
     and_then(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, T&&>) {
         if (!slot_.holds_()) return Err<E>{slot_.take_error_()};
-        return static_cast<Fn&&>(fn)(slot_.take_value_());
+        return ::foundation::linear::call_lent(static_cast<Fn&&>(fn), slot_.take_value_());
     }
 
     // An fn of and_then that takes its value by reference binds to this
@@ -3988,7 +3990,7 @@ public:
     [[nodiscard]] constexpr std::invoke_result_t<Fn, E&&>
     or_else(Fn&& fn) && noexcept(std::is_nothrow_invocable_v<Fn, E&&>) {
         using Recovered = std::invoke_result_t<Fn, E&&>;
-        if (!slot_.holds_()) return static_cast<Fn&&>(fn)(slot_.take_error_());
+        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<Fn&&>(fn), slot_.take_error_());
         return Recovered{slot_.take_value_()};
     }
 
@@ -4016,7 +4018,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, T const&>) {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (!slot_.holds_()) return false;
-        return holds(slot_.value_());
+        return ::foundation::linear::call_lent(holds, slot_.value_());
     }
 
     template <class Holds>
@@ -4037,7 +4039,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, E const&>) {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (slot_.holds_()) return false;
-        return holds(slot_.error_());
+        return ::foundation::linear::call_lent(holds, slot_.error_());
     }
 
     template <class Holds>
@@ -4065,8 +4067,8 @@ public:
     constexpr std::invoke_result_t<OnErr, E>
     match(OnOk&& on_ok,
           OnErr&& on_err) && noexcept(std::is_nothrow_invocable_v<OnOk, T&&> && std::is_nothrow_invocable_v<OnErr, E>) {
-        if (!slot_.holds_()) return static_cast<OnErr&&>(on_err)(slot_.take_error_());
-        return static_cast<OnOk&&>(on_ok)(slot_.take_value_());
+        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnErr&&>(on_err), slot_.take_error_());
+        return ::foundation::linear::call_lent(static_cast<OnOk&&>(on_ok), slot_.take_value_());
     }
 
     // An arm of the rvalue match that takes its part by reference binds to
@@ -4114,8 +4116,8 @@ public:
         match(OnOk&& on_ok, OnErr&& on_err) const& noexcept(std::is_nothrow_invocable_v<OnOk, T const&>
                                                             && std::is_nothrow_invocable_v<OnErr, E const&>) {
         [[maybe_unused]] auto const lend = slot_.lend_();
-        if (!slot_.holds_()) return static_cast<OnErr&&>(on_err)(slot_.error_());
-        return static_cast<OnOk&&>(on_ok)(slot_.value_());
+        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnErr&&>(on_err), slot_.error_());
+        return ::foundation::linear::call_lent(static_cast<OnOk&&>(on_ok), slot_.value_());
     }
 
     // An arm of the borrow match that takes another type binds to this
@@ -4174,8 +4176,10 @@ public:
         with_mut(OnOk&& on_ok, OnErr&& on_err) & noexcept {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (!slot_.holds_())
-            return static_cast<OnErr&&>(on_err)(RefMut<E, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.error_()});
-        return static_cast<OnOk&&>(on_ok)(RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.value_()});
+            return ::foundation::linear::call_lent(static_cast<OnErr&&>(on_err),
+                                                   RefMut<E, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.error_()});
+        return ::foundation::linear::call_lent(static_cast<OnOk&&>(on_ok),
+                                               RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.value_()});
     }
 
     // Arms that pass the gates and are no arms of the door bind to this

@@ -50,6 +50,7 @@
 // Graded as a private member, such as fixy::Secret, keeps that form,
 // because no caller reaches its member.
 
+#include <foundation/Linear.h>
 #include <foundation/algebra/ClaimOrientation.h>
 #include <foundation/algebra/Lattice.h>
 #include <foundation/algebra/Modality.h>
@@ -322,7 +323,7 @@ public:
     constexpr Graded(grade_key<Authority> const&, graded_from_call_t, Make&& make,
                      grade_type grade) noexcept(std::is_nothrow_invocable_v<Make&&>
                                                 && std::is_nothrow_move_constructible_v<grade_type>)
-        : value_(static_cast<Make&&>(make)()), grade_{stored_(grade)} {
+        : value_(::foundation::linear::call_lent(static_cast<Make&&>(make))), grade_{stored_(grade)} {
         if constexpr (stores_grade_) {
             CRUCIBLE_PRE(detail::graded::inside_order<L>(grade_));
         } else {

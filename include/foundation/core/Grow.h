@@ -474,7 +474,8 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, TextView>
         with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, TextView>) {
         [[maybe_unused]] auto const lend = state_.lends.lend();
-        return static_cast<Body&&>(body)(GrowTextDoor::text_(state_.first, state_.size));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                               GrowTextDoor::text_(state_.first, state_.size));
     }
 
     // A body that holds a linear value by value binds to the first overload,

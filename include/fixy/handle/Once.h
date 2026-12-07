@@ -99,7 +99,7 @@ class Once : ::foundation::Pinned<Once> {
     template <bool OfALazy, typename F>
     void run_once_(F&& f) noexcept(noexcept(std::forward<F>(f)())) {
         if (state_.cas_acq_rel(std::uint8_t{0}, std::uint8_t{1}).is_ok()) {
-            std::forward<F>(f)();
+            ::foundation::linear::call_lent(std::forward<F>(f));
             state_.store_release(std::uint8_t{2});
             return;
         }
@@ -209,8 +209,9 @@ public:
         // A derived one reads false for a lambda whose call operator is
         // not itself declared noexcept, and the warning that infers
         // from the body then flags the mismatch.
-        once_.template run_once_<true>(
-            [&]() noexcept { ::new(static_cast<void*>(storage_.data())) T(std::forward<F>(f)()); });
+        once_.template run_once_<true>([&]() noexcept {
+            ::new(static_cast<void*>(storage_.data())) T(::foundation::linear::call_lent(std::forward<F>(f)));
+        });
         return ::foundation::core::LazyRefDoor::lend_<::foundation::core::carrier_brand_t<T, Fresh>>(*storage_ptr_());
     }
 

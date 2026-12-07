@@ -1387,7 +1387,7 @@ public:
         if (object_ == nullptr) [[unlikely]] {
             fatal("a borrow of the empty box word: no Box gave an object to the word");
         }
-        return static_cast<Body&&>(body)(*object_);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), *object_);
     }
 
     // A borrow with no body would give a Ref out of the call, and a claim of
@@ -1599,7 +1599,7 @@ public:
               && std::same_as<std::invoke_result_t<Build&&>, T>
     explicit Box(detail::BoxKey const& /*key*/, detail::BoxBuild /*form*/, Build&& build) noexcept
         : Core{State{::new(detail::heap_allocate_(::foundation::alloc::Layout::of<T>()))
-                         T(static_cast<Build&&>(build)())}} {}
+                         T(::foundation::linear::call_lent(static_cast<Build&&>(build)))}} {}
 
     // A Box of the object of a word of the authority of the key (the word of
     // a Box), and the word then holds no object.  claim_box calls it.  The
@@ -1718,6 +1718,7 @@ template <class T, class Marker, class... Args>
 template <class T, class Marker, class Build>
     requires CanMintBoxBuilt<T, Marker, Build>
 [[nodiscard]] Box<T> mint_box_built(Marker /*allocation*/, Build&& build) noexcept {
+    ::foundation::linear::lend_kept(build);
     return Box<T>{detail::BoxDoor::key(), detail::BoxBuild{}, static_cast<Build&&>(build)};
 }
 
@@ -1873,10 +1874,11 @@ template <BoxPayload T, class Body>
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
     Box<T> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(object);
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), object);
         return held;
     } else {
-        return detail::frame_return_t<Given, Box<T>>{static_cast<Body&&>(body)(object), std::move(held)};
+        return detail::frame_return_t<Given, Box<T>>{::foundation::linear::call_lent(static_cast<Body&&>(body), object),
+                                                     std::move(held)};
     }
 }
 
@@ -1946,11 +1948,12 @@ template <BoxPayload T, class Body, class... Args>
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
     Box<T> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(object, static_cast<Args&&>(args)...);
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Args&&>(args)...);
         return held;
     } else {
-        return detail::frame_return_t<Given, Box<T>>{static_cast<Body&&>(body)(object, static_cast<Args&&>(args)...),
-                                                     std::move(held)};
+        return detail::frame_return_t<Given, Box<T>>{
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Args&&>(args)...),
+            std::move(held)};
     }
 }
 
@@ -2048,7 +2051,7 @@ concept GivesNoBoxWriter =
 template <BoxPayload T, class Body>
     requires CompleteBoxPayload<T> && BoxReadBody<Body, T> && ReachesNoBoxWriter<Body, T>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body) noexcept {
-    return static_cast<Body&&>(body)(*box);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), *box);
 }
 
 // A body that reaches a writer of a Box of T, or an erased object, binds to
@@ -2104,7 +2107,7 @@ template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && BoxReadBodyWith<Body, T, Args...>
           && ReachesNoBoxWriterWith<Body, T, Args...>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body, Args&&... args) noexcept {
-    return static_cast<Body&&>(body)(*box, static_cast<Args&&>(args)...);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), *box, static_cast<Args&&>(args)...);
 }
 
 template <BoxPayload T, class Body, class... Args>

@@ -139,7 +139,7 @@ template <class Holds>
     requires ::foundation::linear::HoldsNoLinearValue<Holds>
 constexpr void require_oracle(Holds&& holds, OracleKind kind, Site const& site) noexcept {
     if constexpr (::foundation::has_test_oracles) {
-        if (!static_cast<Holds&&>(holds)()) [[unlikely]] {
+        if (!::foundation::linear::call_lent(static_cast<Holds&&>(holds))) [[unlikely]] {
             report_oracle(kind, site);
         }
     }

@@ -735,12 +735,12 @@ template <eff::IsExecCtx Ctx, typename Body>
                     if constexpr (linear::OnceClosure<Body, ForkedChild const&>) {
                         linear::call_once(static_cast<Body&&>(body), proof);
                     } else {
-                        body(proof);
+                        ::foundation::linear::call_lent(body, proof);
                     }
                 } else if constexpr (linear::OnceClosure<Body>) {
                     linear::call_once(static_cast<Body&&>(body));
                 } else {
-                    body();
+                    ::foundation::linear::call_lent(body);
                 }
                 os::detail::exit_child_(0);
             }
@@ -807,7 +807,7 @@ spawn_traced_child(Ctx const& /*test*/, TracedMemory memory, Body&& body) noexce
                 if constexpr (::foundation::linear::OnceClosure<Body>) {
                     ::foundation::linear::call_once(static_cast<Body&&>(body));
                 } else {
-                    body();
+                    ::foundation::linear::call_lent(body);
                 }
                 os::detail::exit_child_(0);
             }
@@ -851,7 +851,8 @@ trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
         if (stop.is_none()) {
             break;
         }
-        stop.match([&visit](SyscallStop const& seen) noexcept { visit(seen); }, [] noexcept {});
+        stop.match([&visit](SyscallStop const& seen) noexcept { ::foundation::linear::call_lent(visit, seen); },
+                   [] noexcept {});
     }
     return detail::end_trace_(run);
 }

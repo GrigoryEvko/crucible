@@ -125,6 +125,7 @@
 //   CRUCIBLE_SIMD_TARGET (the target namespace of foundation/Platform.h).  The
 //   scans with the combine of a caller and the plans stay outside it.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
 #include <foundation/core/Bits.h>
@@ -193,7 +194,7 @@ template <class T, class Combine, ScanKind Kind>
     if (count == 1) {
         T const value = run.in[position];
         if constexpr (Kind == ScanKind::Inclusive) {
-            run.out[position] = carry == nullptr ? value : combine(*carry, value);
+            run.out[position] = carry == nullptr ? value : ::foundation::linear::call_lent(combine, *carry, value);
         } else {
             run.out[position] = carry == nullptr ? *run.empty : *carry;
         }
@@ -202,9 +203,9 @@ template <class T, class Combine, ScanKind Kind>
     if (count == 2) {
         T const first = run.in[position];
         T const second = run.in[position + 1];
-        T const between = carry == nullptr ? first : combine(*carry, first);
+        T const between = carry == nullptr ? first : ::foundation::linear::call_lent(combine, *carry, first);
         if constexpr (Kind == ScanKind::Inclusive) {
-            T const last = combine(between, second);
+            T const last = ::foundation::linear::call_lent(combine, between, second);
             run.out[position] = between;
             run.out[position + 1] = last;
             // With no carry, the last inclusive value is the sum of the pair.
@@ -213,13 +214,13 @@ template <class T, class Combine, ScanKind Kind>
             run.out[position] = carry == nullptr ? *run.empty : *carry;
             run.out[position + 1] = between;
         }
-        return is_sum_needed ? combine(first, second) : first;
+        return is_sum_needed ? ::foundation::linear::call_lent(combine, first, second) : first;
     }
     std::size_t const split = bit_floor(count - 1);
     T const left = scan_node_(run, position, split, carry, true);
-    T const right_carry = carry == nullptr ? left : combine(*carry, left);
+    T const right_carry = carry == nullptr ? left : ::foundation::linear::call_lent(combine, *carry, left);
     T const right = scan_node_(run, position + split, count - split, &right_carry, is_sum_needed);
-    return is_sum_needed ? combine(left, right) : left;
+    return is_sum_needed ? ::foundation::linear::call_lent(combine, left, right) : left;
 }
 
 // The scan of a run with the carry of its first element, or none.
@@ -261,6 +262,7 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 [[nodiscard]] constexpr Result<Unit, ScanError> scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
                                                                Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     auto const checked = detail::check_scan_runs_(in, out.view());
     if (checked.is_err()) return checked;
     detail::scan_run_<ScanKind::Inclusive>(first_of_(detail::BaseLayerRead{}, in),
@@ -289,6 +291,7 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 [[nodiscard]] constexpr Result<Unit, ScanError> scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
                                                                T const& empty, Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     auto const checked = detail::check_scan_runs_(in, out.view());
     if (checked.is_err()) return checked;
     detail::scan_run_<ScanKind::Exclusive>(first_of_(detail::BaseLayerRead{}, in),
@@ -558,6 +561,7 @@ template <std::size_t Grain, class T, class Out, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 constexpr void scan_inclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
                                      Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     detail::scan_grains_<ScanKind::Inclusive>(
         static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range), static_cast<T const*>(nullptr),
         combine);
@@ -578,6 +582,7 @@ template <std::size_t Grain, class T, class Out, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 constexpr void scan_exclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const& empty,
                                      Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     detail::scan_grains_<ScanKind::Exclusive>(
         static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range), &empty, combine);
 }
@@ -756,7 +761,7 @@ evaluate_scan_plan(View<TreeStep const> steps, View<PlanNode const> outputs, Vie
         if (left >= count + index || right >= count + index) return err(PlanError::NodeNotReady);
         T const& left_value = left < count ? leaf[left] : value[left - count];
         T const& right_value = right < count ? leaf[right] : value[right - count];
-        value[index] = combine(left_value, right_value);
+        value[index] = ::foundation::linear::call_lent(combine, left_value, right_value);
     }
     for (std::size_t position = 0; position < count; ++position) {
         if (output[position] == empty_plan_node) {

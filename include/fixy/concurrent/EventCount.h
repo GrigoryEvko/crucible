@@ -338,7 +338,7 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
         static_cast<void>(ctx);
         static_cast<void>(events);
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-        while (!condition()) {
+        while (!::foundation::linear::call_lent(condition)) {
             ::foundation::os::spin_turn(arm);
         }
     } else {
@@ -349,7 +349,7 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcep
         }
         for (;;) {
             EventWait const entry = events.prepare_wait();
-            if (condition()) return;
+            if (::foundation::linear::call_lent(condition)) return;
             static_cast<void>(entry.commit_wait(ctx, ::foundation::core::none));
         }
     }
@@ -376,10 +376,10 @@ template <class Policy, class Ctx, class Condition>
     }
     for (;;) {
         EventWait const entry = events.prepare_wait();
-        if (condition()) return EventWaitEnd::notified;
+        if (::foundation::linear::call_lent(condition)) return EventWaitEnd::notified;
         if (entry.commit_wait(ctx, ::foundation::core::Option<::fixy::futex::Deadline>::some(deadline))
             == EventWaitEnd::deadline_passed) {
-            return condition() ? EventWaitEnd::notified : EventWaitEnd::deadline_passed;
+            return ::foundation::linear::call_lent(condition) ? EventWaitEnd::notified : EventWaitEnd::deadline_passed;
         }
     }
 }

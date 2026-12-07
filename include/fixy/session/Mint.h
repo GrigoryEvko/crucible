@@ -19,6 +19,7 @@
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Stepping.h>
 
+#include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/permissions/PermSet.h>
@@ -114,6 +115,8 @@ template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy 
 mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                     ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
                     MintSite site = {}) noexcept {
+    ::foundation::linear::lend_kept(self_body);
+    ::foundation::linear::lend_kept(peer_body);
     return detail::late_door_t<SessionMintDoor, Proto>::template fork_channel<Proto, dual_of_t<Proto>, SelfTag, PeerTag,
                                                                               Policy>(
         ctx, std::move(parent), std::forward<ResourceSelf>(self_resource), std::forward<ResourcePeer>(peer_resource),

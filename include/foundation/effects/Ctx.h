@@ -21,6 +21,7 @@
 
 #include <foundation/reflect/Members.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
@@ -1230,7 +1231,7 @@ template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... A
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... args) noexcept {
     host::require_kernel_scope(ctx);
     KernelCall<Brand, Mode> const call{ctx};
-    kernel(call, static_cast<Args&&>(args)...);
+    ::foundation::linear::call_lent(kernel, call, static_cast<Args&&>(args)...);
 }
 
 // A kernel that holds a linear value by value binds to this overload, so the

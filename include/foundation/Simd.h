@@ -34,6 +34,7 @@
 //     foundation::simd::vec outside the inline namespace declares a second
 //     template.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Region.h>
@@ -205,7 +206,8 @@ public:
               && ::foundation::linear::HoldsNoLinearValue<Generator>
     explicit constexpr vec(Generator&& gen) noexcept
         : v_([&]<int... Lane>(std::integer_sequence<int, Lane...>) -> raw_type {
-              return raw_type{static_cast<ElementType>(gen(std::integral_constant<int, Lane>{}))...};
+              return raw_type{static_cast<ElementType>(
+                  ::foundation::linear::call_lent(gen, std::integral_constant<int, Lane>{}))...};
           }(std::make_integer_sequence<int, Lanes>{})) {}
 
     // A generator that holds a linear value by value binds to this overload,
@@ -682,6 +684,7 @@ template <typename V, typename First, typename Second, typename Body>
           && RegisterBytes<V, Second, sizeof(typename V::raw_type)> && RegisterRunBody<Body, V, First, Second>
 CRUCIBLE_INLINE core::Record<core::View<First>, core::View<Second>>
 for_each_register_run(core::View<First> first, core::View<Second> second, Body body) noexcept {
+    ::foundation::linear::lend_kept(body);
     return core::detail::for_each_chunk_pair_<sizeof(typename V::raw_type)>(first, second, body);
 }
 

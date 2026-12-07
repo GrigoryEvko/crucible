@@ -95,6 +95,7 @@
 // alignment of a huge page is necessary for the kernel to back a region with
 // huge pages, and not sufficient: nothing here advises the kernel.
 
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Pre.h>
@@ -442,7 +443,7 @@ public:
         core::View<std::uint8_t> const run = written_run_(given);
         core::WriteLease<std::uint8_t> lease{core::detail::HeapArrayDoor::key(),
                                              first_of_(core::detail::BaseLayerRead{}, run), given.bytes};
-        writer(lease);
+        ::foundation::linear::call_lent(writer, lease);
         if (lease.remaining() != 0 || lease.refused() != 0) [[unlikely]] {
             detail::refuse_written_bytes_(given.bytes, lease.remaining(), lease.refused());
         }
@@ -809,10 +810,10 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
             return core::ViewMut<T, Fresh>{key, elements};
         });
     if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(views);
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), views);
         return core::Unit{};
     } else {
-        return static_cast<Body&&>(body)(views);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), views);
     }
 }
 
@@ -999,10 +1000,10 @@ lend_tested_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t>
         // of the starts of their lifetimes does not change a byte.
         using Given = window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>;
         if constexpr (std::is_void_v<Given>) {
-            static_cast<Body&&>(body)(tested.template lend<Fresh>(key)...);
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), tested.template lend<Fresh>(key)...);
             return core::Unit{};
         } else {
-            return static_cast<Body&&>(body)(tested.template lend<Fresh>(key)...);
+            return ::foundation::linear::call_lent(static_cast<Body&&>(body), tested.template lend<Fresh>(key)...);
         }
     }
 }
@@ -1108,7 +1109,7 @@ public:
     template <class Body>
         requires core::KeyedViewBody<Body, std::uint8_t, key_brand, run_type_> && core::ReachesNoErasedObject<Body>
     auto with_view(Body&& body) const& noexcept {
-        return static_cast<Body&&>(body)(run_type_{bytes_.view()});
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), run_type_{bytes_.view()});
     }
     template <class Body>
         requires core::KeyedViewBody<Body, std::uint8_t, key_brand, run_type_> && (!core::ReachesNoErasedObject<Body>)

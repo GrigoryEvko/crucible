@@ -934,7 +934,8 @@ public:
         detail::unpoison_slots_(state.values + index, 1);
         {
             [[maybe_unused]] auto const lend = state.lends.lend();
-            ::new(static_cast<void*>(state.values + index)) T(static_cast<Build&&>(build)(key));
+            ::new(static_cast<void*>(state.values + index))
+                T(::foundation::linear::call_lent(static_cast<Build&&>(build), key));
         }
         state.generations[index] = generation.raw();
         ++state.live;
@@ -1046,7 +1047,7 @@ public:
               && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
     constexpr void for_each_value(Body&& body) & noexcept {
         for (T& value : SlotWalk<T, Generation, T&>{this->state_}) {
-            body(value);
+            ::foundation::linear::call_lent(body, value);
         }
     }
     template <class Body>
@@ -1073,7 +1074,7 @@ public:
               && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
     constexpr void for_each_value(Body&& body) const& noexcept {
         for (T const& value : SlotWalk<T const, Generation, T const&>{this->state_}) {
-            body(value);
+            ::foundation::linear::call_lent(body, value);
         }
     }
     template <class Body>
@@ -1116,7 +1117,7 @@ public:
         std::uint32_t const used = this->state_.used;
         for (std::uint32_t index = 0; index != used; ++index) {
             auto const give_key = [&body, identity, index](LiveGeneration<Generation> generation) noexcept {
-                body(SlotKey<Tag, Brand>{identity, index, generation});
+                ::foundation::linear::call_lent(body, SlotKey<Tag, Brand>{identity, index, generation});
             };
             SlotGeneration<Generation>::of_own_word(generations[index]).try_live().match(give_key, [] noexcept {});
         }

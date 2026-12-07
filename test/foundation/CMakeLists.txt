@@ -1039,8 +1039,8 @@ foundation_test(test_reflect_foundation test_reflect.cpp)
 # the call and its arguments, and the third names the header that holds the
 # check.
 foundation_neg_compile_test(neg_reflect_for_each_enumerator_zero_arg_callback
-  "foundation/reflect/EnumName\\.h:[0-9]+:[0-9]+: error: no match for call to .\\(main\\(\\)::<lambda\\(\\)>\\) \\(const \\{anonymous\\}::Signal&\\)."
-  "candidate expects 0 arguments, 1 provided")
+  "foundation/reflect/EnumName\\.h:[0-9]+:[0-9]+: error: no matching function for call to .call_lent\\(main\\(\\)::<lambda\\(\\)>&, const \\{anonymous\\}::Signal&\\)."
+  "error: no match for call to .\\(main\\(\\)::<lambda\\(\\)>\\) \\(const \\{anonymous\\}::Signal&\\).")
 foundation_neg_compile_test(neg_reflect_bits_to_string_null_buffer_with_capacity
   "call to non-.constexpr. function .void foundation::detail::fail_invariant"
   "foundation::reflect::bits_to_string<\\{anonymous\\}::Signal>\\(.*, 0, 100\\)"
@@ -1565,6 +1565,23 @@ foundation_neg_compile_test(neg_linear_marked_class_without_the_shape
   "uncaught exception of type .std::meta::exception."
   "a class carries the annotation linear and does not have the shape of a linear class"
   "non-constant condition for static assertion")
+# The lent door call_lent refuses a body that holds a linear value: a closure
+# with a linear capture by value, and a linear functor.  Its deleted twin gives
+# the reason.
+foundation_neg_compile_test(neg_linear_call_lent_closure_holds_linear
+  "use of deleted function .constexpr void foundation::linear::call_lent"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_linear_call_lent_linear_functor
+  "use of deleted function .constexpr void foundation::linear::call_lent"
+  "the body holds a linear value by value, and the door calls it with no consume")
+# The lent check lend_kept of a door that keeps a body refuses the same two
+# bodies.
+foundation_neg_compile_test(neg_linear_lend_kept_closure_holds_linear
+  "use of deleted function .constexpr void foundation::linear::lend_kept"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_linear_lend_kept_linear_functor
+  "use of deleted function .constexpr void foundation::linear::lend_kept"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A holder of a linear part that cannot move and whose end is no door pins the
 # part, and a holder that can copy makes a second holder of the part.  The
 # trait refuses the two holders.

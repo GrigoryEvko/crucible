@@ -603,7 +603,7 @@ public:
     constexpr std::invoke_result_t<Body, BitKeys<Key, Word> const&>
     with_keys(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, BitKeys<Key, Word> const&>) {
         BitKeys<Key, Word> const keys{words_.view()};
-        return static_cast<Body&&>(body)(keys);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), keys);
     }
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
@@ -838,7 +838,7 @@ public:
         with_keys(Body&& body) const& noexcept(
             std::is_nothrow_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>) {
         BitKeys<BitId<Tag>, std::uint64_t> const ids{words_()};
-        return static_cast<Body&&>(body)(ids);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), ids);
     }
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).

@@ -189,7 +189,8 @@ template <class... Refused, class Make, class... Arguments, ::foundation::brand:
     requires(sizeof...(Refused) == 0) && OwnHolderMake<Make, Fresh, Arguments...>
 [[nodiscard]] constexpr keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>
 mint_keyed(Make const& make, Arguments&&... arguments) noexcept {
-    return make(KeyedMintFrameKeyDoor::proof_<Fresh>(), static_cast<Arguments&&>(arguments)...);
+    return ::foundation::linear::call_lent(make, KeyedMintFrameKeyDoor::proof_<Fresh>(),
+                                           static_cast<Arguments&&>(arguments)...);
 }
 
 }  // namespace foundation::core

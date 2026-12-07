@@ -434,10 +434,10 @@ public:
         // The guard clears this payload when the return has built the
         // derived Secret.
         ZeroizeAtEnd_ const clear_after{*this};
-        return Secret<R>{::foundation::algebra::graded_from_call,
-                         [this, &f]() noexcept(std::is_nothrow_invocable_v<F, T&&>) -> R {
-                             return std::forward<F>(f)(std::move(impl_.peek_mut(key_{})));
-                         }};
+        return Secret<R>{
+            ::foundation::algebra::graded_from_call, [this, &f]() noexcept(std::is_nothrow_invocable_v<F, T&&>) -> R {
+                return ::foundation::linear::call_lent(std::forward<F>(f), std::move(impl_.peek_mut(key_{})));
+            }};
     }
 
     // A callable that holds a linear value by value binds to this overload,
@@ -484,7 +484,7 @@ public:
         using R = std::invoke_result_t<F, T const&>;
         return Secret<R>{::foundation::algebra::graded_from_call,
                          [this, &f]() noexcept(std::is_nothrow_invocable_v<F, T const&>) -> R {
-                             return std::forward<F>(f)(impl_.peek());
+                             return ::foundation::linear::call_lent(std::forward<F>(f), impl_.peek());
                          }};
     }
 
@@ -567,6 +567,7 @@ template <typename T, typename... Args>
 // of the payload outside the Secret.
 template <SecretPayloadCall Make>
 [[nodiscard]] constexpr Secret<std::invoke_result_t<Make&&>> mint_secret_from_call(Make make) noexcept {
+    ::foundation::linear::lend_kept(make);
     return Secret<std::invoke_result_t<Make&&>>{::foundation::algebra::graded_from_call, std::move(make)};
 }
 

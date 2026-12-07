@@ -841,7 +841,7 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
         ::fixy::fs::detail::advance_descriptor_generation_(first);
         ::fixy::fs::detail::advance_descriptor_generation_(second);
         socket.descriptor_ = -1;
-        Back back = static_cast<Body&&>(body)(ReadHalf{first}, WriteHalf{second});
+        Back back = ::foundation::linear::call_lent(static_cast<Body&&>(body), ReadHalf{first}, WriteHalf{second});
         return Split{value_of_back_<Kind, Rights, Brand>(std::move(back))};
     }
 

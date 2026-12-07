@@ -51,6 +51,7 @@
 //   values in a braced list, in child order, with no slot.
 
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
@@ -253,10 +254,10 @@ struct write_view_door {
         WriteView<Tag, Brand> const view{};
         using Given = lent_result_t<Body, Tag, Brand, Ctx>;
         if constexpr (std::is_void_v<Given>) {
-            body(view, ctx);
+            ::foundation::linear::call_lent(body, view, ctx);
             return held;
         } else {
-            Given value = body(view, ctx);
+            Given value = ::foundation::linear::call_lent(body, view, ctx);
             return ::foundation::core::Record<Given, Permission<Tag, Brand>>{std::move(value), std::move(held)};
         }
     }

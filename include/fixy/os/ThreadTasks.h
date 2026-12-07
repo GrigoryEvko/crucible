@@ -859,7 +859,7 @@ struct beside_each_frame_ {
 template <typename Body>
 void run_beside_each_body_(::foundation::core::ErasedAddress frame) noexcept {
     beside_each_frame_<Body> const& source = frame.restore<beside_each_frame_<Body>>();
-    (*source.body)(source.index);
+    ::foundation::linear::call_lent(*source.body, source.index);
 }
 
 }  // namespace detail
@@ -914,6 +914,7 @@ template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
 [[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>
 run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
                 Continuation continuation) noexcept {
+    ::foundation::linear::lend_kept(body);
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body, beside_each_policy, "run_beside_each");
     static_assert(verdict.is_admitted(), verdict);

@@ -314,7 +314,7 @@ public:
     template <class Body>
         requires(!is_held_) && CyclicBody<Body, T const>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto with_slot(Index<N> slot, Body&& body) const& noexcept {
-        return static_cast<Body&&>(body)(storage_.at(slot));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), storage_.at(slot));
     }
 
     // Claims the slot of the next claim, and puts value in the place of its
@@ -343,6 +343,7 @@ public:
     template <class Body>
         requires(!is_held_) && ::foundation::core::UpdatableElement<T> && CyclicBody<Body, T>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto update(Index<N> slot, Body&& body) & noexcept {
+        ::foundation::linear::lend_kept(body);
         return storage_.update(slot, static_cast<Body&&>(body));
     }
 
@@ -355,7 +356,7 @@ public:
         requires is_held_ && ::foundation::core::KeyedElementBody<Body, T, key_brand>
               && ::foundation::core::ReachesNoErasedObject<Body>
     constexpr auto with_claim(Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(slot_at_(claim_slot_()));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), slot_at_(claim_slot_()));
     }
 
     // The fresh claim door: body gets a new value-initialized element in the
@@ -364,7 +365,7 @@ public:
     template <class Body>
         requires is_held_ && CyclicFreshBody<Body, T, key_brand> && ::foundation::core::ReachesNoErasedObject<Body>
     auto with_fresh_claim(Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(fresh_slot_());
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), fresh_slot_());
     }
 
     // The slot door: body gets the element of a slot in place, as T&.
@@ -373,7 +374,7 @@ public:
         requires is_held_ && ::foundation::core::KeyedElementBody<Body, T, key_brand>
               && ::foundation::core::ReachesNoErasedObject<Body>
     constexpr auto with_slot(Index<N> slot, Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(slot_at_(slot));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), slot_at_(slot));
     }
 
     // The read of the element of a slot of a const held ring: body gets it as
@@ -383,7 +384,7 @@ public:
         requires is_held_ && ::foundation::core::KeyedElementBody<Body, T const, key_brand>
               && ::foundation::core::ReachesNoErasedObject<Body>
     constexpr auto with_slot(Index<N> slot, Body&& body) const& noexcept {
-        return static_cast<Body&&>(body)(storage_.at(slot));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), storage_.at(slot));
     }
 
     // A door of a ring of Unkeyed that lends an element that a body writes

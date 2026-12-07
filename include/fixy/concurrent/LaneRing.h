@@ -393,7 +393,7 @@ public:
             pop_lane_of_turn_().match(
                 [this, &drop](T item) noexcept {
                     step_turn_();
-                    drop(static_cast<T&&>(item));
+                    ::foundation::linear::call_lent(drop, static_cast<T&&>(item));
                 },
                 [this] noexcept { leave_turn_(); });
         }
@@ -459,7 +459,9 @@ private:
     // took an item of the lane, published its tail (the room).
     template <class Freed>
     [[gnu::always_inline]] void call_if_published_(lane_index lane, Freed& freed) noexcept {
-        if (!lane_of_(lane).ring.has_deferred_pops_proven(prove_lane_consumer_())) freed(lane);
+        if (!lane_of_(lane).ring.has_deferred_pops_proven(prove_lane_consumer_())) {
+            ::foundation::linear::call_lent(freed, lane);
+        }
     }
 
     // The lane at a position of the turn.  Only the one consumer calls it.
@@ -521,7 +523,7 @@ private:
             lane_index const lane = live_.at(position).lane;
             if (!lane_of_(lane).ring.has_deferred_pops_proven(prove_lane_consumer_())) continue;
             lane_of_(lane).ring.publish_tail_proven(prove_lane_consumer_());
-            freed(lane);
+            ::foundation::linear::call_lent(freed, lane);
         }
         tails_ = LaneTails::published;
     }

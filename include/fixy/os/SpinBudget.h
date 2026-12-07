@@ -211,7 +211,7 @@ template <class Predicate>
 [[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate) noexcept {
     ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
     for (;;) {
-        if (predicate()) return true;
+        if (::foundation::linear::call_lent(predicate)) return true;
         if (deadline.has_passed(nondet)) return false;
         ::foundation::os::spin_turn(arm);
     }

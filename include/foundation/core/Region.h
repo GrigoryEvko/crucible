@@ -154,6 +154,7 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
@@ -1342,7 +1343,8 @@ CRUCIBLE_INLINE Record<View<First>, View<Second>> for_each_chunk_pair_(View<Firs
     // each offset as below the count of the runs.
     std::size_t const runs = first.size() / Width;
     for (std::size_t run = 0; run < runs; ++run) {
-        body(View<First, Width>{first_at + run * Width}, View<Second, Width>{second_at + run * Width});
+        ::foundation::linear::call_lent(body, View<First, Width>{first_at + run * Width},
+                                        View<Second, Width>{second_at + run * Width});
     }
     // The rest is the count modulo the width, so the optimizer reads it as
     // below one run.
@@ -1820,7 +1822,7 @@ template <std::size_t Parts, std::size_t Cut, class Rule>
     if constexpr (Cut == Parts) {
         return count;
     } else {
-        std::size_t const wanted = rule(Index<Parts>{index<Cut>()});
+        std::size_t const wanted = ::foundation::linear::call_lent(rule, Index<Parts>{index<Cut>()});
         if (wanted < before) return before;
         return wanted < count ? wanted : count;
     }
@@ -1943,7 +1945,7 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
     View<T> const run{detail::take_run_(whole)};
     auto const parts = run.template chunks<Width>();
     for (View<T, Width> const part : parts) {
-        body(ViewMut<T, Brand, Width>{RegionFrameKeyDoor::key_(), part});
+        ::foundation::linear::call_lent(body, ViewMut<T, Brand, Width>{RegionFrameKeyDoor::key_(), part});
     }
     return ViewMut<T, Brand>{RegionFrameKeyDoor::key_(), parts.rest()};
 }
@@ -2018,7 +2020,7 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
 for_each_chunk_pair(ViewMut<T, Brand, Extent>&& first, View<U> second, Body body) noexcept {
     detail::FrameKey const key = RegionFrameKeyDoor::key_();
     auto lend = [&key, &body](View<T, Width> part, View<U, Width> other) noexcept {
-        body(ViewMut<T, Brand, Width>{key, part}, other);
+        ::foundation::linear::call_lent(body, ViewMut<T, Brand, Width>{key, part}, other);
     };
     auto const [first_rest, second_rest] =
         detail::for_each_chunk_pair_<Width>(View<T>{detail::take_run_(first)}, second, lend);
@@ -2249,11 +2251,12 @@ template <class Brand, class Owner, class T, std::size_t Extent, class Body>
 give_run_back_(FrameKey const& key, Owner&& held, View<T, Extent> run, Body&& body) noexcept {
     using Given = body_result_t<Body&&, ViewMut<T, Brand, Extent>>;
     if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(ViewMut<T, Brand, Extent>{key, run});
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), ViewMut<T, Brand, Extent>{key, run});
         return static_cast<Owner&&>(held);
     } else {
-        return frame_return_t<Given, Owner>{static_cast<Body&&>(body)(ViewMut<T, Brand, Extent>{key, run}),
-                                            static_cast<Owner&&>(held)};
+        return frame_return_t<Given, Owner>{
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), ViewMut<T, Brand, Extent>{key, run}),
+            static_cast<Owner&&>(held)};
     }
 }
 
@@ -3411,7 +3414,7 @@ template <class T, class Op, class... Elements>
 [[gnu::always_inline]] inline void write_each_disjoint_(T* __restrict out, std::size_t count, Op const& op,
                                                         Elements const* __restrict... inputs) noexcept {
     for (std::size_t position = 0; position != count; ++position) {
-        out[position] = op(inputs[position]...);
+        out[position] = ::foundation::linear::call_lent(op, inputs[position]...);
     }
 }
 
@@ -3423,7 +3426,7 @@ template <class T, class Op, class... Elements>
 [[gnu::always_inline]] inline void write_each_aliased_(T* out, std::size_t count, Op const& op,
                                                        Elements const*... inputs) noexcept {
     for (std::size_t position = 0; position != count; ++position) {
-        out[position] = op(inputs[position]...);
+        out[position] = ::foundation::linear::call_lent(op, inputs[position]...);
     }
 }
 

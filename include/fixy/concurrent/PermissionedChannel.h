@@ -353,7 +353,7 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
         while (is_popped) {
             is_popped = ring.try_pop_proven(proof).match(
                 [&drop](T item) noexcept {
-                    drop(std::move(item));
+                    ::foundation::linear::call_lent(drop, std::move(item));
                     return true;
                 },
                 [] noexcept { return false; });
@@ -1493,6 +1493,7 @@ public:
                  && LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
                  && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
         [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive_freeing(Freed&& freed) noexcept {
+            ::foundation::linear::lend_kept(freed);
             return ch_->side_.ring_.try_receive_freeing(PermissionedChannel::prove_consumer_(),
                                                         static_cast<Freed&&>(freed));
         }
@@ -1506,6 +1507,7 @@ public:
                  && LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
                  && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
         [[nodiscard]] bool is_next_ready(Freed&& freed) noexcept {
+            ::foundation::linear::lend_kept(freed);
             return ch_->side_.ring_.is_next_ready(PermissionedChannel::prove_consumer_(), static_cast<Freed&&>(freed));
         }
 
@@ -1800,6 +1802,7 @@ public:
             requires ChannelDrainDrop<Drop, T, Form> && ::foundation::linear::HoldsNoLinearValue<Drop>
                   && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
         auto drain(Drop&& drop) noexcept {
+            ::foundation::linear::lend_kept(drop);
             return channel_->drain_(std::forward<Drop>(drop));
         }
 
@@ -1898,6 +1901,7 @@ public:
         [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, Brand>
         with_recombined_access(::foundation::permissions::Permission<consumer_tag, Brand>&& consumer,
                                Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, RecombinedRing&>) {
+            ::foundation::linear::lend_kept(body);
             channel_of_().recombined_access_(std::forward<Body>(body));
             return std::move(consumer);
         }
@@ -2011,7 +2015,7 @@ private:
         consumer_claim_.take("recombined access to a channel while its consumer handle lives.");
         {
             RecombinedRing ring{*this};
-            std::forward<Body>(body)(ring);
+            ::foundation::linear::call_lent(std::forward<Body>(body), ring);
         }
         consumer_claim_.release();
         producer_claim_.release();

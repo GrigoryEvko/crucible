@@ -23,6 +23,7 @@
 // parameter of the posted object takes no lifetime mark: the mark states a
 // store that outlives the call, and this store ends in the call.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -75,7 +76,7 @@ post_and_wait(::foundation::core::Atomic<PostedLink<T>>& slot, PostedLink<T> exp
     if (stored.is_err()) {
         return stored;
     }
-    wait();
+    ::foundation::linear::call_lent(wait);
     if (::foundation::core::same_target(slot.load_acquire(), link)) [[unlikely]] {
         detail::refuse_held_link_();
     }

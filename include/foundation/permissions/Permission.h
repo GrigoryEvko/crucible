@@ -1374,10 +1374,10 @@ template <typename Tag, typename Body>
 auto run_singleton_claim_(Body&& body, ErasedPermission<Tag>&& root) noexcept {
     using Given = std::invoke_result_t<Body, ErasedPermission<Tag>&&>;
     if constexpr (std::is_same_v<Given, ErasedPermission<Tag>>) {
-        ::foundation::linear::drop(static_cast<Body&&>(body)(std::move(root)));
+        ::foundation::linear::drop(::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(root)));
         singleton_live_of_<Tag>().store_release(false);
     } else {
-        auto [value, back] = static_cast<Body&&>(body)(std::move(root));
+        auto [value, back] = ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(root));
         ::foundation::linear::drop(std::move(back));
         singleton_live_of_<Tag>().store_release(false);
         return std::move(value);

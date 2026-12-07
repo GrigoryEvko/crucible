@@ -24,6 +24,7 @@
 #include <fixy/os/ThreadName.h>
 #include <foundation/Brand.h>
 #include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
@@ -227,10 +228,10 @@ template <class Brand, class Proof, class Body>
 [[nodiscard]] ::foundation::core::body_value_t<frame_result_t<Body, Proof, Brand>>
 run_frame_(ProofRef<Proof, Brand> const lent, Body&& body) noexcept {
     if constexpr (std::is_void_v<frame_result_t<Body, Proof, Brand>>) {
-        static_cast<Body&&>(body)(lent);
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), lent);
         return ::foundation::core::Unit{};
     } else {
-        return static_cast<Body&&>(body)(lent);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), lent);
     }
 }
 

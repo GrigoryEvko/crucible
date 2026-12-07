@@ -122,7 +122,8 @@ public:
     template <class Make>
         requires std::is_nothrow_invocable_v<Make&&> && std::same_as<std::invoke_result_t<Make&&>, T>
               && ::foundation::linear::HoldsNoLinearValue<Make>
-    constexpr explicit CTPayload(Make&& make) noexcept : value_(static_cast<Make&&>(make)()) {}
+    constexpr explicit CTPayload(Make&& make) noexcept
+        : value_(::foundation::linear::call_lent(static_cast<Make&&>(make))) {}
 
     // A call that holds a linear value by value would end that value in
     // this constructor with no consume.  The deleted twin gives the reason

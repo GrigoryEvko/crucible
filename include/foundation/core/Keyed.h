@@ -334,7 +334,8 @@ public:
     template <class Make, class... Arguments>
         requires HeldOwnerMake<Make, Arguments...> && std::same_as<held_owner_t<Make, Arguments...>, Owner>
     constexpr explicit Keyed(Make const& make, Arguments&&... arguments) noexcept
-        : owner_(make(KeyedMintFrameKeyDoor::proof_<Unkeyed>(), static_cast<Arguments&&>(arguments)...)) {}
+        : owner_(::foundation::linear::call_lent(make, KeyedMintFrameKeyDoor::proof_<Unkeyed>(),
+                                                 static_cast<Arguments&&>(arguments)...)) {}
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return owner_.size(); }
 
@@ -459,7 +460,7 @@ public:
     template <class Body>
         requires KeyedViewBody<Body, T, key_brand, run_type_> && ReachesNoErasedObject<Body>
     CRUCIBLE_INLINE constexpr auto with_view(Body&& body) const& noexcept {
-        return static_cast<Body&&>(body)(owner_.view());
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), owner_.view());
     }
     // The erasure twin.  Its constraint names the body concept of the door, so
     // it is more constrained than the twin of the result below.
@@ -504,6 +505,7 @@ public:
     template <class Body>
         requires HoldsMaskedArray<Owner> && KeyedElementBody<Body, T, key_brand> && ReachesNoErasedObject<Body>
     CRUCIBLE_INLINE constexpr auto with_masked(std::uint64_t key, Body&& body) & noexcept {
+        ::foundation::linear::lend_kept(body);
         return owner_.lend_masked_slot_(key, static_cast<Body&&>(body));
     }
     // The erasure twin: its constraint is the gate of the door and the
@@ -532,6 +534,8 @@ public:
         requires HoldsHeapArray<Owner> && KeyedElementArms<OnSome, OnNone, T, key_brand>
               && ReachesNoErasedObject<OnSome> && ReachesNoErasedObject<OnNone>
     CRUCIBLE_INLINE constexpr auto with_element(std::size_t position, OnSome&& on_some, OnNone&& on_none) & noexcept {
+        ::foundation::linear::lend_kept(on_some);
+        ::foundation::linear::lend_kept(on_none);
         return owner_.lend_slot_(position, static_cast<OnSome&&>(on_some), static_cast<OnNone&&>(on_none));
     }
     template <class OnSome, class OnNone>
@@ -565,7 +569,8 @@ public:
     template <class Body>
         requires HoldsFixedRun<Owner> && KeyedElementBody<Body, T, key_brand> && ReachesNoErasedObject<Body>
     CRUCIBLE_INLINE constexpr auto with_element(index_type_ index, Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(frame_run_(KeyedMintFrameKeyDoor::key_(), owner_).at(index));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                               frame_run_(KeyedMintFrameKeyDoor::key_(), owner_).at(index));
     }
     template <class Body>
         requires HoldsFixedRun<Owner> && KeyedElementBody<Body, T, key_brand> && (!ReachesNoErasedObject<Body>)
@@ -590,8 +595,9 @@ public:
         requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
               && KeyedFrameBody<Body, T, key_brand, Fresh, extent_> && ReachesNoErasedObject<Body>
     constexpr auto with_mut(Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(ViewMut<T, Fresh, extent_>{KeyedMintFrameKeyDoor::key_(),
-                                                                    frame_run_(KeyedMintFrameKeyDoor::key_(), owner_)});
+        return ::foundation::linear::call_lent(
+            static_cast<Body&&>(body), ViewMut<T, Fresh, extent_>{KeyedMintFrameKeyDoor::key_(),
+                                                                  frame_run_(KeyedMintFrameKeyDoor::key_(), owner_)});
     }
     // The erasure twin.  Its constraint names each concept of the twin of the
     // frame body below, so it is the more constrained one, and a body that
@@ -687,6 +693,7 @@ template <class... Refused, class Make, class... Arguments, ::foundation::brand:
     requires(sizeof...(Refused) == 0) && HeldOwnerMake<Make, Arguments...>
 [[nodiscard]] constexpr Keyed<held_owner_t<Make, Arguments...>, ::foundation::brand::undeducible_brand_t<Fresh>>
 mint_keyed(Make const& make, Arguments&&... arguments) noexcept {
+    ::foundation::linear::lend_kept(make);
     return Keyed<held_owner_t<Make, Arguments...>, Fresh>{make, static_cast<Arguments&&>(arguments)...};
 }
 

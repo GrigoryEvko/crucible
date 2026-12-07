@@ -146,7 +146,8 @@ class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<Hold
             }
         }
         slot_.spend_(detail::SumDoor::key());
-        return static_cast<Arms...[Index]&&>(arms...[Index])(static_cast<Ts...[Index]&&>(alternative_<Index>()));
+        return ::foundation::linear::call_lent(static_cast<Arms...[Index]&&>(arms...[Index]),
+                                               static_cast<Ts...[Index]&&>(alternative_<Index>()));
     }
 
     // The compare of the alternative at Index and after, when the two tags
@@ -172,7 +173,7 @@ class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<Hold
                 return this->template borrowed_from_<Index + 1, Result>(static_cast<Arms&&>(arms)...);
             }
         }
-        return static_cast<Arms...[Index]&&>(arms...[Index])(alternative_<Index>());
+        return ::foundation::linear::call_lent(static_cast<Arms...[Index]&&>(arms...[Index]), alternative_<Index>());
     }
 
     // The arm at Index of the frame door takes the RefMut of the alternative
@@ -184,7 +185,8 @@ class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<Hold
                 return this->template written_from_<Index + 1, Result, Brand>(static_cast<Arms&&>(arms)...);
             }
         }
-        return static_cast<Arms...[Index]&&>(arms...[Index])(
+        return ::foundation::linear::call_lent(
+            static_cast<Arms...[Index]&&>(arms...[Index]),
             RefMut<Ts... [Index], Brand> { OneOfFrameKeyDoor::key_(), alternative_<Index>() });
     }
 

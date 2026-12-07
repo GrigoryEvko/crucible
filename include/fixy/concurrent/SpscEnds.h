@@ -869,11 +869,11 @@ class SpscFrameKey final {
         Token held{std::move(token)};
         SpscEnd<Owner, Side>& end = split.end_(key, held);
         if constexpr (std::is_void_v<Given>) {
-            static_cast<Body&&>(body)(end);
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), end);
             return held;
         } else {
-            return ::foundation::core::detail::frame_return_t<Given, Token>{static_cast<Body&&>(body)(end),
-                                                                            std::move(held)};
+            return ::foundation::core::detail::frame_return_t<Given, Token>{
+                ::foundation::linear::call_lent(static_cast<Body&&>(body), end), std::move(held)};
         }
     }
 
@@ -884,7 +884,7 @@ class SpscFrameKey final {
     lend_end_(SpscSplit<Owner, Brand>& split, SpscSideToken<Owner, Brand, Side>& token, Body&& body) noexcept
         -> std::invoke_result_t<Body&&, SpscEnd<Owner, Side>&> {
         SpscFrameKey const key{};
-        return static_cast<Body&&>(body)(split.end_(key, token));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), split.end_(key, token));
     }
 
 public:
@@ -930,7 +930,8 @@ constexpr auto with_ends(SpscSplit<Owner, Brand>& split, ProducerToken<Owner, Br
                          ConsumerToken<Owner, Brand>& consumer_token, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, ProducerEnd<Owner>&, ConsumerEnd<Owner>&> {
     SpscFrameKey const key{};
-    return static_cast<Body&&>(body)(split.end_(key, producer_token), split.end_(key, consumer_token));
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), split.end_(key, producer_token),
+                                           split.end_(key, consumer_token));
 }
 
 template <class Owner, class Brand, class Body>
@@ -940,7 +941,7 @@ constexpr auto with_end_pair(SpscSplit<Owner, Brand>& split, ProducerToken<Owner
     -> std::invoke_result_t<Body&&, SpscEndPair<Owner>&> {
     SpscFrameKey const key{};
     SpscEndPair<Owner> pair{split.end_(key, producer_token), split.end_(key, consumer_token)};
-    return static_cast<Body&&>(body)(pair);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), pair);
 }
 
 template <class Owner, class Brand, class Body>
@@ -948,7 +949,7 @@ template <class Owner, class Brand, class Body>
 constexpr auto with_owner(SpscSplit<Owner, Brand> const& split, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, Owner const&> {
     SpscFrameKey const key{};
-    return static_cast<Body&&>(body)(split.owner_of_(key));
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), split.owner_of_(key));
 }
 
 // A body that holds a linear value by value binds to these overloads, so the
@@ -1108,7 +1109,7 @@ public:
     template <class Body>
         requires SpscHeldEndBody<Body, end_type, Proof>
     constexpr auto with_end(Proof const& /*proof*/, Body&& body) & noexcept {
-        return static_cast<Body&&>(body)(end_);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), end_);
     }
 
     // Read of the owner: body gets the owner as const, through the Ref of the
@@ -1118,7 +1119,7 @@ public:
         requires SpscOwnerBody<Body, Owner>
     constexpr auto with_owner(Body&& body) const& noexcept {
         Owner const& owner = *end_.owner_;
-        return static_cast<Body&&>(body)(owner);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), owner);
     }
 
     // View of the owner for the consumer: a Ref to the owner as const, which
@@ -1246,7 +1247,7 @@ constexpr auto with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& f
                               SpscHeldSide<SecondOwner, SecondSide, SecondProof>& second,
                               SecondProof const& /*second_proof*/, Body&& body) noexcept
     -> std::invoke_result_t<Body&&, SpscEnd<FirstOwner, FirstSide>&, SpscEnd<SecondOwner, SecondSide>&> {
-    return static_cast<Body&&>(body)(first.end_, second.end_);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), first.end_, second.end_);
 }
 
 // One side type given two times binds to this overload, so the refusal gives
@@ -1320,7 +1321,7 @@ public:
     constexpr auto with_end_pair(typename Brand::producer_proof const& /*producer_proof*/,
                                  typename Brand::consumer_proof const& /*consumer_proof*/, Body&& body) & noexcept {
         SpscEndPair<Owner> pair{producer_.end_, consumer_.end_};
-        return static_cast<Body&&>(body)(pair);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), pair);
     }
     template <class Body>
         requires SpscHeldPairReachingBody<Body, Owner, typename Brand::producer_proof, typename Brand::consumer_proof>
@@ -1344,6 +1345,7 @@ public:
     template <class Body>
         requires SpscOwnerBody<Body, Owner>
     constexpr auto with_owner(Body&& body) const& noexcept {
+        ::foundation::linear::lend_kept(body);
         return producer_.with_owner(static_cast<Body&&>(body));
     }
     template <class Body>

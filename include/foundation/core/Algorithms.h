@@ -37,6 +37,7 @@
 // view.walk().any_of(holds), view.walk().all_of(holds) and
 // view.walk().filter(keep).count().
 
+#include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
@@ -209,7 +210,7 @@ template <class T, std::size_t Extent, class Predicate>
 [[nodiscard]] constexpr Option<std::size_t> find_if(View<T, Extent> view, Predicate predicate) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, view);
     for (std::size_t index = 0; index < view.size(); ++index) {
-        if (predicate(first[index])) return Option<std::size_t>::some(index);
+        if (::foundation::linear::call_lent(predicate, first[index])) return Option<std::size_t>::some(index);
     }
     return none;
 }
@@ -309,7 +310,7 @@ find_lower_bound_by_key(View<T, Extent> view, Key key,
     std::size_t high = view.size();
     while (low < high) {
         std::size_t const middle = low + (high - low) / 2;
-        if (key(first[middle]) < probe) {
+        if (::foundation::linear::call_lent(key, first[middle]) < probe) {
             low = middle + 1;
         } else {
             high = middle;

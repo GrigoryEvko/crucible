@@ -132,6 +132,7 @@
 //   definition of the door in this header.
 
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
@@ -504,7 +505,8 @@ template <class... Refused, class... Ts, class Body, class... Args, ::foundation
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
 CRUCIBLE_INLINE constexpr auto with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
-    return static_cast<Body&&>(body)(ColumnRows<Fresh, Ts...>{view}, static_cast<Args&&>(args)...);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{view},
+                                           static_cast<Args&&>(args)...);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
@@ -862,7 +864,8 @@ class [[nodiscard]][[= loan_key_mark{}]] FixedColumns final {
     [[nodiscard]] constexpr ViewMut<First, Fresh> lend_tails_(Body&& body, detail::FrameKey const& key,
                                                               std::size_t count,
                                                               std::index_sequence<Is...> /*positions*/) noexcept {
-        return static_cast<Body&&>(body)(ViewMut<Ts, Fresh>{key, tail_run_<Is>(key, count)}...);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                               ViewMut<Ts, Fresh>{key, tail_run_<Is>(key, count)}...);
     }
 
     // Moves each part into the element of its column at a free row.
@@ -935,6 +938,7 @@ public:
         requires(sizeof...(Refused) == 0) && is_fill_body_<Body, Fresh> && FrameGates<Body>
              && ReachesNoLoanKey<Body, key_brand> && ReachesNoErasedObject<Body>
     std::size_t fill_tail(Body&& body) & noexcept {
+        ::foundation::linear::lend_kept(body);
         std::size_t const count = size();
         detail::FrameKey const key = ColumnsFrameKeyDoor::key_();
         First const* const start = first_of_(detail::BaseLayerRead{}, tail_run_<0>(key, count));
@@ -997,7 +1001,8 @@ template <class... Refused, std::size_t N, class... Ts, class Body, class... Arg
     requires(sizeof...(Refused) == 0 && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
              && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
 CRUCIBLE_INLINE constexpr auto with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
-    return static_cast<Body&&>(body)(ColumnRows<Fresh, Ts...>{columns.view()}, static_cast<Args&&>(args)...);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{columns.view()},
+                                           static_cast<Args&&>(args)...);
 }
 
 // The rows of temporary columns would end with the full expression.

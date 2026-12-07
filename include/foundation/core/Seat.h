@@ -197,7 +197,7 @@ public:
         // the quarantine plugin).
         T* const storage = __builtin_addressof(payload_);
         [[maybe_unused]] typename detail::SeatTurn<runs_code_over_free_storage_>::Guard const turn{turn_};
-        T next = fn(static_cast<T&&>(payload_));
+        T next = ::foundation::linear::call_lent(fn, static_cast<T&&>(payload_));
         if constexpr (assigns_payload_) {
             put_payload_(static_cast<T&&>(next));
         } else {

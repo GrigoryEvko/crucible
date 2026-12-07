@@ -696,17 +696,17 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
     std::optional<watch::wait_scope> wait;
     for (;;) {
         if constexpr (!std::is_same_v<Sender, Peer>) {
-            auto payload = std::invoke(read, resource);
+            auto payload = ::foundation::linear::call_lent(read, resource);
             if (payload.is_some()) return payload;
         } else if constexpr (is_new_message) {
             if (queue_is_drained(cell.witness(), received)) abort_on_reliable_peer_crash();
-            auto payload = std::invoke(read, resource);
+            auto payload = ::foundation::linear::call_lent(read, resource);
             if (payload.is_some()) return payload;
         } else {
-            auto payload = std::invoke(read, resource);
+            auto payload = ::foundation::linear::call_lent(read, resource);
             if (payload.is_some()) return payload;
             if (cell.has_crashed()) {
-                auto last_payload = std::invoke(read, resource);
+                auto last_payload = ::foundation::linear::call_lent(read, resource);
                 if (last_payload.is_some()) return last_payload;
                 abort_on_split_message();
             }
@@ -849,7 +849,7 @@ template <typename Resource, typename Transport>
                std::size_t& word) mutable noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, std::size_t&>)
                -> bool {
         if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
-        is_written = std::invoke(transport, resource, word);
+        is_written = ::foundation::linear::call_lent(transport, resource, word);
         return is_written;
     };
 }
@@ -994,6 +994,7 @@ public:
     [[nodiscard]] static constexpr auto send(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              detail::sent_value_t<typename Handle::protocol::message_type> value,
                                              Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         using T = typename Handle::protocol::message_type;
         using Resource = typename Handle::resource_type;
         // The payload of a keyed message goes to the role that the message
@@ -1007,12 +1008,12 @@ public:
             if constexpr (::foundation::linear::LinearValue<T>) {
                 return [transport = std::move(transport)](Resource& resource, T&& payload) mutable noexcept(
                            std::is_nothrow_invocable_v<Transport&, Resource&, T&&>) -> ::fixy::Option<T> {
-                    return transport(resource, std::move(payload));
+                    return ::foundation::linear::call_lent(transport, resource, std::move(payload));
                 };
             } else {
                 return [transport = std::move(transport)](Resource& resource, T& payload) mutable noexcept(
                            std::is_nothrow_invocable_v<Transport&, Resource&, T&>) -> bool {
-                    return std::invoke(transport, resource, payload);
+                    return ::foundation::linear::call_lent(transport, resource, payload);
                 };
             }
         }();
@@ -1041,6 +1042,7 @@ public:
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] static constexpr auto send(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         using P = typename Handle::protocol;
         using Receiver = detail::crash_transport::keyed_receiver_t<P, Peer>;
         bool is_written = false;
@@ -1070,6 +1072,7 @@ public:
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] static constexpr auto select(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                                Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         using P = typename Handle::protocol;
         using Branch = std::tuple_element_t<I, typename P::branches_tuple>;
         // The label of a keyed branch goes to the role that the branch names,
@@ -1289,7 +1292,7 @@ public:
                 // A read of another shape already failed the assertion above.
                 // The read stays out of the body, so the build gives one error.
                 if constexpr (PollRead<Poll, typename Handle::resource_type, std::size_t>) {
-                    word = std::invoke(poll, resource);
+                    word = ::foundation::linear::call_lent(poll, resource);
                 }
                 if (word.is_some()) break;
                 if (!wait) wait.emplace(watched.inner_.watch_endpoint());
@@ -1389,6 +1392,7 @@ public:
         requires is_send_v<P> && (!is_keyed_step_v<P>) && TryWrite<Transport, resource_type, typename P::message_type>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] constexpr auto send(detail::sent_value_t<typename P::message_type> value, Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CrashSessionDoor::send(std::move(*this), std::move(value), std::move(transport));
     }
 
@@ -1426,6 +1430,7 @@ public:
         requires is_send_v<P> && is_keyed_step_v<P> && TryWrite<Transport, resource_type, std::size_t>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] constexpr auto send(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CrashSessionDoor::send(std::move(*this), std::move(transport));
     }
 
@@ -1458,6 +1463,7 @@ public:
         requires is_select_v<P> && TryWrite<Transport, resource_type, std::size_t>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] constexpr auto select(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return CrashSessionDoor::template select<I>(std::move(*this), std::move(transport));
     }
 

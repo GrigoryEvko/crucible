@@ -183,7 +183,8 @@ constexpr void walk_single_bit_enumerator_names(F&& f) {
 template <ScopedEnum E, typename F>
     requires ::foundation::linear::HoldsNoLinearValue<F>
 constexpr void for_each_enumerator_value(F&& f) {
-    detail::walk_enumerator_names<E>([&f](E const value, detail::NameChars) { f(value); });
+    detail::walk_enumerator_names<E>(
+        [&f](E const value, detail::NameChars) { ::foundation::linear::call_lent(f, value); });
 }
 
 // An f that holds a linear value by value binds to this overload, and to the
@@ -198,7 +199,8 @@ void for_each_enumerator_value(F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <ScopedEnum E, typename F>
     requires ::foundation::linear::HoldsNoLinearValue<F>
 constexpr void for_each_single_bit_enumerator_value(F&& f) {
-    detail::walk_single_bit_enumerator_names<E>([&f](E flag, detail::NameChars) { f(flag); });
+    detail::walk_single_bit_enumerator_names<E>(
+        [&f](E flag, detail::NameChars) { ::foundation::linear::call_lent(f, flag); });
 }
 
 template <ScopedEnum E, typename F>

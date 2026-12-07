@@ -782,8 +782,8 @@ mint_partition_plan(BrandedView<U, Scope> const& scope, CountOf const& count_of,
     std::size_t* row = first_of_(detail::BaseLayerRead{}, rows);
     FixedArray<std::size_t, sizeof...(Shapes)> totals{};
     for (BrandedIndex<Scope> const index : scope.indices()) {
-        detail::write_plan_row_<Shapes...>(count_of(index), row, totals, std::make_index_sequence<width>{},
-                                           std::index_sequence_for<Shapes...>{});
+        detail::write_plan_row_<Shapes...>(::foundation::linear::call_lent(count_of, index), row, totals,
+                                           std::make_index_sequence<width>{}, std::index_sequence_for<Shapes...>{});
         row += Plan::row_words;
     }
     return Option<Plan>::some(Plan{View<std::size_t const>{rows}, totals});
@@ -907,6 +907,7 @@ public:
         requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
               && ArenaKeeps<T, Family>
     [[nodiscard]] FrameRun<T, Family, Fresh> build_array(Marker allocation, ElementCount count, Make&& make) noexcept {
+        ::foundation::linear::lend_kept(make);
         return FrameRun<T, Family, Fresh>{
             arena_->template build_array<T>(allocation, count, static_cast<Make&&>(make))};
     }
@@ -1195,7 +1196,7 @@ class ArenaFrameDoor final : ::foundation::NoObject<ArenaFrameDoor> {
     static auto call_with_runs(ArenaParcel<Family, Ts...>& parcel, ArenaFrame<Family, Fresh>& frame, Body&& body,
                                std::index_sequence<Is...> /*order*/) noexcept {
         Record<FrameRun<Ts, Family, Fresh>...> runs{FrameRun<Ts, Family, Fresh>{parcel.runs_.at(index<Is>())}...};
-        return static_cast<Body&&>(body)(frame, runs.at(index<Is>())...);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), frame, runs.at(index<Is>())...);
     }
 };
 
@@ -1209,7 +1210,7 @@ template <class... Refused, class Family, class Body, ::foundation::brand::IsBra
 std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>
 with_arena_frame(BumpArena<Family>& arena CRUCIBLE_LIFETIMEBOUND, Body&& body) noexcept {
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(arena);
-    return static_cast<Body&&>(body)(frame);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
 }
 
 // The same frame on the arena of a Box, and the Box back: alone for a body
@@ -1223,10 +1224,10 @@ template <class... Refused, class Family, class Body, ::foundation::brand::IsBra
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
     using Result = std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>;
     if constexpr (std::is_void_v<Result>) {
-        static_cast<Body&&>(body)(frame);
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
         return held;
     } else {
-        Result value = static_cast<Body&&>(body)(frame);
+        Result value = ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
         return Record<Result, Box<BumpArena<Family>>>{static_cast<Result&&>(value),
                                                       static_cast<Box<BumpArena<Family>>&&>(held)};
     }
@@ -1252,7 +1253,8 @@ template <class... Refused, class Family, class Body, ::foundation::brand::IsBra
 mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
     Box<BumpArena<Family>> held = static_cast<Box<BumpArena<Family>>&&>(arena);
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
-    std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&> sealed = static_cast<Body&&>(body)(frame);
+    std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&> sealed =
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
     return ArenaFrameDoor::seal(static_cast<Box<BumpArena<Family>>&&>(held), sealed);
 }
 

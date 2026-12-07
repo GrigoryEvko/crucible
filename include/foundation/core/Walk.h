@@ -113,6 +113,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Cursor.h>
@@ -262,7 +263,7 @@ public:
     [[nodiscard]] constexpr element_reference at_(StageKey const& key, std::size_t position) const noexcept
         requires Inner::is_exact
     {
-        return fn_(inner_.at_(key, position));
+        return ::foundation::linear::call_lent(fn_, inner_.at_(key, position));
     }
 
     constexpr MapStage(Inner inner, Fn fn) noexcept : inner_{static_cast<Inner&&>(inner)}, fn_{static_cast<Fn&&>(fn)} {}
@@ -270,7 +271,7 @@ public:
     template <class Sink>
     [[gnu::always_inline]] constexpr void for_each_(Sink& sink) const noexcept {
         auto mapped = [this, &sink] [[gnu::always_inline]] (InnerElement element) noexcept {
-            sink(fn_(static_cast<InnerElement&&>(element)));
+            sink(::foundation::linear::call_lent(fn_, static_cast<InnerElement&&>(element)));
         };
         inner_.for_each_(mapped);
     }
@@ -278,7 +279,7 @@ public:
     template <class Sink>
     [[gnu::always_inline]] constexpr Flow try_each_(Sink& sink) const noexcept {
         auto mapped = [this, &sink] [[gnu::always_inline]] (InnerElement element) noexcept {
-            return sink(fn_(static_cast<InnerElement&&>(element)));
+            return sink(::foundation::linear::call_lent(fn_, static_cast<InnerElement&&>(element)));
         };
         return inner_.try_each_(mapped);
     }
@@ -313,7 +314,9 @@ public:
         constexpr Cursor(decltype(at_) at, MapStage const* stage) noexcept : at_{at}, stage_{stage} {}
 
     public:
-        [[nodiscard]] constexpr element_reference operator*() const noexcept { return stage_->fn_(*at_); }
+        [[nodiscard]] constexpr element_reference operator*() const noexcept {
+            return ::foundation::linear::call_lent(stage_->fn_, *at_);
+        }
 
         constexpr Cursor& operator++() noexcept {
             ++at_;
@@ -356,7 +359,7 @@ public:
     template <class Sink>
     [[gnu::always_inline]] constexpr void for_each_(Sink& sink) const noexcept {
         auto kept = [this, &sink] [[gnu::always_inline]] (element_reference element) noexcept {
-            if (keep_(static_cast<walk_value_t<Inner> const&>(element))) {
+            if (::foundation::linear::call_lent(keep_, static_cast<walk_value_t<Inner> const&>(element))) {
                 sink(static_cast<element_reference&&>(element));
             }
         };
@@ -366,7 +369,9 @@ public:
     template <class Sink>
     [[gnu::always_inline]] constexpr Flow try_each_(Sink& sink) const noexcept {
         auto kept = [this, &sink] [[gnu::always_inline]] (element_reference element) noexcept {
-            if (!keep_(static_cast<walk_value_t<Inner> const&>(element))) return Flow::go;
+            if (!::foundation::linear::call_lent(keep_, static_cast<walk_value_t<Inner> const&>(element))) {
+                return Flow::go;
+            }
             return sink(static_cast<element_reference&&>(element));
         };
         return inner_.try_each_(kept);
@@ -380,7 +385,8 @@ public:
         FilterStage const* stage_ = nullptr;
 
         constexpr void skip_refused_() noexcept {
-            while (!(at_ == end_) && !stage_->keep_(static_cast<walk_value_t<Inner> const&>(*at_))) {
+            while (!(at_ == end_)
+                   && !::foundation::linear::call_lent(stage_->keep_, static_cast<walk_value_t<Inner> const&>(*at_))) {
                 ++at_;
             }
         }
@@ -735,7 +741,7 @@ public:
     template <class Sink>
     [[gnu::always_inline]] constexpr void for_each_(Sink& sink) const noexcept {
         auto expanded = [this, &sink] [[gnu::always_inline]] (InnerElement element) noexcept {
-            Expanded const walk = fn_(static_cast<InnerElement&&>(element));
+            Expanded const walk = ::foundation::linear::call_lent(fn_, static_cast<InnerElement&&>(element));
             walk.stage_.for_each_(sink);
         };
         inner_.for_each_(expanded);
@@ -744,7 +750,7 @@ public:
     template <class Sink>
     [[gnu::always_inline]] constexpr Flow try_each_(Sink& sink) const noexcept {
         auto expanded = [this, &sink] [[gnu::always_inline]] (InnerElement element) noexcept {
-            Expanded const walk = fn_(static_cast<InnerElement&&>(element));
+            Expanded const walk = ::foundation::linear::call_lent(fn_, static_cast<InnerElement&&>(element));
             return walk.stage_.try_each_(sink);
         };
         return inner_.try_each_(expanded);
@@ -792,7 +798,7 @@ public:
         for (;;) {
             CRUCIBLE_LET_ELSE(link, static_cast<Option<Link>&&>(at), );
             sink(Link{link});
-            at = step_(static_cast<Link const&>(link));
+            at = ::foundation::linear::call_lent(step_, static_cast<Link const&>(link));
         }
     }
 
@@ -802,7 +808,7 @@ public:
         for (;;) {
             CRUCIBLE_LET_ELSE(link, static_cast<Option<Link>&&>(at), Flow::go);
             if (sink(Link{link}) == Flow::stop) return Flow::stop;
-            at = step_(static_cast<Link const&>(link));
+            at = ::foundation::linear::call_lent(step_, static_cast<Link const&>(link));
         }
     }
 
@@ -830,7 +836,7 @@ public:
 
         constexpr Cursor& operator++() noexcept {
             Option<Link> next =
-                at_.match([this](Link link) noexcept { return step_(link); },
+                at_.match([this](Link link) noexcept { return ::foundation::linear::call_lent(step_, link); },
                           []() noexcept -> Option<Link> { fatal("a step past the end cursor of a chain walk"); });
             at_ = static_cast<Option<Link>&&>(next);
             ++steps_;
@@ -877,6 +883,7 @@ public:
     template <class Fn>
         requires detail::WalkMapping<Fn, Element>
     [[nodiscard]] constexpr Walk<detail::MapStage<Stage, Fn>> map(Fn fn) && noexcept {
+        ::foundation::linear::lend_kept(fn);
         return Walk<detail::MapStage<Stage, Fn>>{
             detail::MapStage<Stage, Fn>{static_cast<Stage&&>(stage_), static_cast<Fn&&>(fn)}};
     }
@@ -899,6 +906,7 @@ public:
     template <class Keep>
         requires detail::WalkPredicate<Keep, Value>
     [[nodiscard]] constexpr Walk<detail::FilterStage<Stage, Keep>> filter(Keep keep) && noexcept {
+        ::foundation::linear::lend_kept(keep);
         return Walk<detail::FilterStage<Stage, Keep>>{
             detail::FilterStage<Stage, Keep>{static_cast<Stage&&>(stage_), static_cast<Keep&&>(keep)}};
     }
@@ -996,6 +1004,7 @@ public:
     template <class Fn>
         requires detail::WalkExpansion<Fn, Element>
     [[nodiscard]] constexpr Walk<detail::FlatMapStage<Stage, Fn>> flat_map(Fn fn) && noexcept {
+        ::foundation::linear::lend_kept(fn);
         return Walk<detail::FlatMapStage<Stage, Fn>>{
             detail::FlatMapStage<Stage, Fn>{static_cast<Stage&&>(stage_), static_cast<Fn&&>(fn)}};
     }
@@ -1022,7 +1031,8 @@ public:
     [[nodiscard]] constexpr Accumulator fold(Accumulator init, Step step) && noexcept {
         Accumulator acc = static_cast<Accumulator&&>(init);
         auto folded = [&acc, &step] [[gnu::always_inline]] (Element element) noexcept {
-            acc = step(static_cast<Accumulator&&>(acc), static_cast<Element&&>(element));
+            acc =
+                ::foundation::linear::call_lent(step, static_cast<Accumulator&&>(acc), static_cast<Element&&>(element));
         };
         stage_.for_each_(folded);
         return acc;
@@ -1075,7 +1085,8 @@ public:
         requires detail::WalkPredicate<Holds, Value>
     [[nodiscard]] constexpr bool any_of(Holds holds) && noexcept {
         auto probe = [&holds] [[gnu::always_inline]] (Element element) noexcept {
-            return holds(static_cast<Value const&>(element)) ? detail::Flow::stop : detail::Flow::go;
+            return ::foundation::linear::call_lent(holds, static_cast<Value const&>(element)) ? detail::Flow::stop
+                                                                                              : detail::Flow::go;
         };
         return stage_.try_each_(probe) == detail::Flow::stop;
     }
@@ -1095,7 +1106,8 @@ public:
         requires detail::WalkPredicate<Holds, Value>
     [[nodiscard]] constexpr bool all_of(Holds holds) && noexcept {
         auto probe = [&holds] [[gnu::always_inline]] (Element element) noexcept {
-            return holds(static_cast<Value const&>(element)) ? detail::Flow::go : detail::Flow::stop;
+            return ::foundation::linear::call_lent(holds, static_cast<Value const&>(element)) ? detail::Flow::go
+                                                                                              : detail::Flow::stop;
         };
         return stage_.try_each_(probe) == detail::Flow::go;
     }
@@ -1155,6 +1167,7 @@ public:
 template <detail::ChainLink Link, class Step>
     requires detail::ChainStep<Step, Link>
 [[nodiscard]] constexpr Walk<detail::ChainStage<Link, Step>> walk_chain(Option<Link> first, Step step) noexcept {
+    ::foundation::linear::lend_kept(step);
     return Walk<detail::ChainStage<Link, Step>>{
         detail::ChainStage<Link, Step>{static_cast<Option<Link>&&>(first), static_cast<Step&&>(step)}};
 }

@@ -52,6 +52,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
@@ -460,7 +461,7 @@ public:
 template <class... Refused, class T, std::size_t Extent, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintBrandedScope<T, Body, Fresh>)
 constexpr auto mint_branded_scope(View<T, Extent> view, Body&& body) noexcept {
-    return static_cast<Body&&>(body)(BrandedView<T, Fresh>{View<T>{view}});
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), BrandedView<T, Fresh>{View<T>{view}});
 }
 
 // A body that holds a linear value by value binds to this overload, so the

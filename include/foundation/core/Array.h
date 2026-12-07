@@ -1001,7 +1001,7 @@ public:
     // The call of the body with the copy.  It gives the result of the body.
     template <class Body>
     constexpr auto run(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return static_cast<Body&&>(body)(held_);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_);
     }
 };
 
@@ -1354,6 +1354,7 @@ public:
               && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(this Owner& self, Index<N> index, Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::linear::lend_kept(body);
         detail::UpdateFrame<T> frame{element_of_(self, index)};
         return frame.run(static_cast<Body&&>(body));
     }
@@ -1444,7 +1445,7 @@ public:
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner& self, Index<N> index, Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return static_cast<Body&&>(body)(element_of_(self, index));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), element_of_(self, index));
     }
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
@@ -1465,7 +1466,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner const& self, Index<N> index,
                      Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
-        return static_cast<Body&&>(body)(self.at(index));
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), self.at(index));
     }
     template <class Body>
         requires LinearElementBody<Body, T const>
@@ -1634,13 +1635,13 @@ public:
         // and the check reads no array there.
         void* const slot = __builtin_launder(&elements_[index.raw()]);
         if constexpr (BuiltBesideItsSlot<T>) {
-            T made = fn(static_cast<Args&&>(args)...);
+            T made = ::foundation::linear::call_lent(fn, static_cast<Args&&>(args)...);
             ::new(slot) T(static_cast<T&&>(made));
         } else {
             // Each copy of read_before_build_ exists before the call below
             // starts, so the new element takes its slot after each read.
             [slot, &fn]<class... Held>(Held&&... held) noexcept {
-                ::new(slot) T(fn(static_cast<Args&&>(held)...));
+                ::new(slot) T(::foundation::linear::call_lent(fn, static_cast<Args&&>(held)...));
             }(detail::read_before_build_<T, Args>(static_cast<Args&&>(args))...);
         }
     }
@@ -1720,7 +1721,8 @@ build_fixed_array(Body&& body) noexcept {
     FixedArray<T, N> held{};
     View<T, N> const run = frame_run_(ArrayFrameKeyDoor::key_(), held);
     if constexpr (std::is_void_v<detail::body_result_t<Body&&, ViewMut<T, Fresh, N>>>) {
-        static_cast<Body&&>(body)(ViewMut<T, Fresh, N>{ArrayFrameKeyDoor::key_(), run});
+        ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                        ViewMut<T, Fresh, N>{ArrayFrameKeyDoor::key_(), run});
         return held;
     } else {
         return detail::give_run_back_<Fresh>(ArrayFrameKeyDoor::key_(), static_cast<FixedArray<T, N>&&>(held), run,
@@ -2165,7 +2167,7 @@ public:
     // The call of the body with the copy.  It gives the result of the body.
     template <class Body>
     constexpr auto run(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return static_cast<Body&&>(body)(held_);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_);
     }
 };
 
@@ -2436,9 +2438,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
                    OnNone&& on_none) & noexcept(std::is_nothrow_invocable_v<OnSome, T&>
                                                 && std::is_nothrow_invocable_v<OnNone>) {
         if (position >= this->state_.count) {
-            return static_cast<OnNone&&>(on_none)();
+            return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
-        return static_cast<OnSome&&>(on_some)(this->state_.first[position]);
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some), this->state_.first[position]);
     }
 
 public:
@@ -2487,7 +2489,7 @@ public:
         T* const end = first + count;
         std::size_t position = 0;
         for (T* slot = first; slot != end; ++slot) {
-            ::new(static_cast<void*>(slot)) T(init(position));
+            ::new(static_cast<void*>(slot)) T(::foundation::linear::call_lent(init, position));
             ++position;
         }
         this->state_ = State{first, count};
@@ -2547,7 +2549,7 @@ public:
         std::size_t const count = fresh.count();
         T* const first = std::move(fresh).take_storage();
         WriteLease<T> lease{key, first, count};
-        writer(lease);
+        ::foundation::linear::call_lent(writer, lease);
         if (lease.remaining() != 0 || lease.refused() != 0) [[unlikely]] {
             detail::release_heap_elements_<T, Align>(first, count);
             detail::refuse_written_array_(count, lease.remaining(), lease.refused());
@@ -2623,9 +2625,9 @@ public:
                      OnNone&& on_none) & noexcept(std::is_nothrow_invocable_v<OnSome, T&>
                                                   && std::is_nothrow_invocable_v<OnNone>) {
         if (position >= this->state_.count) {
-            return static_cast<OnNone&&>(on_none)();
+            return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
-        return static_cast<OnSome&&>(on_some)(this->state_.first[position]);
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some), this->state_.first[position]);
     }
     template <class OnSome, class OnNone>
         requires(!::foundation::transfer::Synchronized<T>)
@@ -2645,9 +2647,10 @@ public:
                      OnNone&& on_none) const& noexcept(std::is_nothrow_invocable_v<OnSome, T const&>
                                                        && std::is_nothrow_invocable_v<OnNone>) {
         if (position >= this->state_.count) {
-            return static_cast<OnNone&&>(on_none)();
+            return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
-        return static_cast<OnSome&&>(on_some)(static_cast<T const*>(this->state_.first)[position]);
+        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some),
+                                               static_cast<T const*>(this->state_.first)[position]);
     }
     template <class OnSome, class OnNone>
         requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<OnSome, T&>
@@ -2746,6 +2749,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update(std::size_t position,
                                               Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::linear::lend_kept(body);
         detail::HeapUpdateFrame<T, HeapArray, std::size_t> frame{*this, position, slot_of_update_(position)};
         return frame.run(static_cast<Body&&>(body));
     }
@@ -2833,6 +2837,7 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires CanMintHeapArrayWith<T, Align, Marker, Init>
 [[nodiscard]] HeapArray<T, Align> mint_heap_array_with(Marker /*allocation*/, ElementCount count, Init init) noexcept {
+    ::foundation::linear::lend_kept(init);
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::BuildEachTag{},
                                detail::fresh_heap_elements_<T, Align>(count.raw()), init};
 }
@@ -2844,6 +2849,7 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires CanMintHeapArrayWith<T, Align, Marker, Init>
 [[nodiscard]] HeapArrayTake<T, Align> try_mint_heap_array_with(Marker /*allocation*/, ElementCount count,
                                                                Init init) noexcept {
+    ::foundation::linear::lend_kept(init);
     CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align>(count)));
     return HeapArrayTake<T, Align>{
         HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::BuildEachTag{}, std::move(fresh), init}};
@@ -2899,6 +2905,7 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires CanMintHeapArrayWritten<T, Align, Marker, Writer>
 [[nodiscard]] HeapArray<T, Align> mint_heap_array_written(Marker /*allocation*/, ElementCount count,
                                                           Writer writer) noexcept {
+    ::foundation::linear::lend_kept(writer);
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::WriteTag{},
                                detail::fresh_heap_elements_<T, Align>(count.raw()), writer};
 }
@@ -2911,6 +2918,7 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires CanMintHeapArrayWritten<T, Align, Marker, Writer>
 [[nodiscard]] HeapArrayTake<T, Align> try_mint_heap_array_written(Marker /*allocation*/, ElementCount count,
                                                                   Writer writer) noexcept {
+    ::foundation::linear::lend_kept(writer);
     CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align>(count)));
     return HeapArrayTake<T, Align>{
         HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::WriteTag{}, std::move(fresh), writer}};
@@ -3039,7 +3047,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         requires std::is_invocable_v<Body, T&> && HoldsNoBorrow<std::invoke_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T&>
         lend_masked_slot_(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return static_cast<Body&&>(body)(held_()[key & this->state_.mask]);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_()[key & this->state_.mask]);
     }
 
 public:
@@ -3132,7 +3140,7 @@ public:
               && HoldsNoBorrow<std::invoke_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T&>
         with_masked(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return static_cast<Body&&>(body)(held_()[key & this->state_.mask]);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_()[key & this->state_.mask]);
     }
     template <class Body>
         requires(!::foundation::transfer::Synchronized<T>)
@@ -3147,7 +3155,8 @@ public:
               && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T const&>
         with_masked(std::uint64_t key, Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
-        return static_cast<Body&&>(body)(static_cast<T const*>(held_())[key & this->state_.mask]);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                               static_cast<T const*>(held_())[key & this->state_.mask]);
     }
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
@@ -3225,6 +3234,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update_masked(std::uint64_t key,
                                                      Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::linear::lend_kept(body);
         detail::HeapUpdateFrame<T, MaskedArray, std::uint64_t> frame{*this, key, slot_of_update_(key)};
         return frame.run(static_cast<Body&&>(body));
     }
@@ -3304,14 +3314,16 @@ with_mut(Owner&& owner, Body&& body) noexcept {
     Owner held{static_cast<Owner&&>(owner)};
     if constexpr (std::is_void_v<Given>) {
         lend_frame_run_(ArrayFrameKeyDoor::key_(), held, [&body](View<T> run) noexcept {
-            static_cast<Body&&>(body)(ViewMut<T, Fresh>{ArrayFrameKeyDoor::key_(), run});
+            ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                            ViewMut<T, Fresh>{ArrayFrameKeyDoor::key_(), run});
         });
         return held;
     } else {
         return detail::frame_return_t<Given, Owner>{
             lend_frame_run_(ArrayFrameKeyDoor::key_(), held,
                             [&body](View<T> run) noexcept -> std::remove_cv_t<Given> {
-                                return static_cast<Body&&>(body)(ViewMut<T, Fresh>{ArrayFrameKeyDoor::key_(), run});
+                                return ::foundation::linear::call_lent(
+                                    static_cast<Body&&>(body), ViewMut<T, Fresh>{ArrayFrameKeyDoor::key_(), run});
                             }),
             static_cast<Owner&&>(held)};
     }

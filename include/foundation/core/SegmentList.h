@@ -967,7 +967,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
             T* const first = State::segment_first_(ended.state_, segment);
             for (std::size_t offset = 0; offset != run; ++offset) {
                 T& element = first[offset];
-                static_cast<void>(body(static_cast<T&&>(element)));
+                static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(element)));
             }
             left -= run;
         }
@@ -1022,7 +1022,7 @@ public:
         requires MakesSegmentElement<T, Marker, Make>
     [[= ::foundation::linear::borrow_match{}]] void append_with(Marker /*allocation*/, Make&& make) & noexcept {
         Claim const claim = claim_slot_();
-        ::new(static_cast<void*>(claim.slot)) T(make(std::size_t{this->state_.count}));
+        ::new(static_cast<void*>(claim.slot)) T(::foundation::linear::call_lent(make, std::size_t{this->state_.count}));
         settle_(this->state_, claim, 1);
     }
     template <class Marker, class Make>

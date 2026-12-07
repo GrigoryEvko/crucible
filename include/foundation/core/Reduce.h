@@ -131,6 +131,7 @@
 //   namespace of foundation/Platform.h).  The forms with the combine of a
 //   caller, the types and the plans read no target, and they stay outside it.
 
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
@@ -319,7 +320,7 @@ struct CombineAt {
 
     template <class T>
     [[nodiscard]] CRUCIBLE_INLINE constexpr T operator()(T const& left, T const& right) const noexcept {
-        return (*combine)(left, right);
+        return ::foundation::linear::call_lent(*combine, left, right);
     }
 };
 
@@ -509,6 +510,7 @@ template <class T, std::size_t Extent, class Combine>
     requires TreeValue<std::remove_const_t<T>> && TreeCombine<Combine, std::remove_const_t<T>>
 [[nodiscard]] constexpr Option<std::remove_const_t<T>> reduce_by_tree(View<T, Extent> elements,
                                                                       Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     using Value = std::remove_const_t<T>;
     if (elements.size() == 0) return none;
     Value const* const first = first_of_(detail::BaseLayerRead{}, elements);
@@ -928,6 +930,7 @@ template <class T, class Brand, std::size_t Extent>
 template <class T, class Out, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 constexpr void reduce_segments_by_tree(CheckedSegments<T, Out> segments, T const& empty, Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     T const* const first = first_of_(detail::BaseLayerRead{}, segments.elements());
     View<std::size_t const> const starts_view = segments.starts();
     std::size_t const* const starts = first_of_(detail::BaseLayerRead{}, starts_view);
@@ -964,6 +967,7 @@ template <class T, class Brand, std::size_t Extent, class Combine>
 [[nodiscard]] constexpr Result<Unit, SegmentError>
 reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets, ViewMut<T, Brand, Extent> results,
                         T const& empty, Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     CRUCIBLE_TRY(segments, mint_checked_segments(elements, offsets, std::move(results)));
     reduce_segments_by_tree(std::move(segments), empty, static_cast<Combine&&>(combine));
     return Unit{};
@@ -1301,6 +1305,7 @@ void sum_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range) noexc
 template <std::size_t Grain, class T, class Out, class Combine>
     requires TreeValue<T> && TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
 constexpr void reduce_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range, Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     View<T const> const run = range.run();
     GrainId const first = range.first();
     Out partials = static_cast<GrainRange<GrainInputs::Run, Grain, T, Out>&&>(range).take_out();
@@ -1433,7 +1438,7 @@ template <class T, class Brand, std::size_t Extent, class Combine>
         if (left >= leaf_count + index || right >= leaf_count + index) return err(PlanError::NodeNotReady);
         T const& left_value = left < leaf_count ? leaf[left] : value[left - leaf_count];
         T const& right_value = right < leaf_count ? leaf[right] : value[right - leaf_count];
-        value[index] = combine(left_value, right_value);
+        value[index] = ::foundation::linear::call_lent(combine, left_value, right_value);
     }
     return count == 0 ? leaf[0] : value[count - 1];
 }

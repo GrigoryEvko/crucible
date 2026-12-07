@@ -672,7 +672,7 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
         // The call of the body with the copy.  It gives the result of the body.
         template <class Body>
         constexpr auto run(Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-            return static_cast<Body&&>(body)(held_);
+            return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_);
         }
     };
 
@@ -832,6 +832,7 @@ public:
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::linear::lend_kept(body);
         require_element_(index);
         ElementUpdate frame{*this, index};
         return frame.run(static_cast<Body&&>(body));
@@ -901,7 +902,8 @@ public:
     move_to_back_if(Accepts const& accepts) & noexcept {
         std::size_t const count = size();
         for (std::size_t position = 0; position != count; ++position) {
-            bool const is_accepted = accepts(static_cast<T const&>(*slots_.slot(position)));
+            bool const is_accepted =
+                ::foundation::linear::call_lent(accepts, static_cast<T const&>(*slots_.slot(position)));
             if (count_ != count) [[unlikely]] {
                 detail::report_list_changed_by_predicate_();
             }
@@ -936,7 +938,7 @@ public:
     constexpr void drain(Body&& body) && noexcept {
         FixedList held{static_cast<FixedList&&>(*this)};
         for (std::size_t position = 0; position != held.count_; ++position) {
-            static_cast<void>(body(static_cast<T&&>(*held.slots_.slot(position))));
+            static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(*held.slots_.slot(position))));
         }
     }
     template <class Body>
@@ -1020,7 +1022,7 @@ constexpr FixedList<detail::mapped_element_t<Fn, T>, N> map_list(FixedList<T, N>
     using Mapped = detail::mapped_element_t<Fn, T>;
     FixedList<Mapped, N> mapped{};
     static_cast<FixedList<T, N>&&>(list).drain([&mapped, &fn](T element) noexcept {
-        mapped.start_slot_(mapped.size(), fn(static_cast<T&&>(element)));
+        mapped.start_slot_(mapped.size(), ::foundation::linear::call_lent(fn, static_cast<T&&>(element)));
         ++mapped.count_;
     });
     return mapped;
@@ -1043,7 +1045,7 @@ try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept {
     // with no call of fn.
     static_cast<FixedList<T, N>&&>(list).drain([&mapped, &refusal, &fn](T element) noexcept {
         if (refusal.is_some()) return;
-        fn(static_cast<T&&>(element))
+        ::foundation::linear::call_lent(fn, static_cast<T&&>(element))
             .match(
                 [&mapped](Mapped value) noexcept {
                     mapped.start_slot_(mapped.size(), static_cast<Mapped&&>(value));
@@ -1084,12 +1086,13 @@ constexpr FixedList<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N>
     using Filled = detail::option_payload_t<detail::filled_option_t<Fn, N>>;
     FixedList<Filled, N> filled{};
     for (Index<N> const position : IndexRange<N>{}) {
-        fn(position).match(
-            [&filled](Filled value) noexcept {
-                filled.start_slot_(filled.size(), static_cast<Filled&&>(value));
-                ++filled.count_;
-            },
-            [] noexcept {});
+        ::foundation::linear::call_lent(fn, position)
+            .match(
+                [&filled](Filled value) noexcept {
+                    filled.start_slot_(filled.size(), static_cast<Filled&&>(value));
+                    ++filled.count_;
+                },
+                [] noexcept {});
     }
     return filled;
 }

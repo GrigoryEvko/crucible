@@ -674,7 +674,8 @@ private:
         }
         T* const first = run_storage_<T>(count);
         for (std::size_t position = 0; position != count; ++position) {
-            ::new(static_cast<void*>(first + position)) T(make(RunStart{ElementCount{position}}));
+            ::new(static_cast<void*>(first + position))
+                T(::foundation::linear::call_lent(make, RunStart{ElementCount{position}}));
         }
         return ArenaArrayDoor::built_run_<T, Brand>(first, count);
     }
@@ -866,6 +867,7 @@ public:
               && ArenaKeeps<T, Brand>
     [[nodiscard]] ArenaRun<T, Brand> build_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
                                                  ElementCount count, Make&& make) noexcept {
+        ::foundation::linear::lend_kept(make);
         return self.lend_core_().template build_run_<T, Brand>(count.raw(), make);
     }
 
@@ -1056,10 +1058,11 @@ public:
     std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> with_epoch(Body&& body) & noexcept {
         Epoch<EpochOf<Tag>> epoch{core_};
         if constexpr (std::is_void_v<std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&>>) {
-            static_cast<Body&&>(body)(epoch);
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), epoch);
             core_.end_epoch_();
         } else {
-            std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> result = static_cast<Body&&>(body)(epoch);
+            std::invoke_result_t<Body&&, Epoch<EpochOf<Tag>>&> result =
+                ::foundation::linear::call_lent(static_cast<Body&&>(body), epoch);
             core_.end_epoch_();
             return result;
         }
@@ -1193,7 +1196,7 @@ template <class... Refused, class Marker, class Body, ::foundation::brand::IsBra
 detail::bump_scope_result_t<Body, Fresh> with_bump_arena(Marker /*allocation*/, ArenaBlockSize block_size,
                                                          Body&& body) noexcept {
     BumpArena<Fresh> arena = detail::BumpArenaDoor::open<Fresh>(block_size);
-    return static_cast<Body&&>(body)(arena);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), arena);
 }
 
 // A body that holds no linear value and that the door refuses binds to this

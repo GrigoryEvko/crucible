@@ -70,7 +70,7 @@ public:
         if (!flag_.load_acquire()) [[likely]]
             return false;
         if (!flag_.exchange_acq_rel(false)) return false;
-        std::forward<F>(body)();
+        ::foundation::linear::call_lent(std::forward<F>(body));
         return true;
     }
 

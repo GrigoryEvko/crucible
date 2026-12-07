@@ -245,7 +245,8 @@ template <class E, std::size_t Width>
 // bit-field binds to a temporary that lives for the call.
 template <std::size_t Index, class T, class Visit>
 constexpr void visit_field_at_(T const& object, Visit& visit) noexcept {
-    visit(object.[:std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked())[Index]:]);
+    ::foundation::linear::call_lent(
+        visit, object.[:std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked())[Index]:]);
 }
 
 // The calls of for_each_field, one for each index, in order.  A class with
@@ -261,7 +262,8 @@ constexpr void visit_fields_([[maybe_unused]] T const& object, [[maybe_unused]] 
 // to the base type does, with no check of the access.
 template <std::size_t Index, class T, class Visit>
 constexpr void visit_base_at_(T const& object, Visit& visit) noexcept {
-    visit(object.[:std::meta::bases_of(^^T, std::meta::access_context::unchecked())[Index]:]);
+    ::foundation::linear::call_lent(visit,
+                                    object.[:std::meta::bases_of(^^T, std::meta::access_context::unchecked())[Index]:]);
 }
 
 // The calls of for_each_base, one for each index, in order.  A class with no

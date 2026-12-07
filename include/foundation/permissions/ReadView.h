@@ -267,15 +267,15 @@ struct read_view_door {
         Source held{std::move(source)};
         View const view{};
         if constexpr (std::is_void_v<Result>) {
-            std::forward<Body>(body)(view);
+            ::foundation::linear::call_lent(std::forward<Body>(body), view);
             return held;
         } else if constexpr (is_refused) {
             // An assertion above refuses the result.  This arm builds no
             // Record, so the refusal is the one error.
             return held;
         } else {
-            return ::foundation::core::Record<std::remove_cv_t<Result>, Source>{std::forward<Body>(body)(view),
-                                                                                std::move(held)};
+            return ::foundation::core::Record<std::remove_cv_t<Result>, Source>{
+                ::foundation::linear::call_lent(std::forward<Body>(body), view), std::move(held)};
         }
     }
 };

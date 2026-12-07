@@ -94,7 +94,8 @@ public:
     // constructor returns.  O(1), and the cost of build.
     template <class Build>
         requires SealedBuild<Build, T>
-    constexpr Sealed(BuildSealed /*tag*/, Build&& build) noexcept : object_{static_cast<Build&&>(build)()} {}
+    constexpr Sealed(BuildSealed /*tag*/, Build&& build) noexcept
+        : object_{::foundation::linear::call_lent(static_cast<Build&&>(build))} {}
 
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason.  The reason is a literal, because the

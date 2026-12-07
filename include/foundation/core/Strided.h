@@ -208,6 +208,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Arithmetic.h>
@@ -1511,11 +1512,11 @@ template <class T, std::size_t Rank, class Brand, class Body>
     using Given = detail::body_result_t<Body&&, Unique>;
     Unique held{std::move(view)};
     if constexpr (std::is_void_v<Given>) {
-        static_cast<Body&&>(body)(detail::lent_view_mut_(held));
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), detail::lent_view_mut_(held));
         return held;
     } else {
-        return detail::frame_return_t<Given, Unique>{static_cast<Body&&>(body)(detail::lent_view_mut_(held)),
-                                                     std::move(held)};
+        return detail::frame_return_t<Given, Unique>{
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), detail::lent_view_mut_(held)), std::move(held)};
     }
 }
 
@@ -1604,7 +1605,7 @@ template <class Shape, class... Lanes>
 template <class Body, class... Ts>
 constexpr void walk_dense_row_(Body& body, std::size_t length, Ts*... rows) noexcept {
     for (std::size_t position = 0; position < length; ++position) {
-        body(rows[position]...);
+        ::foundation::linear::call_lent(body, rows[position]...);
     }
 }
 
@@ -1618,7 +1619,7 @@ constexpr void walk_first_dense_row_(Body& body, std::index_sequence<Is...> /*re
                                      std::size_t const (&steps)[1 + sizeof...(Rest)], First* first,
                                      Rest*... rest) noexcept {
     for (std::size_t position = 0; position < length; ++position) {
-        body(first[position], rest[position * steps[Is + 1]]...);
+        ::foundation::linear::call_lent(body, first[position], rest[position * steps[Is + 1]]...);
     }
 }
 
@@ -1628,7 +1629,7 @@ constexpr void walk_strided_row_(Body& body, std::index_sequence<Is...> /*rest*/
                                  std::size_t const (&steps)[1 + sizeof...(Rest)], First* first,
                                  Rest*... rest) noexcept {
     for (std::size_t position = 0; position < length; ++position) {
-        body(first[position * steps[0]], rest[position * steps[Is + 1]]...);
+        ::foundation::linear::call_lent(body, first[position * steps[0]], rest[position * steps[Is + 1]]...);
     }
 }
 
@@ -1685,7 +1686,7 @@ constexpr void walk_read_row_(WalkReads<Reads...> /*reads*/, Body& body, std::in
                               std::size_t length, std::size_t const (&steps)[1 + sizeof...(Rest)], First* first,
                               Rest*... rest) noexcept {
     for (std::size_t position = 0; position < length; ++position) {
-        body(first[position], read_walk_row_<Reads>(rest, position, steps[Is + 1])...);
+        ::foundation::linear::call_lent(body, first[position], read_walk_row_<Reads>(rest, position, steps[Is + 1])...);
     }
 }
 
@@ -1734,7 +1735,7 @@ constexpr void run_walk_(Body& body, std::index_sequence<Is...> rest_views,
                          WalkPlan<1 + sizeof...(Rest), Capacity> const& plan, std::size_t count, First* first,
                          Rest*... rest) noexcept {
     if (plan.rank == 0) {
-        body(*first, *rest...);
+        ::foundation::linear::call_lent(body, *first, *rest...);
         return;
     }
     std::size_t const inner = plan.rank - 1;
@@ -2168,7 +2169,7 @@ constexpr StridedView<T, Rank> writable_view_of_(BrandedStridedView<T, Rank, Bra
 template <class... Refused, class T, std::size_t Rank, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintStridedScope<T, Rank, Body, Fresh>)
 constexpr auto mint_strided_scope(StridedView<T, Rank> view, Body&& body) noexcept {
-    return static_cast<Body&&>(body)(BrandedStridedView<T, Rank, Fresh>{view});
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), BrandedStridedView<T, Rank, Fresh>{view});
 }
 
 // A body that holds a linear value by value binds to this overload, so the
@@ -2201,7 +2202,8 @@ template <class... Refused, class T, std::size_t Rank, ::foundation::brand::IsBr
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0 && CanMintUniqueStridedScope<T, Rank, Body, Fresh>)
 constexpr auto mint_strided_scope(StridedViewMut<T, Rank, Brand>& view, Body&& body) noexcept {
-    return static_cast<Body&&>(body)(BrandedStridedView<T, Rank, Fresh>{detail::writable_view_of_(view)});
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                           BrandedStridedView<T, Rank, Fresh>{detail::writable_view_of_(view)});
 }
 
 // A body that holds a linear value by value binds to this overload, so the

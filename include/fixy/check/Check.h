@@ -253,7 +253,7 @@ void expect_dies_by(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fa
                                  if constexpr (::foundation::linear::OnceClosure<Body>) {
                                      ::foundation::linear::call_once(static_cast<Body&&>(body));
                                  } else {
-                                     body();
+                                     ::foundation::linear::call_lent(body);
                                  }
                              })
             .match([](process::Child child) noexcept -> Collected { return process::wait(std::move(child)); },

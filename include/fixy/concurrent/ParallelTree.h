@@ -278,6 +278,7 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
 [[nodiscard]] TreeReduceParts<T, Whole, Brand>
 reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::View<T const> elements,
                            ::fixy::OwnedRegion<T, Whole, Brand>&& partials, Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
     auto [looped,
           whole] = ::fixy::with_mut(std::move(partials), [&ctx, budget, elements, combine](auto slots) noexcept {
@@ -419,6 +420,7 @@ template <spawn::BodyCoupling Coupling, std::size_t Shards, typename Ctx, typena
 [[nodiscard]] ::foundation::core::Option<T> reduce_by_tree_in_parallel(Ctx const& ctx, ::foundation::core::Alloc alloc,
                                                                        ::foundation::core::View<T const> elements,
                                                                        Combine combine) noexcept {
+    ::foundation::linear::lend_kept(combine);
     if (elements.size() == 0) return ::foundation::core::none;
     T const& fill = *elements.get(0).expect("the run has a first element");
     auto [value, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(

@@ -39,7 +39,10 @@
 // scope_end_door on a class whose destructor releases its resource.  The
 // annotation once_door marks a function that owns a closure and calls it one
 // time, such as call_once, the one door of a closure that moves a linear
-// capture out.  The door exchange is the one move out of a linear value that
+// capture out.  The annotation lent_door marks a function that calls a body
+// that its caller lends, such as call_lent, the one door through which a door
+// of the base calls a body of its caller, and lend_kept, the check of a door
+// that keeps a body and calls it later.  The door exchange is the one move out of a linear value that
 // a function borrows by a reference that is not const.  The door
 // end_unrun_body is the one end of a body that no door called and that holds
 // a linear value by value, with the reason of the caller.  The
@@ -63,6 +66,7 @@
 // type erasure.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Platform.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -108,6 +112,12 @@ struct scope_end_door final {};
 // such as call_once.  The rule must-consume reads a call of such a function
 // as one call of the closure, and the end of the closure after it.
 struct once_door final {};
+
+// The annotation of a function that calls a body that its caller lends, such
+// as call_lent.  Its constraint states HoldsNoLinearValue on the body, so a
+// door that calls its body through such a function needs no gate of its own,
+// and the rule must-consume reads no body at such a call.
+struct lent_door final {};
 
 // The annotation of a function of the base that reaches a payload in storage
 // that it owns, or in its erased frame.  The rule must-consume reads a call of
@@ -521,6 +531,43 @@ template <class Closure, class... Arguments>
     requires(std::is_class_v<Closure>)
 constexpr void call_once(Closure&, Arguments&&...) = delete("the once door takes the closure that the caller gives "
                                                             "up.  Pass it with std::move");
+
+// The lent door.  A door of the base calls a body that its caller lends
+// through this function, with the forwarded arguments, and it can call the
+// body more than one time or not at all.  A call is no consume, so the
+// constraint refuses a body that holds a linear value by value, and a door
+// that calls its body only here needs no gate of its own.  The body keeps its
+// value category: a door that passes the name of its body calls it as an
+// lvalue, as a call of the name does.  The door always inlines, so it costs
+// no instruction, also in a build with no optimization.
+template <class Body, class... Arguments>
+    requires HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Arguments&&...>
+[[= lent_door{}]] CRUCIBLE_INLINE constexpr decltype(auto)
+    call_lent(Body&& body, Arguments&&... arguments) noexcept(std::is_nothrow_invocable_v<Body&&, Arguments&&...>) {
+    return static_cast<Body&&>(body)(static_cast<Arguments&&>(arguments)...);
+}
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason.
+template <class Body, class... Arguments>
+    requires(!HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Arguments&&...>
+constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The lent check of a door that keeps a body of its caller and calls it
+// later, such as the stage of a walk, a frame slot or a handle that a deeper
+// door calls.  The door states the check at the start of its body, and the
+// constraint refuses a body that holds a linear value, as the constraint of
+// call_lent does.  The check reads no byte of the body, and it always inlines,
+// so it costs no instruction.
+template <class Body>
+    requires HoldsNoLinearValue<Body>
+[[= lent_door{}]] CRUCIBLE_INLINE constexpr void lend_kept(Body const& /*body*/) noexcept {}
+
+// A kept body that holds a linear value binds to this overload, so the
+// refusal gives its reason.
+template <class Body>
+    requires(!HoldsNoLinearValue<Body>)
+constexpr void lend_kept(Body const& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // Why a caller ends a body that no door called (end_unrun_body).
 enum class UnrunReason : std::uint8_t {

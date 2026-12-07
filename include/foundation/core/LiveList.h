@@ -259,7 +259,8 @@ public:
     [[= ::foundation::linear::borrow_match{}]] void append_with(Writer const& proof, Marker /*allocation*/,
                                                                 Make&& make) & noexcept {
         typename Segments::Claim const claim = segments_.claim(WriteKey{proof});
-        ::new(static_cast<void*>(claim.slot)) T(make(segments_.count(WriteKey{proof})));
+        ::new(static_cast<void*>(claim.slot))
+            T(::foundation::linear::call_lent(make, segments_.count(WriteKey{proof})));
         published_->store_release(proof, segments_.settle(WriteKey{proof}, claim));
     }
     template <class Marker, class Make>

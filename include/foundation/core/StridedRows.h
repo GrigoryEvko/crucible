@@ -68,6 +68,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Pointwise.h>
 
 #include <concepts>
@@ -343,7 +344,9 @@ constexpr void run_rows_(RowReads<OutRead, InReads...> /*reads*/, std::index_seq
     auto const out_view = RowDoor::view<T, Walk, 0, OutRead>(out, plan.strides[0][inner]);
     for_each_row_(plan, [&](std::size_t index, std::size_t const(&offsets)[views]) noexcept {
         StridedRow<Walk, views> const row = RowDoor::row<Walk, views>(RowDoor::index<Walk>(index), length, offsets);
-        body(row, out_view, RowDoor::view<Es const, Walk, Is + 1, InReads>(inputs, plan.strides[Is + 1][inner])...);
+        ::foundation::linear::call_lent(
+            body, row, out_view,
+            RowDoor::view<Es const, Walk, Is + 1, InReads>(inputs, plan.strides[Is + 1][inner])...);
     });
 }
 
@@ -389,8 +392,9 @@ template <class Walk, RowRead OutRead, RowRead... InReads, std::size_t... Is, cl
                 for (std::size_t b = b_block; b < b_end; ++b) {
                     StridedRow<Walk, views> const row =
                         RowDoor::row<Walk, views>(RowDoor::index<Walk>(first_index + b * weight), count, offsets);
-                    body(row, out_view,
-                         RowDoor::view<Es const, Walk, Is + 1, InReads>(inputs, plan.strides[Is + 1][inner])...);
+                    ::foundation::linear::call_lent(
+                        body, row, out_view,
+                        RowDoor::view<Es const, Walk, Is + 1, InReads>(inputs, plan.strides[Is + 1][inner])...);
                     for (std::size_t view = 0; view < views; ++view) {
                         offsets[view] += plan.strides[view][tile_axis];
                     }

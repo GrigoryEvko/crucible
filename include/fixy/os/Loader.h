@@ -322,10 +322,10 @@ class LoaderDoor final : ::foundation::NoObject<LoaderDoor> {
     [[nodiscard]] static library_scope_value_t<Body, Brand> run_scope_(LibraryWord handle, Body&& body) noexcept {
         Library<Brand> const library{handle};
         if constexpr (std::is_void_v<std::invoke_result_t<Body&&, Library<Brand> const&>>) {
-            static_cast<Body&&>(body)(library);
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), library);
             return ::foundation::core::Unit{};
         } else {
-            return static_cast<Body&&>(body)(library);
+            return ::foundation::linear::call_lent(static_cast<Body&&>(body), library);
         }
     }
 

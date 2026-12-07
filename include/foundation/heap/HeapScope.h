@@ -290,7 +290,7 @@ template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh>
 auto mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) noexcept {
     static_cast<void>(capability);
     HeapScope<Fresh> scope = detail::HeapScopeDoor::open<Fresh>(::foundation::alloc::thread_heap());
-    return static_cast<Body&&>(body)(scope);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), scope);
 }
 
 // A body that holds a linear value by value binds to this overload, so the

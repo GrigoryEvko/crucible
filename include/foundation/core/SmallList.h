@@ -72,6 +72,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
@@ -340,7 +341,8 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, View<T const>>
         with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, View<T const>>) {
         [[maybe_unused]] auto const lend = this->state_.lends.lend();
-        return static_cast<Body&&>(body)(View<T const>{this->run_key_(), first_(), this->state_.count});
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                               View<T const>{this->run_key_(), first_(), this->state_.count});
     }
 
     // A body that holds a linear value by value binds to the first overload,

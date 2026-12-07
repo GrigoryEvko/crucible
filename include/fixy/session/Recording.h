@@ -362,6 +362,7 @@ public:
               && (!ChannelPole<typename Inner::resource_type>)
               && WriteTransport<Transport, typename Inner::resource_type, typename Inner::protocol::message_type>
     [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, T&& value, Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         using Message = typename Inner::protocol::message_type;
         bool is_delivered = false;
         auto marked = detail::observed_write<Message, typename Inner::resource_type>(
@@ -383,6 +384,7 @@ public:
               && (!ChannelPole<typename Inner::resource_type>)
               && ReadTransport<Transport, typename Inner::resource_type, typename Inner::protocol::message_type>
     [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder, Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         auto [value, next] = std::move(recorder.inner_).recv(std::move(transport));
         return received_(recorder, std::move(value), std::move(next));
     }
@@ -421,6 +423,7 @@ public:
               && (!ChannelPole<typename Inner::resource_type>)
               && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
     [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         using Message = typename Inner::protocol::message_type;
         bool is_delivered = false;
         auto marked = detail::observed_write<std::size_t, typename Inner::resource_type>(
@@ -448,6 +451,7 @@ public:
               && (!ChannelPole<typename Inner::resource_type>)
               && ReadTransport<Transport, typename Inner::resource_type, std::size_t>
     [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder, Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         auto next = std::move(recorder.inner_).recv(std::move(transport));
         record_(recorder, detail::recording::event_for_recv<typename Inner::protocol::message_type>(recorder.self_,
                                                                                                     recorder.peer_));
@@ -472,6 +476,7 @@ public:
               && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
               && (!ChannelPole<typename Inner::resource_type> || std::is_same_v<Transport, no_label_t>)
     [[nodiscard]] static constexpr auto select(Recorded<Inner>&& recorder, Transport transport) {
+        ::foundation::linear::lend_kept(transport);
         using Wire = detail::recording::wire_protocol_t<Inner>;
         static_assert(Wire::branch_count <= detail::recording::recordable_branch_limit,
                       "fixy::session::diagnostic [Recording_Branch_Lane_Too_Small]: the event records the branch "
@@ -498,6 +503,7 @@ public:
         requires is_offer_v<typename Inner::protocol> && (!ChannelPole<typename Inner::resource_type>)
               && ReadTransport<Reader, typename Inner::resource_type, std::size_t>
     static constexpr auto branch(Recorded<Inner>&& recorder, Reader reader, Handler handler) {
+        ::foundation::linear::lend_kept(reader);
         using P = typename Inner::protocol;
         using Wire = detail::recording::wire_protocol_t<Inner>;
         using Branches = typename P::branches_tuple;
@@ -582,6 +588,7 @@ public:
         requires is_send_v<protocol> && (!is_keyed_step_v<protocol>) && (!ChannelPole<resource_type>)
               && WriteTransport<Transport, resource_type, typename protocol::message_type>
     [[nodiscard]] constexpr auto send(T&& value, Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return RecordingDoor::send(std::move(*this), std::forward<T>(value), std::move(transport));
     }
 
@@ -605,6 +612,7 @@ public:
         requires is_recv_v<protocol> && (!is_keyed_step_v<protocol>) && (!ChannelPole<resource_type>)
               && ReadTransport<Transport, resource_type, typename protocol::message_type>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return RecordingDoor::recv(std::move(*this), std::move(transport));
     }
 
@@ -656,6 +664,7 @@ public:
         requires is_send_v<protocol> && is_keyed_step_v<protocol> && (!ChannelPole<resource_type>)
               && WriteTransport<Transport, resource_type, std::size_t>
     [[nodiscard]] constexpr auto send(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return RecordingDoor::send(std::move(*this), std::move(transport));
     }
 
@@ -681,6 +690,7 @@ public:
         requires is_recv_v<protocol> && is_keyed_step_v<protocol> && (!ChannelPole<resource_type>)
               && ReadTransport<Transport, resource_type, std::size_t>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return RecordingDoor::recv(std::move(*this), std::move(transport));
     }
 
@@ -712,6 +722,7 @@ public:
         requires is_select_v<protocol> && WriteTransport<Transport, resource_type, std::size_t>
               && (!ChannelPole<resource_type> || std::is_same_v<Transport, no_label_t>)
     [[nodiscard]] constexpr auto select(Transport transport) && {
+        ::foundation::linear::lend_kept(transport);
         return RecordingDoor::template select<I>(std::move(*this), std::move(transport));
     }
 
@@ -740,6 +751,7 @@ public:
         requires is_offer_v<protocol> && (!ChannelPole<resource_type>)
               && ReadTransport<Reader, resource_type, std::size_t>
     constexpr auto branch(Reader reader, Handler handler) && {
+        ::foundation::linear::lend_kept(reader);
         return RecordingDoor::branch(std::move(*this), std::move(reader), std::move(handler));
     }
 

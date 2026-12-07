@@ -25,6 +25,7 @@
 // function that is not a template, so the ledger of the rule
 // syscalls names each call one time.
 
+#include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
@@ -65,7 +66,7 @@ template <class Visitor>
     return EntryVisit{
         .visitor = static_cast<void*>(&visit),
         .call = [](void* visitor, core::CText name) noexcept -> Visit {
-            return (*static_cast<Visitor*>(visitor))(name);
+            return ::foundation::linear::call_lent(*static_cast<Visitor*>(visitor), name);
         },
     };
 }
@@ -87,6 +88,7 @@ template <class Visitor>
              && !std::is_const_v<std::remove_reference_t<Visitor>>)
          && ::foundation::linear::HoldsNoLinearValue<Visitor> && core::StoresNoBorrowOutside<Visitor>
 [[nodiscard]] core::Result<core::Unit, Errno> for_each_entry(core::CText path, Visitor&& visit) noexcept {
+    ::foundation::linear::lend_kept(visit);
     return detail::list_directory_(path, detail::erase_visitor_(visit));
 }
 
