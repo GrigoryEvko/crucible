@@ -3187,11 +3187,27 @@ private:
         return DECL_IOBJ_MEMBER_FUNCTION_P(function_) || DECL_XOBJ_MEMBER_FUNCTION_P(function_);
     }
 
-    // The initializer before the fold of NODE, or NODE (the folds).  OBJECT is
-    // the object that NODE initializes, or null.  An entry of that object comes
-    // first.  A constant is a node that each use of its value shares, so it
-    // takes only an entry of OBJECT.
+    // The initializer before each fold of NODE, or NODE (the folds).  OBJECT is
+    // the object that NODE initializes, or null.  The front end can fold one
+    // initializer two times: expand_default_init folds the call of a constexpr
+    // constructor, and store_init_value folds that result again, such as the
+    // CONSTRUCTOR of a member with a braced initializer.  So the walk goes back
+    // through each fold to the first original.  Complexity: O(D) for D folds.
     tree unfolded(tree node, tree object) const {
+        for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
+            tree original = unfolded_once(node, object);
+            if (original == node) {
+                return node;
+            }
+            node = original;
+        }
+        return node;
+    }
+
+    // The initializer before the last fold of NODE, or NODE (the folds).  An
+    // entry of OBJECT comes first.  A constant is a node that each use of its
+    // value shares, so it takes only an entry of OBJECT.
+    tree unfolded_once(tree node, tree object) const {
         if (node == NULL_TREE) {
             return node;
         }

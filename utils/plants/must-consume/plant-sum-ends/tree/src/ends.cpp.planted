@@ -121,4 +121,22 @@ void held_by_a_member() {
     fill_through(holder);
 }
 
+// A payload with a destructor: the empty Option writes zero words.  A full
+// Option and the result of take can still end with the payload.
+struct [[= ::foundation::linear::linear{}]] Ended {
+    int handle = 0;
+    constexpr explicit Ended(int value) noexcept : handle{value} {}
+    constexpr Ended(Ended&&) noexcept = default;
+    constexpr Ended& operator=(Ended&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    Ended(const Ended&) = delete;
+    ~Ended() { handle = 0; }
+};
+
+void ends_full_over_zero_words() { Option<Ended> held = Option<Ended>::some(Ended{9}); }
+
+void ends_taken_over_zero_words(Option<Ended>& from) { Option<Ended> held = from.take(); }
+
 }  // namespace planted

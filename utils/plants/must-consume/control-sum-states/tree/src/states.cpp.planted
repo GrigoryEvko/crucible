@@ -1,8 +1,9 @@
 // Each linear sum of this file ends empty or consumed on each path, so the
 // rule must-consume gives no line.  An Option is empty when a constructor of
-// an empty Option built it, when take emptied it, when a consumer took its
-// payload, and on the branch where a test of its state says empty, also
-// through ! and through the assert of fixy/check/Check.h.
+// an empty Option built it, also over the zero words of a payload with a
+// destructor, when take emptied it, when a consumer took its payload, and on
+// the branch where a test of its state says empty, also through ! and through
+// the assert of fixy/check/Check.h.
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/Linear.h>
@@ -45,6 +46,29 @@ void built_empty() {
     Option<Token> marker_braces{none};
     auto temporary = Option<Token>{none};
     read(braces);
+}
+
+// A payload with a destructor: the empty Option writes zero words, a member
+// with a braced initializer.  The front end folds the constructor call two
+// times, and the rule reads the constructor before the first fold.
+struct [[= ::foundation::linear::linear{}]] Ended {
+    int handle = 0;
+    constexpr explicit Ended(int value) noexcept : handle{value} {}
+    constexpr Ended(Ended&&) noexcept = default;
+    constexpr Ended& operator=(Ended&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    Ended(const Ended&) = delete;
+    ~Ended() { handle = 0; }
+};
+
+void built_empty_over_zero_words() {
+    Option<Ended> braces{};
+    Option<Ended> defaulted;
+    Option<Ended> marker = none;
+    Option<Ended> marker_braces{none};
+    auto temporary = Option<Ended>{none};
 }
 
 void emptied_by_take() {

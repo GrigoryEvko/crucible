@@ -9,7 +9,9 @@
 # line 81 into opted-out.  An alias of the Option can fill it after a test or
 # a take shows it empty, so each Option with an alias is an error too: a
 # capture by reference (93, 111), an address in a pointer (102) and a reference
-# member (119).  The pointer is a finding of the rule quarantine.  The second
+# member (119).  A payload with a destructor, whose empty Option writes zero
+# words, still gives the line of a full Option (138) and of a take (140).  The
+# pointer is a finding of the rule quarantine.  The second
 # compile shows that a parse with no object gives the same errors.
 
 compile ends src/ends.cpp must-consume=on errors=ends
@@ -34,6 +36,8 @@ finding ends must-consume option-unconsumed src/ends.cpp:93:19 | planted::captur
 finding ends must-consume option-unconsumed src/ends.cpp:102:19 | planted::addressed_then_tested: held (foundation::core::Option<planted::Token>)
 finding ends must-consume option-unconsumed src/ends.cpp:111:19 | planted::captured_then_taken: held (foundation::core::Option<planted::Token>)
 finding ends must-consume option-unconsumed src/ends.cpp:119:19 | planted::held_by_a_member: held (foundation::core::Option<planted::Token>)
+finding ends must-consume option-unconsumed src/ends.cpp:138:50 | planted::ends_full_over_zero_words: held (foundation::core::Option<planted::Ended>)
+finding ends must-consume option-unconsumed src/ends.cpp:140:70 | planted::ends_taken_over_zero_words: held (foundation::core::Option<planted::Ended>)
 finding ends quarantine raw-pointer-object src/ends.cpp:103:26 | address
 text ends | an Option, a Result or a OneOf of a linear payload gives the payload out only through a consumer
 text ends | give the temporary to a consumer, such as expect, the rvalue match, a combinator, or 'expect_none(reason)' for an empty Option
