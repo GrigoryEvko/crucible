@@ -151,6 +151,7 @@
 #include <foundation/core/KeyedMint.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 
 #include <cstddef>
 #include <cstdint>

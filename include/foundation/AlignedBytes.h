@@ -108,6 +108,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Side.h>
 
 #include <cstddef>

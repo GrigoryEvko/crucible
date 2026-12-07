@@ -1,7 +1,7 @@
 // The body of a strided scope gives a closure that holds an index of the
 // scope in a capture.  The type of the closure names no brand in its template
-// arguments, so the gate of the mint does not see the index.  The rule
-// brand-escape refuses each result of a scope mint that holds its own brand.
+// arguments, but the gate of the mint (LeavesScope of
+// foundation/core/ScopeMint.h) reads the captures, so it refuses the body.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Strided.h>

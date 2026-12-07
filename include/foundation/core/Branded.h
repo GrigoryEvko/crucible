@@ -60,6 +60,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 
 #include <compare>
 #include <concepts>
@@ -359,14 +360,14 @@ using BrandedEnumerateRange = detail::BrandedEnumerateRange<Element, Brand>;
 // The arguments of mint_branded_scope: a body that takes the BrandedView of
 // the scope with no throw, passes the gates of a frame body (FrameGates of
 // foundation/core/DoorGates.h), and gives a value that does not hold the
-// brand.  The gates: the body holds no linear value by value, because the mint
-// calls the body and a call is no consume, and it stores no borrow outside the
-// scope.
+// brand (LeavesScope of foundation/core/ScopeMint.h).  The gates: the body
+// holds no linear value by value, because the mint calls the body and a call is
+// no consume, and it stores no borrow outside the scope.
 template <class T, class Body, class Brand>
 concept CanMintBrandedScope =
     ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, BrandedView<T, Brand>>
     && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>
-    && !detail::names_brand(^^std::invoke_result_t<Body&&, BrandedView<T, Brand>>, ^^Brand);
+    && LeavesScope<std::invoke_result_t<Body&&, BrandedView<T, Brand>>, Brand>;
 
 // The mint of a branded scope.  BrandedView names it as a friend, and this
 // header defines it after BrandedView.

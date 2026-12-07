@@ -149,6 +149,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/TypeWalk.h>
 
 #include <cstddef>
@@ -372,13 +373,14 @@ concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg>
 // The call of a body of the rows of a scope: the body takes the rows of the
 // brand and then each argument with its value category with no throw, passes
 // the gates of a frame body (FrameGates of foundation/core/DoorGates.h), and
-// gives a value that does not hold the brand, as the body of
-// mint_branded_scope does.  The store gate reads the captures of the body
-// alone, as the read frame of a Box with arguments does.
+// gives a value that does not hold the brand (LeavesScope of
+// foundation/core/ScopeMint.h), as the body of mint_branded_scope does.  The
+// store gate reads the captures of the body alone, as the read frame of a Box
+// with arguments does.
 template <class Body, class Brand, class Rows, class... Args>
 concept ReadsRows = ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, Rows, Args...>
                  && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, Rows, Args...>>
-                 && !detail::names_brand(^^std::invoke_result_t<Body&&, Rows, Args...>, ^^Brand);
+                 && LeavesScope<std::invoke_result_t<Body&&, Rows, Args...>, Brand>;
 
 // The scope door of the rows of a ColumnsView.  ColumnRows names it as a
 // friend, and this header defines it after ColumnRows.  The gate: a body of

@@ -76,6 +76,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/ScopeMint.h>
 
 #include <concepts>
 #include <cstddef>

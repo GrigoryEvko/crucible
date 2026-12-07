@@ -117,6 +117,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/RunSet.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
@@ -1088,11 +1089,11 @@ struct parcel_of_<ArenaSeal<Family, Fresh, Ts...>> {
 }  // namespace detail
 
 // A result of the body of a frame: void, or a value that is no reference and
-// names no brand of the frame.  It can hold a family Ref, because the arena
+// holds no value of the brand of the frame (LeavesScope of
+// foundation/core/ScopeMint.h).  It can hold a family Ref, because the arena
 // outlives the frame.
 template <class Given, class Fresh>
-concept ArenaFrameResult =
-    std::is_void_v<Given> || (!std::is_reference_v<Given> && !detail::names_brand(^^Given, ^^Fresh));
+concept ArenaFrameResult = std::is_void_v<Given> || (!std::is_reference_v<Given> && LeavesScope<Given, Fresh>);
 
 // The body of with_arena_frame: it takes the frame by reference with no throw,
 // it holds no linear value, because the door calls it and a call is no consume,

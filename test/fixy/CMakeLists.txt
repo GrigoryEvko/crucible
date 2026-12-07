@@ -8410,8 +8410,8 @@ fixy_neg_compile_test(neg_library_body_holds_a_linear_value
   "the body holds a linear value by value, and the door calls it with no consume")
 
 fixy_neg_compile_test(neg_library_function_called_after_close
-  "a scope mint gives a result that holds its own scope brand"
-  "fixy::os::with_library: the result foundation::core::Result<.anonymous.::KeepsFunction::operator\\(\\)")
+  "use of deleted function .void fixy::os::with_library\\("
+  "the end of the scope of with_library closes the library, so the result of the body holds no reference")
 
 # A body cannot end its library before the end of the scope: the destructor
 # of a Library is private to the loader door, also through a copy of the

@@ -42,6 +42,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/UniqueValue.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>

@@ -34,6 +34,7 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>

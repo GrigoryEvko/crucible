@@ -194,6 +194,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Side.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/reflect/Annotation.h>
@@ -1164,10 +1165,11 @@ using bump_scope_result_t = std::invoke_result_t<Body&&, BumpArena<Brand>&>;
 }  // namespace detail
 
 // A result of the body of with_bump_arena: void, or a value that holds no
-// borrow and names no brand of the scope.  The arena ends at the end of the
-// scope, so a borrow of it would dangle.
+// borrow and no value of the brand of the scope (LeavesScope of
+// foundation/core/ScopeMint.h).  The arena ends at the end of the scope, so a
+// borrow of it would dangle.
 template <class Given, class Brand>
-concept BumpScopeResult = std::is_void_v<Given> || (HoldsNoBorrow<Given> && !detail::names_brand(^^Given, ^^Brand));
+concept BumpScopeResult = std::is_void_v<Given> || (HoldsNoBorrow<Given> && LeavesScope<Given, Brand>);
 
 // The body of with_bump_arena: it takes the arena of the scope by reference
 // with no throw, it holds no linear value by value, because the door calls it

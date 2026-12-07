@@ -39,6 +39,7 @@
 #include <foundation/core/Id.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
@@ -696,8 +697,8 @@ template <class Back, class Kind, ::fixy::os::RightSet Rights, class Brand>
                                 || std::same_as<WritePart, StreamWriteEnded<Brand>>);
         if constexpr (Shape::has_value) {
             using Value = typename Shape::value;
-            return has_parts && !::foundation::core::detail::names_brand(^^Value, ^^Brand)
-                && !::foundation::linear::is_linear_type(^^Value);
+            return has_parts
+                && ::foundation::core::LeavesScope<Value, Brand> && !::foundation::linear::is_linear_type(^^Value);
         } else {
             return has_parts;
         }

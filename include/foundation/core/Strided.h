@@ -219,6 +219,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/ScopeMint.h>
 
 #include <concepts>
 #include <cstddef>
@@ -2006,13 +2007,14 @@ using StridedIndexRange = detail::StridedIndexRange<Rank, Brand>;
 // The arguments of mint_strided_scope: a body that takes the branded view of
 // the scope with no throw, holds no linear value by value, stores no borrow
 // outside the scope (FrameGates of foundation/core/DoorGates.h), and gives a
-// value that does not hold the brand.  The mint calls the body, and a call is
-// no consume.
+// value that does not hold the brand (LeavesScope of
+// foundation/core/ScopeMint.h).  The mint calls the body, and a call is no
+// consume.
 template <class T, std::size_t Rank, class Body, class Brand>
 concept CanMintStridedScope =
     ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, BrandedStridedView<T, Rank, Brand>>
     && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>
-    && !detail::names_brand(^^std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, ^^Brand);
+    && LeavesScope<std::invoke_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, Brand>;
 
 // The arguments of the scope of a unique view: the arguments of
 // mint_strided_scope, and a result of the body that holds no borrow

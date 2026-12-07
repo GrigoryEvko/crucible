@@ -261,6 +261,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Scalar.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Instance.h>
 

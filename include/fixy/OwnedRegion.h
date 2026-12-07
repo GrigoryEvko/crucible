@@ -45,6 +45,7 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>

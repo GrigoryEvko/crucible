@@ -324,6 +324,36 @@ static_assert(::foundation::transfer::Sendable<StridedView<float const, 2> const
 static_assert(!::foundation::transfer::Shareable<StridedView<float, 2>>
               && !::foundation::transfer::Sendable<StridedView<float, 2> const&>);
 
+// The gate of a strided scope reads the captures of a closure that the body
+// gives, so it refuses a closure that keeps an index of the scope
+// (neg_strided_scope_returns_closure).  A closure that keeps the number of the
+// index leaves the scope.
+struct ReturnsIndexClosure final {
+    template <class Brand>
+    auto operator()(BrandedStridedView<int const, 1, Brand> view) const noexcept {
+        StridedIndex<1, Brand> const last = view.index(std::size_t{3}).expect("3 is below 4");
+        return [last]() noexcept { return last.coordinates().size(); };
+    }
+};
+struct ReturnsNumberClosure final {
+    template <class Brand>
+    auto operator()(BrandedStridedView<int const, 1, Brand> view) const noexcept {
+        StridedIndex<1, Brand> const last = view.index(std::size_t{3}).expect("3 is below 4");
+        std::size_t const count = last.coordinates().size();
+        return [count]() noexcept { return count; };
+    }
+};
+template <class Scope>
+consteval bool reads_closure_captures() {
+    return !CanMintStridedScope<int const, 1, ReturnsIndexClosure, Scope>
+        && CanMintStridedScope<int const, 1, ReturnsNumberClosure, Scope>;
+}
+consteval bool reads_closure_captures_of_a_scope() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return reads_closure_captures<Scope>();
+}
+static_assert(reads_closure_captures_of_a_scope());
+
 }  // namespace detail::strided_checks
 
 }  // namespace foundation::core

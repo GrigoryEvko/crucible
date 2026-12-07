@@ -49,6 +49,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <concepts>

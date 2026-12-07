@@ -1,9 +1,9 @@
 // The body of with_library gives a closure that holds a function of its
 // library, and the caller calls the closure after the scope closed the
-// library.  The type of a closure has no template argument, so the concept
-// of the door does not see the brand in it.  The rule brand-escape refuses
-// each result of a scope mint that holds its own scope brand, also in a
-// capture.
+// library.  The type of a closure has no template argument, but the concept
+// of the door (LibraryScopeResult, with LeavesScope of
+// foundation/core/ScopeMint.h) reads the captures of a closure, so the result
+// twin of the door refuses the body.
 
 #include <fixy/os/Loader.h>
 

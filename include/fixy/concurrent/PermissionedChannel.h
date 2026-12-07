@@ -92,9 +92,9 @@
 //     end by value, and gives the result of the body.  The handle type takes
 //     the scope brand of the call (CRUCIBLE_SCOPE_BRAND of foundation/
 //     Brand.h), so no code outside the body can spell it.  The rule
-//     brand-escape of the quarantine plugin refuses a result and an object of
-//     static or thread storage duration that holds the brand, and the gate of
-//     each door refuses at the type a result that names it (FrameResult of
+//     brand-escape of the quarantine plugin refuses an object of static or
+//     thread storage duration that holds the brand, and the gate of each door
+//     refuses at the type a result that holds it (FrameResult of
 //     foundation/core/Choice.h).  So a handle does not outlive the frame of
 //     its door, and each handle ends before its channel.  That gate is a
 //     constraint of each door, with no deleted twin: each candidate of a
@@ -162,6 +162,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>

@@ -70,6 +70,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Pointwise.h>
+#include <foundation/core/ScopeMint.h>
 
 #include <concepts>
 #include <cstddef>

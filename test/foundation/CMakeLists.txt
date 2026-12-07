@@ -3772,7 +3772,7 @@ foundation_neg_compile_test(neg_heap_scope_class_without_slab
   "required for the satisfaction of .SlabSizeClass<Class>. .with Class = \\(foundation::alloc::SizeClass\\)53"
   "neg_heap_scope_class_without_slab\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_result_names_brand
-  "the expression .!names_brand\\("
+  "required for the satisfaction of .LeavesScope<"
   "neg_heap_scope_result_names_brand\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_body_can_throw
   "the expression .is_nothrow_invocable_v<Body&&, foundation::heap::HeapScope<Brand>&>"
@@ -3787,9 +3787,8 @@ foundation_neg_compile_test(neg_heap_scope_block_in_static
   "KeepsBlock::operator\\(\\): kept"
   "holds a linear value, and the end of the process or of the thread ends it with no consume")
 foundation_neg_compile_test(neg_heap_scope_block_in_returned_closure
-  "a scope mint gives a result that holds its own scope brand"
-  "foundation::heap::mint_heap_scope: the result .anonymous.::ReturnsClosure::operator\\(\\)"
-  "this function gives back a borrow of the local block")
+  "no matching function for call to .mint_heap_scope\\(const foundation::core::Alloc&, .anonymous.::ReturnsClosure\\)."
+  "required for the satisfaction of .LeavesScope<")
 # The scope mint of foundation/permissions/Permission.h: it refuses the erased
 # brand and a tag with an effect row, also from the door of the tag, and the
 # key of a tag does not build outside the door that the tag names.
@@ -6826,9 +6825,11 @@ foundation_neg_compile_test(neg_core_strided_walk_other_scope
 foundation_neg_compile_test(neg_strided_scope_static_local
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
   "KeepsLastIndex::operator\\(\\): kept")
+# GCC gives no note of the constraint for this call, so the check file of
+# foundation/core/Strided.h pins the gate on the same closure.
 foundation_neg_compile_test(neg_strided_scope_returns_closure
-  "a scope mint gives a result that holds its own scope brand"
-  "foundation::core::mint_strided_scope: the result .anonymous.::ReturnsClosure::operator\\(\\)")
+  "no matching function for call to .mint_strided_scope\\(const foundation::core::StridedView<const int, 1>&, .anonymous.::ReturnsClosure\\)."
+  "template argument deduction/substitution failed")
 # The function of a walk and the body of a strided walk hold no linear value
 # by value: the walk calls them, and a call is no consume.
 foundation_neg_compile_test(neg_core_walk_map_linear_capture

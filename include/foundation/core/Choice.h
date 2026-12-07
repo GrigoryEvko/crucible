@@ -111,6 +111,7 @@
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Side.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
@@ -1849,15 +1850,15 @@ concept BorrowsNoPart = HoldsNoBorrow<Given>
                             ^^detail::borrow_root_t<Given>, detail::ReachesPart::owned);
 
 // A result of the body of a frame door (foundation/core/Frame.h): void, or a
-// value that holds no borrow, names no brand of the frame and fits a Record.
-// The door gives the value and the owner back in one Record, so the value
-// leaves the frame.  A unique borrow or a Ref of the frame in it would
-// outlive the frame, and so would a brand that proves something about the
-// frame.  A const value goes into the Record with no const.
+// value that holds no borrow, holds no value of the brand of the frame
+// (LeavesScope of foundation/core/ScopeMint.h) and fits a Record.  The door
+// gives the value and the owner back in one Record, so the value leaves the
+// frame.  A unique borrow or a Ref of the frame in it would outlive the frame,
+// and so would a brand that proves something about the frame.  A const value
+// goes into the Record with no const.
 template <class Given, class Brand>
-concept FrameResult =
-    std::is_void_v<Given>
-    || (HoldsNoBorrow<Given> && !detail::names_brand(^^Given, ^^Brand) && RecordElement<std::remove_cv_t<Given>>);
+concept FrameResult = std::is_void_v<Given>
+                   || (HoldsNoBorrow<Given> && LeavesScope<Given, Brand> && RecordElement<std::remove_cv_t<Given>>);
 
 namespace detail {
 

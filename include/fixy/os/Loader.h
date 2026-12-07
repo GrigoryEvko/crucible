@@ -81,6 +81,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 
@@ -219,14 +220,14 @@ using library_scope_value_t = typename LibraryScopeValue<std::invoke_result_t<Bo
 }  // namespace detail
 
 // A result of the body of with_library: void, or a value that holds no
-// borrow, names no brand of the scope and fits a Result.  The value leaves
-// the scope, and the end of the scope closes the library, so a function of
-// the library in it would name unmapped code (scope of a library).
+// borrow, holds no value of the brand of the scope (LeavesScope of
+// foundation/core/ScopeMint.h) and fits a Result.  The value leaves the scope,
+// and the end of the scope closes the library, so a function of the library in
+// it would name unmapped code (scope of a library).
 template <class Given, class Brand>
-concept LibraryScopeResult =
-    std::is_void_v<Given>
-    || (::foundation::core::HoldsNoBorrow<Given> && !::foundation::core::detail::names_brand(^^Given, ^^Brand)
-        && ::foundation::core::ChoicePayload<std::remove_cv_t<Given>>);
+concept LibraryScopeResult = std::is_void_v<Given>
+                          || (::foundation::core::HoldsNoBorrow<Given> && ::foundation::core::LeavesScope<Given, Brand>
+                              && ::foundation::core::ChoicePayload<std::remove_cv_t<Given>>);
 
 // The body of with_library: it takes the Library of the scope by a const
 // reference with no throw, its result leaves the scope, and it passes the two
