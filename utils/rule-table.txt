@@ -1208,6 +1208,9 @@ witness <foundation/core/SmallList.h> no-match | foundation::core::SmallList<int
 # constructor is private, and the stack is its friend.
 witness <foundation/core/WindowStack.h> private | foundation::core::WindowLoan<int, 4> | foundation::core::WindowLoan<int, 4>{forge::lvalue<foundation::core::WindowStack<int, 4>>(), forge::rvalue<unsigned long>()}
 witness <foundation/core/Reduce.h> private | foundation::core::GrainRange<foundation::core::GrainInputs::Run, 8, float, foundation::core::ViewMut<float, forge::brand>> | foundation::core::GrainRange<foundation::core::GrainInputs::Run, 8, float, foundation::core::ViewMut<float, forge::brand>>{forge::rvalue<foundation::core::View<float const>>(), forge::rvalue<foundation::core::View<float const>>(), forge::rvalue<foundation::core::GrainId>(), forge::rvalue<foundation::core::ViewMut<float, forge::brand>>()}
+# A count of a shift of a lane is below the width of the lane, so only
+# mint_shift_count makes one: its one constructor is private.
+witness <foundation/Simd.h> private | foundation::simd::ShiftCount<unsigned int> | foundation::simd::ShiftCount<unsigned int>{forge::rvalue<int>()}
 witness <foundation/core/Reduce.h> private | foundation::core::CheckedSegments<float, foundation::core::ViewMut<float, forge::brand>> | foundation::core::CheckedSegments<float, foundation::core::ViewMut<float, forge::brand>>{forge::rvalue<foundation::core::View<float const>>(), forge::rvalue<foundation::core::View<unsigned long const>>(), forge::rvalue<foundation::core::ElementCount>(), forge::rvalue<foundation::core::ViewMut<float, forge::brand>>()}
 # A walk of a SlotMap and its cursor come only from the map, so no state that
 # a caller holds becomes a walk over slots that it did not fill.

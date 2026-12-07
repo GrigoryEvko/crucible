@@ -1862,6 +1862,11 @@
       "constructor": "(?<!~)\\bSharedRegion\\("
     },
     {
+      "name": "neg_witness_simd_shiftcount_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bShiftCount\\("
+    },
+    {
       "name": "neg_witness_solewriterproof_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSoleWriterProof\\("
@@ -3000,6 +3005,10 @@
     {
       "type": "foundation::core::GrainRange<foundation::core::GrainInputs::Run, 8, float, foundation::core::ViewMut<float, forge::brand>>",
       "header": "foundation/core/Reduce.h"
+    },
+    {
+      "type": "foundation::simd::ShiftCount<unsigned int>",
+      "header": "foundation/Simd.h"
     },
     {
       "type": "foundation::core::CheckedSegments<float, foundation::core::ViewMut<float, forge::brand>>",
