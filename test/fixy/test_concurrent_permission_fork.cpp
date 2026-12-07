@@ -129,16 +129,17 @@ void test_bodies_are_copied_on_the_calling_thread_in_child_order() {
 
 // Two writers, each with its own write permission, read one view of a
 // shared configuration.  The fork joins before the body of the door
-// returns, so each child holds a reference to a view that outlives it.
+// returns, so each child holds a reference to a view that outlives it.  The
+// body mints the root of the fork itself: a capture of a root of the caller by
+// a reference that is not const could consume it, and the door refuses it.
 void test_fork_inside_the_door_of_a_read_view() {
     Atomic<int> left_done{0};
     Atomic<int> right_done{0};
 
-    auto whole = mint_permission_root<fork_tags::Whole>();
-    using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
-
     auto config_back = ::foundation::permissions::with_read_view(
-        mint_permission_root<fork_tags::Config>(), [&](auto const& config_view) noexcept {
+        mint_permission_root<fork_tags::Config>(), [&left_done, &right_done](auto const& config_view) noexcept {
+            auto whole = mint_permission_root<fork_tags::Whole>();
+            using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
             auto rebuilt = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
                 BgCtx{eff::testing::bg()}, std::move(whole),
                 [&config_view, &left_done](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {

@@ -182,7 +182,10 @@ namespace eff = ::foundation::effects;
 using HotFgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
 
 // A fork on the inline arm inside the door: the bodies run in child order
-// on this thread, and the foreground context needs no background effect.
+// on this thread, and the foreground context needs no background effect.  The
+// body mints the root of the fork itself: a capture of a root of the caller by
+// a reference that is not const could consume it, and the door refuses it.
+// The body also ends the rebuilt root, so its fresh brand stays in the body.
 void test_fork_inline_inside_the_door(::fixy::TestRunnerCtx const& test) {
     auto config_perm = mint_permission_root<ConfigData>();
 
@@ -190,11 +193,10 @@ void test_fork_inline_inside_the_door(::fixy::TestRunnerCtx const& test) {
     int left_seen_at = 0;
     int right_seen_at = 0;
 
-    auto whole = mint_permission_root<fork_tags::Whole>();
-    using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
-
-    auto [rebuilt, config_back] = with_read_view(std::move(config_perm), [&](auto const& cv) {
-        return mint_permission_fork_inline<fork_tags::Left, fork_tags::Right>(
+    auto config_back = with_read_view(std::move(config_perm), [&](auto const& cv) {
+        auto whole = mint_permission_root<fork_tags::Whole>();
+        using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
+        ::foundation::linear::drop(mint_permission_fork_inline<fork_tags::Left, fork_tags::Right>(
             eff::testing::foreground(), std::move(whole),
             [&cv, &order, &left_seen_at](WriteView<fork_tags::Left, WholeBrand> const&, HotFgCtx const&) noexcept {
                 (void)cv;
@@ -203,13 +205,12 @@ void test_fork_inline_inside_the_door(::fixy::TestRunnerCtx const& test) {
             [&cv, &order, &right_seen_at](WriteView<fork_tags::Right, WholeBrand> const&, HotFgCtx const&) noexcept {
                 (void)cv;
                 right_seen_at = ++order;
-            });
+            }));
     });
 
     CRUCIBLE_TEST_ASSERT(test, left_seen_at == 1);
     CRUCIBLE_TEST_ASSERT(test, right_seen_at == 2);
 
-    ::foundation::linear::drop(std::move(rebuilt));
     ::foundation::linear::drop(std::move(config_back));
 }
 
