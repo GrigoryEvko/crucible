@@ -1077,6 +1077,293 @@ bool function_carries_base_annotation(tree function, tree name, tree space) {
     return function_base_annotation(function, name, space) != NULL_TREE;
 }
 
+namespace {
+
+// The walk of the body of a member function for a store of an address of its
+// own object (stores_own_part): SELF is the parameter this.
+struct OwnPartWalk {
+    tree self = NULL_TREE;
+};
+
+// True when TARGET is a member of the object of SELF, through member accesses and
+// elements of the storage of that object, and not through a pointer member.
+bool is_own_member(tree target, tree self) {
+    bool has_field = false;
+    for (int depth = 0; target != NULL_TREE && depth < kTypeDepth; ++depth) {
+        target = tree_strip_any_location_wrapper(target);
+        if (TREE_CODE(target) == COMPONENT_REF) {
+            has_field = has_field || TREE_CODE(TREE_OPERAND(target, 1)) == FIELD_DECL;
+            target = TREE_OPERAND(target, 0);
+        } else if (TREE_CODE(target) == ARRAY_REF || CONVERT_EXPR_P(target) || TREE_CODE(target) == NON_LVALUE_EXPR
+                   || TREE_CODE(target) == VIEW_CONVERT_EXPR) {
+            target = TREE_OPERAND(target, 0);
+        } else if (TREE_CODE(target) == INDIRECT_REF) {
+            return has_field && tree_strip_nop_conversions(TREE_OPERAND(target, 0)) == self;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+// True when OBJECT is the object of SELF itself (*this) or a member of it.
+bool is_own_object(tree object, tree self) {
+    object = object != NULL_TREE ? tree_strip_any_location_wrapper(object) : NULL_TREE;
+    bool const is_whole = object != NULL_TREE && TREE_CODE(object) == INDIRECT_REF
+                       && tree_strip_nop_conversions(TREE_OPERAND(object, 0)) == self;
+    return object != NULL_TREE && (is_whole || is_own_member(object, self));
+}
+
+// True when CALLEE copies or moves a value of its class: a copy or move
+// constructor, or a copy or move assignment operator.  Such a call copies the
+// borrows of its source, and it borrows no storage of the source.
+bool is_copy_of_class(tree callee) {
+    return callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL
+        && (DECL_COPY_CONSTRUCTOR_P(callee) || DECL_MOVE_CONSTRUCTOR_P(callee)
+            || (DECL_ASSIGNMENT_OPERATOR_P(callee) && (copy_fn_p(callee) != 0 || move_fn_p(callee))));
+}
+
+// The value that the argument ARGUMENT of a call of CALLEE gives: the source
+// object for a copy of a class, which the call reads by a reference, and the
+// argument itself for each other call.
+tree given_value(tree callee, tree argument) {
+    tree const stripped = argument != NULL_TREE ? tree_strip_nop_conversions(argument) : NULL_TREE;
+    return is_copy_of_class(callee) && stripped != NULL_TREE && TREE_CODE(stripped) == ADDR_EXPR
+             ? TREE_OPERAND(stripped, 0)
+             : argument;
+}
+
+// The node of a walk_tree that gives an address of the object of this: the
+// parameter this as a value, or the address of the object or of a member of it.
+// A read of a member through this gives its value and no address, and a copy of
+// a member copies the borrows of the member, so the walk skips them.  A copy of
+// a temporary walks on, because the temporary can hold the address.
+tree find_own_address(tree* node, int* walk_subtrees, void* data) {
+    tree const self = static_cast<OwnPartWalk*>(data)->self;
+    tree const here = *node;
+    if (here == self || (TREE_CODE(here) == ADDR_EXPR && is_own_object(TREE_OPERAND(here, 0), self))) {
+        return here;
+    }
+    if (TREE_CODE(here) == INDIRECT_REF && tree_strip_nop_conversions(TREE_OPERAND(here, 0)) == self) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    if ((TREE_CODE(here) == CALL_EXPR || TREE_CODE(here) == AGGR_INIT_EXPR) && argument_count(here) > 0
+        && is_copy_of_class(cp_get_callee_fndecl_nofold(here))) {
+        tree const source = tree_strip_nop_conversions(argument_at(here, argument_count(here) - 1));
+        if (source != NULL_TREE && TREE_CODE(source) == ADDR_EXPR && is_own_object(TREE_OPERAND(source, 0), self)) {
+            *walk_subtrees = 0;
+        }
+    }
+    return NULL_TREE;
+}
+
+// True when the store of VALUE into TARGET keeps an address of the object of
+// this in a member of it whose type holds a borrow.
+bool is_own_part_store(tree target, tree value, OwnPartWalk& walk) {
+    return target != NULL_TREE && TREE_TYPE(target) != NULL_TREE && is_own_member(target, walk.self)
+        && holds_borrow(TREE_TYPE(target)) && value != NULL_TREE
+        && walk_tree_without_duplicates(&value, find_own_address, &walk) != NULL_TREE;
+}
+
+// The node of a walk_tree that stores an address of the object of this in a
+// member of it: an initialization or an assignment of the member, a constructor
+// of the member, or an assignment operator of the member.
+tree find_own_part_store(tree* node, int* /*walk_subtrees*/, void* data) {
+    OwnPartWalk& walk = *static_cast<OwnPartWalk*>(data);
+    tree const here = *node;
+    switch (TREE_CODE(here)) {
+        case INIT_EXPR:
+        case MODIFY_EXPR:
+            return is_own_part_store(TREE_OPERAND(here, 0), TREE_OPERAND(here, 1), walk) ? here : NULL_TREE;
+        case AGGR_INIT_EXPR:
+        case CALL_EXPR: {
+            // A constructor holds its object at argument 0 (is_built_object_argument),
+            // an assignment operator writes the object of argument 0 with argument
+            // 1, and a call with a slot of its result builds the slot.
+            int const count = argument_count(here);
+            tree const callee = cp_get_callee_fndecl_nofold(here);
+            bool const is_constructor = callee != NULL_TREE && DECL_CONSTRUCTOR_P(callee) && count > 0;
+            bool const is_assignment = callee != NULL_TREE && DECL_ASSIGNMENT_OPERATOR_P(callee) && count == 2;
+            bool const writes_argument = is_constructor || is_assignment;
+            tree const address = writes_argument ? tree_strip_nop_conversions(argument_at(here, 0)) : NULL_TREE;
+            tree const object = address != NULL_TREE && TREE_CODE(address) == ADDR_EXPR ? TREE_OPERAND(address, 0)
+                              : TREE_CODE(here) == AGGR_INIT_EXPR && !is_constructor    ? AGGR_INIT_EXPR_SLOT(here)
+                                                                                        : NULL_TREE;
+            for (int index = writes_argument ? 1 : 0; object != NULL_TREE && index < count; ++index) {
+                if (is_own_part_store(object, given_value(callee, argument_at(here, index)), walk)) {
+                    return here;
+                }
+            }
+            return NULL_TREE;
+        }
+        default:
+            return NULL_TREE;
+    }
+}
+
+// The walk of a template pattern of a member function (the pattern reading):
+// PATTERN is the function of the template, and INSTANCE is the class of the
+// instance whose member types the reading asks.
+struct PatternWalk {
+    tree pattern = NULL_TREE;
+    tree instance = NULL_TREE;
+};
+
+// The member of the instance with the name of the data member FIELD of the
+// pattern, or null.
+tree instance_member(tree field, const PatternWalk& walk) {
+    if (field == NULL_TREE || TREE_CODE(field) != FIELD_DECL || DECL_CONTEXT(field) != DECL_CONTEXT(walk.pattern)
+        || DECL_NAME(field) == NULL_TREE) {
+        return NULL_TREE;
+    }
+    tree const named = lookup_member(walk.instance, DECL_NAME(field), 0, false, tf_none);
+    return named != NULL_TREE && TREE_CODE(named) == FIELD_DECL ? named : NULL_TREE;
+}
+
+// The data member of the object of the pattern that TARGET names, through this
+// or alone, or null.  A member of a different object of the class gives null.
+tree pattern_field_of(tree target, const PatternWalk& walk) {
+    target = target != NULL_TREE ? tree_strip_any_location_wrapper(target) : NULL_TREE;
+    if (target != NULL_TREE && TREE_CODE(target) == COMPONENT_REF) {
+        tree const object = tree_strip_any_location_wrapper(TREE_OPERAND(target, 0));
+        bool const is_own = object != NULL_TREE && TREE_CODE(object) == INDIRECT_REF
+                         && tree_strip_nop_conversions(TREE_OPERAND(object, 0)) == DECL_ARGUMENTS(walk.pattern);
+        target = is_own ? TREE_OPERAND(target, 1) : NULL_TREE;
+    }
+    return target != NULL_TREE && TREE_CODE(target) == FIELD_DECL ? target : NULL_TREE;
+}
+
+// The node of a walk_tree of a value of a template pattern that can give an
+// address of its object: the parameter this, or a data member whose type in the
+// instance holds no borrow, as the owner that to(items_) lends.  A member that
+// holds a borrow, or a pointer member, gives a copy of its borrow, so the walk
+// skips it.  A member of a different object of the class names no part of this
+// one, so the walk reads only the object of the access.  The pattern binds no
+// reference in its tree, so the reading cannot tell an address of a member from
+// a read of its value (fail closed).
+tree find_pattern_address(tree* node, int* walk_subtrees, void* data) {
+    const PatternWalk& walk = *static_cast<PatternWalk*>(data);
+    tree const here = *node;
+    if (here == DECL_ARGUMENTS(walk.pattern)) {
+        return here;
+    }
+    tree const field = pattern_field_of(here, walk);
+    if (TREE_CODE(here) == COMPONENT_REF && field == NULL_TREE) {
+        *walk_subtrees = 0;
+        tree object = TREE_OPERAND(here, 0);
+        return walk_tree_without_duplicates(&object, find_pattern_address, data);
+    }
+    if (field == NULL_TREE) {
+        return NULL_TREE;
+    }
+    *walk_subtrees = 0;
+    tree const named = instance_member(field, walk);
+    bool const copies_borrow =
+        named != NULL_TREE && (holds_borrow(TREE_TYPE(named)) || POINTER_TYPE_P(TREE_TYPE(named)));
+    return named != NULL_TREE && !copies_borrow ? here : NULL_TREE;
+}
+
+// True when the store of VALUE into TARGET in a pattern keeps an address of the
+// object in a member whose type in the instance holds a borrow.
+bool is_pattern_own_part_store(tree target, tree value, PatternWalk& walk) {
+    tree const named = instance_member(pattern_field_of(target, walk), walk);
+    return named != NULL_TREE && holds_borrow(TREE_TYPE(named)) && value != NULL_TREE
+        && walk_tree_without_duplicates(&value, find_pattern_address, &walk) != NULL_TREE;
+}
+
+// The node of a walk_tree of the body of a pattern that stores an address of the
+// object in a member of it: an assignment of the member, as MODOP_EXPR keeps it
+// in a template, or a plain store.
+tree find_pattern_own_part_store(tree* node, int* /*walk_subtrees*/, void* data) {
+    PatternWalk& walk = *static_cast<PatternWalk*>(data);
+    tree const here = *node;
+    switch (TREE_CODE(here)) {
+        case MODOP_EXPR:
+            return is_pattern_own_part_store(TREE_OPERAND(here, 0), TREE_OPERAND(here, 2), walk) ? here : NULL_TREE;
+        case INIT_EXPR:
+        case MODIFY_EXPR:
+            return is_pattern_own_part_store(TREE_OPERAND(here, 0), TREE_OPERAND(here, 1), walk) ? here : NULL_TREE;
+        default:
+            return NULL_TREE;
+    }
+}
+
+// The node of a walk_tree that is the list of the member initializers of a
+// constructor.
+tree find_member_initializers(tree* node, int* /*walk_subtrees*/, void* /*data*/) {
+    return TREE_CODE(*node) == CTOR_INITIALIZER ? *node : NULL_TREE;
+}
+
+// True when the pattern of the member function FUNCTION, an instance of a member
+// of a class template that the unit has not instantiated yet, stores an address
+// of its object in a member whose type in the instance holds a borrow: a store
+// in the body, or a member initializer of a constructor, which the pattern keeps
+// as a list of a member and its value.  Complexity: two walks of the pattern.
+bool pattern_stores_own_part(tree function) {
+    tree const info = DECL_LANG_SPECIFIC(function) != nullptr ? DECL_TEMPLATE_INFO(function) : NULL_TREE;
+    tree const general = info != NULL_TREE ? most_general_template(TI_TEMPLATE(info)) : NULL_TREE;
+    tree const pattern = general != NULL_TREE ? DECL_TEMPLATE_RESULT(general) : NULL_TREE;
+    tree body = pattern != NULL_TREE ? DECL_SAVED_TREE(pattern) : NULL_TREE;
+    if (body == NULL_TREE) {
+        return false;
+    }
+    PatternWalk walk;
+    walk.pattern = pattern;
+    walk.instance = DECL_CONTEXT(function);
+    if (walk_tree_without_duplicates(&body, find_pattern_own_part_store, &walk) != NULL_TREE) {
+        return true;
+    }
+    tree const initializers = walk_tree_without_duplicates(&body, find_member_initializers, nullptr);
+    for (tree entry = initializers != NULL_TREE ? TREE_OPERAND(initializers, 0) : NULL_TREE; entry != NULL_TREE;
+         entry = TREE_CHAIN(entry)) {
+        if (is_pattern_own_part_store(TREE_PURPOSE(entry), TREE_VALUE(entry), walk)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The answer of stores_own_part for each member function that the unit read, by
+// the DECL_UID of the function that its clones copy: from its body, or from its
+// pattern until the unit reads the body of the instance.
+std::unordered_map<unsigned, bool> own_part_answers;
+
+// True when FUNCTION is a member function that the reading of stores_own_part
+// takes: a member function of an object that is no destructor.
+bool is_own_part_candidate(tree function) {
+    return function != NULL_TREE && TREE_CODE(function) == FUNCTION_DECL && DECL_IOBJ_MEMBER_FUNCTION_P(function)
+        && !DECL_DESTRUCTOR_P(function);
+}
+
+}  // namespace
+
+void note_own_part_body(tree function) {
+    if (!is_own_part_candidate(function) || DECL_CLONED_FUNCTION_P(function) || DECL_SAVED_TREE(function) == NULL_TREE
+        || !holds_borrow(DECL_CONTEXT(function))) {
+        return;
+    }
+    OwnPartWalk walk;
+    walk.self = DECL_ARGUMENTS(function);
+    tree body = DECL_SAVED_TREE(function);
+    own_part_answers[DECL_UID(function)] =
+        walk.self != NULL_TREE && walk_tree_without_duplicates(&body, find_own_part_store, &walk) != NULL_TREE;
+}
+
+bool stores_own_part(tree function) {
+    if (!is_own_part_candidate(function)) {
+        return false;
+    }
+    tree const origin = DECL_CLONED_FUNCTION_P(function) ? DECL_CLONED_FUNCTION(function) : function;
+    auto const found = own_part_answers.find(DECL_UID(origin));
+    if (found != own_part_answers.end()) {
+        return found->second;
+    }
+    bool const answer = holds_borrow(DECL_CONTEXT(origin)) && pattern_stores_own_part(origin);
+    own_part_answers[DECL_UID(origin)] = answer;
+    return answer;
+}
+
 bool is_std_move_cast(tree function) {
     static tree const move = get_identifier("move");
     static tree const forward = get_identifier("forward");
@@ -1472,6 +1759,11 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     checks_kept_answers = is_kept_check;
     front_end_parse_file = lang_hooks.parse_file;
     lang_hooks.parse_file = parse_and_walk;
+    // The fact of stores_own_part comes from each body before the front end
+    // releases it, so this event comes before the walks that read the fact.
+    register_callback(
+        plugin_info->base_name, PLUGIN_PRE_GENERICIZE,
+        [](void* gcc_data, void*) { note_own_part_body(static_cast<tree>(gcc_data)); }, nullptr);
     register_callback(plugin_info->base_name, PLUGIN_FINISH_UNIT, on_finish_unit, nullptr);
     register_callback(plugin_info->base_name, PLUGIN_FINISH, on_finish, nullptr);
     register_callback(plugin_info->base_name, PLUGIN_GGC_START, on_collection, nullptr);

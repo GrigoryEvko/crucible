@@ -1,0 +1,61 @@
+// An object whose constructor stores a borrow of a member of the object in a
+// different member holds a borrow of itself.  A copy of that borrow member read
+// after the end of the object is the kind stale-borrow: a constructor that stores
+// the borrow, and the constructor of a class template.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using ItemsRef = fc::Ref<Items const>;
+
+class Parts {
+    Items items_;
+
+public:
+    Parts() noexcept : items_{}, ref_{fc::erase_brand(fc::to(static_cast<Items const&>(items_)))} {}
+    Parts(Parts const&) = delete("the parts hold a Ref of their own member");
+    Parts(Parts&&) = delete("the parts hold a Ref of their own member");
+    ~Parts() = default;
+    ItemsRef ref_;
+};
+
+template <class Element>
+class PartsOf {
+    fc::HeapArray<Element> items_;
+
+public:
+    PartsOf() noexcept : items_{}, ref_{fc::erase_brand(fc::to(static_cast<fc::HeapArray<Element> const&>(items_)))} {}
+    PartsOf(PartsOf const&) = delete("the parts hold a Ref of their own member");
+    PartsOf(PartsOf&&) = delete("the parts hold a Ref of their own member");
+    ~PartsOf() = default;
+    ItemsRef ref_;
+};
+
+static unsigned long count_of(fc::Option<ItemsRef> const& kept) noexcept {
+    return kept.match([](ItemsRef ref) noexcept { return ref->size(); }, []() noexcept { return 0UL; });
+}
+
+unsigned long constructor_store() noexcept {
+    fc::Option<ItemsRef> outer{fc::none};
+    {
+        Parts parts{};
+        outer = fc::Option<ItemsRef>::some(parts.ref_);
+    }
+    return count_of(outer);
+}
+
+unsigned long template_constructor_store() noexcept {
+    fc::Option<ItemsRef> outer{fc::none};
+    {
+        PartsOf<int> parts{};
+        outer = fc::Option<ItemsRef>::some(parts.ref_);
+    }
+    return count_of(outer);
+}
+
+}  // namespace planted

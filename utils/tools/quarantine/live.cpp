@@ -1136,6 +1136,7 @@ struct Loan {
     bool is_erased = false;  // the borrow can name each object
     bool is_moved = false;  // a move took the owner to the place
     bool is_class_borrow = false;  // a borrow class that a door gave, as a View or a Ref, and no reference
+    bool is_self = false;  // a loan of an object that holds a borrow of itself (stores_own_part)
     unsigned closure = 0;  // the closure and the field of a capture
     unsigned field = 0;
     TypeSet route;
@@ -2345,6 +2346,24 @@ private:
         std::vector<int> found;
         tree parameter = type != NULL_TREE ? TYPE_ARG_TYPES(type) : NULL_TREE;
         long const part = part_index_of(callee);
+        // A constructor that stores an address of its own object in a member of
+        // it lends the object that it builds (stores_own_part).  The route of a
+        // class to itself is a copy of its borrows (make_route of route.cpp), so
+        // the loan is made here: a shared loan of the whole object, as a Ref of
+        // it names it.
+        bool const lends_built_object = is_constructor && stores_own_part(callee);
+        if (lends_built_object) {
+            int const place = place_of_pointee(built_object_address(call));
+            if (place != kNoPlace) {
+                Loan loan;
+                loan.place = place;
+                loan.named = place;
+                loan.source = LoanSource::call;
+                loan.is_class_borrow = true;
+                loan.is_self = true;
+                add_index(found, add_loan(std::move(loan)));
+            }
+        }
         for (int index = 0; index < argument_count(call); ++index) {
             tree parameter_type = parameter != NULL_TREE ? TREE_VALUE(parameter) : NULL_TREE;
             parameter = parameter != NULL_TREE ? TREE_CHAIN(parameter) : NULL_TREE;
@@ -5343,7 +5362,7 @@ private:
         Taking const closure_taking = taking_of_parameter(callee, closure_index, closure.held);
         for (int held : closure.loans) {
             bool const is_own_capture = loans_[held].source == LoanSource::capture && loans_[held].closure == own;
-            if (loans_[held].place == kNoPlace || is_own_capture) {
+            if (loans_[held].place == kNoPlace || is_own_capture || is_loan_of_captured_holder(closure, own, held)) {
                 continue;
             }
             for (const Binding& writer : writers) {
@@ -5352,6 +5371,26 @@ private:
                 }
             }
         }
+    }
+
+    // True when the loan HELD is a loan of an object that holds a borrow of itself
+    // (stores_own_part), and the closure CLOSURE, of the class OWN, captures that
+    // object.  The capture is the borrow of the object that the closure holds, and
+    // the loan of the object of itself comes only with it, so the loan judges no
+    // other end.  A closure that holds only a copy of the borrow member still
+    // judges it.  Complexity: the loans of the closure.
+    bool is_loan_of_captured_holder(const Argument& closure, unsigned own, int held) const {
+        if (!loans_[held].is_self) {
+            return false;
+        }
+        for (int capture : closure.loans) {
+            const Loan& known = loans_[capture];
+            if (known.source == LoanSource::capture && known.closure == own && known.place != kNoPlace
+                && places_.overlaps(known.place, loans_[held].place)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // The TYPE_UID of the class of the closure that ARGUMENT gives, or 0.

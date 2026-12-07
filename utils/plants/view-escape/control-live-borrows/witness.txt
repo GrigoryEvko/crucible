@@ -357,3 +357,12 @@ finding pointer_moves quarantine c-array-object src/pointer_moves.cpp:41:11 | li
 compile member_pointees src/member_pointees.cpp
 flag member_pointees -freflection
 exit member_pointees pass
+
+# In the unit own_parts a constructor stores a borrow of a member of its object in a
+# different member, so the object holds a borrow of itself, and each use of the
+# borrow comes while the object lives: a read of the member, a copy that ends
+# before the object, a read after a call that changes a different member, and a
+# closure that captures the object beside a callee that changes the object.
+compile own_parts src/own_parts.cpp
+flag own_parts -freflection
+exit own_parts pass

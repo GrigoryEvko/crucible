@@ -1131,3 +1131,15 @@ error member_pointees src/member_pointees.cpp:95 | this use reads items after a 
 error member_pointees src/member_pointees.cpp:102 | this use reads items after a call of planted::take with items, which can move it
 error member_pointees src/member_pointees.cpp:109 | this use reads holder.target after a call of planted::move_ref_target with holder, which can move the object behind holder.target
 error member_pointees src/member_pointees.cpp:109 | this use reads items after a call of planted::move_ref_target with holder, which can move the object behind holder.target
+
+# In the unit own_parts a constructor stores a borrow of a member of its object in a
+# different member, so the object holds a borrow of itself.  A copy of the borrow
+# member read after the end of the object is the kind stale-borrow, for a class and
+# for a class template.
+compile own_parts src/own_parts.cpp
+flag own_parts -freflection
+exit own_parts fail
+finding own_parts view-escape stale-borrow src/own_parts.cpp:49:21 | borrow of parts in outer after the end of the scope of parts
+finding own_parts view-escape stale-borrow src/own_parts.cpp:58:21 | borrow of parts in outer after the end of the scope of parts
+error own_parts src/own_parts.cpp:49 | this use reads a borrow of parts in outer after the end of the scope of parts
+error own_parts src/own_parts.cpp:58 | this use reads a borrow of parts in outer after the end of the scope of parts

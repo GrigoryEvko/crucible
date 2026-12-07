@@ -2649,6 +2649,26 @@ inline bool is_built_object_argument(tree callee, int index) {
     return index == 0 && callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL && DECL_CONSTRUCTOR_P(callee);
 }
 
+// True when the member function FUNCTION, a constructor or another member of an
+// object, stores an address of its own object, or of a member of it, in a member
+// of that object whose type holds a borrow (the parts of this).  The object then
+// holds a borrow of itself, as the result of a member door of the object does,
+// so a copy of that member reads the object.  The families live borrow and
+// borrow route read such a call as a call that lends its object.  The front end
+// releases the body of a function after its genericize, so the event of each
+// body records its answer (note_own_part_body).  A member of a class template
+// that the unit instantiates after the call reads its pattern.  A member with no
+// body and no pattern in the unit stores no address of its object (fail open).
+bool stores_own_part(tree function);
+void note_own_part_body(tree function);
+
+// The address of the object that the constructor call CALL builds: argument 0 of
+// a CALL_EXPR, or the address of the slot of an AGGR_INIT_EXPR, whose argument 0
+// is a placeholder until simplify_aggr_init_expr of gcc/cp/semantics.cc.
+inline tree built_object_address(tree call) {
+    return TREE_CODE(call) == AGGR_INIT_EXPR ? build_fold_addr_expr(AGGR_INIT_EXPR_SLOT(call)) : argument_at(call, 0);
+}
+
 // True when FUNCTION is a function of the global namespace of a library
 // header named NAME.
 inline bool is_library_function(tree function, tree name) {

@@ -1,0 +1,62 @@
+// An object whose constructor stores a borrow of a member of the object in a
+// different member holds a borrow of itself, and each use of that borrow comes
+// while the object lives: a read of the member, a copy that ends before the
+// object, a read after a call that changes a different member, and a closure
+// that captures the object beside a callee that changes the object.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using ItemsRef = fc::Ref<Items const>;
+
+class Parts {
+    Items items_;
+
+public:
+    Parts() noexcept : items_{}, ref_{fc::erase_brand(fc::to(static_cast<Items const&>(items_)))} {}
+    Parts(Parts const&) = delete("the parts hold a Ref of their own member");
+    Parts(Parts&&) = delete("the parts hold a Ref of their own member");
+    ~Parts() = default;
+    void tick() noexcept { ++count_; }
+    ItemsRef ref_;
+    int count_ = 0;
+};
+
+template <class Body>
+unsigned long tick_and_run(Parts& parts, Body&& body) noexcept {
+    parts.tick();
+    return body();
+}
+
+unsigned long read_while_alive() noexcept {
+    Parts parts{};
+    return parts.ref_->size();
+}
+
+unsigned long copy_ends_first() noexcept {
+    Parts parts{};
+    unsigned long read = 0;
+    {
+        fc::Option<ItemsRef> const outer = fc::Option<ItemsRef>::some(parts.ref_);
+        read = outer.match([](ItemsRef ref) noexcept { return ref->size(); }, []() noexcept { return 0UL; });
+    }
+    return read;
+}
+
+unsigned long read_after_a_change() noexcept {
+    Parts parts{};
+    parts.tick();
+    return parts.ref_->size();
+}
+
+unsigned long closure_beside_a_change() noexcept {
+    Parts parts{};
+    return tick_and_run(parts, [&parts]() noexcept { return parts.ref_->size(); });
+}
+
+}  // namespace planted
