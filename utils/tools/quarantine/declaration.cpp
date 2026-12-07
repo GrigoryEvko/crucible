@@ -384,7 +384,12 @@
 //     rule then fails closed.  The rule reads the type of each alias,
 //     variable and data member, and the return type and each parameter that a
 //     function takes by value, in code that no template holds.  It reads the
-//     files of include/ and src/ (kPaddedListDirectories).  The argument
+//     files of the base: include/foundation/, include/fixy/, src/foundation/
+//     and src/fixy/ (kPaddedListDirectories).  Each list template of the base
+//     refuses a longer list in its body (PaddedListFits of
+//     foundation/core/Scalar.h), and outside the base the rule quarantine
+//     refuses a C array and a list of std.  So the rule reads the C arrays and
+//     the lists of std of the base, which no C++ form reaches.  The argument
 //     padded-list-limit gives the threshold: the error threshold of the row
 //     padded-list of utils/registry.txt.  For each element type that has a
 //     padding bit, the longest list in the declared type is a line of the
@@ -403,9 +408,7 @@
 //     because GCC does not instantiate the class.  A unit with no object of
 //     the list writes no store for it (decision 5 of
 //     misc/01_10_2026_quarantine.md).
-//     A quarantined file gives its line in each unit that completes the
-//     type.  A base file gives its line only in its sentinel unit (the
-//     scope).
+//     A base file gives its line only in its sentinel unit (the scope).
 
 #include "plugin.h"
 
@@ -4111,7 +4114,8 @@ void on_finish_function_property(void* gcc_data, void*) {
 // ── The rule padded-list ────────────────────────────────────────────────
 
 // The headers and the sources of the rule padded-list.
-constexpr const char* kPaddedListDirectories[] = {"include/", "src/"};
+constexpr const char* kPaddedListDirectories[] = {"include/foundation/", "include/fixy/", "src/foundation/",
+                                                  "src/fixy/"};
 
 // True when a list of COUNT elements gives a line: more elements than the
 // threshold of the argument padded-list-limit (the rulepadded-list).

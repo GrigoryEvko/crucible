@@ -17,7 +17,7 @@
 # In the mode error, each line other than a record is an error.  The
 # quarantined unit test/other.cpp includes the header, and it is not the
 # sentinel unit, so it gives no line.
-compile sentinel src/lists.cpp sentinel=include/fixy/Lists.h stage=c
+compile sentinel src/fixy/lists.cpp sentinel=include/fixy/Lists.h stage=c
 exit sentinel pass
 judge sentinel
 finding sentinel padded-list padded-alias include/fixy/Lists.h:28:7 | plant::PaddedList: plant::Padded \| count=64 holes=56
@@ -32,13 +32,13 @@ finding sentinel padded-list padded-member include/fixy/Lists.h:43:31 | plant::t
 finding sentinel process-wide-state unmarked-static include/fixy/Lists.h:43:31 | plant::table
 finding sentinel padded-list padded-return include/fixy/Lists.h:45:31 | plant::make_list(): plant::Padded \| count=90 holes=56
 finding sentinel padded-list padded-parameter include/fixy/Lists.h:47:13 | plant::take_list(std::array<plant::Padded, 91>) parameter 1: plant::Padded \| count=91 holes=56
-finding sentinel padded-list padded-member src/lists.cpp:7:15 | (anonymous namespace)::source_table: plant::Padded \| count=200 holes=56
-finding sentinel process-wide-state unmarked-static src/lists.cpp:7:15 | (anonymous namespace)::source_table
-finding sentinel padded-list padded-member src/lists.cpp:10:15 | (anonymous namespace)::inner::inner_table: plant::Padded \| count=100 holes=56
-finding sentinel process-wide-state unmarked-static src/lists.cpp:10:15 | (anonymous namespace)::inner::inner_table
-finding sentinel padded-list padded-member src/lists.cpp:23:15 | planted_c_table: plant::Padded \| count=72 holes=56
-finding sentinel process-wide-state unmarked-static src/lists.cpp:23:15 | planted_c_table
-compile error src/lists.cpp sentinel=include/fixy/Lists.h mode=error findings=sentinel errors=sentinel
+finding sentinel padded-list padded-member src/fixy/lists.cpp:7:15 | (anonymous namespace)::source_table: plant::Padded \| count=200 holes=56
+finding sentinel process-wide-state unmarked-static src/fixy/lists.cpp:7:15 | (anonymous namespace)::source_table
+finding sentinel padded-list padded-member src/fixy/lists.cpp:10:15 | (anonymous namespace)::inner::inner_table: plant::Padded \| count=100 holes=56
+finding sentinel process-wide-state unmarked-static src/fixy/lists.cpp:10:15 | (anonymous namespace)::inner::inner_table
+finding sentinel padded-list padded-member src/fixy/lists.cpp:23:15 | planted_c_table: plant::Padded \| count=72 holes=56
+finding sentinel process-wide-state unmarked-static src/fixy/lists.cpp:23:15 | planted_c_table
+compile error src/fixy/lists.cpp sentinel=include/fixy/Lists.h mode=error findings=sentinel errors=sentinel
 exit error fail
 compile plain test/other.cpp stage=c
 exit plain pass

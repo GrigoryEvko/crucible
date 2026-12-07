@@ -1,0 +1,7 @@
+# A padded list in a product header gives no finding of the rule padded-list,
+# because the rule reads only the files of the base.  The rule quarantine
+# gives the object of std::array a line.
+compile unit test/store.cpp stage=c
+exit unit pass
+judge unit
+finding unit quarantine std-object include/crucible/Store.h:13:29 | std::array
