@@ -375,6 +375,24 @@ static_assert(first_type_argument_(^^HoldsNumber) == std::meta::info{});
 // and its resource, passes the check.
 static_assert(type_parts_v<ReferenceRef>.is_borrow && type_parts_v<StatedNumberRef<Descriptor>>.is_borrow);
 
+// The read of a state that releases nothing gives the answer of the concept
+// ReleasesNothing of foundation/core/Owner.h, which selects the trivial end of
+// a core: a state that states the member or inherits it releases nothing, and
+// a state with a private member or no member releases.
+struct StatesReleasesNothing {
+    static constexpr bool releases_nothing = true;
+};
+struct InheritsReleasesNothing : StatesReleasesNothing {};
+struct HidesReleasesNothing {
+private:
+    static constexpr bool releases_nothing = true;
+};
+struct StatesNoRelease {};
+static_assert(releases_nothing_(^^StatesReleasesNothing) && ReleasesNothing<StatesReleasesNothing>);
+static_assert(releases_nothing_(^^InheritsReleasesNothing) && ReleasesNothing<InheritsReleasesNothing>);
+static_assert(!releases_nothing_(^^HidesReleasesNothing) && !ReleasesNothing<HidesReleasesNothing>);
+static_assert(!releases_nothing_(^^StatesNoRelease) && !ReleasesNothing<StatesNoRelease>);
+
 }  // namespace foundation::core::detail::type_parts_checks
 
 // A class outside the base that states an owner mark or refers_deep{} gives no

@@ -973,20 +973,13 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     parts.refers_static = refers_static && is_of_the_base;
 }
 
-// True when the state of a core states releases_nothing as true
-// (ReleasesNothing of foundation/core/Owner.h).  The read takes the public
-// static member itself, so it reads no template that a unit can specialize and
-// no private state.
+// True when the state of a core states releases_nothing as true.  The read is
+// the concept ReleasesNothing of foundation/core/Owner.h, which selects the
+// trivial end of the core, so the two reads give one answer: a member that the
+// state inherits counts, and a private member does not.  No unit can
+// specialize a concept.
 [[nodiscard]] consteval bool releases_nothing_(std::meta::info state) {
-    std::meta::access_context const in_public = std::meta::access_context::unprivileged();
-    std::vector<std::meta::info> const members = std::meta::static_data_members_of(state, in_public);
-    for (std::size_t index = 0; index < members.size(); ++index) {
-        std::meta::info const member = members[index];
-        if (::foundation::reflect::has_identifier_named(member, "releases_nothing")) {
-            return std::meta::extract<bool>(member);
-        }
-    }
-    return false;
+    return std::meta::extract<bool>(std::meta::substitute(^^ReleasesNothing, {state}));
 }
 
 // True when one of the bases is a public OwnerCore whose state owns its
