@@ -133,8 +133,10 @@ private:
 // The identity of an entry on the wire: the kind and the width of its
 // hash, and the digest.  A default key has a zero digest, which no entry
 // carries.  The digest is bytes, so the key has no padding and its image
-// is its 34 bytes in memory.
-class[[= ::fixy::derive_protocol{}]] FederationKey final {
+// is its 34 bytes in memory.  Each image whose kind and width name an
+// enumerator is a key, a zero or a sentinel digest too, so decode can build
+// one (decodes_each_image), and the reader of a header tests the digest.
+class[[= ::fixy::derive_protocol{}]][[= ::fixy::decodes_each_image{}]] FederationKey final {
 public:
     constexpr FederationKey() noexcept = default;
 

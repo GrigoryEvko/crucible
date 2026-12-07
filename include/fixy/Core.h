@@ -150,6 +150,7 @@ using ::foundation::reflect::pack_unique_v;
 // the marks of a class and of a member.  equal of a View, of a text and of a
 // value is one overload set, as is order.  fixy/Protocol.h gives the upper
 // part: hash, encode, decode and format of a value.
+using ::foundation::core::decodes_each_image;
 using ::foundation::core::derive_protocol;
 using ::foundation::core::equal_parts;
 using ::foundation::core::Equatable;

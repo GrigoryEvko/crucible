@@ -31,6 +31,7 @@ using ::foundation::core::bit_cast;
 using ::foundation::core::decode;
 using ::foundation::core::DecodeFault;
 using ::foundation::core::DecodeRefusal;
+using ::foundation::core::decodes_each_image;
 using ::foundation::core::derive_protocol;
 using ::foundation::core::Digest;
 using ::foundation::core::encode;
@@ -56,8 +57,9 @@ enum class Phase : std::uint8_t {
     other = 7,
 };
 
-// A strong id with a private word, as the strong ids of the product are.
-class[[= derive_protocol{}]] Ticket {
+// A strong id with a private word, as the strong ids of the product are.  Each
+// word is an id, so the class states that decode builds one from each image.
+class[[= derive_protocol{}]][[= decodes_each_image{}]] Ticket {
 public:
     constexpr Ticket() noexcept = default;
     constexpr explicit Ticket(std::uint32_t word) noexcept : word_{word} {}

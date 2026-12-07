@@ -207,12 +207,13 @@ enum class TrainingPhase : uint8_t {
 // The check file of this header finds each class that this macro and
 // CRUCIBLE_STRONG_HASH write, and it holds each one to the size of its word.
 // Each class takes the hash, the byte codec and the format of the Protocol
-// family from its one word (fixy::derive_protocol).
+// family from its one word (fixy::derive_protocol).  Each word is an
+// identifier, so decode builds one from each image (fixy::decodes_each_image).
 //
 // Word is an unsigned integer type.  Its largest value is the none value.
 
 #define CRUCIBLE_STRONG_ID(Name, Word)                                                         \
-    struct[[= ::fixy::derive_protocol{}]] Name {                                               \
+    struct[[= ::fixy::derive_protocol{}]][[= ::fixy::decodes_each_image{}]] Name {             \
     private:                                                                                   \
         /* Private, so the explicit constructor is the only way in. A public */                \
         /* field would let a plain assignment bypass it and rewrite an */                      \
@@ -547,9 +548,10 @@ private:
 
 // Distinct hash types that cannot be passed for one another. Zero means unset.
 // Arithmetic is absent for the same reason as on the index types above.
+// Each word is a hash, so decode builds one from each image.
 
 #define CRUCIBLE_STRONG_HASH(Name)                                                                \
-    struct[[= ::fixy::derive_protocol{}]] Name {                                                  \
+    struct[[= ::fixy::derive_protocol{}]][[= ::fixy::decodes_each_image{}]] Name {                \
     private:                                                                                      \
         uint64_t v;                                                                               \
                                                                                                   \

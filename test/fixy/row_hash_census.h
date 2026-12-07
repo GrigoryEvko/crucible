@@ -1307,6 +1307,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::local_part,
      "the annotation of a member whose value is local to one process: it holds nothing"},
     {^^::foundation::core::pad_part, "the annotation of a member of explicit padding: it holds nothing"},
+    {^^::foundation::core::decodes_each_image,
+     "the annotation of a class whose each image is a value, so decode can write its parts: it holds nothing"},
     {^^::foundation::core::equal_parts,
      "the annotation of a class whose own == compares each part with equal: it holds nothing"},
     {^^::foundation::core::ieee_equality,

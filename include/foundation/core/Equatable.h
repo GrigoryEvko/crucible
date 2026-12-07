@@ -113,6 +113,14 @@ struct local_part final {};
 // The annotation of a member of explicit padding.  Each byte of it is zero.
 struct pad_part final {};
 
+// The annotation of a class of the Protocol family whose parts take each
+// value of their images: each image that passes the checks of its parts is a
+// value of the class.  decode of foundation/core/Protocol.h writes the parts of
+// a class and calls no constructor of it.  So a class with a part that is not
+// public, or with a user-provided constructor, states this mark, or decode
+// refuses the class: such a door can hold a claim that decode does not read.
+struct decodes_each_image final {};
+
 // The annotation of a class whose own == compares each of its parts with
 // equal, so a float part compares by the float rule: Option, Result, OneOf,
 // Record, FixedArray, HeapArray, FixedList and the wrappers of fixy that

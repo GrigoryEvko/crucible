@@ -340,8 +340,10 @@ using Quotient = typename detail::CombinedUnit<Left, Right, detail::UnitOperatio
 
 }  // namespace unit
 
+// An amount of the unit UnitTag.  Each value of Rep is an amount, so decode of
+// the Protocol family builds one from each image (decodes_each_image).
 template <QuantityUnit UnitTag, Arithmetic Rep>
-class[[= derive_protocol{}]] Quantity final {
+class[[= derive_protocol{}]][[= decodes_each_image{}]] Quantity final {
     Rep value_{};
 
 public:
