@@ -258,10 +258,19 @@ public:
     [[nodiscard]] friend constexpr vec operator^(vec a, vec b) noexcept { return vec{a.v_ ^ b.v_}; }
     [[nodiscard]] friend constexpr vec operator~(vec a) noexcept { return vec{~a.v_}; }
     [[nodiscard]] friend constexpr vec operator-(vec a) noexcept { return unwrap_(-wrap_(a)); }
-    [[nodiscard]] friend constexpr vec operator<<(vec a, int s) noexcept { return vec{a.v_ << s}; }
-    [[nodiscard]] friend constexpr vec operator>>(vec a, int s) noexcept { return vec{a.v_ >> s}; }
-    [[nodiscard]] friend constexpr vec operator<<(vec a, vec s) noexcept { return vec{a.v_ << s.v_}; }
-    [[nodiscard]] friend constexpr vec operator>>(vec a, vec s) noexcept { return vec{a.v_ >> s.v_}; }
+
+    // A vec has no shift operator.  A count at or past the width of a lane is
+    // undefined in C++, and each ISA level gives it other bits.  The shifts
+    // are the doors of the shifts below, whose count is a constant or a
+    // ShiftCount.
+    friend vec operator<<(vec a, int count) = delete("a shift count can reach the width of a lane: use shift_left<S> "
+                                                     "or shift_left with a ShiftCount of mint_shift_count");
+    friend vec operator>>(vec a, int count) = delete("a shift count can reach the width of a lane: use shift_right<S> "
+                                                     "or shift_right with a ShiftCount of mint_shift_count");
+    friend vec operator<<(vec a, vec counts) = delete("a lane of the counts can reach the width of a lane: use "
+                                                      "shift_left with one ShiftCount");
+    friend vec operator>>(vec a, vec counts) = delete("a lane of the counts can reach the width of a lane: use "
+                                                      "shift_right with one ShiftCount");
 
     [[nodiscard]] friend constexpr mask_type operator==(vec a, vec b) noexcept { return mask_type{a.v_ == b.v_}; }
     [[nodiscard]] friend constexpr mask_type operator!=(vec a, vec b) noexcept { return mask_type{a.v_ != b.v_}; }
@@ -512,6 +521,125 @@ template <typename To, typename From>
     } && (sizeof(typename To::raw_type) == sizeof(typename From::raw_type))
 [[nodiscard]] constexpr To bit_cast(From value) noexcept {
     return To{__builtin_bit_cast(typename To::raw_type, value.raw())};
+}
+
+// Shifts.  A shift of a lane by a count at or past the width of the lane is
+// undefined in C++, and the vector shift of GCC then gives other bits at each
+// ISA level: an arithmetic shift of a lane of 64 bits by 64 gave the lane, 0
+// and -1 at x86-64, x86-64-v3 and x86-64-v4.  So each shift takes a count
+// that is below the width of the lane by its type: a constant count of a
+// template argument, or a ShiftCount, which one checked mint makes from a
+// count of run time.  A vector of counts, one for each lane, has no door,
+// because no type bounds each lane of it.
+//
+//   shift_left<S>(v), shift_right<S>(v)       a constant count S
+//   rotate_left<S>(v)                         a rotation of unsigned lanes, 0 < S
+//   mint_shift_count<E>(count)                the ShiftCount of a lane type E,
+//                                             or no value for a count out of range
+//   shift_left(v, count), shift_right(v, count)
+//                                             the count of a ShiftCount
+//
+// A left shift computes in the unsigned type of the lane, so a signed lane
+// wraps.  A right shift of a signed lane copies its sign bit, and of an
+// unsigned lane shifts in zero.
+
+// A lane type that a shift takes: an integer other than bool.
+template <typename ElementType>
+concept ShiftLane = std::integral<ElementType> && !std::is_same_v<ElementType, bool>;
+
+// The bits of one lane of the type ElementType.
+template <typename ElementType>
+inline constexpr int lane_bits = static_cast<int>(8 * sizeof(ElementType));
+
+// True for a constant count that a shift of a lane of ElementType takes.
+template <int Count, typename ElementType>
+concept ShiftCountOf = ShiftLane<ElementType> && Count >= 0 && Count < lane_bits<ElementType>;
+
+template <ShiftLane ElementType>
+class ShiftCount;
+
+template <typename ElementType>
+    requires ShiftLane<ElementType>
+[[nodiscard]] constexpr core::Option<ShiftCount<ElementType>> mint_shift_count(int count) noexcept;
+
+// A count of a shift of a lane of ElementType, from 0 to the bits of the lane
+// less one.  Only mint_shift_count makes one, with the check of the range.
+template <ShiftLane ElementType>
+class ShiftCount final {
+public:
+    [[nodiscard]] constexpr int raw() const noexcept { return count_; }
+
+private:
+    template <typename Element>
+        requires ShiftLane<Element>
+    friend constexpr core::Option<ShiftCount<Element>> mint_shift_count(int count) noexcept;
+
+    constexpr explicit ShiftCount(int count) noexcept : count_{count} {}
+
+    int count_ = 0;
+};
+
+// The ShiftCount of count for a lane of ElementType, or no value when count
+// is negative or not below the bits of the lane.  The count comes from run
+// time, so the mint checks it one time, and each shift with it checks
+// nothing.
+template <typename ElementType>
+    requires ShiftLane<ElementType>
+[[nodiscard]] constexpr core::Option<ShiftCount<ElementType>> mint_shift_count(int count) noexcept {
+    if (count < 0 || count >= lane_bits<ElementType>) return core::none;
+    return core::Option<ShiftCount<ElementType>>::some(ShiftCount<ElementType>{count});
+}
+
+namespace detail {
+
+// The lanes of value shifted left by count, in the unsigned type of the lane.
+template <typename ElementType, int Lanes>
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> shift_lanes_left_(vec<ElementType, Lanes> value,
+                                                                                  int count) noexcept {
+    using Raw = typename vec<ElementType, Lanes>::raw_type;
+    using Wrap = wrap_vector_t<ElementType, Lanes>;
+    return vec<ElementType, Lanes>{__builtin_bit_cast(Raw, __builtin_bit_cast(Wrap, value.raw()) << count)};
+}
+
+}  // namespace detail
+
+// The lanes of value shifted left by the constant Count.
+template <int Count, typename ElementType, int Lanes>
+    requires ShiftCountOf<Count, ElementType>
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> shift_left(vec<ElementType, Lanes> value) noexcept {
+    return detail::shift_lanes_left_(value, Count);
+}
+
+// The lanes of value shifted right by the constant Count.
+template <int Count, typename ElementType, int Lanes>
+    requires ShiftCountOf<Count, ElementType>
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> shift_right(vec<ElementType, Lanes> value) noexcept {
+    return vec<ElementType, Lanes>{value.raw() >> Count};
+}
+
+// The lanes of value shifted left by the count of a ShiftCount.
+template <typename ElementType, int Lanes>
+    requires ShiftLane<ElementType>
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> shift_left(vec<ElementType, Lanes> value,
+                                                                           ShiftCount<ElementType> count) noexcept {
+    return detail::shift_lanes_left_(value, count.raw());
+}
+
+// The lanes of value shifted right by the count of a ShiftCount.
+template <typename ElementType, int Lanes>
+    requires ShiftLane<ElementType>
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> shift_right(vec<ElementType, Lanes> value,
+                                                                            ShiftCount<ElementType> count) noexcept {
+    return vec<ElementType, Lanes>{value.raw() >> count.raw()};
+}
+
+// The unsigned lanes of value turned left by the constant Count: each bit
+// that leaves the top of a lane comes back at its bottom.  A count of zero is
+// refused, because its right half would shift by the width of the lane.
+template <int Count, typename ElementType, int Lanes>
+    requires ShiftCountOf<Count, ElementType> && std::unsigned_integral<ElementType> && (Count > 0)
+[[nodiscard]] CRUCIBLE_INLINE constexpr vec<ElementType, Lanes> rotate_left(vec<ElementType, Lanes> value) noexcept {
+    return shift_left<Count>(value) | shift_right<lane_bits<ElementType> - Count>(value);
 }
 
 // The lane counts of a lookup in a table of 16 bytes: one register of 16,

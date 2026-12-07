@@ -65,6 +65,12 @@ foundation_test(test_simd_reduction_limits)
 # the limits of each lane type.  In the preset ubsan-strict, a signed overflow
 # ends the test.
 foundation_test(test_simd_operator_limits)
+# The shifts of foundation/Simd.h for each count of each lane type against the
+# scalar shift, and the refusals of mint_shift_count.  The digest of the
+# results is the same at each x86 level.
+foundation_test(test_simd_shift)
+target_link_libraries(test_simd_shift PRIVATE fixy)
+set_property(TEST test_simd_shift APPEND PROPERTY LABELS output_digest)
 # lookup_nibbles of foundation/Simd.h against a scalar loop, for each of the
 # 256 index bytes in each lane, at 16, 32 and 64 lanes.  The Debug build runs
 # the generic shuffle, and the Release build runs vpshufb of AVX2 and of
@@ -8206,6 +8212,18 @@ foundation_neg_compile_test(neg_signature_traits_of_a_non_function
 foundation_neg_compile_test(neg_simd_iota_of_a_scalar
   "In instantiation of .constexpr V foundation::simd::target_[a-z0-9]+::iota_v\\(\\) \\[with V = int\\]."
   ".int. is not a class, struct, or union type")
+foundation_neg_compile_test(neg_simd_shift_operator_by_a_count
+  "use of deleted function .foundation::simd::target_[a-z0-9]+::vec<long int, 4> foundation::simd::target_[a-z0-9]+::operator>>\\(vec<long int, 4>, int\\)."
+  "a shift count can reach the width of a lane: use shift_right<S>")
+foundation_neg_compile_test(neg_simd_shift_by_the_lane_width
+  "no matching function for call to .shift_right<64>\\(foundation::simd::target_[a-z0-9]+::u64x4\\)."
+  "required for the satisfaction of .ShiftCountOf<Count, ElementType>. \\[with Count = 64; ElementType = long unsigned int\\]")
+foundation_neg_compile_test(neg_simd_shift_count_of_a_float
+  "no matching function for call to .mint_shift_count<float>\\(int\\)."
+  "required for the satisfaction of .ShiftLane<ElementType>. \\[with ElementType = float\\]")
+foundation_neg_compile_test(neg_simd_shift_count_of_a_bool
+  "no matching function for call to .mint_shift_count<bool>\\(int\\)."
+  "required for the satisfaction of .ShiftLane<ElementType>. \\[with ElementType = bool\\]")
 
 # ── The interaction nets of foundation/algebra/net ────────────────────
 #

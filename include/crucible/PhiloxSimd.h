@@ -54,8 +54,8 @@ philox_batch8(::foundation::simd::u32x8 ctr0, ::foundation::simd::u32x8 ctr1, ::
         // recovers.
         const u64x8 prod0 = u64x8(ctr0) * u64x8(m0);
         const u64x8 prod1 = u64x8(ctr2) * u64x8(m1);
-        const u32x8 hi0 = static_cast<u32x8>(prod0 >> 32);
-        const u32x8 hi1 = static_cast<u32x8>(prod1 >> 32);
+        const u32x8 hi0 = static_cast<u32x8>(::foundation::simd::shift_right<32>(prod0));
+        const u32x8 hi1 = static_cast<u32x8>(::foundation::simd::shift_right<32>(prod1));
 
         // All four new words are named before any is stored back, because
         // three of them read words the store would otherwise overwrite.

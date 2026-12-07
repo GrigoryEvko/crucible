@@ -128,11 +128,6 @@ inline constexpr std::size_t xxh_stripe_bytes = 32;
     return acc;
 }
 
-[[nodiscard, gnu::const]] CRUCIBLE_HOT ::foundation::simd::u64x4 rotl64(::foundation::simd::u64x4 value,
-                                                                        int bits) noexcept {
-    return (value << bits) | (value >> (64 - bits));
-}
-
 [[nodiscard, gnu::const]] CRUCIBLE_HOT std::uint64_t merge_round64(std::uint64_t acc, std::uint64_t lane) noexcept {
     acc ^= round64(0, lane);
     acc *= xxh_prime64_1;
@@ -160,7 +155,7 @@ CRUCIBLE_HOT void process_stripe(::fixy::View<std::byte const, xxh_stripe_bytes>
     // The simd facade offers binary operators only, so these are written out
     // rather than as compound assignments.
     acc = acc + ::foundation::simd::load<u64x4>(stripe) * u64x4(xxh_prime64_2);
-    acc = rotl64(acc, 31);
+    acc = ::foundation::simd::rotate_left<31>(acc);
     acc = acc * u64x4(xxh_prime64_1);
 
     v1 = acc[0];

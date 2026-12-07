@@ -352,7 +352,8 @@ CRUCIBLE_HOT void mul_xor_simd(::fixy::ViewMut<std::byte, Brand, Extent> dst, ::
     auto [target_rest, source_rest] =
         simd::for_each_register_run<KernelBytes>(std::move(dst), src, [&](auto target, auto source) noexcept {
             const KernelBytes bytes = simd::load<KernelBytes>(source);
-            const KernelBytes high = simd::bit_cast<KernelBytes>(simd::bit_cast<KernelHalfwords>(bytes) >> 4);
+            const KernelBytes high =
+                simd::bit_cast<KernelBytes>(simd::shift_right<4>(simd::bit_cast<KernelHalfwords>(bytes)));
             const KernelBytes prod = simd::lookup_nibbles(lo_table, bytes) ^ simd::lookup_nibbles(hi_table, high);
             const KernelBytes sum = simd::load<KernelBytes>(target.view()) ^ prod;
             simd::store(sum, std::move(target));

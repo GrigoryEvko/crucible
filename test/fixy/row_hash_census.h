@@ -972,6 +972,9 @@ inline constexpr StatedZero kZeros[] = {
      "the claim of one role of a channel: a member of a channel, never a kernel signature argument"},
     {^^::foundation::simd::vec, kPayload},
     {^^::foundation::simd::mask, kPayload},
+    {^^::foundation::simd::ShiftCount,
+     "the count of a shift of a lane, below the width of the lane, which one mint checks: an argument of a shift "
+     "door, never a kernel signature argument"},
     {^^::foundation::AlignedBytes,
      "an owned block of bytes at an alignment of the run: it holds storage and makes no claim about the bytes"},
     {^^::foundation::UnwrittenBytes,
