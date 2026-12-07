@@ -475,24 +475,20 @@ template <class Kind, ::fixy::os::RightSet Rights, class Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::owns_by_number{}]]
     StreamReadHalf final {
+    // The end of a number that no door ended: the close.
+    struct Close final {
+        static void end_(int descriptor) noexcept { ::fixy::fs::detail::close_owned_descriptor_(descriptor); }
+    };
+
     // The number of the socket, or -1 for a half that a move emptied.
-    int descriptor_ = -1;
+    ::fixy::os::detail::OwnedNumber<Close> descriptor_{};
     // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    explicit StreamReadHalf(int descriptor) noexcept : descriptor_{descriptor} {}
-
-    // The end of a number that no door ended: the close.
-    static void close_number_(int descriptor) noexcept {
-        if (descriptor >= 0) ::fixy::fs::detail::close_owned_descriptor_(descriptor);
-    }
+    explicit StreamReadHalf(int descriptor) noexcept : descriptor_{Close{}, descriptor} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
-    [[nodiscard]] int release_number_() && noexcept {
-        int const descriptor = descriptor_;
-        descriptor_ = -1;
-        return descriptor;
-    }
+    [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
 
     friend class SocketDoor;
 
@@ -505,7 +501,9 @@ public:
 
     // The end of a number that a transit carried and that did not arrive.
     // Only a transit has the key.
-    static void end_number_(::fixy::os::TransitKey, int descriptor) noexcept { close_number_(descriptor); }
+    static void end_number_(::fixy::os::TransitKey, int descriptor) noexcept {
+        if (descriptor >= 0) Close::end_(descriptor);
+    }
 
     using kind_type = Kind;
     using brand_type = Brand;
@@ -516,23 +514,21 @@ public:
     operator=(StreamReadHalf const&) = delete("a half carries one descriptor: a copy would give it two owners");
 
     // A move takes the descriptor, and the source holds none.
-    StreamReadHalf(StreamReadHalf&& other) noexcept : descriptor_{other.descriptor_} { other.descriptor_ = -1; }
+    StreamReadHalf(StreamReadHalf&&) noexcept = default;
     StreamReadHalf&
     operator=(StreamReadHalf&&) = delete("a half ends at its door: an assignment would end the half that it replaces");
-
-    ~StreamReadHalf() noexcept { close_number_(descriptor_); }
+    ~StreamReadHalf() = default;
 
     // The borrow of the socket with the rights of the read half, so each door
     // of a write refuses it at compile time.  Complexity: one acquire load.
     [[nodiscard]] ::fixy::os::HandleRef<Kind, rights> ref() const& noexcept {
-        return ::fixy::os::detail::HandleDoor::borrow_of_owned_number<Kind, rights>(descriptor_);
+        return ::fixy::os::detail::HandleDoor::borrow_of_owned_number<Kind, rights>(descriptor_.number());
     }
     void ref() const&& = delete("the borrow of a temporary half dangles at the end of the full expression");
 
     // Closes the number of the half, and gives the token of its end.
     [[nodiscard]] StreamReadEnded<Brand> close() && noexcept {
-        close_number_(descriptor_);
-        descriptor_ = -1;
+        descriptor_.end();
         return StreamReadEnded<Brand>{};
     }
 
@@ -540,10 +536,8 @@ public:
     // fixy/os/Handle.h).  The generation advances first, so each borrow of the
     // half on this thread is stale from then on.  Complexity: one atomic step.
     [[nodiscard]] ::fixy::os::HandleInTransit<Kind, Rights, stream_read_part<Brand>> depart() && noexcept {
-        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_);
-        int const descriptor = descriptor_;
-        descriptor_ = -1;
-        return ::fixy::os::HandleInTransit<Kind, Rights, stream_read_part<Brand>>{descriptor};
+        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
+        return ::fixy::os::HandleInTransit<Kind, Rights, stream_read_part<Brand>>{descriptor_.release()};
     }
 };
 
@@ -553,28 +547,25 @@ template <class Kind, ::fixy::os::RightSet Rights, class Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::owns_by_number{}]]
     StreamWriteHalf final {
-    // The number of the duplicate, or -1 for a half that a move emptied.
-    int descriptor_ = -1;
-    // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
-
-    explicit StreamWriteHalf(int descriptor) noexcept : descriptor_{descriptor} {}
-
     // The end of a number that no door ended: the end of the write direction
     // of the socket, so the peer reads the end of the stream, and the close.
     // A socket with no connection refuses the shutdown, and the close follows.
-    static void shut_down_number_(int descriptor) noexcept {
-        if (descriptor < 0) return;
-        static_cast<void>(detail::shut_down_writes_(descriptor));
-        ::fixy::fs::detail::close_owned_descriptor_(descriptor);
-    }
+    struct ShutDownAndClose final {
+        static void end_(int descriptor) noexcept {
+            static_cast<void>(detail::shut_down_writes_(descriptor));
+            ::fixy::fs::detail::close_owned_descriptor_(descriptor);
+        }
+    };
+
+    // The number of the duplicate, or -1 for a half that a move emptied.
+    ::fixy::os::detail::OwnedNumber<ShutDownAndClose> descriptor_{};
+    // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    explicit StreamWriteHalf(int descriptor) noexcept : descriptor_{ShutDownAndClose{}, descriptor} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
-    [[nodiscard]] int release_number_() && noexcept {
-        int const descriptor = descriptor_;
-        descriptor_ = -1;
-        return descriptor;
-    }
+    [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
 
     friend class SocketDoor;
 
@@ -587,7 +578,9 @@ public:
 
     // The end of a number that a transit carried and that did not arrive: the
     // end of the write direction and the close.  Only a transit has the key.
-    static void end_number_(::fixy::os::TransitKey, int descriptor) noexcept { shut_down_number_(descriptor); }
+    static void end_number_(::fixy::os::TransitKey, int descriptor) noexcept {
+        if (descriptor >= 0) ShutDownAndClose::end_(descriptor);
+    }
 
     using kind_type = Kind;
     using brand_type = Brand;
@@ -598,18 +591,18 @@ public:
     operator=(StreamWriteHalf const&) = delete("a half carries one descriptor: a copy would give it two owners");
 
     // A move takes the descriptor, and the source holds none.
-    StreamWriteHalf(StreamWriteHalf&& other) noexcept : descriptor_{other.descriptor_} { other.descriptor_ = -1; }
+    StreamWriteHalf(StreamWriteHalf&&) noexcept = default;
     StreamWriteHalf&
     operator=(StreamWriteHalf&&) = delete("a half ends at its door: an assignment would end the half that it replaces");
 
     // The end of a live write half ends the write direction, as
     // shut_down_and_close() does, so no path closes it in silence.
-    ~StreamWriteHalf() noexcept { shut_down_number_(descriptor_); }
+    ~StreamWriteHalf() = default;
 
     // The borrow of the socket with the rights of the write half, so each
     // door of a read refuses it at compile time.  Complexity: one acquire load.
     [[nodiscard]] ::fixy::os::HandleRef<Kind, rights> ref() const& noexcept {
-        return ::fixy::os::detail::HandleDoor::borrow_of_owned_number<Kind, rights>(descriptor_);
+        return ::fixy::os::detail::HandleDoor::borrow_of_owned_number<Kind, rights>(descriptor_.number());
     }
     void ref() const&& = delete("the borrow of a temporary half dangles at the end of the full expression");
 
@@ -617,8 +610,7 @@ public:
     // the token of the end.  The peer then reads the end of the stream, also
     // while the read half lives.
     [[nodiscard]] StreamWriteEnded<Brand> shut_down_and_close() && noexcept {
-        shut_down_number_(descriptor_);
-        descriptor_ = -1;
+        descriptor_.end();
         return StreamWriteEnded<Brand>{};
     }
 
@@ -626,10 +618,8 @@ public:
     // fixy/os/Handle.h).  The generation advances first, so each borrow of the
     // half on this thread is stale from then on.  Complexity: one atomic step.
     [[nodiscard]] ::fixy::os::HandleInTransit<Kind, Rights, stream_write_part<Brand>> depart() && noexcept {
-        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_);
-        int const descriptor = descriptor_;
-        descriptor_ = -1;
-        return ::fixy::os::HandleInTransit<Kind, Rights, stream_write_part<Brand>>{descriptor};
+        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
+        return ::fixy::os::HandleInTransit<Kind, Rights, stream_write_part<Brand>>{descriptor_.release()};
     }
 };
 
@@ -845,7 +835,7 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
         using Value = decltype(value_of_back_<Kind, Rights, Brand>(std::declval<Back&&>()));
         using Refused = StreamHalvesRefused<Kind, Rights>;
         using Split = ::foundation::core::Result<Value, Refused>;
-        int const first = socket.descriptor_;
+        int const first = ::fixy::os::detail::HandleDoor::owned_descriptor_of(socket);
         if (first < 0) {
             return Split{::foundation::core::err(Refused{::foundation::os::Errno::ebadf, std::move(socket)})};
         }
@@ -858,7 +848,7 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
         int const second = std::move(duplicated).value_or(-1);
         ::fixy::fs::detail::advance_descriptor_generation_(first);
         ::fixy::fs::detail::advance_descriptor_generation_(second);
-        socket.descriptor_ = -1;
+        static_cast<void>(socket.descriptor_.release());
         Back back = ::foundation::linear::call_lent(static_cast<Body&&>(body), ReadHalf{first}, WriteHalf{second});
         return Split{value_of_back_<Kind, Rights, Brand>(std::move(back))};
     }

@@ -7978,6 +7978,9 @@ fixy_test(test_os_file_type)
 fixy_neg_compile_test(neg_os_handle_file_of_unread_number
   "no matching function for call to .fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>::Handle\\("
   "no known conversion for argument 1 from .*OpenedDescriptor<fixy::fs::OpenedType::of_call>.* to .fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file>&&.")
+fixy_neg_compile_test(neg_os_handle_number_end_outside_its_owner
+  "struct fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>::Close. is private within this context"
+  "neg_os_handle_number_end_outside_its_owner.cpp:13:")
 fixy_neg_compile_test(neg_os_handle_kind_without_a_proof
   "template constraint failure for .template<class Kind, fixy::os::RightSet Rights>  requires  HandleKind<Kind> class fixy::os::Handle."
   "the expression .kind_row_of_\\(.* < fixy::os::detail::kind_count \\[with Kind = .*BlockDevice\\]. evaluated to .false.")

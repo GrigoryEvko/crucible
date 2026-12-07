@@ -184,6 +184,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PathText.h>
@@ -470,6 +471,52 @@ struct HandleDoor final : ::foundation::NoObject<HandleDoor> {
     [[nodiscard]] static HandleRef<Kind, Rights> borrow_of_owned_number(int descriptor) noexcept;
 };
 
+// The number of a descriptor that one owner of the base holds: a Handle, a
+// half of a stream socket of fixy/os/Socket.h, or a transit.  End is a private
+// class of the owner, whose static member end_ ends a number: a close, or a
+// shutdown and a close.  No code outside the owner names End, so no code
+// outside it builds a core that ends a number of its choice.  A move takes
+// the number, and the source holds -1.  The end of the core ends its number.
+template <class End>
+class [[nodiscard]] OwnedNumber final {
+    int number_ = -1;
+
+public:
+    // The empty core holds no number and ends nothing.
+    constexpr OwnedNumber() noexcept = default;
+
+    // The core of number, which the owner holds from then on.
+    constexpr OwnedNumber(End, int number) noexcept : number_{number} {}
+
+    OwnedNumber(OwnedNumber const&) = delete("a number has one owner: a copy would end it two times");
+    OwnedNumber& operator=(OwnedNumber const&) = delete("a number has one owner: a copy would end it two times");
+
+    constexpr OwnedNumber(OwnedNumber&& other) noexcept : number_{::foundation::core::exchange(other.number_, -1)} {}
+
+    // Ends the number of this core, and takes the number of other.
+    OwnedNumber& operator=(OwnedNumber&& other) noexcept {
+        if (this != &other) {
+            end();
+            number_ = ::foundation::core::exchange(other.number_, -1);
+        }
+        return *this;
+    }
+
+    ~OwnedNumber() noexcept { end(); }
+
+    // The number, or -1 for the empty core.
+    [[nodiscard]] constexpr int number() const noexcept { return number_; }
+
+    // Gives the number to the caller, which ends it from then on, and leaves
+    // the core empty.
+    [[nodiscard]] constexpr int release() noexcept { return ::foundation::core::exchange(number_, -1); }
+
+    // Ends the number now, and leaves the core empty.
+    void end() noexcept {
+        if (number_ >= 0) End::end_(::foundation::core::exchange(number_, -1));
+    }
+};
+
 }  // namespace detail
 
 template <class Kind, RightSet Rights>
@@ -563,15 +610,22 @@ template <class Kind, RightSet Rights>
     requires HandleKind<Kind>
 class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::owns_by_number{}]]
     Handle final {
-    int descriptor_ = -1;
+    // The end of a number of a Handle: the close.  The generation advances
+    // before the close (close_owned_descriptor_ of fixy/os/Fd.h), so no open
+    // of another thread takes the number first.
+    struct Close final {
+        static void end_(int descriptor) noexcept { ::fixy::fs::detail::close_owned_descriptor_(descriptor); }
+    };
+
+    detail::OwnedNumber<Close> descriptor_{};
 
     // The open gave the number to this Handle, so the generation of the
     // number advances (the generation of a descriptor of fixy/os/Fd.h).  The
     // number is below the slots of the generations, and its file has the type
     // of the kind (the opened descriptor of fixy/os/Fd.h).
     explicit Handle(::fixy::fs::OpenedDescriptor<opened_type_of<Kind>()>&& opened) noexcept
-        : descriptor_{opened.number()} {
-        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_);
+        : descriptor_{Close{}, opened.number()} {
+        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
     }
 
     friend class ::fixy::fs::FileDoor;
@@ -593,27 +647,20 @@ public:
     Handle(Handle const&) = delete("a descriptor has one owner: a copy would close it two times");
     Handle& operator=(Handle const&) = delete("a descriptor has one owner: a copy would close it two times");
 
-    // A move takes the descriptor, and the source holds none.
-    Handle(Handle&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
+    // A move takes the descriptor, and the source holds none.  The move
+    // assignment closes the descriptor that it replaces.
+    Handle(Handle&&) noexcept = default;
+    Handle& operator=(Handle&&) noexcept = default;
+    ~Handle() = default;
 
-    Handle& operator=(Handle&& other) noexcept {
-        if (this != &other) {
-            close_();
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~Handle() noexcept { close_(); }
-
-    [[nodiscard]] bool is_open() const noexcept { return descriptor_ >= 0; }
+    [[nodiscard]] bool is_open() const noexcept { return descriptor_.number() >= 0; }
 
     // The borrow of the descriptor with each right of this Handle.  The
     // borrow holds the stamp of the descriptor now, so it fails closed when
     // this Handle closes or releases the descriptor.  The borrow of an empty
     // Handle holds the empty stamp.  Complexity: one acquire load.
     [[nodiscard]] HandleRef<Kind, Rights> ref() const& noexcept {
-        return HandleRef<Kind, Rights>{::fixy::fs::DescriptorStamp::read_now(descriptor_)};
+        return HandleRef<Kind, Rights>{::fixy::fs::DescriptorStamp::read_now(descriptor_.number())};
     }
     void ref() const&& = delete("the borrow of a temporary handle dangles at the end of the full expression");
 
@@ -624,8 +671,8 @@ public:
     // The base gives up the number, so its generation advances, and no
     // ForeignSocketRef of the number is current after the release.
     [[nodiscard]] int release_to_abi() && noexcept {
-        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_);
-        return std::exchange(descriptor_, -1);
+        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
+        return descriptor_.release();
     }
 
     // Gives the descriptor to a transit for another thread, and leaves this
@@ -637,10 +684,8 @@ public:
     // time.  An empty Handle gives an empty transit.  Complexity: one atomic
     // step.
     [[nodiscard]] HandleInTransit<Kind, Rights> depart() && noexcept {
-        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_);
-        int const descriptor = descriptor_;
-        descriptor_ = -1;
-        return HandleInTransit<Kind, Rights>{descriptor};
+        ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
+        return HandleInTransit<Kind, Rights>{descriptor_.release()};
     }
 
     // The Handle of a number that a transit carried (the transit).  The
@@ -650,32 +695,23 @@ public:
     // The end of a number that a transit carried and that did not arrive: the
     // close of the descriptor.  Only a transit has the key.
     static void end_number_(TransitKey, int descriptor) noexcept {
-        if (descriptor >= 0) ::fixy::fs::detail::close_owned_descriptor_(descriptor);
+        if (descriptor >= 0) Close::end_(descriptor);
     }
 
 private:
-    // The generation advances before the close (close_owned_descriptor_ of
-    // fixy/os/Fd.h), so no open of another thread takes the number first.
-    void close_() noexcept {
-        if (descriptor_ >= 0) {
-            ::fixy::fs::detail::close_owned_descriptor_(descriptor_);
-            descriptor_ = -1;
-        }
-    }
-
     // The Handle of a number that the base owns already, for the transit and
     // for the join of the halves of a stream socket (fixy/os/Socket.h).  The
     // generation of the number stays.
     [[nodiscard]] static Handle adopt_number_(int descriptor) noexcept {
         Handle handle{};
-        handle.descriptor_ = descriptor;
+        handle.descriptor_ = detail::OwnedNumber<Close>{Close{}, descriptor};
         return handle;
     }
 };
 
 template <class Kind, RightSet Rights>
 [[nodiscard]] int detail::HandleDoor::owned_descriptor_of(Handle<Kind, Rights> const& owner) noexcept {
-    return owner.descriptor_;
+    return owner.descriptor_.number();
 }
 
 // A Handle, or a half of a stream socket, on its way to another thread (the
@@ -689,15 +725,23 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // The class of the owner that departs and arrives.
     using owner_type = typename Part::template owner<Kind, Rights>;
 
+    // The end of a transit that did not arrive ends the number as the owner
+    // ends it, so no descriptor leaks: a Handle and a read half close it, and
+    // a write half shuts down its direction first.  The rule must-consume
+    // reports such an end.
+    struct EndAsTheOwner final {
+        static void end_(int descriptor) noexcept { owner_type::end_number_(TransitKey{}, descriptor); }
+    };
+
     // The number of the descriptor, or -1 for the transit of an empty Handle
     // and for a transit that a move emptied.
-    int descriptor_ = -1;
+    detail::OwnedNumber<EndAsTheOwner> descriptor_{};
     // No start of a lifetime over bytes builds a transit
     // (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     // The one door is depart() of the owner.
-    explicit HandleInTransit(int descriptor) noexcept : descriptor_{descriptor} {}
+    explicit HandleInTransit(int descriptor) noexcept : descriptor_{EndAsTheOwner{}, descriptor} {}
 
     friend owner_type;
 
@@ -712,24 +756,17 @@ public:
     operator=(HandleInTransit const&) = delete("a transit carries one descriptor: a copy would give it to two Handles");
 
     // A move takes the descriptor, and the source holds none.
-    HandleInTransit(HandleInTransit&& other) noexcept : descriptor_{other.descriptor_} { other.descriptor_ = -1; }
+    HandleInTransit(HandleInTransit&&) noexcept = default;
     HandleInTransit& operator=(HandleInTransit&&) =
         delete("a transit ends in its arrive: an assignment would end the transit that it replaces");
-
-    // The end of a transit that did not arrive ends the number as the owner
-    // ends it, so no descriptor leaks: a Handle and a read half close it, and
-    // a write half shuts down its direction first.  The rule must-consume
-    // reports such an end.
-    ~HandleInTransit() noexcept { owner_type::end_number_(TransitKey{}, descriptor_); }
+    ~HandleInTransit() = default;
 
     // The owner of the descriptor, on the calling thread.  It keeps the
     // generation that depart() gave: the transit gives no borrow, so no stamp
     // of that generation exists before this call.  The transit of an empty
     // Handle gives an empty Handle.
     [[nodiscard]] owner_type arrive() && noexcept {
-        int const descriptor = descriptor_;
-        descriptor_ = -1;
-        return owner_type::from_number_(TransitKey{}, descriptor);
+        return owner_type::from_number_(TransitKey{}, descriptor_.release());
     }
 };
 
