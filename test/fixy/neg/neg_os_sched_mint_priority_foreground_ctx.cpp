@@ -12,8 +12,9 @@ namespace {
 
 using ForegroundCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
 
-[[maybe_unused]] void attempt(ForegroundCtx const& ctx) {
-    [[maybe_unused]] auto refused = fixy::sched::mint_priority<5>(ctx, [](auto) noexcept {});
+[[maybe_unused]] void attempt(ForegroundCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::setpriority> key) {
+    [[maybe_unused]] auto refused = fixy::sched::mint_priority<5>(ctx, key, [](auto) noexcept {});
 }
 
 }  // namespace

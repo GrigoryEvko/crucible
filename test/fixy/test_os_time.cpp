@@ -53,6 +53,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a signal interrupts a thread that sleeps i
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../door_keys.h"
+
 namespace {
 
 // The handler of SIGUSR1 does nothing.  It has no SA_RESTART, so a signal
@@ -418,7 +420,8 @@ using BgWitness = fixy::BgObserveCtx;
 
     // The default posture is PinnedExplicit, which is the one a TSC
     // reader admits: an auto pin can still migrate.
-    auto pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(bg);
+    auto pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(
+        bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
     if (pin.is_err()) {
         // A restricted cpuset returns EINVAL and CPU 0 may be outside
         // it.  That is the environment, not a defect, so the leg is
@@ -461,7 +464,8 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
     std::optional<PinnedC0> moved_in;
     int pin_failure = 0;
     std::jthread pinner([&moved_in, &pin_failure, bg] {
-        auto pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(bg);
+        auto pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(
+            bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
         pin_failure = foundation::os::error_number_of(pin);
         if (pin.is_ok()) {
             moved_in.emplace(std::move(pin).expect("the pin held"));
@@ -492,7 +496,8 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
     BgWitness bg{eff::testing::bg()};
     InitWitness init{eff::testing::init()};
 
-    auto pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(bg);
+    auto pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(
+        bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
     if (pin.is_err()) {
         std::fprintf(stderr, "[skipped] no pin to CPU 0 available in this cpuset (errno %d)\n",
                      foundation::os::error_number_of(pin));
@@ -515,7 +520,8 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
         return 1;
     }
 
-    auto second_pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(bg);
+    auto second_pin = fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(
+        bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
     if (second_pin.is_err()) {
         std::fprintf(stderr, "a second pin to CPU 0 failed where the first one succeeded\n");
         return 1;
@@ -527,7 +533,9 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
         std::fprintf(stderr, "a reader over a pin in force did not read\n");
         return 1;
     }
-    if (fixy::sched::apply_affinity_to_cpu(bg, 0).is_err()) {
+    if (fixy::sched::apply_affinity_to_cpu(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+                                           crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, 0)
+            .is_err()) {
         std::fprintf(stderr, "a runtime pin to CPU 0 failed where a mint to CPU 0 succeeded\n");
         return 1;
     }

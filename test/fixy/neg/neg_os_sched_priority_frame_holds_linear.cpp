@@ -16,9 +16,11 @@ struct Spent {
     using permission_row = ::foundation::effects::Row<>;
 };
 
-[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx) {
+[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::setpriority> key) {
     auto spent = ::foundation::permissions::mint_permission_root<Spent>();
-    [[maybe_unused]] auto refused = fixy::sched::mint_priority<0>(ctx, [held = std::move(spent)](auto) noexcept {});
+    [[maybe_unused]] auto refused =
+        fixy::sched::mint_priority<0>(ctx, key, [held = std::move(spent)](auto) noexcept {});
 }
 
 }  // namespace

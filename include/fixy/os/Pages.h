@@ -9,7 +9,9 @@
 //   src/fixy/os/Pages.cpp issues each call with the raw primitive of
 //   foundation/os/Syscall.h, and gives the error of the kernel in a Result.
 //   A function that issues one system call name out of line has the name
-//   name_sys (the affinity door of fixy/os/CpuPinned.h).
+//   name_sys (the affinity door of fixy/os/CpuPinned.h).  Each helper and
+//   each door takes the grant key of each call that it issues
+//   (fixy/os/GrantKey.h), and a helper issues the call of its key.
 //
 // Page range
 //   A PageRange holds the address of the first byte of a range as a word, and
@@ -33,6 +35,7 @@
 //   also needs Init.
 
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
@@ -52,6 +55,7 @@
 namespace fixy::pages {
 
 namespace eff = ::foundation::effects;
+namespace sc = ::fixy::atom::syscall;
 
 // The size of a huge page of THP on x86_64, and on aarch64 with pages of
 // 4 KiB.
@@ -99,23 +103,23 @@ namespace detail {
 // Locks each page that holds a byte of range, and faults in each page that is
 // not in memory.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-mlock_sys(PageRange range) noexcept;
+mlock_sys(::fixy::GrantKey<sc::SyscallId::mlock> key, PageRange range) noexcept;
 
 // Locks each page that holds a byte of range, with the flags of mlock2.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-mlock2_sys(PageRange range, unsigned flags) noexcept;
+mlock2_sys(::fixy::GrantKey<sc::SyscallId::mlock2> key, PageRange range, unsigned flags) noexcept;
 
 // Unlocks each page that holds a byte of range.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-munlock_sys(PageRange range) noexcept;
+munlock_sys(::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange range) noexcept;
 
 // Gives the given advice for each whole huge page of range, and gives the
 // count of the bytes of those huge pages.  The range is rounded inward to
 // huge_page_bytes, because the kernel refuses an address that is not aligned
 // to a huge page.  A range with no whole huge page gives zero and makes no
 // system call.
-[[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno> madvise_sys(PageRange range,
-                                                                                           int advice) noexcept;
+[[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
+madvise_sys(::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range, int advice) noexcept;
 
 // Gives the advice for each page that holds a byte of range, with pages of
 // page_bytes.  The kernel refuses a start that is not aligned to a page, so
@@ -123,17 +127,20 @@ munlock_sys(PageRange range) noexcept;
 // the end of the range.  The caller gives a range with a byte and a page size
 // that is not zero.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-madvise_sys(PageRange range, ::foundation::core::ByteCount page_bytes, int advice) noexcept;
+madvise_sys(::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range, ::foundation::core::ByteCount page_bytes,
+            int advice) noexcept;
 
 // True when the page that holds the first byte of range has a frame, with
 // pages of page_bytes.  The caller gives a range with a byte and a page size
 // that is not zero.
 [[nodiscard]] ::foundation::core::Result<bool, ::foundation::os::Errno>
-mincore_sys(PageRange range, ::foundation::core::ByteCount page_bytes) noexcept;
+mincore_sys(::fixy::GrantKey<sc::SyscallId::mincore> key, PageRange range,
+            ::foundation::core::ByteCount page_bytes) noexcept;
 
 // Reads the THP setting of the process, then sets it to next, and gives the
 // setting of the read.  A refused set gives its error and changes nothing.
-[[nodiscard]] ::foundation::core::Result<ThpSetting, ::foundation::os::Errno> prctl_sys(ThpSetting next) noexcept;
+[[nodiscard]] ::foundation::core::Result<ThpSetting, ::foundation::os::Errno>
+prctl_sys(::fixy::GrantKey<sc::SyscallId::prctl> key, ThpSetting next) noexcept;
 
 }  // namespace detail
 
@@ -168,17 +175,20 @@ private:
     template <class T, std::size_t Extent>
     friend PageRange storage_of(::foundation::core::View<T, Extent> run) noexcept;
 
-    friend auto detail::mlock_sys(PageRange range) noexcept
+    friend auto detail::mlock_sys(::fixy::GrantKey<sc::SyscallId::mlock> key, PageRange range) noexcept
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
-    friend auto detail::mlock2_sys(PageRange range, unsigned flags) noexcept
+    friend auto detail::mlock2_sys(::fixy::GrantKey<sc::SyscallId::mlock2> key, PageRange range,
+                                   unsigned flags) noexcept
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
-    friend auto detail::munlock_sys(PageRange range) noexcept
+    friend auto detail::munlock_sys(::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange range) noexcept
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
-    friend auto detail::madvise_sys(PageRange range, int advice) noexcept
+    friend auto detail::madvise_sys(::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range, int advice) noexcept
         -> ::foundation::core::Result<std::size_t, ::foundation::os::Errno>;
-    friend auto detail::madvise_sys(PageRange range, ::foundation::core::ByteCount page_bytes, int advice) noexcept
+    friend auto detail::madvise_sys(::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range,
+                                    ::foundation::core::ByteCount page_bytes, int advice) noexcept
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
-    friend auto detail::mincore_sys(PageRange range, ::foundation::core::ByteCount page_bytes) noexcept
+    friend auto detail::mincore_sys(::fixy::GrantKey<sc::SyscallId::mincore> key, PageRange range,
+                                    ::foundation::core::ByteCount page_bytes) noexcept
         -> ::foundation::core::Result<bool, ::foundation::os::Errno>;
 
     // The range of the bytes of the storage of an object or a run, which only
@@ -224,8 +234,8 @@ template <class T, std::size_t Extent>
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-lock_pages(Ctx const&, PageRange range) noexcept {
-    return detail::mlock_sys(range);
+lock_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::mlock> key, PageRange range) noexcept {
+    return detail::mlock_sys(key, range);
 }
 
 // Locks the pages of range in memory when each page faults in, and faults in
@@ -234,16 +244,16 @@ lock_pages(Ctx const&, PageRange range) noexcept {
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-lock_pages_on_fault(Ctx const&, PageRange range) noexcept {
-    return detail::mlock2_sys(range, ::foundation::os::kLockOnFault);
+lock_pages_on_fault(Ctx const&, ::fixy::GrantKey<sc::SyscallId::mlock2> key, PageRange range) noexcept {
+    return detail::mlock2_sys(key, range, ::foundation::os::kLockOnFault);
 }
 
 // Unlocks the pages of range.  A page that no lock holds stays as it is.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-unlock_pages(Ctx const&, PageRange range) noexcept {
-    return detail::munlock_sys(range);
+unlock_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange range) noexcept {
+    return detail::munlock_sys(key, range);
 }
 
 // Faults in each page that holds a byte of range, as a write does, and
@@ -258,12 +268,12 @@ unlock_pages(Ctx const&, PageRange range) noexcept {
 // size of a page from the auxiliary vector, because an aarch64 kernel can use
 // pages of 16 KiB or 64 KiB.  A vector that the door cannot read gives einval,
 // as the census of fixy/os/NumaPlacement.h does.  An empty range makes no
-// system call.  The body is in this header, so a grant reads each of its two
-// system calls.
+// system call.  The door takes the key of each of its two system calls.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-populate_pages(Ctx const&, PageRange range) noexcept {
+populate_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> advise_key,
+               ::fixy::GrantKey<sc::SyscallId::mincore> residency_key, PageRange range) noexcept {
     if (range.size() == 0) {
         return ::foundation::core::Unit{};
     }
@@ -274,7 +284,7 @@ populate_pages(Ctx const&, PageRange range) noexcept {
     }
     ::foundation::core::ByteCount const page_bytes{page_size};
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const advised =
-        detail::madvise_sys(range, page_bytes, ::foundation::os::kAdvisePopulateWrite);
+        detail::madvise_sys(advise_key, range, page_bytes, ::foundation::os::kAdvisePopulateWrite);
     if (advised.is_err()) {
         return advised;
     }
@@ -282,7 +292,7 @@ populate_pages(Ctx const&, PageRange range) noexcept {
     // qemu user mode takes the advice and faults in no page, so the door reads
     // the residency of the first page and gives eopnotsupp when the page has
     // no frame.
-    CRUCIBLE_TRY(is_resident, detail::mincore_sys(range, page_bytes));
+    CRUCIBLE_TRY(is_resident, detail::mincore_sys(residency_key, range, page_bytes));
     if (!is_resident) {
         return ::foundation::core::err(::foundation::os::Errno::eopnotsupp);
     }
@@ -295,8 +305,8 @@ populate_pages(Ctx const&, PageRange range) noexcept {
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-advise_huge_pages(Ctx const&, PageRange range) noexcept {
-    return detail::madvise_sys(range, ::foundation::os::kAdviseHugePage);
+advise_huge_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range) noexcept {
+    return detail::madvise_sys(key, range, ::foundation::os::kAdviseHugePage);
 }
 
 // Makes huge pages of each whole huge page of range before the call returns
@@ -305,8 +315,8 @@ advise_huge_pages(Ctx const&, PageRange range) noexcept {
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-collapse_huge_pages(Ctx const&, PageRange range) noexcept {
-    return detail::madvise_sys(range, ::foundation::os::kAdviseCollapse);
+collapse_huge_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range) noexcept {
+    return detail::madvise_sys(key, range, ::foundation::os::kAdviseCollapse);
 }
 
 // Sets the THP setting of the process to next, and gives the setting before
@@ -317,8 +327,8 @@ collapse_huge_pages(Ctx const&, PageRange range) noexcept {
 template <eff::IsExecCtx Ctx>
     requires CtxFitsThpCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<ThpSetting, ::foundation::os::Errno>
-exchange_thp_setting(Ctx const&, ThpSetting next) noexcept {
-    return detail::prctl_sys(next);
+exchange_thp_setting(Ctx const&, ::fixy::GrantKey<sc::SyscallId::prctl> key, ThpSetting next) noexcept {
+    return detail::prctl_sys(key, next);
 }
 
 }  // namespace fixy::pages

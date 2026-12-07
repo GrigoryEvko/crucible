@@ -38,6 +38,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "../door_keys.h"
+
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
 namespace mm = fixy::mmap;
@@ -221,7 +223,11 @@ void test_a_copy_is_read_only(IoBlockCtx const& ctx, perm::Permission<FileRegion
         region_of(mm::mint_file_copy(ctx, owner, file.ref(), ByteCount{kPageBytes})).expect("the copy of a page");
     bool is_writable_populated = false;
     for (fixy::View<std::byte const> const bytes : writable.template view<std::byte const>()) {
-        is_writable_populated = fixy::pages::populate_pages(ctx, fixy::pages::storage_of(bytes)).is_ok();
+        is_writable_populated =
+            fixy::pages::populate_pages(ctx, crucible::test::door_key_v<crucible::test::DoorCall::madvise>,
+                                        crucible::test::door_key_v<crucible::test::DoorCall::mincore>,
+                                        fixy::pages::storage_of(bytes))
+                .is_ok();
     }
     if (!is_writable_populated) {
         fixy::report(fixy::Sink::Out, "[skipped] the kernel has no MADV_POPULATE_WRITE\n");
@@ -229,7 +235,11 @@ void test_a_copy_is_read_only(IoBlockCtx const& ctx, perm::Permission<FileRegion
     }
     bool is_copy_populated = true;
     for (fixy::View<std::byte const> const bytes : copy.template view<std::byte const>()) {
-        is_copy_populated = fixy::pages::populate_pages(ctx, fixy::pages::storage_of(bytes)).is_ok();
+        is_copy_populated =
+            fixy::pages::populate_pages(ctx, crucible::test::door_key_v<crucible::test::DoorCall::madvise>,
+                                        crucible::test::door_key_v<crucible::test::DoorCall::mincore>,
+                                        fixy::pages::storage_of(bytes))
+                .is_ok();
     }
     CRUCIBLE_TEST_ASSERT(kTest, !is_copy_populated);
     CRUCIBLE_TEST_ASSERT(kTest, shows_page(copy, 0, 0));

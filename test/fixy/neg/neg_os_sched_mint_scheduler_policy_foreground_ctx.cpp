@@ -12,9 +12,10 @@ namespace {
 
 using ForegroundCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
 
-[[maybe_unused]] void attempt(ForegroundCtx const& ctx) {
+[[maybe_unused]] void attempt(ForegroundCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setscheduler> key) {
     [[maybe_unused]] auto refused =
-        fixy::sched::mint_scheduler_policy<fixy::SchedulerPolicy_v::Other>(ctx, [](auto) noexcept {});
+        fixy::sched::mint_scheduler_policy<fixy::SchedulerPolicy_v::Other>(ctx, key, [](auto) noexcept {});
 }
 
 }  // namespace

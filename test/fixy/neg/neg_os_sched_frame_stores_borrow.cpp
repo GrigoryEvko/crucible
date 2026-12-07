@@ -10,10 +10,11 @@
 
 namespace {
 
-[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx) {
+[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::setpriority> key) {
     ::fixy::Option<::fixy::Ref<fixy::sched::SchedPriority<0> const>> kept{::fixy::none};
     [[maybe_unused]] auto refused = fixy::sched::mint_priority<0>(
-        ctx, [&kept](auto proof) noexcept { kept = ::fixy::some(::fixy::erase_brand(::fixy::to(*proof))); });
+        ctx, key, [&kept](auto proof) noexcept { kept = ::fixy::some(::fixy::erase_brand(::fixy::to(*proof))); });
 }
 
 }  // namespace

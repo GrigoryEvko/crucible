@@ -25,6 +25,8 @@
 #include <thread>
 #include <utility>
 
+#include "door_keys.h"
+
 namespace eff = foundation::effects;
 namespace ml = foundation::algebra::lattices;
 
@@ -64,7 +66,8 @@ int main() {
     const fixy::BgLoadCtx background{eff::testing::bg()};
     const fixy::InitLoadCtx startup{eff::testing::init()};
 
-    auto first = fixy::sched::mint_affinity<kCore0>(background);
+    auto first = fixy::sched::mint_affinity<kCore0>(
+        background, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
     if (first.is_err()) {
         std::fprintf(stderr, "[skipped] no pin to CPU 0 available in this cpuset (errno %d)\n",
                      foundation::os::error_number_of(first));
@@ -79,7 +82,8 @@ int main() {
     require(!is_in_force(first), "a pin proof stayed in force after Hardening::apply pinned the thread");
 
     // The restore of the hardening policy.
-    auto second = fixy::sched::mint_affinity<kCore0>(background);
+    auto second = fixy::sched::mint_affinity<kCore0>(
+        background, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
     require(is_in_force(second), "a second earned pin is in force");
     applied.revert();
     require(!applied.affinity_applied(), "revert gives the prior mask back");
@@ -87,7 +91,9 @@ int main() {
             "a pin proof stayed in force after AppliedPolicy::revert restored the mask");
 
     // A restore on another thread changes nothing and says so.
-    auto prior = fixy::sched::apply_affinity_to_cpu(background, 0);
+    auto prior = fixy::sched::apply_affinity_to_cpu(
+        background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, 0);
     require(prior.is_ok(), "the runtime pin to CPU 0 succeeds");
     if (prior.is_ok()) {
         fixy::sched::PriorAffinity source = std::move(prior).expect("the test above found the pin");

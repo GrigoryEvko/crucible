@@ -7312,6 +7312,20 @@ fixy_neg_compile_test(neg_os_tsc_mode_steady_clock_fallback
   ".SteadyClockFallback. is not a member of .fixy::time::TscMode."
   "neg_os_tsc_mode_steady_clock_fallback\\.cpp:9:[0-9]+: error:")
 
+# The grant keys of fixy/os/GrantKey.h.  mint_grant_key refuses a call that
+# its grant set does not hold and a call that the primitive does not issue,
+# and no key comes from a braced list, because the constructor of a key is
+# private.
+fixy_neg_compile_test(neg_os_grant_key_not_granted
+  "no matching function for call to .mint_grant_key<"
+  "required for the satisfaction of .GrantsCall<S, Grants>.")
+fixy_neg_compile_test(neg_os_grant_key_not_primitive
+  "no matching function for call to .mint_grant_key<"
+  "required for the satisfaction of .PrimitiveCall<S>.")
+fixy_neg_compile_test(neg_os_grant_key_without_mint
+  "neg_os_grant_key_without_mint\\.cpp:[0-9]+:[0-9]+: error:"
+  "fixy::GrantKey<S>::GrantKey\\(\\) .*. is private within this context")
+
 # ── Every scheduling door reads one gate ─────────────────────────────
 #
 # mint_affinity, mint_scheduler_policy and mint_priority read the same
@@ -7356,19 +7370,19 @@ fixy_neg_compile_test(neg_os_sched_frame_keeps_borrow
   "use of deleted function"
   "the result of a scheduling frame leaves the frame, so it holds no reference and no address")
 fixy_neg_compile_test(neg_os_sched_frame_stores_borrow
-  "use of deleted function .void fixy::sched::mint_priority\\(const Ctx&, Body&&\\)"
+  "use of deleted function .void fixy::sched::mint_priority\\(const Ctx&, fixy::GrantKey<fixy::atom::syscall::SyscallId::setpriority>, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 # A body of a scheduling frame that keeps the borrow of the proof, and a body
 # that holds a token by value, meet the store twin and the linear twin of
 # each frame mint.
 fixy_neg_compile_test(neg_os_sched_policy_frame_stores_borrow
-  "use of deleted function .void fixy::sched::mint_scheduler_policy\\(const Ctx&, Body&&\\)"
+  "use of deleted function .void fixy::sched::mint_scheduler_policy\\(const Ctx&, fixy::GrantKey<Call>, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_os_sched_policy_frame_holds_linear
-  "use of deleted function .void fixy::sched::mint_scheduler_policy\\(const Ctx&, Body&&\\)"
+  "use of deleted function .void fixy::sched::mint_scheduler_policy\\(const Ctx&, fixy::GrantKey<Call>, Body&&\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 fixy_neg_compile_test(neg_os_sched_priority_frame_holds_linear
-  "use of deleted function .void fixy::sched::mint_priority\\(const Ctx&, Body&&\\)"
+  "use of deleted function .void fixy::sched::mint_priority\\(const Ctx&, fixy::GrantKey<fixy::atom::syscall::SyscallId::setpriority>, Body&&\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 
 # The runtime mask door reads the same gate, and apply_affinity_to_cpu

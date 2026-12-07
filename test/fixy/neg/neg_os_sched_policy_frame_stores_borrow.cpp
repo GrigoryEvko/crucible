@@ -12,10 +12,11 @@ namespace {
 
 using OtherProof = fixy::sched::PolicyProof<fixy::SchedulerPolicy_v::Other, 0, 0, 0>;
 
-[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx) {
+[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setscheduler> key) {
     ::fixy::Option<::fixy::Ref<OtherProof const>> kept{::fixy::none};
     [[maybe_unused]] auto refused = fixy::sched::mint_scheduler_policy<fixy::SchedulerPolicy_v::Other>(
-        ctx, [&kept](auto proof) noexcept { kept = ::fixy::some(::fixy::erase_brand(::fixy::to(*proof))); });
+        ctx, key, [&kept](auto proof) noexcept { kept = ::fixy::some(::fixy::erase_brand(::fixy::to(*proof))); });
 }
 
 }  // namespace

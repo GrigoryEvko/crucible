@@ -33,6 +33,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/os/Auxiliary.h>
 
+#include "door_keys.h"
 #include "padding_bytes.h"
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
@@ -119,9 +120,11 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
     {
         auto mapping = map_fresh_pages(owner);
         ::fixy::View<std::byte const> const fresh = mapping.view<std::byte const>().expect("a mapping holds bytes");
-        is_populated = ::fixy::pages::populate_pages(
-                           kStartup, ::fixy::pages::storage_of(window_of(fresh, page_size(), page_size())))
-                           .is_ok();
+        is_populated =
+            ::fixy::pages::populate_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::madvise>,
+                                          crucible::test::door_key_v<crucible::test::DoorCall::mincore>,
+                                          ::fixy::pages::storage_of(window_of(fresh, page_size(), page_size())))
+                .is_ok();
     }
     ::foundation::linear::drop(std::move(owner));
     return is_populated;
@@ -202,7 +205,9 @@ void test_allowed_cpus_reads_the_calling_thread() {
     bool is_narrowed = false;
     crucible::warden::CpuSet worker_allowed{};
     std::jthread worker{[&is_narrowed, &worker_allowed, chosen_cpu] {
-        const auto prior = ::fixy::sched::apply_affinity_to_cpu(kStartup, chosen_cpu);
+        const auto prior = ::fixy::sched::apply_affinity_to_cpu(
+            kStartup, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, chosen_cpu);
         is_narrowed = prior.is_ok();
         worker_allowed = allowed_cpus(kStartup);
     }};
@@ -697,7 +702,8 @@ void test_prefault_faults_in_each_page_of_the_range() {
     // A huge page would give a frame to the pages around the range, so the
     // process refuses huge pages in this case.
     ::fixy::pages::ThpSetting const first_thp =
-        ::fixy::pages::exchange_thp_setting(kStartup, ::fixy::pages::ThpSetting::refused)
+        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+                                            ::fixy::pages::ThpSetting::refused)
             .expect("the process refuses THP");
     std::size_t const page = page_size();
     auto owner = ::foundation::permissions::mint_permission_root<FreshPages>();
@@ -716,7 +722,9 @@ void test_prefault_faults_in_each_page_of_the_range() {
 
     CHECK(!Hardening::prefault(kStartup, ::fixy::pages::storage_of(::foundation::core::bytes(kReadOnlyWords))),
           "the prefault of a read-only range gives false");
-    static_cast<void>(::fixy::pages::exchange_thp_setting(kStartup, first_thp).expect("the process puts back THP"));
+    static_cast<void>(::fixy::pages::exchange_thp_setting(
+                          kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
+                          .expect("the process puts back THP"));
 }
 
 // apply with prefault_hot_regions faults in each page of each registered
@@ -733,7 +741,8 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
         return;
     }
     ::fixy::pages::ThpSetting const first_thp =
-        ::fixy::pages::exchange_thp_setting(kStartup, ::fixy::pages::ThpSetting::refused)
+        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+                                            ::fixy::pages::ThpSetting::refused)
             .expect("the process refuses THP");
     std::size_t const page = page_size();
     auto owner = ::foundation::permissions::mint_permission_root<FreshPages>();
@@ -767,7 +776,9 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
         unregister_hot_region(region);
     }
     ::foundation::linear::drop(std::move(owner));
-    static_cast<void>(::fixy::pages::exchange_thp_setting(kStartup, first_thp).expect("the process puts back THP"));
+    static_cast<void>(::fixy::pages::exchange_thp_setting(
+                          kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
+                          .expect("the process puts back THP"));
 }
 
 // revert puts back the THP setting that the process had before apply.  A
@@ -776,7 +787,8 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
 void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topology) {
     using namespace crucible::warden;
     ::foundation::core::Result<::fixy::pages::ThpSetting, ::foundation::os::Errno> const exchanged =
-        ::fixy::pages::exchange_thp_setting(kStartup, ::fixy::pages::ThpSetting::refused);
+        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+                                            ::fixy::pages::ThpSetting::refused);
     bool const is_refused_knob = exchanged.match(
         [](::fixy::pages::ThpSetting) noexcept { return false; },
         [](::foundation::os::Errno error) noexcept { return error == ::foundation::os::Errno::einval; });
@@ -796,7 +808,9 @@ void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topolog
         CHECK(applied.pinned_cpu() >= -1, "the apply returns a handle");
     }
     const ::fixy::pages::ThpSetting after_revert =
-        ::fixy::pages::exchange_thp_setting(kStartup, first).expect("the process puts back its first setting");
+        ::fixy::pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+                                            first)
+            .expect("the process puts back its first setting");
     CHECK(after_revert == ::fixy::pages::ThpSetting::refused,
           "the revert keeps the THP refusal that the process had before the apply");
 }

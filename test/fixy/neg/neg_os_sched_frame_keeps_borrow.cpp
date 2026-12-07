@@ -8,9 +8,10 @@
 
 namespace {
 
-[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx) {
+[[maybe_unused]] void attempt(::fixy::BgDrainCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setscheduler> key) {
     [[maybe_unused]] auto refused = fixy::sched::mint_scheduler_policy<fixy::SchedulerPolicy_v::Other>(
-        ctx, [](auto proof) noexcept { return proof; });
+        ctx, key, [](auto proof) noexcept { return proof; });
 }
 
 }  // namespace

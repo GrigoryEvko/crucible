@@ -22,6 +22,8 @@
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
 
+#include "../door_keys.h"
+
 namespace {
 
 // The context of the test, which each check of the Check family takes.
@@ -264,7 +266,9 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
     if (target < 0) target = allowed.front();
 
     const fixy::BgDrainCtx bg{::foundation::effects::testing::bg()};
-    auto pinned = fixy::sched::apply_affinity_to_cpu(bg, target);
+    auto pinned = fixy::sched::apply_affinity_to_cpu(
+        bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, target);
     require(pinned.is_ok(), "cannot narrow the affinity mask of the caller");
     fixy::sched::PriorAffinity prior = std::move(pinned).expect("the require above found the pin");
     require(prior.is_held(), "the pin of the caller holds no prior mask");

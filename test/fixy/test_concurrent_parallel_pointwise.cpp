@@ -20,6 +20,7 @@
 // This unit holds main and each case that the units of
 // parallel_pointwise_rig.h do not hold.
 
+#include "../door_keys.h"
 #include "parallel_pointwise_rig.h"
 
 #include <cstddef>
@@ -176,7 +177,9 @@ void placed_shards(::fixy::TestRunnerCtx const& test, BgCtx const& ctx) noexcept
         ctx, dense, Add{}, ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),
         std::make_index_sequence<2>{});
     ::fixy::thread::ThreadOptions const options{
-        .affinity = ::fixy::sched::read_affinity(ctx).value_or(::fixy::sched::AffinityMask{}),
+        .affinity =
+            ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+                .value_or(::fixy::sched::AffinityMask{}),
         .placement = ::fixy::thread::ThreadPlacement::OneCpuEach};
     auto [is_written, placed] = ::fixy::with_mut(
         ::fixy::mint_heap_array_with<float>(alloc, ::fixy::ElementCount{dense.total}, fill),

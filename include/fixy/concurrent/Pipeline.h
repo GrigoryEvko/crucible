@@ -639,6 +639,12 @@ enum class PipelineDispatchKind : std::uint8_t {
 
 namespace detail {
 
+// The system calls of the pins of the stages: the read of the affinity mask
+// of the calling thread, and its set (fixy/os/GrantKey.h).
+using pipeline_syscall_atoms =
+    ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>>;
+
 // The CPUs that the calling thread can run on.  A core that the process must
 // not use, such as a reserved or an isolated core, is outside that mask, so
 // no stage goes there.  An unreadable mask is the empty mask, and each stage
@@ -648,7 +654,10 @@ namespace detail {
 template <class Ctx>
     requires CtxStartsStageThreads<Ctx>
 [[nodiscard]] ::foundation::algebra::lattices::AffinityMask caller_affinity_(Ctx const& ctx) noexcept {
-    return ::fixy::sched::read_affinity(ctx).value_or(::foundation::algebra::lattices::AffinityMask{});
+    return ::fixy::sched::read_affinity(
+               ctx,
+               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>())
+        .value_or(::foundation::algebra::lattices::AffinityMask{});
 }
 
 // The pin goes through the context-gated surface rather than the raw system
@@ -661,7 +670,9 @@ template <class Ctx>
 template <class Ctx>
 void pin_current_pipeline_thread_(Ctx const& ctx, int cpu) noexcept {
     if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<Ctx>) {
-        (void)::fixy::sched::apply_affinity_to_cpu(ctx, cpu);
+        (void)::fixy::sched::apply_affinity_to_cpu(
+            ctx, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>(),
+            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, pipeline_syscall_atoms>(), cpu);
     } else {
         (void)ctx;
         (void)cpu;

@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "../door_keys.h"
+
 namespace {
 
 namespace cc = ::fixy::concurrent;
@@ -212,7 +214,9 @@ void pinned_stage(PinConsumer&&, PinProducer&&) noexcept {
         static_cast<void>(::fixy::futex::wait(waiter, stage_gate, 0).expect("a stage waits on the word of the gate"));
     }
     const ::fixy::BgDrainCtx bg{eff::testing::bg()};
-    AffinityMask const mask = ::fixy::sched::read_affinity(bg).expect("a thread reads its own affinity mask");
+    AffinityMask const mask =
+        ::fixy::sched::read_affinity(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+            .expect("a thread reads its own affinity mask");
     // Each stage has its own arrival, so no other thread writes this element at the same time.
     stage_masks.set(Index<kStagesOfTwoRuns>::check(arrival).expect("each stage arrives one time"), mask);
 }
@@ -237,7 +241,9 @@ struct PipelineRun {
 // not run.
 [[nodiscard]] int two_threaded_runs_share_no_pinned_cpu() noexcept {
     const ::fixy::BgDrainCtx bg{eff::testing::bg()};
-    AffinityMask const caller = ::fixy::sched::read_affinity(bg).expect("the test reads its own affinity mask");
+    AffinityMask const caller =
+        ::fixy::sched::read_affinity(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+            .expect("the test reads its own affinity mask");
     PipelineRun first{};
     PipelineRun second{};
     ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(first), std::move(second))

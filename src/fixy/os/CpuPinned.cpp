@@ -37,9 +37,10 @@ constexpr int kCallingThread = 0;
 // the process and puts it in force on the calling thread.  A refused call
 // takes no event.
 ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-sched_setaffinity_sys(AffinityMask const& mask) noexcept {
-    long const answer = ::foundation::os::raw_syscall(::foundation::os::Syscall::sched_setaffinity, kCallingThread,
-                                                      sizeof(AffinityMask), static_cast<void const*>(&mask));
+sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key,
+                      AffinityMask const& mask) noexcept {
+    long const answer = ::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread, sizeof(AffinityMask),
+                                                      static_cast<void const*>(&mask));
     return ::foundation::os::result_of(answer).match(
         [](std::uint64_t) noexcept -> ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> {
             std::uint64_t const event = pin_event_count.fetch_add_acq_rel(std::uint64_t{1}) + 1;
@@ -52,10 +53,11 @@ sched_setaffinity_sys(AffinityMask const& mask) noexcept {
         });
 }
 
-::foundation::core::Result<AffinityMask, ::foundation::os::Errno> sched_getaffinity_sys() noexcept {
+::foundation::core::Result<AffinityMask, ::foundation::os::Errno>
+sched_getaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getaffinity> key) noexcept {
     AffinityMask mask{};
-    long const answer = ::foundation::os::raw_syscall(::foundation::os::Syscall::sched_getaffinity, kCallingThread,
-                                                      sizeof(AffinityMask), static_cast<void const*>(&mask));
+    long const answer = ::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread, sizeof(AffinityMask),
+                                                      static_cast<void const*>(&mask));
     return ::foundation::os::result_of(answer).match(
         [&mask](std::uint64_t) noexcept -> ::foundation::core::Result<AffinityMask, ::foundation::os::Errno> {
             return mask;

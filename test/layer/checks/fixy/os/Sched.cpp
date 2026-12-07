@@ -38,11 +38,22 @@ static_assert(!std::is_default_constructible_v<SchedProofDoor> && !std::is_copy_
 
 // A frame gives the result of its body, or Unit for a body that gives
 // nothing, with the error of the kernel.
-static_assert(std::is_same_v<decltype(mint_priority<5>(std::declval<BgWitness const&>(), [](auto) noexcept {})),
+static_assert(std::is_same_v<decltype(mint_priority<5>(std::declval<BgWitness const&>(),
+                                                       std::declval<::fixy::GrantKey<sc::SyscallId::setpriority>>(),
+                                                       [](auto) noexcept {})),
                              ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>>);
 static_assert(std::is_same_v<decltype(mint_scheduler_policy<SchedulerPolicy_v::Other>(
-                                 std::declval<BgWitness const&>(), [](auto proof) noexcept { return proof->peek(); })),
+                                 std::declval<BgWitness const&>(),
+                                 std::declval<::fixy::GrantKey<sc::SyscallId::sched_setscheduler>>(),
+                                 [](auto proof) noexcept { return proof->peek(); })),
                              ::foundation::core::Result<int, ::foundation::os::Errno>>);
+
+// The frame of a policy takes the key of the call that sets the policy:
+// sched_setattr for the deadline policy, and sched_setscheduler for each
+// other policy.
+static_assert(policy_call_v<SchedulerPolicy_v::Deadline> == sc::SyscallId::sched_setattr);
+static_assert(policy_call_v<SchedulerPolicy_v::Fifo> == sc::SyscallId::sched_setscheduler);
+static_assert(policy_call_v<SchedulerPolicy_v::Other> == sc::SyscallId::sched_setscheduler);
 
 // The real-time priority of a policy, both arms.  A priority that the policy
 // does not take is a compile error, and not the EINVAL of the kernel.
@@ -84,10 +95,16 @@ static_assert(!std::is_trivially_copyable_v<PriorAffinity> && !std::is_implicit_
               "std::bit_cast and std::start_lifetime_as must not build a prior affinity mask");
 // The two runtime doors and the restore give the error of the kernel in the
 // one error form of the base.
-static_assert(std::is_same_v<decltype(apply_affinity_to_mask(std::declval<BgWitness const&>(), AffinityMask{})),
+static_assert(std::is_same_v<decltype(apply_affinity_to_mask(
+                                 std::declval<BgWitness const&>(),
+                                 std::declval<::fixy::GrantKey<sc::SyscallId::sched_getaffinity>>(),
+                                 std::declval<::fixy::GrantKey<sc::SyscallId::sched_setaffinity>>(), AffinityMask{})),
                              ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno>>);
-static_assert(std::is_same_v<decltype(apply_affinity_to_cpu(std::declval<BgWitness const&>(), 0)),
-                             ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno>>);
+static_assert(std::is_same_v<
+              decltype(apply_affinity_to_cpu(std::declval<BgWitness const&>(),
+                                             std::declval<::fixy::GrantKey<sc::SyscallId::sched_getaffinity>>(),
+                                             std::declval<::fixy::GrantKey<sc::SyscallId::sched_setaffinity>>(), 0)),
+              ::foundation::core::Result<PriorAffinity, ::foundation::os::Errno>>);
 static_assert(std::is_same_v<decltype(std::declval<PriorAffinity>().restore()),
                              ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>>);
 

@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::sched::PriorAffinity{};
+    [[maybe_unused]] auto forged = fixy::sched::PriorAffinity{forge::rvalue<fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity>>()};
     return 0;
 }

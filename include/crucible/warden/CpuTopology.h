@@ -417,10 +417,18 @@ namespace detail {
 // Reached when procfs is unreadable or malformed. Ask the kernel
 // directly, and if even that fails assume every online CPU is
 // available.
+// The one system call of the fallback, the read of the affinity mask
+// (fixy/os/GrantKey.h).
+using affinity_query_atoms =
+    ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>>;
+
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
 [[nodiscard, gnu::cold]] inline CpuSet allowed_cpus_fallback(Ctx const& ctx) noexcept {
-    return cpus_of_affinity(::fixy::sched::read_affinity(ctx).ok());
+    return cpus_of_affinity(
+        ::fixy::sched::read_affinity(
+            ctx, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, affinity_query_atoms>())
+            .ok());
 }
 
 }  // namespace detail

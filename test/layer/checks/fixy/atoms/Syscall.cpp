@@ -72,7 +72,7 @@ static_assert(syscall_family_table.size() == ::foundation::reflect::enum_count<S
               "fixy/atoms/Syscall.h: the table and the catalog must have the same size.");
 
 // The catalog is append-only.  A new call raises this count.
-static_assert(::foundation::reflect::enum_count<SI> == 52,
+static_assert(::foundation::reflect::enum_count<SI> == 54,
               "fixy/atoms/Syscall.h: SyscallId has a different number of calls than this pin records.  A new "
               "call appends at the next free ordinal and raises the count.  A call that disappeared moves "
               "stored federation keys, and somebody has to justify it.");
@@ -122,11 +122,11 @@ static_assert(every_roster_member_on_axis_<syscall_atom_roster, Axis::SyscallSur
               "fixy/atoms/Syscall.h: every system-call atom engages Axis::SyscallSurface.");
 static_assert(every_roster_member_lifts_<syscall_atom_roster>(),
               "fixy/atoms/Syscall.h: every system-call atom lifts to an effect row.");
-static_assert(std::tuple_size_v<syscall_atom_roster> == 52 + 9,
+static_assert(std::tuple_size_v<syscall_atom_roster> == 54 + 9,
               "fixy/atoms/Syscall.h: the roster holds one atom per call and one per family.");
 static_assert(std::is_same_v<std::tuple_element_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
 static_assert(std::is_same_v<std::tuple_element_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
-static_assert(std::is_same_v<std::tuple_element_t<52 + 8, syscall_atom_roster>, syscall::family<SF::Privilege>>);
+static_assert(std::is_same_v<std::tuple_element_t<54 + 8, syscall_atom_roster>, syscall::family<SF::Privilege>>);
 
 // The family of a call, read off the atom, at one call per family.
 static_assert(syscall::per<SI::clock_gettime>::family == SF::VdsoOnly);
@@ -235,7 +235,7 @@ concept per_is_admitted_ = requires { typename syscall::per<Id>; };
 template <SF F>
 concept family_is_admitted_ = requires { typename syscall::family<F>; };
 static_assert(per_is_admitted_<SI::bpf>);
-static_assert(!per_is_admitted_<static_cast<SI>(52)>);
+static_assert(!per_is_admitted_<static_cast<SI>(54)>);
 static_assert(family_is_admitted_<SF::Privilege>);
 static_assert(!family_is_admitted_<static_cast<SF>(9)>);
 

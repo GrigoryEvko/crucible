@@ -30,6 +30,7 @@
 #include <sched.h>
 
 #include "bench_harness.h"
+#include "door_keys.h"
 #include <crucible/perf/SenseHub.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -830,7 +831,8 @@ void test_run_pins_through_the_door_and_restores() {
     bool is_proof_in_force = true;
     std::jthread proof_thread{[&was_proof_checked, &is_proof_in_force]() noexcept {
         const ::fixy::BgLoadCtx background{::foundation::effects::testing::bg()};
-        auto proof = ::fixy::sched::mint_affinity<::foundation::algebra::lattices::AffinityMask::single(0)>(background);
+        auto proof = ::fixy::sched::mint_affinity<::foundation::algebra::lattices::AffinityMask::single(0)>(
+            background, crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>);
         if (proof.is_err()) return;
         const bench::Report report = bench::Run("pin event").samples(8).warmup(1).measure([]() noexcept {});
         if (!report.pinned_cpu.is_valid()) return;

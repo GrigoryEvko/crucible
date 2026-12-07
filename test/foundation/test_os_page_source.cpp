@@ -36,6 +36,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "../door_keys.h"
+
 namespace {
 
 namespace os = ::foundation::os;
@@ -197,13 +199,17 @@ void test_huge_pages_change_no_byte(::fixy::TestRunnerCtx const& test) {
 // then gives the base pages, the fallback of a kernel below 6.1.
 void test_refused_collapse_gives_base_pages(::fixy::TestRunnerCtx const& test) {
     pages::ThpSetting const first =
-        pages::exchange_thp_setting(kStartup, pages::ThpSetting::refused).expect("the process refuses THP");
+        pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
+                                    pages::ThpSetting::refused)
+            .expect("the process refuses THP");
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
     os::CommittedRange const committed = commit_whole(reservation);
     write_each_page(reservation.bytes_of(committed), 0x42);
     CRUCIBLE_TEST_ASSERT(test, reservation.collapse(committed) == os::PageKind::base);
     CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), 0x42));
-    static_cast<void>(pages::exchange_thp_setting(kStartup, first).expect("the process puts back its THP setting"));
+    static_cast<void>(
+        pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first)
+            .expect("the process puts back its THP setting"));
     ::fixy::check::pass(test, "a refused collapse gives the base pages\n");
 }
 

@@ -43,6 +43,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "../door_keys.h"
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: sched_getcpu of the C library is the oracle of the current CPU")
 namespace {
 
@@ -60,6 +62,14 @@ namespace {
 
 inline constexpr ml::AffinityMask kCore0 = ml::AffinityMask::single(0);
 inline constexpr ml::AffinityMask kTwoBit = ml::AffinityMask::range(0, 1);
+
+// The grant keys of the scheduling doors (test/door_keys.h).
+constexpr auto kReadAffinity = crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>;
+constexpr auto kSetAffinity = crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>;
+constexpr auto kGetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_getattr>;
+constexpr auto kSetAttr = crucible::test::door_key_v<crucible::test::DoorCall::sched_setattr>;
+constexpr auto kSetScheduler = crucible::test::door_key_v<crucible::test::DoorCall::sched_setscheduler>;
+constexpr auto kSetPriority = crucible::test::door_key_v<crucible::test::DoorCall::setpriority>;
 
 // TwoBitC is named for its singleton answer alone and is never built.
 // Nothing can build it: mint_affinity is the only constructor, and this
@@ -79,14 +89,16 @@ using BgWitness = fixy::BgDrainCtx;
 // the function asks the concept: the foreground context and a value that
 // is not a context cannot call it.
 template <class Ctx>
-concept can_apply_affinity = requires(Ctx const& ctx) { fixy::sched::apply_affinity_to_cpu(ctx, 0); };
+concept can_apply_affinity =
+    requires(Ctx const& ctx) { fixy::sched::apply_affinity_to_cpu(ctx, kReadAffinity, kSetAffinity, 0); };
 static_assert(can_apply_affinity<BgWitness>);
 static_assert(can_apply_affinity<fixy::ColdInitCtx>);
 static_assert(!can_apply_affinity<fixy::HotFgCtx>);
 static_assert(!can_apply_affinity<int>);
 
 template <class Ctx>
-concept can_apply_mask = requires(Ctx const& ctx) { fixy::sched::apply_affinity_to_mask(ctx, kCore0); };
+concept can_apply_mask =
+    requires(Ctx const& ctx) { fixy::sched::apply_affinity_to_mask(ctx, kReadAffinity, kSetAffinity, kCore0); };
 static_assert(can_apply_mask<BgWitness>);
 static_assert(can_apply_mask<fixy::ColdInitCtx>);
 static_assert(!can_apply_mask<fixy::HotFgCtx>);
@@ -134,14 +146,14 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // An empty mask asks for no pin.  The call succeeds, holds no mask and
     // changes nothing.
-    auto no_pin = fixy::sched::apply_affinity_to_mask(bg, ml::AffinityMask{});
+    auto no_pin = fixy::sched::apply_affinity_to_mask(bg, kReadAffinity, kSetAffinity, ml::AffinityMask{});
     if (no_pin.is_err() || std::move(no_pin).expect("the test above found a prior mask").is_held()) {
         std::fprintf(stderr, "an empty mask did not give a result that holds no mask\n");
         return 1;
     }
 
     // An index past the kernel set is refused before the system call.
-    auto past_the_set = fixy::sched::apply_affinity_to_cpu(bg, CPU_SETSIZE);
+    auto past_the_set = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, CPU_SETSIZE);
     if (past_the_set.err().value_or(foundation::os::Errno::eio) != foundation::os::Errno::einval) {
         std::fprintf(stderr, "a pin to a CPU past the kernel set was not refused with EINVAL\n");
         return 1;
@@ -156,8 +168,8 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         return 0;
     }
 
-    auto pinned_mask =
-        fixy::sched::apply_affinity_to_mask(bg, ml::AffinityMask::single(static_cast<std::uint16_t>(highest)));
+    auto pinned_mask = fixy::sched::apply_affinity_to_mask(
+        bg, kReadAffinity, kSetAffinity, ml::AffinityMask::single(static_cast<std::uint16_t>(highest)));
     if (!holds_prior_mask(pinned_mask)) {
         std::fprintf(stderr, "the mask door did not pin the thread to CPU %d (errno %d)\n", highest,
                      foundation::os::error_number_of(pinned_mask));
@@ -185,7 +197,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     }
 
     // The one-CPU door gets to the same CPU through the mask door.
-    auto pinned_cpu = fixy::sched::apply_affinity_to_cpu(bg, highest);
+    auto pinned_cpu = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, highest);
     if (!holds_prior_mask(pinned_cpu) || ::sched_getcpu() != highest) {
         std::fprintf(stderr, "the one-CPU door did not pin the thread to CPU %d\n", highest);
         return 1;
@@ -215,7 +227,8 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     using fixy::Sink;
     BgWitness bg{eff::testing::bg()};
     fixy::TestRunnerCtx const test{eff::testing::test()};
-    const ml::AffinityMask allowed = fixy::sched::read_affinity(bg).expect("the thread reads its affinity");
+    const ml::AffinityMask allowed =
+        fixy::sched::read_affinity(bg, kReadAffinity).expect("the thread reads its affinity");
     const std::int64_t first_read = door_cpu(test);
     if (first_read < 0 || first_read > std::int64_t{ml::AffinityMask::kMaxCore}) {
         fixy::report(Sink::Err, "the door of the current CPU read no CPU of the kernel set ({})\n", first_read);
@@ -230,7 +243,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         const bool is_chosen = position % 8 == 0 || is_last;
         ++position;
         if (!is_chosen) continue;
-        auto pinned = fixy::sched::apply_affinity_to_cpu(bg, cpu);
+        auto pinned = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, cpu);
         if (!holds_prior_mask(pinned)) {
             fixy::report(Sink::Err, "the one-CPU door did not pin the thread to CPU {}\n", cpu);
             return 1;
@@ -252,7 +265,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         fixy::report(Sink::Err, "the thread may use no CPU, so the leg pinned nothing\n");
         return 1;
     }
-    if (fixy::sched::read_affinity(bg).expect("the thread reads its affinity again") != allowed) {
+    if (fixy::sched::read_affinity(bg, kReadAffinity).expect("the thread reads its affinity again") != allowed) {
         fixy::report(Sink::Err, "the restores did not give the thread its prior mask\n");
         return 1;
     }
@@ -267,7 +280,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 [[nodiscard]] int pin_proof_round_trips_through_an_earned_pin() {
     BgWitness bg{eff::testing::bg()};
 
-    auto minted = fixy::sched::mint_affinity<kCore0>(bg);
+    auto minted = fixy::sched::mint_affinity<kCore0>(bg, kSetAffinity);
     if (minted.is_err()) {
         // A restricted cpuset returns EINVAL and CPU 0 may be outside
         // it.  That is the environment, not a defect.
@@ -310,7 +323,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // The posture is a parameter of the mint, and asking for the weaker
     // one under-claims rather than over-claims.
-    auto auto_pin = fixy::sched::mint_affinity<kCore0, fixy::PinningPosture::PinnedAuto>(bg);
+    auto auto_pin = fixy::sched::mint_affinity<kCore0, fixy::PinningPosture::PinnedAuto>(bg, kSetAffinity);
     if (auto_pin.is_err()) {
         std::fprintf(stderr, "an auto-posture pin failed where the explicit one succeeded (errno %d)\n",
                      foundation::os::error_number_of(auto_pin));
@@ -385,8 +398,10 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     // SCHED_OTHER and a nice value of 5 need no privilege: a thread may
     // always lower its own priority.  Each frame lends its proof to the
     // body, and the body reads the proof.
-    auto policy = fixy::sched::mint_scheduler_policy<fixy::SchedulerPolicy_v::Other>(
-        bg, [](auto proof) noexcept { return proof->policy == fixy::SchedulerPolicy_v::Other && proof->peek() == 0; });
+    auto policy =
+        fixy::sched::mint_scheduler_policy<fixy::SchedulerPolicy_v::Other>(bg, kSetScheduler, [](auto proof) noexcept {
+            return proof->policy == fixy::SchedulerPolicy_v::Other && proof->peek() == 0;
+        });
     if (policy.is_err()) {
         std::fprintf(stderr, "setting SCHED_OTHER failed (errno %d)\n", foundation::os::error_number_of(policy));
         return 1;
@@ -396,7 +411,8 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         return 1;
     }
 
-    auto priority = fixy::sched::mint_priority<5>(bg, [](auto proof) noexcept { return proof->nice == 5; });
+    auto priority =
+        fixy::sched::mint_priority<5>(bg, kSetPriority, [](auto proof) noexcept { return proof->nice == 5; });
     if (priority.is_err()) {
         std::fprintf(stderr, "lowering nice to 5 failed (errno %d)\n", foundation::os::error_number_of(priority));
         return 1;
@@ -408,9 +424,10 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // The proof ends with its frame, and the setting of the thread stays:
     // the kernel gives the nice value 5 after the frame.
-    std::int32_t const nice_after_frame = fixy::sched::read_sched_attributes(bg).match(
-        [](foundation::os::KernelSchedAttr attributes) noexcept { return attributes.nice; },
-        [](foundation::os::Errno) noexcept { return std::int32_t{5}; });
+    std::int32_t const nice_after_frame =
+        fixy::sched::read_sched_attributes(bg, kGetAttr)
+            .match([](foundation::os::KernelSchedAttr attributes) noexcept { return attributes.nice; },
+                   [](foundation::os::Errno) noexcept { return std::int32_t{5}; });
     if (nice_after_frame != 5) {
         fixy::report(fixy::Sink::Err, "the nice value did not stay after the frame ended (nice {})\n",
                      nice_after_frame);
@@ -419,7 +436,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // A negative index asks for no pin: the call changes nothing, and it
     // succeeds.
-    if (fixy::sched::apply_affinity_to_cpu(bg, -1).is_err()) {
+    if (fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, -1).is_err()) {
         std::fprintf(stderr, "a runtime affinity call that asks for no pin failed\n");
         return 1;
     }
@@ -427,7 +444,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     // A self-pin to CPU 0 needs no privilege but depends on the cpuset.
     // A restricted one returns EINVAL, so success is not asserted —
     // only that a pin handed back really is the singleton it claims.
-    auto pin = fixy::sched::mint_affinity<kCore0>(bg);
+    auto pin = fixy::sched::mint_affinity<kCore0>(bg, kSetAffinity);
     if (pin.is_err()) {
         return 0;
     }
@@ -439,7 +456,7 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // A pin through the runtime door records a new pin event, so the proof
     // above stops being in force.
-    if (fixy::sched::apply_affinity_to_cpu(bg, 0).is_ok() && earned.is_in_force()) {
+    if (fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, 0).is_ok() && earned.is_in_force()) {
         std::fprintf(stderr, "a pin proof stayed in force after its thread pinned again\n");
         return 1;
     }
@@ -463,14 +480,15 @@ void deadline_door_reaches_the_kernel() {
     deadline.runtime_ns = 1000000;
     deadline.deadline_ns = 10000000;
     deadline.period_ns = 10000000;
-    core::Result<core::Unit, os::Errno> const applied = fixy::sched::detail::sched_setattr_sys(deadline);
+    core::Result<core::Unit, os::Errno> const applied = fixy::sched::detail::sched_setattr_sys(kSetAttr, deadline);
     bool const is_policy_set = applied.is_ok();
     bool const is_refused_by_a_check =
         applied.match([](core::Unit) noexcept { return false; },
                       [](os::Errno error) noexcept { return error == os::Errno::eperm || error == os::Errno::ebusy; });
     CRUCIBLE_FATAL_INVARIANT(is_policy_set || is_refused_by_a_check);
     if (is_policy_set) {
-        bool const is_put_back = fixy::sched::detail::sched_setscheduler_sys(os::kSchedNormal, 0).is_ok();
+        bool const is_put_back =
+            fixy::sched::detail::sched_setscheduler_sys(kSetScheduler, os::kSchedNormal, 0).is_ok();
         CRUCIBLE_FATAL_INVARIANT(is_put_back);
     }
 }
@@ -485,25 +503,29 @@ void attribute_doors_read_and_put_back_the_attributes() {
     namespace os = ::foundation::os;
     BgWitness bg{eff::testing::bg()};
 
-    os::KernelSchedAttr const first = fixy::sched::read_sched_attributes(bg).expect("the thread reads its attributes");
+    os::KernelSchedAttr const first =
+        fixy::sched::read_sched_attributes(bg, kGetAttr).expect("the thread reads its attributes");
     CRUCIBLE_FATAL_INVARIANT(first.size == os::kSchedAttrSize);
-    fixy::sched::apply_sched_attributes(bg, first).expect("the thread sets the attributes that it read");
-    os::KernelSchedAttr const second = fixy::sched::read_sched_attributes(bg).expect("the thread reads them again");
+    fixy::sched::apply_sched_attributes(bg, kSetAttr, first).expect("the thread sets the attributes that it read");
+    os::KernelSchedAttr const second =
+        fixy::sched::read_sched_attributes(bg, kGetAttr).expect("the thread reads them again");
     CRUCIBLE_FATAL_INVARIANT(second.policy == first.policy && second.nice == first.nice
                              && second.priority == first.priority && second.flags == first.flags);
 
     os::KernelSchedAttr fifo{};
     fifo.policy = static_cast<std::uint32_t>(os::kSchedFifo);
     fifo.priority = 1;
-    core::Result<core::Unit, os::Errno> const applied = fixy::sched::apply_sched_attributes(bg, fifo);
+    core::Result<core::Unit, os::Errno> const applied = fixy::sched::apply_sched_attributes(bg, kSetAttr, fifo);
     bool const is_refused = applied.match([](core::Unit) noexcept { return false; },
                                           [](os::Errno error) noexcept { return error == os::Errno::eperm; });
     CRUCIBLE_FATAL_INVARIANT(applied.is_ok() || is_refused);
     if (applied.is_ok()) {
-        os::KernelSchedAttr const real_time = fixy::sched::read_sched_attributes(bg).expect("the thread reads FIFO");
+        os::KernelSchedAttr const real_time =
+            fixy::sched::read_sched_attributes(bg, kGetAttr).expect("the thread reads FIFO");
         CRUCIBLE_FATAL_INVARIANT(real_time.policy == static_cast<std::uint32_t>(os::kSchedFifo));
-        fixy::sched::apply_sched_attributes(bg, first).expect("the first attributes put the thread back");
-        os::KernelSchedAttr const back = fixy::sched::read_sched_attributes(bg).expect("the thread reads them back");
+        fixy::sched::apply_sched_attributes(bg, kSetAttr, first).expect("the first attributes put the thread back");
+        os::KernelSchedAttr const back =
+            fixy::sched::read_sched_attributes(bg, kGetAttr).expect("the thread reads them back");
         CRUCIBLE_FATAL_INVARIANT(back.policy == first.policy && back.nice == first.nice);
     }
 }

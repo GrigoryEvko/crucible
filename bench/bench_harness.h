@@ -395,6 +395,19 @@ template <typename T, typename Brand, std::size_t Extent>
 
 namespace detail {
 
+// The system calls of the pins and of the priority of a bench thread
+// (fixy/os/GrantKey.h), and the grant key of each call.
+using bench_syscall_atoms =
+    ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::setpriority>>;
+inline constexpr auto affinity_read_key =
+    ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, bench_syscall_atoms>();
+inline constexpr auto affinity_set_key =
+    ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, bench_syscall_atoms>();
+inline constexpr auto priority_key =
+    ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::setpriority, bench_syscall_atoms>();
+
 // The time of the monotonic clock in nanoseconds, through the clock door of
 // fixy/os/Time.h.  Each caller times a loop with it, so a clock that does not
 // read ends the process.  The read is not inline, so a loop that a template
@@ -949,7 +962,8 @@ namespace detail {
     if (!core.is_valid()) return ::fixy::err(::foundation::os::Errno::einval);
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     // A drop of the prior mask keeps the pin.
-    return ::fixy::sched::apply_affinity_to_cpu(startup, core.raw())
+    return ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
+                                                core.raw())
         .match(
             [](::fixy::sched::PriorAffinity) noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
                 return ::fixy::Unit{};
@@ -988,14 +1002,16 @@ public:
     [[gnu::noinline]] explicit CoreHold(CpuId core) noexcept {
         if (!core.is_valid()) return;
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_cpu(startup, core.raw())
+        prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key,
+                                                                   detail::affinity_set_key, core.raw())
                                   .expect("the pin of a thread to a core of the claim of its run"));
     }
 
     [[gnu::noinline]] explicit CoreHold(crucible::warden::CpuSet const& cores) noexcept {
         if (cores.is_empty()) return;
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_mask(startup, detail::mask_of(cores))
+        prior_ = ::fixy::some(::fixy::sched::apply_affinity_to_mask(startup, detail::affinity_read_key,
+                                                                    detail::affinity_set_key, detail::mask_of(cores))
                                   .expect("the pin of a thread to the cores of the claim of its run"));
     }
 
@@ -3671,7 +3687,7 @@ private:
         if (target < 0) return PinResult{};
 
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, target);
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, target);
         if (prior.is_err()) {
             return PinResult{};  // fail loudly, not silently
         }
@@ -3733,7 +3749,8 @@ private:
             if (!is_free(start_cpu)) return PinResult{};
         }
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, start_cpu);
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
+                                                 start_cpu);
         if (prior.is_err()) return PinResult{};
         if (std::move(prior).expect("the test above found the pin").restore().is_err()) {
             // The thread keeps the pin to the start CPU, and the body runs
@@ -3764,7 +3781,8 @@ private:
                                                      ::fixy::side_as<side::IsolatedCpus>(isolated), order);
         if (!measuring.is_valid()) return PinResult{};
         ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, measuring.raw());
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
+                                                 measuring.raw());
         if (prior.is_err()) return PinResult{};
         PinResult pinned{.cpu = measuring, .cpu_count = cores.count()};
         pinned.prior = std::move(prior).ok();
@@ -3928,7 +3946,7 @@ inline void elevate_priority() noexcept {
     // CtxFitsPriorityMint.  A context over Init is built only from an Init
     // source, and the bench takes that source from the test witness.
     ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const raised = ::fixy::sched::mint_priority<-10>(
-        ::fixy::ColdInitCtx{::foundation::effects::testing::init()}, [](auto) noexcept {});
+        ::fixy::ColdInitCtx{::foundation::effects::testing::init()}, detail::priority_key, [](auto) noexcept {});
     static_cast<void>(raised.is_ok());
 #endif
 }

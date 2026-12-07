@@ -156,6 +156,11 @@ enum class SyscallId : std::uint16_t {
     // The residency of the pages of a mapping, which the populate door of
     // fixy/os/Pages.h reads after its advice.
     mincore = 51,
+
+    // The policy and the nice value of the calling thread, which the frame
+    // mints of fixy/os/Sched.h set.
+    sched_setscheduler = 52,
+    setpriority = 53,
 };
 
 }  // namespace fixy::atom::syscall
@@ -166,7 +171,7 @@ namespace sc = ::fixy::atom::syscall;
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 52> syscall_family_table{{
+inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 54> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -211,6 +216,9 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 52> sys
     // write of it.
     {sc::SyscallId::sched_getaffinity, sc::SyscallFamily::ThreadSync},
     {sc::SyscallId::sched_getattr, sc::SyscallFamily::ThreadSync},
+    // The policy and the nice value of a thread are scheduler knobs too.
+    {sc::SyscallId::sched_setscheduler, sc::SyscallFamily::ThreadSync},
+    {sc::SyscallId::setpriority, sc::SyscallFamily::ThreadSync},
     // A wait on a descriptor and a sleep each park the caller until an
     // event or a deadline.  eventfd makes the descriptor that such a wait
     // reads, so the table files it with the waits.
@@ -480,7 +488,8 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::sched_getaffinity>, syscall::per<sc::SyscallId::sched_getattr>,
     syscall::per<sc::SyscallId::poll>, syscall::per<sc::SyscallId::epoll_wait>, syscall::per<sc::SyscallId::eventfd>,
     syscall::per<sc::SyscallId::nanosleep>, syscall::per<sc::SyscallId::clock_nanosleep>,
-    syscall::per<sc::SyscallId::socketpair>, syscall::per<sc::SyscallId::mincore>>;
+    syscall::per<sc::SyscallId::socketpair>, syscall::per<sc::SyscallId::mincore>,
+    syscall::per<sc::SyscallId::sched_setscheduler>, syscall::per<sc::SyscallId::setpriority>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

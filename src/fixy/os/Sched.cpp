@@ -30,37 +30,41 @@ constexpr unsigned kNoFlags = 0;
 // The kernel reads one int at the address of the priority: the struct
 // sched_param of sched_setscheduler(2).
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sched_setscheduler_sys(int policy, int rt_priority) noexcept {
+sched_setscheduler_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setscheduler> key, int policy,
+                       int rt_priority) noexcept {
     int const priority = rt_priority;
-    return ::foundation::os::unit_of(::foundation::os::raw_syscall(
-        ::foundation::os::Syscall::sched_setscheduler, kCallingThread, policy, static_cast<void const*>(&priority)));
+    return ::foundation::os::unit_of(::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread, policy,
+                                                                   static_cast<void const*>(&priority)));
 }
 
 // The kernel reads as many bytes as the field size names, so the door sets it
 // to the size of the first published struct sched_attr.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sched_setattr_sys(::foundation::os::KernelSchedAttr const& attributes) noexcept {
+sched_setattr_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setattr> key,
+                  ::foundation::os::KernelSchedAttr const& attributes) noexcept {
     ::foundation::os::KernelSchedAttr sized = attributes;
     sized.size = ::foundation::os::kSchedAttrSize;
-    return ::foundation::os::unit_of(::foundation::os::raw_syscall(
-        ::foundation::os::Syscall::sched_setattr, kCallingThread, static_cast<void const*>(&sized), kNoFlags));
+    return ::foundation::os::unit_of(::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread,
+                                                                   static_cast<void const*>(&sized), kNoFlags));
 }
 
 // The kernel writes at most the size argument of bytes, and it writes the
 // size that it filled into the field size.
-::foundation::core::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno> sched_getattr_sys() noexcept {
+::foundation::core::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno>
+sched_getattr_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getattr> key) noexcept {
     ::foundation::os::KernelSchedAttr attributes{};
-    long const word = ::foundation::os::raw_syscall(::foundation::os::Syscall::sched_getattr, kCallingThread,
-                                                    static_cast<void const*>(&attributes),
-                                                    ::foundation::os::kSchedAttrSize, kNoFlags);
+    long const word =
+        ::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingThread, static_cast<void const*>(&attributes),
+                                      ::foundation::os::kSchedAttrSize, kNoFlags);
     return ::foundation::os::result_of(word).map([&attributes](std::uint64_t) noexcept { return attributes; });
 }
 
 // The thread id zero names the calling thread, and the kernel sets the nice
 // value of that thread only.
-::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> setpriority_sys(int nice) noexcept {
+::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+setpriority_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::setpriority> key, int nice) noexcept {
     return ::foundation::os::unit_of(::foundation::os::raw_syscall(
-        ::foundation::os::Syscall::setpriority, ::foundation::os::kPriorityOfThread, kCallingThread, nice));
+        ::fixy::granted_call(key), ::foundation::os::kPriorityOfThread, kCallingThread, nice));
 }
 
 }  // namespace fixy::sched::detail
@@ -79,7 +83,7 @@ namespace fixy::sched {
         return ::foundation::core::err(::foundation::os::Errno::eperm);
     }
     is_held_ = false;
-    return ::foundation::os::unit_of(::fixy::detail::sched_setaffinity_sys(mask_));
+    return ::foundation::os::unit_of(::fixy::detail::sched_setaffinity_sys(set_key_, mask_));
 }
 
 }  // namespace fixy::sched

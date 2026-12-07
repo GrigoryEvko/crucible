@@ -13,8 +13,8 @@ namespace {
 using TestCtx = eff::ExecCtx<eff::ctx_cap::Test,
                              eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
-[[maybe_unused]] void attempt(TestCtx const& ctx) {
-    [[maybe_unused]] auto refused = fixy::sched::mint_priority<5>(ctx, [](auto) noexcept {});
+[[maybe_unused]] void attempt(TestCtx const& ctx, fixy::GrantKey<fixy::atom::syscall::SyscallId::setpriority> key) {
+    [[maybe_unused]] auto refused = fixy::sched::mint_priority<5>(ctx, key, [](auto) noexcept {});
 }
 
 }  // namespace

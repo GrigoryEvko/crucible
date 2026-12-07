@@ -33,8 +33,9 @@
 //   foundation::os::raw_syscall, and the kernel reads or writes the words of
 //   an AffinityMask.  So the door includes no header of the kernel and no
 //   header of the C library.  A door function that issues one system call
-//   name out of line has the name name_sys, so the rule
-//   syscalls counts a call of it as a call of name.
+//   name out of line has the name name_sys.  It takes the grant key of its
+//   call (fixy/os/GrantKey.h) and issues the call of the key, so the rule
+//   syscalls reads the call from the type of the key.
 //
 // A pin that does not go through the door is not recorded.  A
 // sched_setaffinity call around the door, a call from another thread that
@@ -61,6 +62,7 @@
 // No example forges a pin.  test/fixy/test_os_time.cpp earns its pin
 // from mint_affinity, and skips when the cpuset refuses.
 
+#include <fixy/os/GrantKey.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
@@ -142,14 +144,16 @@ CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread
 // and PriorAffinity::restore in fixy/os/Sched.h.  apply_affinity_to_cpu
 // calls apply_affinity_to_mask.
 [[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-sched_setaffinity_sys(AffinityMask const& mask) noexcept;
+sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key,
+                      AffinityMask const& mask) noexcept;
 
 // The affinity mask of the calling thread (the affinity door), or the error
 // of the kernel.  The kernel writes the bits of each CPU that it knows, and
 // each other bit of the mask stays zero.  A kernel with more CPUs than the
 // mask holds gives EINVAL.  The gated callers are read_affinity and
 // apply_affinity_to_mask in fixy/os/Sched.h.
-[[nodiscard]] ::foundation::core::Result<AffinityMask, ::foundation::os::Errno> sched_getaffinity_sys() noexcept;
+[[nodiscard]] ::foundation::core::Result<AffinityMask, ::foundation::os::Errno>
+sched_getaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getaffinity> key) noexcept;
 
 }  // namespace detail
 
@@ -196,7 +200,7 @@ template <AffinityMask Mask, PinningPosture Posture = PinningPosture::PinnedExpl
     requires ::fixy::CtxFitsAffinityMint<Ctx, Posture>
 [[nodiscard]] ::foundation::core::Result<::fixy::CpuPinned<Mask, Posture, ::fixy::PinProofUnit>,
                                          ::foundation::os::Errno>
-mint_affinity(Ctx const&) noexcept;
+mint_affinity(Ctx const&, ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key) noexcept;
 
 }  // namespace sched
 
@@ -238,7 +242,8 @@ private:
     // spell the same type.
     template <AffinityMask FriendMask, PinningPosture FriendPosture, ::foundation::effects::IsExecCtx FriendCtx>
         requires ::fixy::CtxFitsAffinityMint<FriendCtx, FriendPosture>
-    friend auto ::fixy::sched::mint_affinity(FriendCtx const&) noexcept
+    friend auto ::fixy::sched::mint_affinity(
+        FriendCtx const&, ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key) noexcept
         -> ::foundation::core::Result<::fixy::CpuPinned<FriendMask, FriendPosture, ::fixy::PinProofUnit>,
                                       ::foundation::os::Errno>;
 

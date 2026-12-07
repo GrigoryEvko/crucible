@@ -12,6 +12,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
+#include "../door_keys.h"
 #include "../scratch_dir.h"
 
 #include <algorithm>
@@ -143,7 +144,9 @@ void test_process_cpu_count_ignores_the_pin_of_the_reader(::fixy::TestRunnerCtx 
     using ::foundation::algebra::lattices::AffinityMask;
     eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     std::size_t const main_count = Topology::instance().process_cpu_count();
-    AffinityMask const allowed = ::fixy::sched::read_affinity(ctx).expect("the kernel gives the mask of the thread");
+    AffinityMask const allowed =
+        ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
+            .expect("the kernel gives the mask of the thread");
     std::uint16_t cpu = 0;
     while (cpu < AffinityMask::kMaxCore && !allowed.contains(cpu)) {
         ++cpu;

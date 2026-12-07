@@ -13,8 +13,11 @@ namespace {
 
 using ForegroundCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
 
-[[maybe_unused]] void attempt(ForegroundCtx const& ctx, fixy::AffinityMask mask) {
-    [[maybe_unused]] auto refused = fixy::sched::apply_affinity_to_mask(ctx, mask);
+[[maybe_unused]] void attempt(ForegroundCtx const& ctx,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_getaffinity> read_key,
+                              fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity> set_key,
+                              fixy::AffinityMask mask) {
+    [[maybe_unused]] auto refused = fixy::sched::apply_affinity_to_mask(ctx, read_key, set_key, mask);
 }
 
 }  // namespace

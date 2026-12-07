@@ -1292,6 +1292,11 @@
       "constructor": "(?<!~)\\bTemporaryDirectoryDoor\\("
     },
     {
+      "name": "neg_witness_grantkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bGrantKey\\("
+    },
+    {
       "name": "neg_witness_handle_published_key_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bpublished_key\\("
@@ -3218,6 +3223,10 @@
     {
       "type": "fixy::pages::PageRange",
       "header": "fixy/os/Pages.h"
+    },
+    {
+      "type": "fixy::GrantKey<fixy::atom::syscall::SyscallId::mlock>",
+      "header": "fixy/os/GrantKey.h"
     },
     {
       "type": "fixy::thread::QuiescenceProof<int>",

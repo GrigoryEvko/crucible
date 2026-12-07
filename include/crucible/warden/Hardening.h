@@ -28,6 +28,44 @@
 
 namespace crucible::warden {
 
+// The privileged system calls this surface issues, named once at the
+// type level so the set is discoverable and auditable. This is a
+// classification, not a gate: admission is decided by the concept
+// CtxFitsHardeningMint above Hardening.
+//
+// The set covers reads as well as writes. An auditor asking what this
+// code does to the kernel is owed the whole answer, and apply() reads
+// the prior affinity mask and the prior scheduling attributes before it
+// replaces them.  The populate of the pages reads the residency of a page
+// after its advice (mincore). Leaving the two read halves out made the declared set
+// smaller than the truth while every check beside it stayed green.
+//
+// Each call comes through a door of fixy/os/Sched.h, fixy/os/CpuPinned.h or
+// fixy/os/Pages.h, and each door takes the grant key of each call that it
+// issues (fixy/os/GrantKey.h).  This header makes each key from this alias
+// (hardening_key_v), so a call that the alias does not grant is a compile
+// error.  The grant row of utils/rule-table.txt names this alias.  The rule
+// syscalls of the quarantine plugin reads the keys of the door calls in this
+// header and fails when the alias grants a call that no door call issues.
+using hardening_syscall_atoms =
+    ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setattr>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mlock>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mlock2>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::munlock>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::madvise>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mincore>>;
+
+// The enumeration of the system calls of the catalog (fixy/atoms/Syscall.h).
+using HardeningCall = ::fixy::atom::syscall::SyscallId;
+
+// The grant key of the call S from the grant set of this header.
+template <HardeningCall S>
+inline constexpr ::fixy::GrantKey<S> hardening_key_v = ::fixy::mint_grant_key<S, hardening_syscall_atoms>();
+
 namespace detail {
 
 // Log scanners match on the "[warden] " prefix and the "unavailable"
@@ -109,7 +147,8 @@ private:
     // setting of the process.
     void undo_(UndoCtx const& ctx) noexcept {
         for (::foundation::os::KernelSchedAttr const& prior : prior_sched_) {
-            static_cast<void>(::fixy::sched::apply_sched_attributes(ctx, prior));
+            static_cast<void>(
+                ::fixy::sched::apply_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_setattr>, prior));
         }
         prior_sched_ = ::fixy::none;
         // The restore goes through the affinity door, so a pin proof of the
@@ -118,11 +157,11 @@ private:
             .match([](::fixy::sched::PriorAffinity prior) noexcept { (void)std::move(prior).restore(); },
                    []() noexcept {});
         for (::fixy::pages::PageRange const range : locked_) {
-            static_cast<void>(::fixy::pages::unlock_pages(ctx, range));
+            static_cast<void>(::fixy::pages::unlock_pages(ctx, hardening_key_v<HardeningCall::munlock>, range));
         }
         locked_.clear();
         for (::fixy::pages::ThpSetting const prior : prior_thp_) {
-            static_cast<void>(::fixy::pages::exchange_thp_setting(ctx, prior));
+            static_cast<void>(::fixy::pages::exchange_thp_setting(ctx, hardening_key_v<HardeningCall::prctl>, prior));
         }
         prior_thp_ = ::fixy::none;
     }
@@ -198,7 +237,8 @@ public:
             const int cpu = select_hot_cpu(ctx, topology, p.hot_core);
             if (cpu >= 0) {
                 ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-                    ::fixy::sched::apply_affinity_to_cpu(ctx, cpu);
+                    ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
+                                                         hardening_key_v<HardeningCall::sched_setaffinity>, cpu);
                 for (::foundation::os::Errno const error : prior.err()) {
                     detail::warn("sched_getaffinity or sched_setaffinity", error);
                 }
@@ -234,7 +274,8 @@ public:
         // before the call, and revert puts that setting back.
         if (p.disable_thp_global) {
             ::fixy::Result<::fixy::pages::ThpSetting, ::foundation::os::Errno> prior =
-                ::fixy::pages::exchange_thp_setting(ctx, ::fixy::pages::ThpSetting::refused);
+                ::fixy::pages::exchange_thp_setting(ctx, hardening_key_v<HardeningCall::prctl>,
+                                                    ::fixy::pages::ThpSetting::refused);
             for (::foundation::os::Errno const error : prior.err()) {
                 detail::warn("prctl(PR_SET_THP_DISABLE)", error);
             }
@@ -280,8 +321,9 @@ public:
         // The entry of the region comes first, so a full list refuses the
         // region before a lock.  A lock that fails gives the entry back.
         if (g.locked_.append(range).is_err()) return false;
-        if (::fixy::pages::lock_pages_on_fault(ctx, range).is_err()) {
-            ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const locked = ::fixy::pages::lock_pages(ctx, range);
+        if (::fixy::pages::lock_pages_on_fault(ctx, hardening_key_v<HardeningCall::mlock2>, range).is_err()) {
+            ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const locked =
+                ::fixy::pages::lock_pages(ctx, hardening_key_v<HardeningCall::mlock>, range);
             for (::foundation::os::Errno const error : locked.err()) {
                 detail::warn("mlock2/mlock", error);
                 static_cast<void>(g.locked_.take_last());
@@ -299,7 +341,7 @@ public:
         requires CtxFitsHardeningMint<Ctx>
     [[nodiscard]] static bool hint_hugepage(Ctx const& ctx, ::fixy::pages::PageRange range) noexcept {
         ::fixy::Result<std::size_t, ::foundation::os::Errno> const advised =
-            ::fixy::pages::advise_huge_pages(ctx, range);
+            ::fixy::pages::advise_huge_pages(ctx, hardening_key_v<HardeningCall::madvise>, range);
         for (::foundation::os::Errno const error : advised.err()) {
             detail::warn("madvise(MADV_HUGEPAGE)", error);
             return false;
@@ -317,8 +359,8 @@ public:
     template <class Ctx>
         requires CtxFitsHardeningMint<Ctx>
     [[nodiscard]] static bool prefault(Ctx const& ctx, ::fixy::pages::PageRange range) noexcept {
-        ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const populated =
-            ::fixy::pages::populate_pages(ctx, range);
+        ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const populated = ::fixy::pages::populate_pages(
+            ctx, hardening_key_v<HardeningCall::madvise>, hardening_key_v<HardeningCall::mincore>, range);
         for (::foundation::os::Errno const error : populated.err()) {
             detail::warn("madvise(MADV_POPULATE_WRITE)", error);
             return false;
@@ -332,7 +374,7 @@ public:
         requires CtxFitsHardeningMint<Ctx>
     [[nodiscard]] static bool collapse_hugepage(Ctx const& ctx, ::fixy::pages::PageRange range) noexcept {
         ::fixy::Result<std::size_t, ::foundation::os::Errno> const collapsed =
-            ::fixy::pages::collapse_huge_pages(ctx, range);
+            ::fixy::pages::collapse_huge_pages(ctx, hardening_key_v<HardeningCall::madvise>, range);
         for (::foundation::os::Errno const error : collapsed.err()) {
             // A kernel that does not know the advice reports ENOSYS or
             // EINVAL. That is expected and stays silent.
@@ -392,13 +434,13 @@ private:
         requires CtxFitsHardeningMint<Ctx>
     static void apply_sched_class_(Ctx const& ctx, const Policy& p, AppliedPolicy& g) noexcept {
         ::fixy::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno> prior =
-            ::fixy::sched::read_sched_attributes(ctx);
+            ::fixy::sched::read_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_getattr>);
         for (::foundation::os::Errno const error : prior.err()) {
             detail::warn("sched_getattr", error);
             return;
         }
-        ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const applied =
-            ::fixy::sched::apply_sched_attributes(ctx, sched_attributes_of_(p));
+        ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const applied = ::fixy::sched::apply_sched_attributes(
+            ctx, hardening_key_v<HardeningCall::sched_setattr>, sched_attributes_of_(p));
         for (::foundation::os::Errno const error : applied.err()) {
             // From Linux 5.8 the deadline class refuses a thread whose
             // affinity is a strict subset of the deadline root domain,
@@ -409,7 +451,8 @@ private:
                 return;
             }
             ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const fallback =
-                ::fixy::sched::apply_sched_attributes(ctx, fifo_attributes_of_(p));
+                ::fixy::sched::apply_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_setattr>,
+                                                      fifo_attributes_of_(p));
             for (::foundation::os::Errno const fallback_error : fallback.err()) {
                 detail::warn("sched_setattr (FIFO fallback)", fallback_error);
                 return;
@@ -422,37 +465,6 @@ private:
         g.prior_sched_ = std::move(prior).ok();
     }
 };
-
-// The privileged system calls this surface issues, named once at the
-// type level so the set is discoverable and auditable. This is a
-// classification, not a gate: admission is decided by the concept
-// CtxFitsHardeningMint above Hardening.
-//
-// The set covers reads as well as writes. An auditor asking what this
-// code does to the kernel is owed the whole answer, and apply() reads
-// the prior affinity mask and the prior scheduling attributes before it
-// replaces them.  The populate of the pages reads the residency of a page
-// after its advice (mincore). Leaving the two read halves out made the declared set
-// smaller than the truth while every check beside it stayed green.
-//
-// The grant row of utils/rule-table.txt names this alias.  The rule
-// syscalls of the quarantine plugin derives the set from the
-// call sites in this header and fails when the two disagree, so the list is
-// checked against the code rather than against its own prose.  Each call
-// comes through a door: the affinity and the scheduling calls through
-// fixy/os/Sched.h and fixy/os/CpuPinned.h, and the page calls through
-// fixy/os/Pages.h.  The plugin follows the calls of each door to find them.
-using hardening_syscall_atoms =
-    ::fixy::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setattr>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mlock>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mlock2>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::munlock>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::madvise>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mincore>>;
 
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsHardeningMint<Ctx>

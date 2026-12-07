@@ -1,0 +1,100 @@
+#pragma once
+
+// Grant keys
+//   A GrantKey<S> is the proof that a grant set holds the system call S.
+//   Only mint_grant_key<S, Grants>() makes a key, and its constraint refuses
+//   a call that the Pack Grants does not hold.  Grants is a Pack of the atoms
+//   syscall::per of fixy/atoms/Syscall.h, such as the grant alias of a module.
+//
+//   Each helper NAME_sys of fixy/os/Sched.h, fixy/os/CpuPinned.h and
+//   fixy/os/Pages.h takes the key of its call, and each public door of the
+//   three headers takes the key of each call that it issues.  So the type of
+//   a key at the call of a door names each system call of the door, and a
+//   reader of the call needs no walk of the body of the door.
+//
+//   granted_call(key) gives the enumerator of foundation::os::Syscall with the
+//   name of S, so a helper issues the call of its key with
+//   raw_syscall(granted_call(key), ...).  SyscallId and Syscall are two
+//   enumerations: the atom catalog names each call that a context can admit,
+//   and the primitive names each call that a door issues raw.  A key exists
+//   only for a call that the two enumerations name.
+//
+//   A key holds no state.  It is a fact about a grant set, and not a
+//   resource, so a copy of it is permitted.  A copy of bytes makes no key.
+
+#include <fixy/atoms/Syscall.h>
+#include <foundation/ByteSeal.h>
+#include <foundation/core/Text.h>
+#include <foundation/os/Syscall.h>
+#include <foundation/reflect/TypeList.h>
+
+namespace fixy {
+
+namespace detail {
+
+// The identifier of the enumerator S of SyscallId.  Each value of SyscallId
+// is an enumerator, so the empty fallback never occurs.
+template <::fixy::atom::syscall::SyscallId S>
+inline constexpr ::foundation::core::TextView grant_call_name_v =
+    ::foundation::core::enumerator_name_text(S).value_or(::foundation::core::TextView{});
+
+}  // namespace detail
+
+// True when the primitive raw_syscall issues the call S: the enumeration
+// Syscall of foundation/os/Syscall.h has an enumerator with the name of S.
+template <::fixy::atom::syscall::SyscallId S>
+concept PrimitiveCall =
+    ::foundation::core::has_enumerator_named<::foundation::os::Syscall>(detail::grant_call_name_v<S>);
+
+// True when the Pack Grants holds the atom of the call S, and the primitive
+// issues S.
+template <::fixy::atom::syscall::SyscallId S, class Grants>
+concept GrantsCall = ::foundation::reflect::PackType<Grants> && PrimitiveCall<S>
+                  && ::foundation::reflect::pack_contains_v<::fixy::atom::syscall::per<S>, Grants>;
+
+template <::fixy::atom::syscall::SyscallId S>
+    requires PrimitiveCall<S>
+class GrantKey;
+
+// Makes the key of the call S from the grant set Grants.  A call that Grants
+// does not hold is a compile error: add the atom per<S> to the grant set of
+// the module, and do not make a second grant set for one call.
+template <::fixy::atom::syscall::SyscallId S, class Grants>
+    requires GrantsCall<S, Grants>
+[[nodiscard]] constexpr auto mint_grant_key() noexcept -> GrantKey<S>;
+
+template <::fixy::atom::syscall::SyscallId S>
+    requires PrimitiveCall<S>
+class GrantKey final {
+public:
+    // The system call of the key.
+    static constexpr ::fixy::atom::syscall::SyscallId call = S;
+
+private:
+    constexpr GrantKey() noexcept = default;
+
+    template <::fixy::atom::syscall::SyscallId Call, class Grants>
+        requires GrantsCall<Call, Grants>
+    friend constexpr auto mint_grant_key() noexcept -> GrantKey<Call>;
+
+    // A copy of bytes builds no key, so each key comes from the mint
+    // (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+template <::fixy::atom::syscall::SyscallId S, class Grants>
+    requires GrantsCall<S, Grants>
+[[nodiscard]] constexpr auto mint_grant_key() noexcept -> GrantKey<S> {
+    return GrantKey<S>{};
+}
+
+// The enumerator of the primitive with the name of the call of the key.  The
+// call is an immediate invocation, so the argument of raw_syscall is a
+// constant enumerator.
+template <::fixy::atom::syscall::SyscallId S>
+[[nodiscard]] consteval ::foundation::os::Syscall granted_call(GrantKey<S>) noexcept {
+    return ::foundation::core::enumerator_named<::foundation::os::Syscall>(detail::grant_call_name_v<S>)
+        .value_or(::foundation::os::Syscall{});
+}
+
+}  // namespace fixy
