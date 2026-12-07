@@ -1,14 +1,17 @@
-// The content-addressed marker is a subsort of its payload and the payload
-// is a subsort of the marker, at any depth.  These cells check that the
-// payload order and the synchronous relation read the axiom in both
-// directions, and that duality and well-formedness leave the marker where
-// it is.
+// The content-addressed marker is a subsort of a plain payload with no
+// members and that payload is a subsort of the marker, at any depth.  The
+// marker of a payload with a value or a token stands apart.  These cells
+// check that the payload order and the synchronous relation read the axiom
+// in both directions, and that duality and well-formedness leave the
+// marker where it is.
 
+#include <fixy/session/AsyncChannel.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/Handle.h>
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Subtype.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <type_traits>
 
@@ -67,6 +70,38 @@ static_assert(!fs::is_payload_subsort_v<Msg*, Ca<Msg>*>);
 static_assert(!fs::is_payload_subsort_v<const Ca<Msg>, Msg>);
 static_assert(fs::ContentAddressedType<Ca<Msg>> && !fs::ContentAddressedType<Ca<Msg>*>
               && !fs::ContentAddressedType<const Ca<Msg>>);
+
+// The marker holds no value.  So the axiom relates only a payload with
+// the layout of the marker that the walk finds plain.  A payload with a
+// value has a different size, and a payload that moves a token has a set
+// change that the marker drops.
+struct X {
+    using permission_row = ::foundation::effects::Row<>;
+};
+struct XBrand {};
+struct Sized {
+    int value = 0;
+};
+using TX = fs::Transferable<int, X, XBrand>;
+static_assert(sizeof(Ca<Msg>) == sizeof(Msg) && sizeof(CaCaCa) == sizeof(Msg));
+static_assert(!fs::is_payload_subsort_v<Ca<Sized>, Sized>);
+static_assert(!fs::is_payload_subsort_v<Sized, Ca<Sized>>);
+static_assert(!fs::is_payload_subsort_v<Ca<TX>, TX>);
+static_assert(!fs::is_payload_subsort_v<TX, Ca<TX>>);
+static_assert(!fs::equivalent_sync_v<fs::Send<Ca<TX>, fs::End>, fs::Send<TX, fs::End>>);
+static_assert(!fs::equivalent_sync_v<fs::Recv<Ca<Sized>, fs::End>, fs::Recv<Sized, fs::End>>);
+
+// The relation of the asynchronous fork refuses a side that sends the
+// empty marker against a peer that receives the token.  Each flow closes
+// from the empty set, so only the payload order can refuse the pair.
+struct OneSlot {
+    static constexpr std::size_t channel_capacity = 1;
+};
+using MarkerSide = fs::Send<Ca<TX>, fs::Recv<Ca<TX>, fs::End>>;
+using TokenSide = fs::Recv<TX, fs::Send<TX, fs::End>>;
+static_assert(fs::PermissionFlowCloses<MarkerSide, ::foundation::permissions::EmptyPermSet>);
+static_assert(fs::PermissionFlowCloses<TokenSide, ::foundation::permissions::EmptyPermSet>);
+static_assert(!fs::AsyncSidesAgree<MarkerSide, TokenSide, OneSlot, OneSlot>);
 
 // The synchronous relation, on a send and on a receive.  A one-way payload
 // relation would give only one direction on a receive.  This one is

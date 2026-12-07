@@ -389,7 +389,9 @@ static_assert(
     ::fixy::session::ContentAddressedType<typename crucible::Cipher::ContentAddressedRegionPayload::payload_type>);
 static_assert(::fixy::session::ContentAddressedType<
               typename crucible::Cipher::LoadedContentAddressedRegionPayload::payload_type>);
-static_assert(::fixy::session::is_payload_subsort_v<
+// The marker names a region and holds none of its bytes, so the payload
+// order keeps a region and its marker apart.
+static_assert(!::fixy::session::is_payload_subsort_v<
               crucible::RegionNode, typename crucible::Cipher::ContentAddressedRegionPayload::payload_type>);
 static_assert(sizeof(crucible::Cipher::ContentAddressedRegionPayload) == sizeof(const crucible::RegionNode*));
 

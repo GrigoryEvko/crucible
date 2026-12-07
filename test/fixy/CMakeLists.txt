@@ -3253,6 +3253,16 @@ fixy_neg_compile_test(neg_sess_unwrap_content_addressed_class_specialized
   ".unwrap_content_addressed. is not a class template"
   "neg_sess_unwrap_content_addressed_class_specialized\\.cpp:13:[0-9]+: error:")
 
+# The marker holds no value, so its axiom relates only a plain payload
+# with the layout of the marker.  The marker of a token payload and a
+# payload with a value stay outside the order.
+fixy_neg_compile_test(neg_sess_content_addressed_token_subsort
+  "no matching function for call to .accept_subsort<fixy::session::ContentAddressed<fixy::session::Transferable<int, .anonymous.::Region, .anonymous.::RegionBrand> >, .anonymous.::TokenPayload>\\(\\)."
+  "the expression .is_payload_subsort_v<Sub, Super> \\[with Sub = fixy::session::ContentAddressed<fixy::session::Transferable<int, <unnamed>::Region, <unnamed>::RegionBrand> >; Super = fixy::session::Transferable<int, <unnamed>::Region, <unnamed>::RegionBrand>\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_sess_content_addressed_value_subsort
+  "no matching function for call to .accept_subsort<.anonymous.::Sized, fixy::session::ContentAddressed<.anonymous.::Sized> >\\(\\)."
+  "the expression .is_payload_subsort_v<Sub, Super> \\[with Sub = <unnamed>::Sized; Super = fixy::session::ContentAddressed<<unnamed>::Sized>\\]. evaluated to .false.")
+
 # The order gives the answer of a pair through a function that is not a
 # template, so an explicit specialization of it matches no template.  The
 # function keeps the answer in a cell that only its walk builds, and

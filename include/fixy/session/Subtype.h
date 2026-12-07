@@ -151,11 +151,13 @@
 //                              ⩽  DelegatedSession<Q, Res, Pol, PS>
 //                                                       when Q refines P
 //   ContentAddressed<T>        ⩽  T  and  T  ⩽  ContentAddressed<T>,
-//                                 at any depth of the marker
+//                                 at any depth of the marker, when T has
+//                                 the layout of the marker and is plain
 //
-// The content-addressed marker changes no content, so the two sides are
-// subsorts of each other.  The axiom strips every layer of the marker
-// from both sides and compares what is left.  It relates a payload to
+// The content-addressed marker names T and holds no value of it.  So the
+// two sides are subsorts of each other only when T has no members and
+// moves no token, no loan and no share.  The axiom strips every layer of
+// the marker from both sides and compares what is left.  It relates a payload to
 // its own marked form only: it does not reach across the marker to
 // another axiom, because nothing claims that the two compose.
 //
@@ -188,10 +190,11 @@
 //   T does not rise to Tagged<T, V> or Refined<P, T>.  A value cannot
 //     acquire a guarantee that nobody established.
 //
-// Each axiom keeps the representation of the value: the wrapper is an
-// empty base or an empty member, so a subtype payload has the size and
-// the bytes of its supertype payload.  The test suite checks this for
-// each axiom.
+// Each axiom keeps the representation of the value, so a subtype payload
+// has the size and the bytes of its supertype payload.  A wrapper is an
+// empty base or an empty member.  The content marker holds no value, so
+// its axiom asks that the two sides are layout-compatible.  The test suite
+// checks this for each axiom.
 
 #include <fixy/Bands.h>
 #include <fixy/PredicateImplies.h>
