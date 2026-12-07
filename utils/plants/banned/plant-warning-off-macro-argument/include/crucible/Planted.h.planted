@@ -1,0 +1,12 @@
+#pragma once
+
+// A macro that makes a pragma from its argument.  The ledger admits the macro,
+// and the argument stops -Wfloat-conversion.
+#define PLANTED_PRAGMA(text) _Pragma(#text)
+
+namespace crucible::planted {
+
+PLANTED_PRAGMA(GCC diagnostic ignored "-Wfloat-conversion")
+inline float narrow_quietly(double value) { return value; }
+
+}  // namespace crucible::planted

@@ -1,0 +1,5 @@
+# A planted ledger of the rule banned.  The row admits the pragma of the harness that stops -Wconversion around a
+# macro from outside the tree, so the rule gives no error.
+format 1
+rule banned
+test/fuzz/planted_harness.cpp | warning-off | admit | run_planted_loop(): GCC diagnostic ignored "-Wconversion" | a planted row of a macro from outside the tree

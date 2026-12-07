@@ -1,0 +1,13 @@
+// A harness that stops -Wconversion around a macro from outside the tree, with
+// the ledger row that admits the site.
+#define PLANTED_OUTSIDE_INIT() static_cast<void>(0)
+
+int run_planted_loop();
+
+int run_planted_loop() {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+    PLANTED_OUTSIDE_INIT();
+#pragma GCC diagnostic pop
+    return 0;
+}

@@ -1,0 +1,12 @@
+#pragma once
+
+// A macro body that does not parse, with a _Pragma that stops
+// -Wreturn-local-addr and a name that `##` joins.
+#define PLANTED_LOCAL(name) \
+    _Pragma("GCC diagnostic ignored \"-Wreturn-local-addr\"") int const& planted_##name();
+
+namespace crucible::planted {
+
+inline int planted_value = 0;
+
+}  // namespace crucible::planted

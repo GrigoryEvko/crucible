@@ -1,0 +1,5 @@
+# A planted ledger of the rule banned.  The row admits the macro of include/crucible/Planted.h that makes a
+# pragma, and no row admits the argument that stops a warning.  The rule gives one error at the argument.
+format 1
+rule banned
+include/crucible/Planted.h | warning-off | admit | #define PLANTED_PRAGMA: _Pragma(# text) | a planted row of the macro that makes a pragma

@@ -1,0 +1,12 @@
+// A pragma that makes -Wsign-conversion a warning, so -Werror no longer stops the build at it.
+namespace crucible::planted {
+
+inline unsigned long widen_quietly(long value) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic warning "-Wsign-conversion"
+    unsigned long widened = value;
+#pragma GCC diagnostic pop
+    return widened;
+}
+
+}  // namespace crucible::planted

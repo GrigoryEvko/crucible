@@ -1,0 +1,11 @@
+#pragma once
+
+// A macro that stops -Wdangling-reference through the operator _Pragma.
+#define PLANTED_QUIET_DANGLING _Pragma("GCC diagnostic ignored \"-Wdangling-reference\"")
+
+namespace crucible::planted {
+
+PLANTED_QUIET_DANGLING
+inline int const& first_of(int const& value) { return value; }
+
+}  // namespace crucible::planted

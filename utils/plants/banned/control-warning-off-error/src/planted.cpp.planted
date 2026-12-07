@@ -1,0 +1,13 @@
+// A pragma that makes a warning of the set an error, and the actions push and pop, also through _Pragma.
+#define PLANTED_PUSH _Pragma("GCC diagnostic push")
+#define PLANTED_POP _Pragma("GCC diagnostic pop")
+
+namespace crucible::planted {
+
+PLANTED_PUSH
+#pragma GCC diagnostic error "-Wconversion"
+#pragma GCC diagnostic error "-Wdangling-pointer"
+inline int planted_value = 0;
+PLANTED_POP
+
+}  // namespace crucible::planted

@@ -1,0 +1,11 @@
+#pragma once
+
+// A pragma that stops -Wattributes for each attribute of a namespace, so a
+// misplaced attribute of that namespace gives no error.
+#pragma GCC diagnostic ignored_attributes "planted::"
+
+namespace crucible::planted {
+
+[[planted::marked]] inline int marked_value = 0;
+
+}  // namespace crucible::planted

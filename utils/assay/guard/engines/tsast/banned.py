@@ -1,7 +1,8 @@
 """banned — no reserve call on a std container, no file stream or process start, no reinterpret_cast or const_cast,
-no line directive, no static_cast from a pointer to void to a pointer of a type that is no byte type.
+no line directive, no pragma that stops a warning that carries a fact, no static_cast from a pointer to void to a
+pointer of a type that is no byte type.
 
-Seven kinds
+Eight kinds
     vector-reserve  misc/GUIDE.md section IV bans `std::vector::reserve`.  The
                     kind reads each call with a member access named `reserve`
                     as its callee: `v.reserve(n)`, `p->reserve(n)`,
@@ -75,6 +76,35 @@ Seven kinds
                     C++ file of the tree, also under test/, bench/ and fuzz/.
                     A file that the build writes is not in the tree, and the
                     rule does not read it.
+    warning-off     The build makes each warning an error.  The C++ surface
+                    counts on some warnings in place of a check of the
+                    quarantine plugin: -Wattributes, the conversion family
+                    (-Wconversion, -Wsign-conversion, -Wfloat-conversion) and
+                    the dangling family (-Wdangling-pointer,
+                    -Wdangling-reference, -Wreturn-local-addr), and the groups
+                    -Wall and -Wextra that turn on some of them
+                    (WARNING_OPTIONS).  A diagnostic pragma can stop such a
+                    warning, or make it less than an error, so the kind
+                    refuses each spelling of it:
+                      * `GCC diagnostic ignored` or `GCC diagnostic warning`
+                        with an option of the set, after `#pragma` or in the
+                        argument of a macro that makes a pragma
+                      * `GCC diagnostic ignored_attributes`, which stops
+                        -Wattributes for the attributes of a namespace
+                      * a _Pragma whose string is such a pragma
+                      * a _Pragma whose operand is no string literal, such as
+                        `_Pragma(#text)`, because the rule cannot read the
+                        pragma that it makes.
+                    The actions error, push and pop stay free.  The kind
+                    reads the preprocessing tokens of the whole file, so each
+                    arm of a preprocessor conditional and each macro body
+                    counts.  A comment and a string literal that is no
+                    operand of _Pragma give no finding.  It reads each C++
+                    file of the tree, as line-directive does.  The rule
+                    no-warning-off of the build engine refuses a flag of a
+                    compile that stops such a warning, and the quarantine
+                    plugin refuses `#pragma GCC system_header` in a file of
+                    the tree.
     cast-from-void  A static_cast from a pointer to void to a pointer to a
                     type that is no byte type.  A read through the result is
                     undefined when the object has a different type, and GCC
@@ -178,6 +208,11 @@ What the rule cannot see
     member that a header outside the tree declares with the name of a
     declaration of the tree, a cast to a template parameter with no `*`, and
     a functional cast.  The warning -Wold-style-cast refuses a cast of C.
+    For warning-off, two routes stay open by intent, because each one needs
+    an author who builds it on purpose:
+      * a pragma whose words a macro joins with `##`
+      * a wrapper script of the compiler outside the build files, which can
+        add a flag that no compile database shows.
 
 Entity
     The entity of a finding is `HOLDER: CALLEE` for vector-reserve,
@@ -186,7 +221,9 @@ Entity
     `HOLDER: const_cast<TYPE>` for const-cast and
     `HOLDER: static_cast<TYPE>` for cast-from-void, with the spelling of the
     source (`tsast.spelled()`).  It is `HOLDER: DIRECTIVE` for
-    line-directive, with the preprocessing tokens of the directive.  An
+    line-directive, with the preprocessing tokens of the directive, and
+    `HOLDER: PRAGMA` for warning-off, with the tokens of the diagnostic
+    pragma or `_Pragma(OPERAND)`.  An
     include of `<fstream>` has the
     name `#include <fstream>`.  When the tree shows no target type of a cast,
     as in a body that does not parse, the entity has the keyword of the cast
@@ -197,8 +234,9 @@ Entity
 
 Scope
     The scope of the registry is tracked: each C++ file of the tree
-    (assay.guard.engines.tsast.runner, the scope).  The kind line-directive
-    reads each file of that scope.  The kind cast-from-void reads each file
+    (assay.guard.engines.tsast.runner, the scope).  The kinds line-directive
+    and warning-off read each file of that scope.  The kind cast-from-void
+    reads each file
     of that scope less the files under utils/.  Each other kind reads the
     files in its directories, less each directory test, examples,
     third_party, external and vendor.  The rule keeps only the trees of those
@@ -227,6 +265,7 @@ START_KIND = "process-start"
 CAST_KIND = "reinterpret-cast"
 CONST_CAST_KIND = "const-cast"
 LINE_KIND = "line-directive"
+WARNING_KIND = "warning-off"
 VOID_CAST_KIND = "cast-from-void"
 VOID_CAST_KEYWORD = "static_cast"
 # The byte types: a pointer to one of them reads the bytes of each object.  glibc defines std::uint8_t and uint8_t
@@ -293,6 +332,34 @@ DIGITS = frozenset("0123456789")
 # The first token of a directive, and its digraph, and the kind of a preprocessing number (tsast.Token).
 DIRECTIVE_MARKS = ("#", "%:")
 NUMBER_KIND = "number"
+# The warnings that carry a fact for the C++ surface (warning-off): -Wattributes, the conversion family, the dangling
+# and return-local-address family, and the two groups that turn on some of them.
+WARNING_OPTIONS = frozenset(
+    {
+        "-Wattributes",
+        "-Wconversion",
+        "-Wsign-conversion",
+        "-Wfloat-conversion",
+        "-Wdangling-pointer",
+        "-Wdangling-reference",
+        "-Wreturn-local-addr",
+        "-Wall",
+        "-Wextra",
+    }
+)
+# The warnings of WARNING_OPTIONS that also take a level or a list after `=`, such as -Wdangling-pointer=2.
+WARNING_LEVELLED = frozenset({"-Wdangling-pointer", "-Wattributes"})
+# The words of a diagnostic pragma before its action, the actions that stop a warning or make it less than an error,
+# and the action that stops -Wattributes for the attributes of a namespace.
+PRAGMA_NAMESPACE = "GCC"
+PRAGMA_NAME = "diagnostic"
+PRAGMA_ACTIONS = frozenset({"ignored", "warning"})
+PRAGMA_ATTRIBUTES_ACTION = "ignored_attributes"
+PRAGMA_OPERATOR = "_Pragma"
+STRING_KIND = "string"
+IDENTIFIER_KIND = "identifier"
+# The nodes that hold a site of warning-off in the sense of its entity: a macro definition, then each other node.
+DEFINE_NODES = ("preproc_def", "preproc_function_def")
 EXCLUDED_DIRECTORIES = frozenset({"test", "examples", "third_party", "external", "vendor"})
 # The directories that each kind reads, in the scope of the registry.
 RESERVE_ROOTS = ("include/", "src/", "bench/")
@@ -412,6 +479,15 @@ LINE_MESSAGE = (
     "the header of the family, and each atom must be in the file of its seal.  A directive that names a family "
     "header forges that seal check, and no type can refuse it.  Remove the directive.  No ledger row admits it"
 )
+WARNING_MESSAGE = (
+    "`{entity}` stops a warning that carries a fact, or makes it less than an error: {why}.  The build makes each "
+    "warning an error, and the C++ surface counts on -Wattributes, the conversion family and the dangling family in "
+    "place of a check of the quarantine plugin.  Keep the warning on, and correct the code that it refuses.  A macro "
+    "from outside the tree gets a ledger row with its reason"
+)
+WARNING_OPTION_WHY = "the pragma names the warning {option}"
+WARNING_ATTRIBUTES_WHY = "ignored_attributes stops -Wattributes for the attributes of a namespace"
+WARNING_UNREAD_WHY = "the operand of _Pragma is no string literal, so the rule cannot read the pragma that it makes"
 VOID_CAST_MESSAGE = (
     "`{entity}` makes a pointer to a type that is no byte type from a pointer to void: {why}.  A read through the "
     "result is undefined when the object has a different type, and no sanitizer of GCC finds it.  Keep the typed "
@@ -1412,6 +1488,146 @@ def line_directives(root: tsast.Node) -> Iterator[tuple[tsast.Node, str]]:
             yield node, spelling
 
 
+def string_value(text: str) -> str:
+    """Return the value of the spelling of one string literal token (warning-off).
+
+    The prefix, the quotation marks and each escape go: an escape gives the character after its backslash, and `\\n`
+    and `\\t` give a new line and a tab.  A raw string gives the text between the parentheses of its delimiter.
+    Complexity: linear in the length of the spelling.
+    """
+    first = text.find('"')
+    last = text.rfind('"')
+    if first < 0 or last <= first:
+        return ""
+    body = text[first + 1 : last]
+    if text[:first].endswith("R"):
+        opening = body.find("(")
+        closing = body.rfind(")")
+        return body[opening + 1 : closing] if 0 <= opening < closing else ""
+    pieces: list[str] = []
+    index = 0
+    while index < len(body):
+        if body[index] == "\\" and index + 1 < len(body):
+            pieces.append({"n": "\n", "t": "\t"}.get(body[index + 1], body[index + 1]))
+            index += 2
+        else:
+            pieces.append(body[index])
+            index += 1
+    return "".join(pieces)
+
+
+def names_warning(option: str) -> bool:
+    """Return True when the option of a diagnostic pragma names a warning of WARNING_OPTIONS (warning-off).
+
+    A warning of WARNING_LEVELLED counts also with a level or a list after `=`, such as -Wdangling-pointer=1.
+    """
+    name, mark, _ = option.partition("=")
+    return name in WARNING_OPTIONS and (not mark or name in WARNING_LEVELLED)
+
+
+def diagnostic_offs(tokens: Sequence[tsast.Token]) -> Iterator[tuple[tsast.Token, str, str]]:
+    """Yield each diagnostic pragma of the tokens that stops a warning of WARNING_OPTIONS (warning-off).
+
+    The tokens spell `GCC diagnostic ACTION "OPTION"`: after `#pragma`, in the argument of a macro that makes a
+    pragma, or in the string of a _Pragma.  The action ignored stops the warning, and the action warning makes it
+    less than an error.  The action ignored_attributes stops -Wattributes for the attributes of a namespace, with
+    each option.  Each item is the first token, the spelling of the pragma and the reason.  Complexity: linear in the
+    tokens.
+    """
+    for index in range(len(tokens) - 2):
+        head, name, action = tokens[index], tokens[index + 1], tokens[index + 2]
+        if any(token.kind != IDENTIFIER_KIND for token in (head, name, action)):
+            continue
+        if tsast.lexeme(head) != PRAGMA_NAMESPACE or tsast.lexeme(name) != PRAGMA_NAME:
+            continue
+        verb = tsast.lexeme(action)
+        option = tokens[index + 3] if index + 3 < len(tokens) and tokens[index + 3].kind == STRING_KIND else None
+        spelling = " ".join(token.text for token in (head, name, action, *([option] if option is not None else [])))
+        if verb == PRAGMA_ATTRIBUTES_ACTION:
+            yield head, spelling, WARNING_ATTRIBUTES_WHY
+        elif verb in PRAGMA_ACTIONS and option is not None and names_warning(string_value(option.text)):
+            yield head, spelling, WARNING_OPTION_WHY.format(option=string_value(option.text))
+
+
+def operand_tokens(tokens: Sequence[tsast.Token], start: int) -> list[tsast.Token]:
+    """Return the tokens between the `(` at the index START and its `)`, or no token when no `(` is there.
+
+    Complexity: linear in the tokens of the operand.
+    """
+    if start >= len(tokens) or tokens[start].text != "(":
+        return []
+    depth = 0
+    for index in range(start, len(tokens)):
+        if tokens[index].text == "(":
+            depth += 1
+        elif tokens[index].text == ")":
+            depth -= 1
+            if depth == 0:
+                return list(tokens[start + 1 : index])
+    return list(tokens[start + 1 :])
+
+
+def pragma_operator_offs(tokens: Sequence[tsast.Token]) -> Iterator[tuple[tsast.Token, str, str]]:
+    """Yield each _Pragma of the tokens whose string stops a warning of WARNING_OPTIONS (warning-off).
+
+    A _Pragma whose operand is no string literal, such as `_Pragma(#text)` in a macro body, counts too, because the
+    rule cannot read the pragma that it makes.  Each item is the token _Pragma, its spelling and the reason.
+    Complexity: linear in the tokens and in the strings of the operands.
+    """
+    for index, token in enumerate(tokens):
+        if token.kind != IDENTIFIER_KIND or tsast.lexeme(token) != PRAGMA_OPERATOR:
+            continue
+        operand = operand_tokens(tokens, index + 1)
+        spelling = f"{PRAGMA_OPERATOR}({' '.join(item.text for item in operand)})"
+        if len(operand) != 1 or operand[0].kind != STRING_KIND:
+            yield token, spelling, WARNING_UNREAD_WHY
+            continue
+        for _, _, why in diagnostic_offs(tsast.pp_tokens(string_value(operand[0].text))):
+            yield token, spelling, why
+
+
+def warning_offs(tree: tsast.Tree) -> Iterator[tuple[int, str, str]]:
+    """Yield the zero-based row, the spelling and the reason of each site of warning-off of a file.
+
+    The rule reads the preprocessing tokens of the whole file, so a pragma in each arm of a preprocessor conditional
+    and in each macro body counts.  A comment gives no token, and a string literal is one token, so a pragma in a
+    comment or in a string that is no operand of _Pragma gives no finding.  A file whose bytes hold neither the word
+    of a diagnostic pragma nor _Pragma holds no site, and the rule does not lex it.  Complexity: linear in the bytes
+    of the file.
+    """
+    if PRAGMA_NAME.encode() not in tree.source and PRAGMA_OPERATOR.encode() not in tree.source:
+        return
+    tokens = tsast.pp_tokens(tree.source.decode("utf-8", "replace"))
+    sites = [*diagnostic_offs(tokens), *pragma_operator_offs(tokens)]
+    for token, spelling, why in sorted(sites, key=lambda site: site[0].row):
+        yield token.row, spelling, why
+
+
+def covers_row(node: tsast.Node, row: int) -> bool:
+    """Return True when a node holds a character of the zero-based row: a node that ends at the start of the row
+    does not hold it."""
+    end_row, end_column = node.end
+    return node.start[0] <= row and (row < end_row or (row == end_row and end_column > 0))
+
+
+def row_holder(root: tsast.Node, row: int) -> str:
+    """Return the holder of a site at a zero-based row of a file (the entity of warning-off).
+
+    The holder is `#define NAME` for a site in a macro definition, and the holder of the deepest node at the row for
+    each other site (holder_of).  Complexity: the depth of the tree times the children of each node on the way.
+    """
+    node = root
+    child = next((item for item in node.children if covers_row(item, row)), None)
+    while child is not None:
+        node = child
+        child = next((item for item in node.children if covers_row(item, row)), None)
+    define = node if node.type in DEFINE_NODES else node.ancestor_of_type(*DEFINE_NODES)
+    if define is not None:
+        name = define.child_by_field("name")
+        return f"#define {tsast.lexeme(name) if name is not None else '?'}"
+    return holder_of(node)
+
+
 def holds(roots: tuple[str, ...], path: str, others: tuple[str, ...] = ()) -> bool:
     """Return True when a file is in one of the roots of a kind, and in none of the other directories."""
     return path.startswith(roots) and not path.startswith(others)
@@ -1443,6 +1659,7 @@ def finding(kind: str, path: str, line: int, entity: str, why: str = "") -> chec
         CAST_KIND: CAST_MESSAGE,
         CONST_CAST_KIND: CONST_CAST_MESSAGE,
         LINE_KIND: LINE_MESSAGE,
+        WARNING_KIND: WARNING_MESSAGE,
         VOID_CAST_KIND: VOID_CAST_MESSAGE,
     }[kind]
     return check_report.Finding("error", path, line, RULE, message.format(entity=entity, why=why), kind, entity)
@@ -1450,7 +1667,7 @@ def finding(kind: str, path: str, line: int, entity: str, why: str = "") -> chec
 
 @dataclass(frozen=True, slots=True)
 class Kinds:
-    """The kinds other than line-directive that read one file.  The kind line-directive reads each file."""
+    """The kinds other than line-directive and warning-off that read one file.  Those two read each file."""
 
     reserve: bool
     stream: bool
@@ -1582,8 +1799,8 @@ def body_findings(
 
 
 def findings(context: TsastContext) -> list[check_report.Finding]:
-    """Give an error for each line directive of the scope, and for each site of each other kind in the files of its
-    directories (the seven kinds, the scope)."""
+    """Give an error for each line directive and each pragma that stops a warning of the scope, and for each site of
+    each other kind in the files of its directories (the eight kinds, the scope)."""
     found: list[check_report.Finding] = []
     kept: list[tsast.Tree] = []
     header_trees: list[tsast.Tree] = []
@@ -1595,6 +1812,10 @@ def findings(context: TsastContext) -> list[check_report.Finding]:
         found += [
             finding(LINE_KIND, path, node.line, f"{holder_of(node)}: {spelling}")
             for node, spelling in line_directives(tree.root)
+        ]
+        found += [
+            finding(WARNING_KIND, path, row + 1, f"{row_holder(tree.root, row)}: {spelling}", why)
+            for row, spelling, why in warning_offs(tree)
         ]
         kinds = Kinds.of(path)
         is_header = tree.path.suffix in HEADER_SUFFIXES

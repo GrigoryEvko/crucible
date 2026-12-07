@@ -1,0 +1,8 @@
+// A comment that names #pragma GCC diagnostic ignored "-Wconversion" is no pragma.
+/* _Pragma("GCC diagnostic ignored \"-Wattributes\"") in a comment is no pragma either. */
+char const* text = "#pragma GCC diagnostic ignored \"-Wsign-conversion\"";
+char const* raw = R"(
+#pragma GCC diagnostic warning "-Wdangling-reference"
+)";
+
+int main() { return text[0] == raw[0] ? 0 : 1; }

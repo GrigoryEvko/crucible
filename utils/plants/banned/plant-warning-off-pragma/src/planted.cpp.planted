@@ -1,0 +1,12 @@
+// A pragma that stops -Wconversion around a narrowing store.
+namespace crucible::planted {
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+inline unsigned char narrow_quietly(int value) {
+    unsigned char narrowed = value;
+    return narrowed;
+}
+#pragma GCC diagnostic pop
+
+}  // namespace crucible::planted

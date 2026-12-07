@@ -1,0 +1,11 @@
+#pragma once
+
+// A macro whose _Pragma has no string literal as its operand: the rule cannot
+// read the pragma that a use of the macro makes.
+#define PLANTED_QUIET(text) _Pragma(#text)
+
+namespace crucible::planted {
+
+inline int planted_value = 0;
+
+}  // namespace crucible::planted

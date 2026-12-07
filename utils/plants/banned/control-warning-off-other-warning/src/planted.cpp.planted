@@ -1,0 +1,15 @@
+// A pragma that stops a warning that carries no fact of the C++ surface, inside a push and a pop.
+namespace crucible::planted {
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+inline int shadowed(int value) {
+    int const result = value;
+    {
+        int const value_copy = result;
+        return value_copy;
+    }
+}
+#pragma GCC diagnostic pop
+
+}  // namespace crucible::planted

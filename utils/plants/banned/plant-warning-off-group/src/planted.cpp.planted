@@ -1,0 +1,8 @@
+// A pragma that names the group -Wall, which turns on -Wdangling-pointer and -Wdangling-reference.
+#pragma GCC diagnostic ignored "-Wall"
+
+namespace crucible::planted {
+
+inline int planted_value = 0;
+
+}  // namespace crucible::planted
