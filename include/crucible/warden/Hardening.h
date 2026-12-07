@@ -431,7 +431,8 @@ private:
 // The set covers reads as well as writes. An auditor asking what this
 // code does to the kernel is owed the whole answer, and apply() reads
 // the prior affinity mask and the prior scheduling attributes before it
-// replaces them. Leaving the two read halves out made the declared set
+// replaces them.  The populate of the pages reads the residency of a page
+// after its advice (mincore). Leaving the two read halves out made the declared set
 // smaller than the truth while every check beside it stayed green.
 //
 // The grant row of utils/rule-table.txt names this alias.  The rule
@@ -450,7 +451,8 @@ using hardening_syscall_atoms =
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::madvise>,
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>,
                  ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
-                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>>;
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
+                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::mincore>>;
 
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsHardeningMint<Ctx>

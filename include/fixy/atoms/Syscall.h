@@ -152,6 +152,10 @@ enum class SyscallId : std::uint16_t {
 
     // The two connected ends of a socket of the local domain.
     socketpair = 50,
+
+    // The residency of the pages of a mapping, which the populate door of
+    // fixy/os/Pages.h reads after its advice.
+    mincore = 51,
 };
 
 }  // namespace fixy::atom::syscall
@@ -162,7 +166,7 @@ namespace sc = ::fixy::atom::syscall;
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 51> syscall_family_table{{
+inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 52> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -196,6 +200,8 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 51> sys
     {sc::SyscallId::mlock2, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::mlock, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::munlock, sc::SyscallFamily::MemoryMapping},
+    // The residency of a page is a read of an existing mapping.
+    {sc::SyscallId::mincore, sc::SyscallFamily::MemoryMapping},
 
     {sc::SyscallId::futex, sc::SyscallFamily::ThreadSync},
     {sc::SyscallId::sched_yield, sc::SyscallFamily::ThreadSync},
@@ -474,7 +480,7 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::sched_getaffinity>, syscall::per<sc::SyscallId::sched_getattr>,
     syscall::per<sc::SyscallId::poll>, syscall::per<sc::SyscallId::epoll_wait>, syscall::per<sc::SyscallId::eventfd>,
     syscall::per<sc::SyscallId::nanosleep>, syscall::per<sc::SyscallId::clock_nanosleep>,
-    syscall::per<sc::SyscallId::socketpair>>;
+    syscall::per<sc::SyscallId::socketpair>, syscall::per<sc::SyscallId::mincore>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

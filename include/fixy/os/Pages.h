@@ -35,11 +35,13 @@
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/MapWords.h>
 
@@ -115,13 +117,19 @@ munlock_sys(PageRange range) noexcept;
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno> madvise_sys(PageRange range,
                                                                                            int advice) noexcept;
 
-// Faults in for a write each page that holds a byte of range
-// (MADV_POPULATE_WRITE).  The range is rounded outward to whole pages, with
-// the size of a page from the auxiliary vector.  A count of zero makes no
-// system call.  After the advice, mincore reads the residency of the first
-// page, and a page with no frame gives eopnotsupp.
+// Gives the advice for each page that holds a byte of range, with pages of
+// page_bytes.  The kernel refuses a start that is not aligned to a page, so
+// the start goes down to the first byte of its page, and the length runs to
+// the end of the range.  The caller gives a range with a byte and a page size
+// that is not zero.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-populate_sys(PageRange range) noexcept;
+madvise_sys(PageRange range, ::foundation::core::ByteCount page_bytes, int advice) noexcept;
+
+// True when the page that holds the first byte of range has a frame, with
+// pages of page_bytes.  The caller gives a range with a byte and a page size
+// that is not zero.
+[[nodiscard]] ::foundation::core::Result<bool, ::foundation::os::Errno>
+mincore_sys(PageRange range, ::foundation::core::ByteCount page_bytes) noexcept;
 
 // Reads the THP setting of the process, then sets it to next, and gives the
 // setting of the read.  A refused set gives its error and changes nothing.
@@ -168,8 +176,10 @@ private:
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
     friend auto detail::madvise_sys(PageRange range, int advice) noexcept
         -> ::foundation::core::Result<std::size_t, ::foundation::os::Errno>;
-    friend auto detail::populate_sys(PageRange range) noexcept
+    friend auto detail::madvise_sys(PageRange range, ::foundation::core::ByteCount page_bytes, int advice) noexcept
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
+    friend auto detail::mincore_sys(PageRange range, ::foundation::core::ByteCount page_bytes) noexcept
+        -> ::foundation::core::Result<bool, ::foundation::os::Errno>;
 
     // The range of the bytes of the storage of an object or a run, which only
     // storage_of gives.
@@ -244,12 +254,39 @@ unlock_pages(Ctx const&, PageRange range) noexcept {
 // write gives einval or efault, by the release of the kernel.  An older kernel
 // than 5.14 gives einval.  A kernel that takes the advice and faults in no
 // page, as qemu user mode does, gives eopnotsupp, so the door claims no
-// populate that did not occur.
+// populate that did not occur.  The range goes out to whole pages, with the
+// size of a page from the auxiliary vector, because an aarch64 kernel can use
+// pages of 16 KiB or 64 KiB.  A vector that the door cannot read gives einval,
+// as the census of fixy/os/NumaPlacement.h does.  An empty range makes no
+// system call.  The body is in this header, so a grant reads each of its two
+// system calls.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 populate_pages(Ctx const&, PageRange range) noexcept {
-    return detail::populate_sys(range);
+    if (range.size() == 0) {
+        return ::foundation::core::Unit{};
+    }
+    std::uint64_t const page_size =
+        ::foundation::os::read_auxiliary(::foundation::os::AuxiliaryEntry::page_size).value_or(std::uint64_t{0});
+    if (page_size == 0) {
+        return ::foundation::core::err(::foundation::os::Errno::einval);
+    }
+    ::foundation::core::ByteCount const page_bytes{page_size};
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const advised =
+        detail::madvise_sys(range, page_bytes, ::foundation::os::kAdvisePopulateWrite);
+    if (advised.is_err()) {
+        return advised;
+    }
+    // A kernel that takes the advice faults in each page before it returns.
+    // qemu user mode takes the advice and faults in no page, so the door reads
+    // the residency of the first page and gives eopnotsupp when the page has
+    // no frame.
+    CRUCIBLE_TRY(is_resident, detail::mincore_sys(range, page_bytes));
+    if (!is_resident) {
+        return ::foundation::core::err(::foundation::os::Errno::eopnotsupp);
+    }
+    return ::foundation::core::Unit{};
 }
 
 // Asks the kernel for huge pages in each whole huge page of range

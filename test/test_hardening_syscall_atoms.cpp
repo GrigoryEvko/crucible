@@ -29,6 +29,7 @@ static_assert(std::to_underlying(sc::SyscallId::munlock) == 39);
 static_assert(std::to_underlying(sc::SyscallId::prctl) == 40);
 static_assert(std::to_underlying(sc::SyscallId::sched_getaffinity) == 43);
 static_assert(std::to_underlying(sc::SyscallId::sched_getattr) == 44);
+static_assert(std::to_underlying(sc::SyscallId::mincore) == 51);
 
 using HardeningAtoms = ::crucible::warden::hardening_syscall_atoms;
 
@@ -37,10 +38,10 @@ using HardeningAtoms = ::crucible::warden::hardening_syscall_atoms;
 // than a type.  The rule syscalls of the quarantine plugin
 // reads those call sites and compares them with the pack.  That rule, not
 // this line, keeps the two equal.
-static_assert(::fixy::pack_size_v<HardeningAtoms> == 9,
-              "the hardening atoms must enumerate exactly the 9 syscalls the apply path issues: "
-              "sched_setaffinity, sched_setattr, mlock, mlock2, munlock, madvise, prctl, sched_getaffinity and "
-              "sched_getattr.");
+static_assert(::fixy::pack_size_v<HardeningAtoms> == 10,
+              "the hardening atoms must enumerate exactly the 10 syscalls the apply path issues: "
+              "sched_setaffinity, sched_setattr, mlock, mlock2, munlock, madvise, prctl, sched_getaffinity, "
+              "sched_getattr and mincore.");
 
 static_assert(std::is_same_v<::fixy::pack_at_t<0, HardeningAtoms>, sc::per<sc::SyscallId::sched_setaffinity>>);
 static_assert(std::is_same_v<::fixy::pack_at_t<1, HardeningAtoms>, sc::per<sc::SyscallId::sched_setattr>>);
@@ -51,6 +52,7 @@ static_assert(std::is_same_v<::fixy::pack_at_t<5, HardeningAtoms>, sc::per<sc::S
 static_assert(std::is_same_v<::fixy::pack_at_t<6, HardeningAtoms>, sc::per<sc::SyscallId::prctl>>);
 static_assert(std::is_same_v<::fixy::pack_at_t<7, HardeningAtoms>, sc::per<sc::SyscallId::sched_getaffinity>>);
 static_assert(std::is_same_v<::fixy::pack_at_t<8, HardeningAtoms>, sc::per<sc::SyscallId::sched_getattr>>);
+static_assert(std::is_same_v<::fixy::pack_at_t<9, HardeningAtoms>, sc::per<sc::SyscallId::mincore>>);
 
 // The row each atom lifts to.  A mapping call lifts to IO and Block;
 // fixy/atoms/Syscall.h says why.
@@ -67,6 +69,7 @@ static_assert(std::is_same_v<fe::lift_row_t<sc::per<sc::SyscallId::madvise>>, Me
 static_assert(std::is_same_v<fe::lift_row_t<sc::per<sc::SyscallId::prctl>>, PrivilegeRow>);
 static_assert(std::is_same_v<fe::lift_row_t<sc::per<sc::SyscallId::sched_getaffinity>>, ThreadSyncRow>);
 static_assert(std::is_same_v<fe::lift_row_t<sc::per<sc::SyscallId::sched_getattr>>, ThreadSyncRow>);
+static_assert(std::is_same_v<fe::lift_row_t<sc::per<sc::SyscallId::mincore>>, MemoryMappingRow>);
 
 // The gate is the Init row with IO and Block, because the choice of the
 // hot CPU reads sysfs.  The syscall list is a classification that sits

@@ -19,9 +19,10 @@ static_assert(sc::per<sc::SyscallId::madvise>::family == sc::SyscallFamily::Memo
 static_assert(sc::per<sc::SyscallId::prctl>::family == sc::SyscallFamily::Privilege);
 static_assert(sc::per<sc::SyscallId::sched_getaffinity>::family == sc::SyscallFamily::ThreadSync);
 static_assert(sc::per<sc::SyscallId::sched_getattr>::family == sc::SyscallFamily::ThreadSync);
+static_assert(sc::per<sc::SyscallId::mincore>::family == sc::SyscallFamily::MemoryMapping);
 
-static_assert(::fixy::pack_size_v<hardening_syscall_atoms> == 9,
-              "hardening_syscall_atoms no longer holds 9 entries.  A syscall added to Hardening::apply() needs "
+static_assert(::fixy::pack_size_v<hardening_syscall_atoms> == 10,
+              "hardening_syscall_atoms no longer holds 10 entries.  A syscall added to Hardening::apply() needs "
               "an entry in the pack and a family check beside it.  A syscall removed from the set changes the "
               "cache key derived from it, so audit the removal first.  This count agrees with the code only "
               "because the rule syscalls derives the set from the call sites.  A "

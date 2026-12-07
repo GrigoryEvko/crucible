@@ -8,7 +8,7 @@
 
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
-#include <foundation/os/Auxiliary.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Syscall.h>
 
@@ -72,42 +72,32 @@ core::Result<std::size_t, os::Errno> madvise_sys(PageRange range, int advice) no
         .map([whole](std::uint64_t) noexcept { return whole; });
 }
 
-// The kernel refuses a start that is not aligned to a page, so the start goes
-// down to the first byte of its page.  The kernel rounds the length up to a
-// whole page, so the length runs to the end of the range and no further.  The
-// size of a page comes from the auxiliary vector, because an aarch64 kernel
-// can use pages of 16 KiB or 64 KiB.  A vector that the door cannot read
-// gives einval, as the census of fixy/os/NumaPlacement.h does.
-UnitResult populate_sys(PageRange range) noexcept {
-    std::size_t const bytes = range.bytes_;
-    if (bytes == 0) {
-        return core::Unit{};
-    }
-    std::uint64_t const page_size = os::read_auxiliary(os::AuxiliaryEntry::page_size).value_or(0);
-    if (page_size == 0) {
+// The kernel rounds the length up to a whole page, so the length runs to the
+// end of the range and no further.  An empty range or a page size of zero
+// gives einval with no system call.
+UnitResult madvise_sys(PageRange range, core::ByteCount page_bytes, int advice) noexcept {
+    if (range.bytes_ == 0 || page_bytes.raw() == 0) {
         return core::err(os::Errno::einval);
     }
     std::uintptr_t const start = std::to_underlying(range.first_);
-    std::uintptr_t const page_start = start - (start % static_cast<std::uintptr_t>(page_size));
-    std::size_t const length = (start - page_start) + bytes;
-    UnitResult const advised =
-        os::unit_of(os::raw_syscall(os::Syscall::madvise, page_start, length, os::kAdvisePopulateWrite));
-    if (advised.is_err()) {
-        return advised;
+    std::uintptr_t const page_start = start - (start % page_bytes.raw());
+    std::size_t const length = (start - page_start) + range.bytes_;
+    return os::unit_of(os::raw_syscall(os::Syscall::madvise, page_start, length, advice));
+}
+
+// The kernel writes one byte for each page of the length, so the length of
+// one page gives one byte.  The low bit of the byte is the residency of the
+// page.  An empty range or a page size of zero gives einval with no system
+// call.
+core::Result<bool, os::Errno> mincore_sys(PageRange range, core::ByteCount page_bytes) noexcept {
+    if (range.bytes_ == 0 || page_bytes.raw() == 0) {
+        return core::err(os::Errno::einval);
     }
-    // A kernel that takes the advice faults in each page before it returns.
-    // qemu user mode takes the advice and faults in no page, so the door reads
-    // the residency of the first page (mincore) and gives eopnotsupp when the
-    // page has no frame.  The low bit of the byte of a page is its residency.
+    std::uintptr_t const start = std::to_underlying(range.first_);
+    std::uintptr_t const page_start = start - (start % page_bytes.raw());
     unsigned char residency = 0;
-    UnitResult const queried = os::unit_of(os::raw_syscall(os::Syscall::mincore, page_start, page_size, &residency));
-    if (queried.is_err()) {
-        return queried;
-    }
-    if ((residency & 1U) == 0) {
-        return core::err(os::Errno::eopnotsupp);
-    }
-    return core::Unit{};
+    return os::result_of(os::raw_syscall(os::Syscall::mincore, page_start, page_bytes.raw(), &residency))
+        .map([&residency](std::uint64_t) noexcept { return (residency & 1U) != 0; });
 }
 
 // The kernel takes the refusal as the second argument and its flags as the
