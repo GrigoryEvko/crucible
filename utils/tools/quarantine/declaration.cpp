@@ -176,11 +176,13 @@
 //     quarantine::process_wide, which this plugin registers.  The marker is on
 //     the variable, or on the function that holds the object as a static
 //     local.  An object with no marker is the kind unmarked-static.  A marked
-//     object of a template is marker-in-template, one with internal linkage is
-//     marker-internal-linkage, and one whose variable or function is not
-//     inline is marker-not-inline.  A marked declaration that holds no object
-//     is marker-without-object.  The rule reads the files of include/, src/
-//     and vessel/, whose code goes into the libraries (kLibraryDirectories).
+//     object of a template is marker-in-template, one in an anonymous
+//     namespace is marker-internal-linkage (GCC refuses each other marked
+//     declaration with internal linkage through -Wattributes), and one whose
+//     variable or function is not inline is marker-not-inline.  A marked
+//     declaration that holds no object is marker-without-object.  The rule
+//     reads the files of include/, src/ and vessel/, whose code goes into the
+//     libraries (kLibraryDirectories).
 //     A test or a bench program holds one copy of each of its objects.  The
 //     walk reads each variable at namespace scope and each static data
 //     member, also of a template.  The static
@@ -3117,7 +3119,9 @@ void check_marker_faults(tree holder, bool is_variable, bool is_templated, const
     if (is_templated) {
         record_property(Kind::marker_in_template, place, entity);
     }
-    if (decl_anon_ns_mem_p(holder) || (DECL_NAMESPACE_SCOPE_P(holder) && !TREE_PUBLIC(holder))) {
+    // GCC refuses the attribute visibility of the marker on each other
+    // declaration with internal linkage (-Wattributes, an error of each build).
+    if (decl_anon_ns_mem_p(holder)) {
         record_property(Kind::marker_internal_linkage, place, entity);
     }
     bool is_inline = is_variable ? DECL_VAR_DECLARED_INLINE_P(holder)

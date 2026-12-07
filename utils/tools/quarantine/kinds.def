@@ -346,7 +346,8 @@ CRUCIBLE_KIND(stub_without_marker, "stub-without-marker", stub_discipline, by_ru
 CRUCIBLE_KIND(unmarked_static, "unmarked-static", process_wide_state, by_rule, entity, directory, no_owner)
 // A marked object of a template.
 CRUCIBLE_KIND(marker_in_template, "marker-in-template", process_wide_state, by_rule, entity, directory, no_owner)
-// A marked object with internal linkage.
+// A marked object in an anonymous namespace.  GCC refuses the marker on each
+// other declaration with internal linkage through -Wattributes.
 CRUCIBLE_KIND(marker_internal_linkage, "marker-internal-linkage", process_wide_state, by_rule, entity, directory, no_owner)
 // A marked object whose variable or function is not inline.
 CRUCIBLE_KIND(marker_not_inline, "marker-not-inline", process_wide_state, by_rule, entity, directory, no_owner)
