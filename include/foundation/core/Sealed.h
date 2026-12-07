@@ -105,7 +105,8 @@ public:
                   && (!::foundation::linear::HoldsNoLinearValue<Build>)
     Sealed(BuildSealed /*tag*/, Build&& build) =
         delete("the body holds a linear value by value, and the seal calls it with no consume: keep the linear value a "
-               "local of the caller, and let the body capture it by reference");
+               "local of the caller, and let the body capture it by const reference.  A capture by a reference that is "
+               "not const holds the value too, because the body can consume it through the capture");
 
     Sealed(Sealed const&) = delete("a Sealed does not copy and does not move: a move would write the object that a "
                                    "reader on another thread reads.  Move a Box of the Sealed instead");

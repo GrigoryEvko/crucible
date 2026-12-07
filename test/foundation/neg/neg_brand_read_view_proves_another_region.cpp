@@ -29,8 +29,10 @@ constexpr void read_under(::foundation::permissions::Permission<Region, Brand> c
 int main() {
     auto owned = ::foundation::permissions::mint_permission_root<Region>();
     auto other = ::foundation::permissions::mint_permission_root<Region>();
+    auto const& other_proof = other;
     auto back = ::foundation::permissions::with_read_view(
-        std::move(owned), [&other](auto const& proof_of_owned) noexcept { read_under(other, proof_of_owned); });
+        std::move(owned),
+        [&other_proof](auto const& proof_of_owned) noexcept { read_under(other_proof, proof_of_owned); });
     (void)back;
     return 0;
 }

@@ -108,6 +108,16 @@ struct detach_door final {};
 // end of the scope of a value of the class is then its named door.
 struct scope_end_door final {};
 
+namespace detail {
+
+// The annotation of the class LoanKey of foundation/core/Frame.h alone.  The
+// end of the scope of a key is its door, so a body that borrows a key hides
+// no consume of it (borrows_linear_to_consume).  A keyed owner states
+// loan_key_mark of foundation/core/LoanKeyTrait.h, and not this annotation.
+struct loan_key_class_ final {};
+
+}  // namespace detail
+
 // The annotation of a function that owns a closure and calls it one time,
 // such as call_once.  The rule must-consume reads a call of such a function
 // as one call of the closure, and the end of the closure after it.
@@ -358,24 +368,122 @@ inline constexpr bool is_linear_v = is_linear_type(^^T);
 template <class T>
 concept LinearValue = !std::is_reference_v<T> && !std::is_const_v<T> && is_linear_type(^^T);
 
+// True when the class TYPE has a door that consumes a const object: a member
+// function with the qualifier const&& that is not deleted, or a mutable
+// field, in the class, a base or a member that it holds by value.  The rule
+// linear-capture of the quarantine plugin reads the same test.  The walk sees
+// no qualifier of a member template.  It does not go into a base or a part
+// that is a specialization of a class template: the question whether a
+// defaulted member of such a class is deleted instantiates that member, and
+// the member can name a class that the unit only declares, as a View of it
+// does.  So the walk reads the class itself, and each base and part of it
+// that is no specialization.  Complexity: linear in the members of the
+// classes that the walk reaches by value.
+[[nodiscard]] consteval bool consumes_through_const(std::meta::info type) {
+    const std::meta::info bare = std::meta::remove_all_extents(::foundation::reflect::bare_type(type));
+    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return false;
+    const auto is_const_rvalue_door = [](std::meta::info member) consteval {
+        return std::meta::is_function(member) && !std::meta::is_static_member(member)
+            && std::meta::is_rvalue_reference_qualified(member) && std::meta::is_const(member)
+            && !std::meta::is_deleted(member);
+    };
+    if (::foundation::reflect::find_member(bare, std::meta::access_context::unchecked(), is_const_rvalue_door)
+        != std::meta::info{})
+        return true;
+    for (const ::foundation::reflect::TypeNode& part :
+         ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
+        if (part.is_mutable) return true;
+        const std::meta::info held = std::meta::remove_all_extents(part.type);
+        if (!part.was_reference && std::meta::is_class_type(held) && !std::meta::has_template_arguments(held)
+            && consumes_through_const(held))
+            return true;
+    }
+    return false;
+}
+
+// True for a LoanKey of each brand, with its cv-qualifiers and its reference
+// removed: the class carries the annotation detail::loan_key_class_.  The
+// borrow types of foundation/core refuse such an element, so no body keeps a
+// borrow of a key past the frame that lent it.  A raw pointer to a key stays
+// open inside the base: no rule refuses it there.  Outside the base the rule
+// quarantine refuses each raw pointer.  A class that is not complete is no
+// key.  Complexity: linear in the annotations of the class.
+[[nodiscard]] consteval bool is_loan_key_class(std::meta::info type) {
+    const std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(type));
+    return std::meta::is_class_type(bare) && std::meta::is_complete_type(bare)
+        && ::foundation::reflect::carries_annotation(bare, ^^detail::loan_key_class_);
+}
+
+// The answer of consumes_through_const for one class, so each class costs one
+// walk in a unit.
+template <class T>
+inline constexpr bool consumes_through_const_v = consumes_through_const(^^T);
+
+// True when a body can consume the object of a borrow that it holds: the
+// object is a complete linear class that is no loan key, and the borrow is not
+// const, or the class consumes a const object.  OBJECT has no cv-qualifier
+// and no extent.  A loan key ends at the end of its scope, so a body hides no
+// consume of it.  The test judges no class of the standard library:
+// is_linear_type stops the build at such a class with a linear part, and each
+// gate that takes one by value reads it.  The linearity comes from
+// is_linear_v, so each type costs one walk in a unit.
+[[nodiscard]] consteval bool can_consume_borrowed(std::meta::info object, bool is_const_borrow) {
+    if (!std::meta::is_class_type(object) && !std::meta::is_union_type(object)) return false;
+    if (!std::meta::is_complete_type(object) || is_class_of_the_library(object)) return false;
+    // A const borrow only reads, unless its class consumes a const object.
+    // That walk reads no trait of a special member, so it instantiates no
+    // member of a part that the unit cannot complete.  The walk of linearity
+    // can instantiate such a member, so it comes after.
+    if (is_const_borrow && !std::meta::extract<bool>(std::meta::substitute(^^consumes_through_const_v, {object}))) {
+        return false;
+    }
+    return std::meta::extract<bool>(std::meta::substitute(^^is_linear_v, {object})) && !is_loan_key_class(object);
+}
+
+// True when a reference member of the class of a body borrows a linear object
+// that the body can consume (can_consume_borrowed).  A capture by reference
+// of a lambda is such a member (the sixth GCC patch).  The rule
+// linear-capture of the quarantine plugin reads the same test at the place of
+// each closure.  The test judges only a complete class.  Complexity: linear
+// in the members of the class, and one walk of each new target type.
+[[nodiscard]] consteval bool borrows_linear_to_consume(std::meta::info body) {
+    const std::meta::info bare = ::foundation::reflect::bare_type(body);
+    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return false;
+    for (const ::foundation::reflect::TypeNode& part :
+         ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
+        if (!part.was_reference) continue;
+        if (can_consume_borrowed(std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(part.type))),
+                                 part.was_const))
+            return true;
+    }
+    return false;
+}
+
 // The body of an element door or a frame door holds no linear value by
-// value.  The door calls the body, and a call is no consume, so a linear
-// capture would end with the body after the call, where no rule reads it.
-// The caller keeps the linear value as a local, and the body borrows it with
-// a capture by reference or takes it as a parameter.  Each such door has a
-// deleted twin that refuses a body that holds one.  A class with a trivial
-// copy constructor holds no linear value, because the copy of a linear value
-// is deleted, so the test reads that trait first and walks the members only
-// for each other class.
+// value, and no reference to a linear value that it can consume.  The door
+// calls the body, and a call is no consume, so a linear capture would end
+// with the body after the call, where no rule reads it.  A consume through a
+// reference capture is a consume that no rule of the caller reads.  The
+// caller keeps the linear value as a local, the body reads it with a capture
+// by const reference or takes it as a parameter, and the caller consumes it
+// after the door, by the result of the body.  Each such door has a deleted
+// twin that refuses such a body.  A
+// class with a trivial copy constructor holds no linear value, because the
+// copy of a linear value is deleted, so the test reads that trait first and
+// walks the parts only for each other class.
 template <class Body>
 concept HoldsNoLinearValue =
-    std::is_trivially_copy_constructible_v<std::remove_cvref_t<Body>> || !is_linear_type(^^std::remove_cvref_t<Body>);
+    (std::is_trivially_copy_constructible_v<std::remove_cvref_t<Body>> || !is_linear_type(^^std::remove_cvref_t<Body>))
+    && !borrows_linear_to_consume(^^std::remove_cvref_t<Body>);
 
 // The reason of the deleted twin of each element door and frame door, for a
-// body that holds a linear value (HoldsNoLinearValue).
+// body that holds a linear value, or a reference that can consume one
+// (HoldsNoLinearValue).
 #define CRUCIBLE_LINEAR_BODY_REFUSAL                                                                                \
     "the body holds a linear value by value, and the door calls it with no consume: keep the linear value a local " \
-    "of the caller, and let the body capture it by reference or take it as a parameter"
+    "of the caller, and let the body capture it by const reference or take it as a parameter.  A capture by a "     \
+    "reference that is not const holds the value too, because the body can consume it through the capture: "        \
+    "consume it in the caller after the door, by the result of the body"
 
 // True when the class owes a consume at its end (owes_consume).
 [[nodiscard]] consteval bool owes_consume_at_end(std::meta::info type) {

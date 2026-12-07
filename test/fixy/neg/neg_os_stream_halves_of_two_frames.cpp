@@ -3,8 +3,9 @@
 // outer frame in place of its own.  The join of the inner frame would close
 // the number of the outer socket and give the Handle of the second socket
 // its rights back while the outer frame still holds its other half.  The
-// brand of each frame is its own scope brand, so the gate of the inner frame
-// refuses the body.
+// inner body reaches the outer half through a capture by a reference that is
+// not const, so the linear body gate of the inner frame refuses the body
+// (HoldsNoLinearValue of foundation/Linear.h) before its brand gate.
 
 #include <fixy/Core.h>
 #include <fixy/os/Socket.h>

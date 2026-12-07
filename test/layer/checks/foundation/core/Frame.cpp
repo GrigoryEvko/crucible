@@ -144,6 +144,15 @@ static_assert(!frames_with<HeapArray<int>, GivesRun> && frames_with<HeapArray<in
 static_assert(std::is_empty_v<LoanKey<CheckBrand>> && ::foundation::linear::is_linear_v<LoanKey<CheckBrand>>);
 static_assert(!std::is_copy_constructible_v<LoanKey<CheckBrand>> && !std::is_copy_assignable_v<LoanKey<CheckBrand>>);
 static_assert(std::is_trivially_move_constructible_v<LoanKey<CheckBrand>>);
+
+// A body that borrows a key by a reference that is not const passes the linear
+// gate of the body doors: the end of the scope of a key is its door, so the
+// body hides no consume of it (HoldsNoLinearValue of foundation/Linear.h).
+struct BorrowsKey {
+    LoanKey<CheckBrand>& key;
+};
+static_assert(::foundation::linear::is_loan_key_class(^^LoanKey<CheckBrand>));
+static_assert(::foundation::linear::HoldsNoLinearValue<BorrowsKey>);
 static_assert(std::is_trivially_destructible_v<LoanKey<CheckBrand>>);
 static_assert(!std::is_trivially_copyable_v<LoanKey<CheckBrand>>);
 static_assert(!std::is_default_constructible_v<LoanKey<CheckBrand>>);

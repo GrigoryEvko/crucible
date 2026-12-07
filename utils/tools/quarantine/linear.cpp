@@ -430,7 +430,7 @@
 //     called at once reads the body, so its capture hides nothing either (the
 //     closures called at once).  A loan key,
 //     the class LoanKey of foundation/core/Frame.h with the annotation
-//     loan_key_class_ of foundation/core/LoanKeyTrait.h, owes no consume: the
+//     loan_key_class_ of foundation/Linear.h, owes no consume: the
 //     end of its scope is its door.  A nested frame of two keyed owners
 //     captures the key of the inner owner by reference, so a capture by
 //     reference of a loan key is no finding.  A keyed owner, the state of a
@@ -6916,13 +6916,14 @@ bool consumes_through_const(tree type, int depth) {
 }
 
 // True when the class TYPE states the annotation loan_key_class_ of
-// foundation/core/LoanKeyTrait.h, in the namespace foundation::core::detail.
+// include/foundation/Linear.h, in the namespace foundation::linear::detail.
 // Only the class LoanKey of foundation/core/Frame.h states it.  A keyed owner
 // and a token state loan_key_mark and not this annotation (the captures).
+// is_loan_key_class of Linear.h reads the same annotation for the body gates.
 // Complexity: linear in the attributes of the class.
 bool is_loan_key_class(tree type) {
     static tree const mark = get_identifier("loan_key_class_");
-    static tree const scopes[] = {get_identifier("detail"), get_identifier("core"), get_identifier("foundation")};
+    static tree const scopes[] = {get_identifier("detail"), get_identifier("linear"), get_identifier("foundation")};
     for (tree attribute = TYPE_ATTRIBUTES(type); attribute != NULL_TREE; attribute = TREE_CHAIN(attribute)) {
         tree const annotation = annotation_class(attribute);
         tree const decl = annotation != NULL_TREE ? TYPE_NAME(annotation) : NULL_TREE;

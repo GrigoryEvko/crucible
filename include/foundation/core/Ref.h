@@ -111,7 +111,6 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Heap.h>
-#include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Report.h>
 #include <foundation/reflect/Annotation.h>
@@ -464,7 +463,7 @@ template <RefTarget T, ::foundation::brand::IsBrand Brand>
 template <RefTarget T, ::foundation::brand::IsBrand Brand>
 class[[= ::foundation::transfer::refers{^^T}]][[= ::foundation::transfer::names_one_object{}]]
      [[= detail::names_owner_second{}]][[= detail::second_brand_changes_no_part{}]] Ref {
-    static_assert(!detail::is_loan_key_type_(^^T),
+    static_assert(!::foundation::linear::is_loan_key_class(^^T),
                   "a Ref of a LoanKey would keep a borrow of the key past the frame that lent it: borrow the key "
                   "with LoanKey<B>& for the call (the dispatch brand of foundation/core/Frame.h)");
     static_assert(!detail::is_build_key_(^^T),
@@ -1512,7 +1511,7 @@ public:
 template <BoxPayload T>
 class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= ::foundation::transfer::by_arguments{}]]
     Box final : public OwnerCore<detail::owner::BoxState<T>, Box<T>> {
-    static_assert(!detail::is_loan_key_type_(^^T),
+    static_assert(!::foundation::linear::is_loan_key_class(^^T),
                   "a Box of a LoanKey would carry the key past the frame that lent it (the dispatch brand of "
                   "foundation/core/Frame.h)");
 

@@ -3,7 +3,9 @@
 // site, and its body gives back the read half of the outer frame in place of
 // its own.  The parameters of the second call name the type of the outer half,
 // so the second frame is another instantiation of the door, with another
-// scope brand.  The gate of the inner frame refuses the body, and no join
+// scope brand.  The inner body reaches the outer half through a capture by a
+// reference that is not const, so the linear body gate of the inner frame
+// refuses the body (HoldsNoLinearValue of foundation/Linear.h), and no join
 // takes a half of another split.
 
 #include <fixy/Core.h>

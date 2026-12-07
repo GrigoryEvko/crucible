@@ -332,4 +332,37 @@ static_assert(UnrunBody<HoldsTokenBody> && !UnrunBody<HoldsSumBody>);
 static_assert(std::is_invocable_v<decltype(unrun_probe), HoldsTokenBody&&>);
 static_assert(!std::is_invocable_v<decltype(unrun_probe), HoldsSumBody&&>);
 
+// A body with a reference to a linear value that it can consume holds the
+// value too: a reference member that is not const, or a reference to const of
+// a class that consumes a const object.  A reference to const of each other
+// class only reads.
+namespace linear_checks {
+struct[[= linear{}]] ConstSink {
+    int handle = 0;
+    constexpr ConstSink() noexcept = default;
+    constexpr ConstSink(ConstSink&&) noexcept = default;
+    constexpr ConstSink& operator=(ConstSink&& other) noexcept {
+        handle = other.handle;
+        return *this;
+    }
+    ConstSink(ConstSink const&) = delete("a linear value of the check does not copy");
+    void end() const&& noexcept {}
+};
+struct ReadsToken {
+    Token const& token;
+};
+struct ReadsConstSink {
+    ConstSink const& sink;
+};
+struct ReadsCount {
+    int& count;
+};
+}  // namespace linear_checks
+
+static_assert(borrows_linear_to_consume(^^lc::HoldsReference) && !HoldsNoLinearValue<lc::HoldsReference>);
+static_assert(!borrows_linear_to_consume(^^lc::ReadsToken) && HoldsNoLinearValue<lc::ReadsToken>);
+static_assert(consumes_through_const(^^lc::ConstSink) && !consumes_through_const(^^lc::Token));
+static_assert(borrows_linear_to_consume(^^lc::ReadsConstSink) && !HoldsNoLinearValue<lc::ReadsConstSink>);
+static_assert(!borrows_linear_to_consume(^^lc::ReadsCount) && HoldsNoLinearValue<lc::ReadsCount>);
+
 }  // namespace foundation::linear

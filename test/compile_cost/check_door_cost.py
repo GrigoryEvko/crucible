@@ -95,8 +95,12 @@ NEST_DEPTH = 4
 # ceilings (the nest).  Each optimized kind takes the ceiling of the key "optimized".  The measures on main
 # 086cc0a99, with each body instantiated one time: asan 0.579, tsan 0.997, optimized x86-64-v3 0.960.  With the
 # erasure twin of the frame door of a holder that tested the call first, so each body instantiated two times:
-# asan 1.113, tsan 2.684, optimized x86-64-v3 2.517.  Each ceiling is its measure with a margin of 25 %.
-NEST_CEILINGS = {"asan": 0.72, "tsan": 1.25, "optimized": 1.20}
+# asan 1.113, tsan 2.684, optimized x86-64-v3 2.517.  Each ceiling is its measure with a margin of 25 %.  The
+# body gate of a reference capture (HoldsNoLinearValue of foundation/Linear.h) reads each reference member of the
+# three bodies of the nest, and it raised the asan measure from 0.71 to 0.73 (tsan 1.08, optimized x86-64-v3
+# 1.04).  The owner decision of 2026-11-15 raises the asan ceiling to 0.77, which a nest with each body
+# instantiated two times still crosses.
+NEST_CEILINGS = {"asan": 0.77, "tsan": 1.25, "optimized": 1.20}
 # The most that one call of a door costs, as a multiple of one call of the loop on the array (the ceilings).  An
 # emptied source of a moved unique view and the test of a large fixed run raised the doors in the asan kind to
 # 1.112 and 1.118 times the loop.  The ceiling keeps a margin of 2 % over the higher one, by the owner decision of

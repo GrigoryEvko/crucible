@@ -1,9 +1,9 @@
 // A body of the frame door with_mut of a region opens the door of the same
 // region again.  The two bodies would hold two ViewMuts of one run, and each
 // could write it beside the other.  The body reaches the region through a
-// capture by reference, and a region owns no storage, so the capture is a
-// borrow slot: the store twin of the outer door refuses the body
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  The twin of a
+// capture by a reference that is not const, and the region is linear, so the
+// linear twin of the outer door refuses the body (HoldsNoLinearValue of
+// foundation/Linear.h) before its store twin.  The twin of a
 // named region refuses a door of a named region
 // (neg_owned_region_with_mut_of_named).
 

@@ -219,7 +219,9 @@ public:
                   && (!::foundation::linear::HoldsNoLinearValue<Generator>)
     explicit vec(Generator&& gen) =
         delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
-               "a local of the caller, and let the body capture it by reference or take it as a parameter");
+               "a local of the caller, and let the body capture it by const reference or take it as a parameter.  A "
+               "capture by a reference that is not const holds the value too, because the body can consume it "
+               "through the capture: consume it in the caller after the door, by the result of the body");
 
     template <typename OtherElement>
         requires(!std::is_same_v<OtherElement, ElementType>)

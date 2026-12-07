@@ -1,10 +1,10 @@
 // A borrow of a word lends the object to a body for the time of one call.  A
 // body that claims the word that it borrows would end the object while it
-// holds the reference.  Two rules refuse the one call below.  The word is
-// linear, so the kind two-names of the rule view-escape refuses the call,
-// which gives the word to the door and to a capture of the body.  The door
-// carries the annotation borrow_match, so the rule borrow-match refuses the
-// move of the word in the body.
+// holds the reference.  The word is linear, and the body captures it by a
+// reference that is not const, so the body gate of the door
+// (HoldsNoLinearValue of foundation/Linear.h) refuses the call at compile
+// time.  The kinds two-names and borrow-match of the plugin read the same
+// call, but the refused call builds no body for them.
 
 #include <foundation/core/Ref.h>
 

@@ -2,9 +2,9 @@
 // frame, and its state releases nothing, so it owns no storage.  The body of a
 // frame door that captures by reference an Option of a region could keep a
 // region over storage that ends with the frame there, and the caller could
-// read it after the frame.  The store check reads the members of a region, so
-// find_if refuses the body (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).
+// read it after the frame.  The Option of a region is linear, so the linear
+// twin of find_if refuses the capture by a reference that is not const
+// (HoldsNoLinearValue of foundation/Linear.h) before its store twin.
 
 #include <fixy/OwnedRegion.h>
 

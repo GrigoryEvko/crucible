@@ -384,7 +384,7 @@ concept UniqueTarget = std::is_object_v<T> && !std::is_array_v<T> && !std::is_co
 template <class T, ::foundation::brand::IsBrand Brand>
     requires UniqueTarget<T>
 class [[nodiscard]] RefMut final {
-    static_assert(!detail::is_loan_key_type_(^^T),
+    static_assert(!::foundation::linear::is_loan_key_class(^^T),
                   "a RefMut of a LoanKey would keep a borrow of the key past the frame that lent it: borrow the key "
                   "with LoanKey<B>& for the call");
 
@@ -456,8 +456,8 @@ concept IsDispatchBrand = IsKeyBrand<Brand> && is_dispatch_brand_(^^Brand);
 template <class Brand>
     requires IsKeyBrand<Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]]
-                   [[= ::foundation::transfer::not_shareable{}]][[= loan_key_mark{}]][[= detail::loan_key_class_{}]]
-    LoanKey final {
+                   [[= ::foundation::transfer::not_shareable{}]][[= loan_key_mark{}]]
+                   [[= ::foundation::linear::detail::loan_key_class_{}]] LoanKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
 public:

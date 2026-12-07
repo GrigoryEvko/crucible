@@ -21,9 +21,12 @@ int main() {
     SpinnerCtx ctx{eff::testing::test()};
     fixy::spin::SpinLock<LowTag, fixy::GateLevel{1}> low{};
     fixy::spin::SpinLock<HighTag, fixy::GateLevel{2}> high{};
-    auto low_proof = foundation::permissions::mint_permission_root<LowTag>();
     auto high_proof = foundation::permissions::mint_permission_root<HighTag>();
-    high.with(ctx, high_proof,
-              [&low, &low_proof](auto const& held) noexcept { low.with(held, low_proof, []() noexcept {}); });
+    // The body mints its proof: a capture of a proof by a reference that is
+    // not const is refused at each body gate.
+    high.with(ctx, high_proof, [&low](auto const& held) noexcept {
+        auto low_proof = foundation::permissions::mint_permission_root<LowTag>();
+        low.with(held, low_proof, []() noexcept {});
+    });
     return 0;
 }

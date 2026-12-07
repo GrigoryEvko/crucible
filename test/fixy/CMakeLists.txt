@@ -8180,11 +8180,11 @@ fixy_neg_compile_test(neg_os_stream_halves_spelled_brand
   "no matching function for call to .with_stream_halves<\\{anonymous\\}::SpelledBrand>"
   "the expression .sizeof ... \\(Refused ...\\) == 0 \\[with Refused = \\{<unnamed>::SpelledBrand\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_stream_halves_of_two_frames
-  "static assertion failed: with_stream_halves: the body gives back a Record of the read part, the write part"
-  "required from .main\\(\\)::<lambda\\(auto:[0-9]+, auto:[0-9]+\\)> \\[with auto:[0-9]+ = fixy::net::StreamReadHalf<")
+  "use of deleted function .void fixy::net::with_stream_halves"
+  "A capture by a reference that is not const holds the value too")
 fixy_neg_compile_test(neg_os_stream_halves_recursive_frame
-  "static assertion failed: with_stream_halves: the body gives back a Record of the read part, the write part"
-  "required from .auto \\{anonymous\\}::split_again\\(const IoBlockCtx&, Outer& ...\\) \\[with Outer = \\{fixy::net::StreamReadHalf<")
+  "use of deleted function .void fixy::net::with_stream_halves"
+  "A capture by a reference that is not const holds the value too")
 fixy_neg_compile_test(neg_os_stream_halves_value_names_the_brand
   "static assertion failed: with_stream_halves: the body gives back a Record of the read part, the write part"
   "the value names no brand of the frame and is no linear value")
@@ -9925,7 +9925,7 @@ fixy_neg_compile_test(neg_owned_region_two_mutable_views
 # the same named region gets the deleted twin of a named region.
 fixy_neg_compile_test(neg_owned_region_nested_frame_door
   "use of deleted function .void fixy::with_mut\\(OwnedRegion<T, Tag, Brand>&&, Body&&\\)"
-  "a body of a frame door stores no borrow outside the frame")
+  "A capture by a reference that is not const holds the value too")
 fixy_neg_compile_test(neg_owned_region_with_mut_of_named
   "use of deleted function .void fixy::with_mut\\(OwnedRegion<T, Tag, Brand>&, Body&&\\)"
   "with_mut takes the region into its frame and gives it back: pass std::move\\(region\\)")
@@ -9939,7 +9939,7 @@ fixy_neg_compile_test(neg_owned_region_two_regions_over_one_buffer
 # find_if refuses a body that captures by reference an Option of a region.
 fixy_neg_compile_test(neg_owned_region_kept_by_a_body
   "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
-  "a body of a frame door stores no borrow outside the frame")
+  "A capture by a reference that is not const holds the value too")
 # The foreign door takes a run of objects, and the token by move.
 fixy_neg_compile_test(neg_foreign_owned_region_of_functions
   "no matching function for call to .mint_foreign_owned_region\\(void \\(\\*\\)\\(\\) noexcept"
