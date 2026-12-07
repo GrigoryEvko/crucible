@@ -7,6 +7,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/LendTable.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 
@@ -221,5 +222,37 @@ static_assert(!std::is_default_constructible_v<DuplicateDoor> && !std::is_copy_c
 template <class Door>
 concept OwnsANumber = requires { Door::template own_<kind::File, RightSet::map>(3); };
 static_assert(!OwnsANumber<DuplicateDoor>, "a number becomes a duplicate only through the mint");
+
+// The rows of Handle and HandleInTransit in the lend table of the base (the
+// words of foundation/core/LendTable.h, and the table in its check file).
+//                                  Handle                   HandleInTransit
+//   gives out                      ref                      nothing
+//   doors that end, move or free   none (release_to_abi     none (arrive takes
+//                                  and depart take an       an rvalue)
+//                                  rvalue)
+//   mark                           none                     none
+//   step                           flow_kind                no_borrow
+//   rule                           agrees                   agrees
+// The borrow of a Handle also holds the stamp of the descriptor, so a read
+// after the close gives ebadf at run time and makes no call.
+namespace core = ::foundation::core;
+
+template <class Owner>
+concept GivesARef = requires(Owner const& owner) { owner.ref(); };
+template <class Owner>
+concept FreesFromAnLvalue = requires(Owner& owner) { owner.depart(); } || requires(Owner& owner) {
+    owner.release_to_abi();
+} || requires(Owner& owner) { owner.arrive(); };
+static_assert(!core::GivesBorrowOut<ReadFile> && GivesARef<ReadFile> && !FreesFromAnLvalue<ReadFile>);
+static_assert(core::holds_row<ReadFile>(core::LendClass::gives_out, core::StorageMark::bare, core::LendStep::flow_kind,
+                                        core::LendRule::agrees));
+static_assert(!core::holds_row<ReadFile>(core::LendClass::gives_out, core::StorageMark::bare,
+                                         core::LendStep::storage_stays, core::LendRule::agrees));
+static_assert(!core::GivesBorrowOut<ReadFileTransit> && !GivesARef<ReadFileTransit>
+              && !FreesFromAnLvalue<ReadFileTransit>);
+static_assert(core::holds_row<ReadFileTransit>(core::LendClass::gives_nothing, core::StorageMark::bare,
+                                               core::LendStep::no_borrow, core::LendRule::agrees));
+static_assert(!core::holds_row<ReadFileTransit>(core::LendClass::gives_nothing, core::StorageMark::bare,
+                                                core::LendStep::flow_kind, core::LendRule::agrees));
 
 }  // namespace fixy::os::detail::handle_invariants

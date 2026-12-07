@@ -2,6 +2,8 @@
 
 #include <fixy/os/Fs.h>
 
+#include <foundation/core/LendTable.h>
+
 namespace fixy::fs::detail::fs_surface_invariants {
 
 // The words of foundation/os/OpenFlags.h, which src/foundation/os/Syscall.cpp
@@ -185,5 +187,28 @@ static_assert(!std::is_convertible_v<CharacterDeviceRef<RightSet::read>, FileRef
               "a door of a file must not take a character device.");
 static_assert(!::fixy::os::HoldsRights<CharacterDevice<DeviceAccess::read_write>::rights, RightSet::map>,
               "a character device holds no map right.");
+
+// The row of TemporaryDirectory in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      ref, path
+//   doors that end, move or free   none (only the move assignment and the end
+//                                  remove the tree)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+template <class Owner>
+concept GivesARefAndAPath = requires(Owner const& owner) {
+    owner.ref();
+    owner.path();
+};
+static_assert(!::foundation::core::GivesBorrowOut<TemporaryDirectory> && GivesARefAndAPath<TemporaryDirectory>);
+static_assert(::foundation::core::holds_row<TemporaryDirectory>(::foundation::core::LendClass::gives_out,
+                                                                ::foundation::core::StorageMark::bare,
+                                                                ::foundation::core::LendStep::flow_kind,
+                                                                ::foundation::core::LendRule::agrees));
+static_assert(!::foundation::core::holds_row<TemporaryDirectory>(::foundation::core::LendClass::gives_out,
+                                                                 ::foundation::core::StorageMark::owns_its_storage,
+                                                                 ::foundation::core::LendStep::storage_stays,
+                                                                 ::foundation::core::LendRule::agrees));
 
 }  // namespace fixy::fs::detail::fs_surface_invariants

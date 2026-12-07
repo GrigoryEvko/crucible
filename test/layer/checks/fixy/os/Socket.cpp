@@ -5,6 +5,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/LendTable.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Scalar.h>
 
@@ -106,6 +107,35 @@ static_assert(std::is_empty_v<StreamReadEnded<PinBrand>> && std::is_empty_v<Stre
 static_assert(
     std::is_same_v<decltype(std::declval<ReadHalf&&>().close()), StreamReadEnded<PinBrand>>
     && std::is_same_v<decltype(std::declval<WriteHalf&&>().shut_down_and_close()), StreamWriteEnded<PinBrand>>);
+
+// The rows of the two halves in the lend table of the base (the words of
+// foundation/core/LendTable.h, and the table in its check file).
+//   gives out                      ref
+//   doors that end, move or free   none (close, shut_down_and_close and depart
+//                                  take an rvalue, and no half assigns)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+template <class Half>
+concept GivesARef = requires(Half const& half) { half.ref(); };
+template <class Half>
+concept EndsFromAnLvalue = requires(Half& half) { half.close(); } || requires(Half& half) {
+    half.shut_down_and_close();
+} || requires(Half& half) { half.depart(); };
+static_assert(!::foundation::core::GivesBorrowOut<ReadHalf> && GivesARef<ReadHalf> && !EndsFromAnLvalue<ReadHalf>);
+static_assert(!::foundation::core::GivesBorrowOut<WriteHalf> && GivesARef<WriteHalf> && !EndsFromAnLvalue<WriteHalf>);
+static_assert(::foundation::core::holds_row<ReadHalf>(::foundation::core::LendClass::gives_out,
+                                                      ::foundation::core::StorageMark::bare,
+                                                      ::foundation::core::LendStep::flow_kind,
+                                                      ::foundation::core::LendRule::agrees));
+static_assert(::foundation::core::holds_row<WriteHalf>(::foundation::core::LendClass::gives_out,
+                                                       ::foundation::core::StorageMark::bare,
+                                                       ::foundation::core::LendStep::flow_kind,
+                                                       ::foundation::core::LendRule::agrees));
+static_assert(!::foundation::core::holds_row<WriteHalf>(::foundation::core::LendClass::gives_out,
+                                                        ::foundation::core::StorageMark::bare,
+                                                        ::foundation::core::LendStep::run_time_guard,
+                                                        ::foundation::core::LendRule::agrees));
 
 // The gate of a split: a stream socket with its two directions, and a context
 // that admits a call that can wait.
