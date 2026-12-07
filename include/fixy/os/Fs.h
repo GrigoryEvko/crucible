@@ -2235,7 +2235,7 @@ namespace fixy::fs::detail::fs_surface_invariants {
 // that gates it.  Each concept reads a closed table or a closed list, so
 // this walk is the check that each declared tag has a row.
 //
-// These four walks stay in this header, and the other checks are in its
+// These five walks stay in this header, and the other checks are in its
 // check file.  Each walk calls the lookup of its table or its list in each
 // translation unit that includes this header.  fixy/os/AtomPack.h says
 // why that call must come before the code of the includer.
