@@ -2,9 +2,10 @@
 # brand-escape.  The units and the header of the scope mint are quarantined.
 # The headers of the repository are outside the root of the control, so the
 # table admits the marks that CRUCIBLE_SCOPE_BRAND and CRUCIBLE_FRESH_BRAND
-# write.
+# write, and the result gate of the scope mint.
 
 admit foundation::brand::scope_brand | the mark of a scope brand, which CRUCIBLE_SCOPE_BRAND writes
 admit foundation::brand::fresh_brand | the mark of a fresh brand, which CRUCIBLE_FRESH_BRAND writes
+admit foundation::core | the result gate scope_result_t of foundation/core/ScopeMint.h, which the scope mint names
 
 quarantine src/

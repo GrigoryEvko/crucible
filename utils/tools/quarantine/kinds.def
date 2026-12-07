@@ -649,9 +649,10 @@ CRUCIBLE_KIND(brand_escaped_alias, "escaped-alias", brand_escape, by_rule, entit
 // A value of a scope brand that outlives the call of its mint (the scope
 // brands of linear.cpp).  check_member_brands_ of foundation/core/TypeParts.h
 // refuses such a member of a named class that a walk reads, so scope-static
-// keeps the static objects.  Each scope mint of the base states a result gate, so
-// scope-return refuses a new mint that forgets its gate.  Each finding of the
-// two kinds is an error in each mode.
+// keeps the static objects.  scope_result_t of foundation/core/ScopeMint.h is
+// the result gate of each scope mint in C++, so scope-return refuses only a
+// mint whose return type does not go through it.  Each finding of the two
+// kinds is an error in each mode.
 CRUCIBLE_KIND(brand_scope_static, "scope-static", brand_escape, each_mode, entity, directory, no_owner)
 CRUCIBLE_KIND(brand_scope_return, "scope-return", brand_escape, each_mode, entity, directory, no_owner)
 // A member arena tag that does not name exactly one member of the class that

@@ -32,7 +32,11 @@ Scope brands
                                 duration that holds a scope brand, also a
                                 static data member or a variable template
                                 instance that a body names
-      scope-return              a scope mint whose result holds its own brand
+      scope-return              a scope mint with a result whose return type
+                                is not scope_result_t of its brand: that class
+                                refuses a result that holds the brand, also in
+                                a capture of a closure or a field of a local
+                                class
     The plugin makes each line of the two kinds a compile error in each build
     and each mode, so no object holds one.  No ledger row admits such a line,
     and a write refuses a build that holds one.
@@ -92,8 +96,9 @@ ACTIONS["scope-static"] = (
     "of its mint.  Keep the value in an object of automatic storage duration in the body of the scope"
 )
 ACTIONS["scope-return"] = (
-    "a scope mint gives a result that holds its own scope brand.  Give a result that holds no value of the scope, "
-    "such as the number of an index"
+    "a scope mint gives its result with no scope_result_t of its scope brand.  Write the return type as "
+    "::foundation::core::scope_result_t<Fresh, Result> of foundation/core/ScopeMint.h, and state LeavesScope in the "
+    "gate of the door"
 )
 ACTIONS["arena-member"] = (
     "a member arena tag does not name exactly one member of the class that nests it.  Nest the tag in the class "

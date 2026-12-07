@@ -320,7 +320,7 @@ BASE_NAMESPACE_ERRORS = {
 BRAND_ESCAPE_RULE = "brand-escape"
 SCOPE_ERRORS = {
     "scope-static": "an object of static or thread storage duration holds a value of a scope brand",
-    "scope-return": "a scope mint gives a result that holds its own scope brand",
+    "scope-return": "a scope mint gives its result with no 'scope_result_t' of its scope brand",
     "arena-member": "a member arena tag does not name exactly one member of the class that nests it",
     "epoch-member": "a member holds an epoch brand that its class does not state",
     "epoch-static": "an object of static or thread storage duration holds an epoch brand",

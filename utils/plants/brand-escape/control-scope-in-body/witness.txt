@@ -1,6 +1,8 @@
 # A value of a scope brand that stays in the body of its scope gives no line:
 # a local, a helper that takes and gives an index of the scope, and a result
-# that holds no value of the scope.  A static object of a plain fresh brand
+# that holds no value of the scope.  The mint gives its result through
+# scope_result_t of its brand, so it gives no line of the pairing.  A static
+# object of a plain fresh brand
 # gives the line escaped-static of the ledger of the rule, and the compile
 # passes.
 

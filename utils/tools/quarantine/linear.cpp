@@ -741,9 +741,10 @@
 //                           thread_local local, and a static data member, a
 //                           variable template instance or a variable at
 //                           namespace scope that a body names
-//       scope-return        a scope mint whose result holds its own scope
-//                           brand, also in a capture of a closure or a field of
-//                           a local class
+//       scope-return        a scope mint with a result whose return type is
+//                           not scope_result_t of its scope brand: that class
+//                           refuses a result that holds the brand, also in a
+//                           capture of a closure or a field of a local class
 //     Each finding of the two kinds is a compile error in each build and each
 //     mode (is_each_mode_kind of plugin.h).  The message does not start with
 //     "quarantine: ", so a regex of a negative fixture reads it.  A value of a
@@ -5757,6 +5758,51 @@ bool is_scope_brand(tree type) {
     return call != NULL_TREE && carries_annotation(DECL_ATTRIBUTES(call), linear_names.scope_brand, linear_names.brand);
 }
 
+// The class template foundation::core::detail::ScopeResult of
+// include/foundation/core/ScopeMint.h, or null when the unit does not declare
+// it yet.  The lookup keeps only a found template, so a later call finds a
+// template that the unit declares after the first call.
+tree scope_result_template() {
+    static tree kept = NULL_TREE;
+    if (kept != NULL_TREE) {
+        return kept;
+    }
+    tree current = global_namespace;
+    for (const char* part : {"foundation", "core", "detail"}) {
+        tree found = lookup_qualified_name(current, get_identifier(part), LOOK_want::NAMESPACE, false);
+        if (found == NULL_TREE || found == error_mark_node || TREE_CODE(found) != NAMESPACE_DECL) {
+            return NULL_TREE;
+        }
+        current = ORIGINAL_NAMESPACE(found);
+    }
+    tree found = lookup_qualified_name(current, get_identifier("ScopeResult"), LOOK_want::NORMAL, false);
+    if (found != NULL_TREE && TREE_CODE(found) == TEMPLATE_DECL && DECL_CLASS_TEMPLATE_P(found)) {
+        kept = found;
+    }
+    return kept;
+}
+
+// True when the class template ScopeResult of include/foundation/core/ScopeMint.h
+// has an instance whose brand is FRESH: the mint gave its result type through
+// scope_result_t, whose class refuses a result that holds the brand.  The
+// return type of a definition is read before its body, so the instance exists
+// when the body of the mint is judged.  Complexity: linear in the instances of
+// ScopeResult in the unit.
+bool routes_result_through_scope_door(tree fresh) {
+    tree scope_result = scope_result_template();
+    if (scope_result == NULL_TREE) {
+        return false;
+    }
+    for (tree entry = DECL_TEMPLATE_INSTANTIATIONS(scope_result); entry != NULL_TREE; entry = TREE_CHAIN(entry)) {
+        tree arguments = INNERMOST_TEMPLATE_ARGS(TREE_PURPOSE(entry));
+        if (TREE_VEC_LENGTH(arguments) == 2 && TYPE_P(TREE_VEC_ELT(arguments, 1))
+            && TYPE_MAIN_VARIANT(TREE_VEC_ELT(arguments, 1)) == fresh) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // True when TYPE is a fresh brand: a closure with the shape of a brand that
 // CRUCIBLE_FRESH_BRAND of include/foundation/Brand.h writes, or a scope brand.
 // A class that names a closure as its member brand_type gives a fresh brand
@@ -6717,12 +6763,12 @@ void judge_result(tree function, tree result) {
     if (tree brand = unbound_brand(result, function)) {
         judge_closure_result(function, brand, location, name + ": " + brand_text(brand));
     }
-    std::vector<tree> held;
-    collect_brands(result, held);
+    if (VOID_TYPE_P(result)) {
+        return;
+    }
     for (tree fresh : fresh_arguments_of(function)) {
-        if (is_scope_brand(fresh) && std::find(held.begin(), held.end(), fresh) != held.end()) {
-            record_shape(Kind::brand_scope_return, location,
-                         name + ": the result " + type_text(result) + ", " + brand_text(fresh));
+        if (is_scope_brand(fresh) && !routes_result_through_scope_door(fresh)) {
+            record_shape(Kind::brand_scope_return, location, name + ": " + brand_text(fresh));
         }
     }
 }
@@ -8492,12 +8538,13 @@ void report_scope_escape(const Finding& finding) {
                "one call into the next call, such as an index of a long view into a short view");
         inform(finding.spelling, "keep the value in an object of automatic storage duration in the body of the scope");
     } else if (finding.kind == Kind::brand_scope_return) {
-        error_at(finding.spelling, "a scope mint gives a result that holds its own scope brand: %s",
+        error_at(finding.spelling, "a scope mint gives its result with no %<scope_result_t%> of its scope brand: %s",
                  finding.entity.c_str());
         inform(finding.spelling,
-               "the result leaves the call of the mint, so a value of the brand outlives its scope, also when a "
-               "capture of a closure or a field of a local class holds it");
-        inform(finding.spelling, "give a result that holds no value of the scope, such as the number of an index");
+               "%<scope_result_t%> of %<foundation/core/ScopeMint.h%> refuses a result that holds the brand, and a "
+               "mint with another return type skips that gate");
+        inform(finding.spelling, "give the mint the return type %<scope_result_t<Fresh, Result>%>, and state the gate "
+                                 "%<LeavesScope%> in its door");
     } else if (finding.kind == Kind::brand_arena_member) {
         error_at(finding.spelling, "a member arena tag does not name exactly one member of the class that nests it: %s",
                  finding.entity.c_str());
