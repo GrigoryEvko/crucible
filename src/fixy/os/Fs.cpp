@@ -37,11 +37,6 @@ namespace os = ::foundation::os;
 
 using UnitResult = core::Result<core::Unit, os::Errno>;
 
-// The Unit of a word of the kernel that gives no value, or its error.
-[[nodiscard]] UnitResult unit_of(long word) noexcept {
-    return os::result_of(word).map([](std::uint64_t) noexcept { return core::Unit{}; });
-}
-
 // The descriptor of a closed handle, which gets EBADF with no system call.
 [[nodiscard]] constexpr bool is_closed(int descriptor) noexcept { return descriptor < 0; }
 
@@ -54,10 +49,6 @@ struct CloseNumber final {
 // scope (the core of an owner of a number of fixy/os/Handle.h).  So no path of
 // a door closes a number by hand.
 using ScopedNumber = ::fixy::os::detail::OwnedNumber<CloseNumber>;
-
-// The word of a call that a signal interrupted.  Each call of this file that
-// gets it runs again.
-constexpr long kInterrupted = -static_cast<long>(std::to_underlying(os::Errno::eintr));
 
 // The bytes of one read of read_all_into_.
 constexpr std::size_t kChunkBytes = 4096;
@@ -74,22 +65,16 @@ UnitResult sync_data_(int descriptor) noexcept {
     if (is_closed(descriptor)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::fdatasync, descriptor);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(
+        os::result_of_restarted([descriptor] { return os::raw_syscall(os::Syscall::fdatasync, descriptor); }));
 }
 
 UnitResult sync_all_(int descriptor) noexcept {
     if (is_closed(descriptor)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::fsync, descriptor);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(
+        os::result_of_restarted([descriptor] { return os::raw_syscall(os::Syscall::fsync, descriptor); }));
 }
 
 namespace {
@@ -104,31 +89,23 @@ enum class RenameKind : std::uint8_t {
 // Renames FROM under FROM_DIRECTORY to TO under TO_DIRECTORY.
 [[nodiscard]] UnitResult rename_entry(int from_directory, char const* from, int to_directory, char const* to,
                                       RenameKind kind) noexcept {
-    long word = 0;
-    do {
-        word = kind == RenameKind::replacing
+    return os::unit_of(os::result_of_restarted([from_directory, from, to_directory, to, kind] {
+        return kind == RenameKind::replacing
                  ? os::raw_syscall(os::Syscall::renameat, from_directory, from, to_directory, to)
                  : os::raw_syscall(os::Syscall::renameat2, from_directory, from, to_directory, to, RENAME_NOREPLACE);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    }));
 }
 
 // Removes the entry NAME of DIRECTORY, which is no directory.
 [[nodiscard]] UnitResult unlink_entry(int directory, char const* name) noexcept {
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::unlinkat, directory, name, 0);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted(
+        [directory, name] { return os::raw_syscall(os::Syscall::unlinkat, directory, name, 0); }));
 }
 
 // Makes the directory NAME of DIRECTORY with the permission bits MODE.
 [[nodiscard]] UnitResult make_directory_entry(int directory, char const* name, std::uint32_t mode) noexcept {
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::mkdirat, directory, name, mode);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted(
+        [directory, name, mode] { return os::raw_syscall(os::Syscall::mkdirat, directory, name, mode); }));
 }
 
 // The open flags of a directory part (the final name of fixy/os/Fs.h).  The
@@ -253,11 +230,8 @@ constexpr int kTreeLevelFlags = os::kOpenReadOnly | os::kOpenDirectory | os::kOp
 
 // Removes the empty directory NAME of DIRECTORY.
 [[nodiscard]] UnitResult remove_directory_entry(int directory, char const* name) noexcept {
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::unlinkat, directory, name, os::kAtRemoveDirectory);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted(
+        [directory, name] { return os::raw_syscall(os::Syscall::unlinkat, directory, name, os::kAtRemoveDirectory); }));
 }
 
 // The descriptor of a new open of the directory LEVEL, which lists the
@@ -424,27 +398,24 @@ core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(int di
 // the status of the namespace, and its inode number is the id of the namespace.
 core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_() noexcept {
     ::stat status{};
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::newfstatat, os::kAtCurrentDirectory, "/proc/self/ns/pid",
-                               static_cast<void const*>(&status), 0);
-    } while (word == kInterrupted);
-    return os::result_of(word).map(
-        [&status](std::uint64_t) noexcept { return static_cast<::fixy::process::PidNamespaceId>(status.st_ino); });
+    return os::result_of_restarted([&status] {
+               return os::raw_syscall(os::Syscall::newfstatat, os::kAtCurrentDirectory, "/proc/self/ns/pid",
+                                      static_cast<void const*>(&status), 0);
+           })
+        .map([&status](std::uint64_t) noexcept { return static_cast<::fixy::process::PidNamespaceId>(status.st_ino); });
 }
 
 core::Result<bool, os::Errno> has_entry_at_(int directory, char const* path) noexcept {
     ::stat status{};
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::newfstatat, directory, path, static_cast<void const*>(&status),
-                               os::kAtSymlinkNoFollow);
-    } while (word == kInterrupted);
-    return os::result_of(word).match([](std::uint64_t) -> core::Result<bool, os::Errno> { return true; },
-                                     [](os::Errno error) -> core::Result<bool, os::Errno> {
-                                         if (error == os::Errno::enoent) return false;
-                                         return core::err(error);
-                                     });
+    return os::result_of_restarted([directory, path, &status] {
+               return os::raw_syscall(os::Syscall::newfstatat, directory, path, static_cast<void const*>(&status),
+                                      os::kAtSymlinkNoFollow);
+           })
+        .match([](std::uint64_t) -> core::Result<bool, os::Errno> { return true; },
+               [](os::Errno error) -> core::Result<bool, os::Errno> {
+                   if (error == os::Errno::enoent) return false;
+                   return core::err(error);
+               });
 }
 
 // Complexity: one read for each chunk of the file, and one more read at its
@@ -686,11 +657,8 @@ UnitResult set_size_(int descriptor, std::int64_t length) noexcept {
     if (is_closed(descriptor)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::ftruncate, descriptor, length);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted(
+        [descriptor, length] { return os::raw_syscall(os::Syscall::ftruncate, descriptor, length); }));
 }
 
 namespace {
@@ -716,11 +684,8 @@ constexpr unsigned int kMemoryFileFlags = os::kMemoryFileCloseOnExec | os::kMemo
 
 // Gives the file length bytes, and takes the page of each of them.
 [[nodiscard]] UnitResult take_pages(int descriptor, std::int64_t length) noexcept {
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::fallocate, descriptor, 0, 0, length);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted(
+        [descriptor, length] { return os::raw_syscall(os::Syscall::fallocate, descriptor, 0, 0, length); }));
 }
 
 // Seals the size of the file against a decrease, and its seals against a
@@ -729,7 +694,7 @@ constexpr unsigned int kMemoryFileFlags = os::kMemoryFileCloseOnExec | os::kMemo
 // writes.  None of these is true of a file of open_memory_file, so no test
 // makes this call fail.  Its error closes the descriptor as each other one.
 [[nodiscard]] UnitResult seal_size(int descriptor) noexcept {
-    return unit_of(
+    return os::unit_of(
         os::raw_syscall(os::Syscall::fcntl, descriptor, os::kFcntlAddSeals, os::kSealShrink | os::kSealSeal));
 }
 

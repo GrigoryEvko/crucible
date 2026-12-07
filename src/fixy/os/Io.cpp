@@ -6,6 +6,7 @@
 
 #include <fixy/os/Io.h>
 
+#include <fixy/os/Fs.h>
 #include <foundation/core/Choice.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/MapWords.h>
@@ -80,33 +81,14 @@ void unmap_part(void* address, std::size_t bytes) noexcept {
 // source, or the error of the kernel.
 using Step = core::Result<std::uint64_t, os::Errno>;
 
-// The loop that the two transfers share.  STEP moves at most the count that
-// it takes.  Complexity: one call of STEP for each part that the kernel
-// moves, and one more call at the end of the source.
+// The loop that the two transfers share: the loop of a full read of
+// fixy/os/Fs.h, which stops at the length or at the end of the source.  STEP
+// moves at most the count that it takes.  Complexity: one call of STEP for
+// each part that the kernel moves, and one more call at the end of the source.
 template <typename MakeStep>
 [[nodiscard]] core::Result<std::size_t, os::Errno> transfer(std::size_t length, MakeStep make_step) noexcept {
-    std::size_t moved = 0;
-    bool is_at_end = false;
-    bool has_failed = false;
-    os::Errno failure = os::Errno::eio;
-    while (!is_at_end && !has_failed && moved < length) {
-        make_step(length - moved)
-            .match(
-                [&](std::uint64_t taken) {
-                    is_at_end = taken == 0;
-                    moved += static_cast<std::size_t>(taken);
-                },
-                [&](os::Errno error) {
-                    if (error != os::Errno::eintr) {
-                        failure = error;
-                        has_failed = true;
-                    }
-                });
-    }
-    if (has_failed) {
-        return core::err(failure);
-    }
-    return moved;
+    return ::fixy::fs::detail::read_full_steps_(
+        length, [&make_step](std::size_t, std::size_t remaining) -> Step { return make_step(remaining); });
 }
 
 }  // namespace

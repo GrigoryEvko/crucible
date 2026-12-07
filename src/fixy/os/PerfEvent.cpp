@@ -26,18 +26,14 @@ namespace os = ::foundation::os;
 constexpr int kEachCpu = -1;
 constexpr int kNoGroup = -1;
 
-// The word of a call that a signal interrupted.
-constexpr long kInterrupted = -static_cast<long>(std::to_underlying(os::Errno::eintr));
-
 }  // namespace
 
 core::Result<int, os::Errno> open_event_(EventAttributes const& attributes, std::uint32_t task) noexcept {
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::perf_event_open, static_cast<void const*>(&attributes), task, kEachCpu,
-                               kNoGroup, kCloseOnExec);
-    } while (word == kInterrupted);
-    return os::result_of(word).map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
+    return os::result_of_restarted([&attributes, task] {
+               return os::raw_syscall(os::Syscall::perf_event_open, static_cast<void const*>(&attributes), task,
+                                      kEachCpu, kNoGroup, kCloseOnExec);
+           })
+        .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
 }
 
 core::Result<std::uint64_t, os::Errno> read_count_(int descriptor) noexcept {
@@ -46,16 +42,15 @@ core::Result<std::uint64_t, os::Errno> read_count_(int descriptor) noexcept {
         return core::err(os::Errno::ebadf);
     }
     std::uint64_t count = 0;
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::read, descriptor, static_cast<void const*>(&count), sizeof(count));
-    } while (word == kInterrupted);
     // The kernel writes the whole word or gives an error, so a shorter read
     // is no count.
-    return os::result_of(word).and_then([&count](std::uint64_t bytes) noexcept -> Count {
-        if (bytes != sizeof(count)) return core::err(os::Errno::eio);
-        return count;
-    });
+    return os::result_of_restarted([descriptor, &count] {
+               return os::raw_syscall(os::Syscall::read, descriptor, static_cast<void const*>(&count), sizeof(count));
+           })
+        .and_then([&count](std::uint64_t bytes) noexcept -> Count {
+            if (bytes != sizeof(count)) return core::err(os::Errno::eio);
+            return count;
+        });
 }
 
 }  // namespace fixy::perf::detail

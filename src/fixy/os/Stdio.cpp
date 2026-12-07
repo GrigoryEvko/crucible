@@ -24,22 +24,9 @@ constexpr int kStandardInput = 0;
 }  // namespace
 
 core::Result<std::size_t, kernel::Errno> read_standard_input_(char* first, std::size_t count) noexcept {
-    std::size_t taken = 0;
-    bool is_interrupted = true;
-    bool has_failed = false;
-    kernel::Errno failure = kernel::Errno::eio;
-    while (is_interrupted) {
-        is_interrupted = false;
-        kernel::result_of(kernel::raw_syscall(kernel::Syscall::read, kStandardInput, first, count))
-            .match([&](std::uint64_t bytes) { taken = static_cast<std::size_t>(bytes); },
-                   [&](kernel::Errno error) {
-                       is_interrupted = error == kernel::Errno::eintr;
-                       has_failed = !is_interrupted;
-                       failure = error;
-                   });
-    }
-    if (has_failed) return core::err(failure);
-    return taken;
+    return kernel::result_of_restarted(
+               [first, count] { return kernel::raw_syscall(kernel::Syscall::read, kStandardInput, first, count); })
+        .map([](std::uint64_t bytes) noexcept { return static_cast<std::size_t>(bytes); });
 }
 
 }  // namespace fixy::os::detail

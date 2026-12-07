@@ -39,18 +39,12 @@ using CountResult = core::Result<std::size_t, os::Errno>;
 // option on a TCP socket of the kernel, so a wrong level fails it.
 constexpr int kTcpLevel = 6;
 
-// The word of a call that a signal interrupted.
-constexpr long kInterrupted = -static_cast<long>(std::to_underlying(os::Errno::eintr));
-
 // The descriptor of a closed handle, which gets EBADF with no system call.
 [[nodiscard]] constexpr bool is_closed(int socket) noexcept { return socket < 0; }
 
-[[nodiscard]] UnitResult unit_of(long word) noexcept {
-    return os::result_of(word).map([](std::uint64_t) noexcept { return core::Unit{}; });
-}
-
-[[nodiscard]] CountResult count_of(long word) noexcept {
-    return os::result_of(word).map([](std::uint64_t count) noexcept { return static_cast<std::size_t>(count); });
+// The count of bytes of a result of the kernel, or its error.
+[[nodiscard]] CountResult count_of(core::Result<std::uint64_t, os::Errno> result) noexcept {
+    return std::move(result).map([](std::uint64_t count) noexcept { return static_cast<std::size_t>(count); });
 }
 
 // The name of a TCP option in <linux/tcp.h>.
@@ -80,23 +74,20 @@ CountResult read_tcp_option_(int socket, TcpOption option, void* value, std::uin
         return core::err(os::Errno::ebadf);
     }
     std::uint32_t length = capacity;
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::getsockopt, socket, kTcpLevel, name_of(option), value,
-                               static_cast<void const*>(&length));
-    } while (word == kInterrupted);
-    return unit_of(word).map([length](core::Unit) noexcept { return std::size_t{length}; });
+    return os::result_of_restarted([socket, option, value, &length] {
+               return os::raw_syscall(os::Syscall::getsockopt, socket, kTcpLevel, name_of(option), value,
+                                      static_cast<void const*>(&length));
+           })
+        .map([&length](std::uint64_t) noexcept { return std::size_t{length}; });
 }
 
 UnitResult set_option_(int socket, int level, int name, void const* value, std::uint32_t size) noexcept {
     if (is_closed(socket)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::setsockopt, socket, level, name, value, size);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted([socket, level, name, value, size] {
+        return os::raw_syscall(os::Syscall::setsockopt, socket, level, name, value, size);
+    }));
 }
 
 core::Result<int, os::Errno> open_socket_(int domain, int type, int protocol) noexcept {
@@ -108,7 +99,7 @@ UnitResult shut_down_writes_(int socket) noexcept {
     if (is_closed(socket)) {
         return core::err(os::Errno::ebadf);
     }
-    return unit_of(os::raw_syscall(os::Syscall::shutdown, socket, shut_down_write_direction));
+    return os::unit_of(os::raw_syscall(os::Syscall::shutdown, socket, shut_down_write_direction));
 }
 
 core::Result<SocketPairNumbers, os::Errno> open_socket_pair_(int domain, int type, int protocol) noexcept {
@@ -122,33 +113,26 @@ UnitResult bind_address_(int socket, void const* address, std::uint32_t size) no
     if (is_closed(socket)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::bind, socket, address, size);
-    } while (word == kInterrupted);
-    return unit_of(word);
+    return os::unit_of(os::result_of_restarted(
+        [socket, address, size] { return os::raw_syscall(os::Syscall::bind, socket, address, size); }));
 }
 
 CountResult send_with_flags_(int socket, void const* first, std::size_t count, int flags) noexcept {
     if (is_closed(socket)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::sendto, socket, first, count, flags | send_no_signal_flag, 0, 0);
-    } while (word == kInterrupted);
-    return count_of(word);
+    return count_of(os::result_of_restarted([socket, first, count, flags] {
+        return os::raw_syscall(os::Syscall::sendto, socket, first, count, flags | send_no_signal_flag, 0, 0);
+    }));
 }
 
 CountResult receive_with_flags_(int socket, void* first, std::size_t count, int flags) noexcept {
     if (is_closed(socket)) {
         return core::err(os::Errno::ebadf);
     }
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::recvfrom, socket, first, count, flags, 0, 0);
-    } while (word == kInterrupted);
-    return count_of(word);
+    return count_of(os::result_of_restarted([socket, first, count, flags] {
+        return os::raw_syscall(os::Syscall::recvfrom, socket, first, count, flags, 0, 0);
+    }));
 }
 
 UnitResult set_hardware_timestamping_(int socket, core::TextView interface_name) noexcept {
@@ -170,12 +154,10 @@ UnitResult set_hardware_timestamping_(int socket, core::TextView interface_name)
     InterfaceRequest request{};
     request.name.copy_window(0, core::detail::view_of_text_(interface_name)).expect("the name is below the capacity");
     request.data = os::Word{static_cast<void const*>(&config)}.bits();
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::ioctl, socket, set_hardware_timestamping_request,
+    return os::unit_of(os::result_of_restarted([socket, &request] {
+        return os::raw_syscall(os::Syscall::ioctl, socket, set_hardware_timestamping_request,
                                static_cast<void const*>(&request));
-    } while (word == kInterrupted);
-    return unit_of(word);
+    }));
 }
 
 core::Result<TimestampedCount, os::Errno> receive_with_timestamps_(int socket, void* first, std::size_t count,
@@ -193,13 +175,12 @@ core::Result<TimestampedCount, os::Errno> receive_with_timestamps_(int socket, v
         .control = os::Word{static_cast<void const*>(first_of_(core::detail::BaseLayerRead{}, control.view()))}.bits(),
         .control_length = control.size(),
     };
-    long word = 0;
-    do {
-        word = os::raw_syscall(os::Syscall::recvmsg, socket, static_cast<void const*>(&message), flags);
-    } while (word == kInterrupted);
+    CountResult taken = count_of(os::result_of_restarted([socket, &message, flags] {
+        return os::raw_syscall(os::Syscall::recvmsg, socket, static_cast<void const*>(&message), flags);
+    }));
     // The kernel writes at most the control capacity, and prefix_up_to holds
     // that bound with one compare.
-    return count_of(word).map([&message, &control, count](std::size_t received) noexcept {
+    return std::move(taken).map([&message, &control, count](std::size_t received) noexcept {
         return TimestampedCount{
             .count = core::min(received, count),
             .control =
