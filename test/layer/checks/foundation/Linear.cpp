@@ -182,11 +182,15 @@ static_assert(!has_scope_door(^^lc::DoorDestructorToken) && !ends_at_scope_door(
 
 // A holder of a linear part that can copy stops the build (the fixtures
 // neg_linear_copyable_holder_*).  The traits read the constraints of the
-// instance, so a copy that the instance does not satisfy is no copy.  The
-// trait refuses no holder of the standard library, whose parts keep the copy.
+// instance, so a copy that the instance does not satisfy is no copy.
 static_assert(is_linear_v<lc::ConstrainedCopy<lc::Token>> && !has_live_copy(^^lc::ConstrainedCopy<lc::Token>));
 static_assert(!is_linear_v<lc::ConstrainedCopy<int>> && has_live_copy(^^lc::ConstrainedCopy<int>));
+
+// A class of the standard library that holds a linear part stops the build
+// (the fixtures neg_linear_library_holder_*).  A class of the library with no
+// linear part is no holder.
 static_assert(is_class_of_the_library(^^std::true_type) && !is_class_of_the_library(^^lc::ConstrainedCopy<int>));
+static_assert(!is_linear_v<std::integral_constant<int, 1>>);
 
 // A reference holds no value.  The checks of foundation/reflect/TypeComponents.h
 // hold the pointer, which the walk reads as a part that is not held by value.

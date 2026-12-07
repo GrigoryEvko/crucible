@@ -1578,6 +1578,16 @@ foundation_neg_compile_test(neg_linear_copyable_holder_by_its_assignment
   "uncaught exception of type .std::meta::exception."
   "a class holds a linear part by value and has a copy constructor or a copy assignment that is not deleted"
   "non-constant condition for static assertion")
+# A class of the standard library that holds a linear part can drop it with
+# no door.  The trait refuses it.
+foundation_neg_compile_test(neg_linear_library_holder_optional
+  "uncaught exception of type .std::meta::exception."
+  "a class of the standard library holds a linear part by value"
+  "non-constant condition for static assertion")
+foundation_neg_compile_test(neg_linear_library_holder_pair
+  "uncaught exception of type .std::meta::exception."
+  "a class of the standard library holds a linear part by value"
+  "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_drop_of_a_named_value
   "use of deleted function .constexpr void foundation::linear::drop\\(T&\\)"
   "the drop door ends a linear value that the caller gives up.  Pass it with std::move")

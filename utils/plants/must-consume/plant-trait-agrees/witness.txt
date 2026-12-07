@@ -4,8 +4,10 @@
 # that cannot move and a class with a user-provided destructor and no move
 # constructor are not linear.  The end of each of the two holders is a door
 # (scope_end_door), or the trait refuses it.  A union, std::optional, std::expected, std::pair
-# and std::tuple with a linear member are linear.  The static_asserts of the
-# unit hold, and each local of a linear class gives a line.
+# and std::tuple with a linear member are linear for the plugin.  The trait
+# refuses the four library classes, so no static_assert reads them.  The
+# static_asserts of the unit hold, and each local of a linear class gives a
+# line.
 
 compile trait src/trait.cpp must-consume=on
 flag trait -freflection

@@ -227,11 +227,11 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
 
 // True when the class is a class of the standard library: the outermost
 // scope of the class below the global namespace is the namespace std or
-// __gnu_cxx.  The trait refuses no holder of the library: a class of the
-// library keeps its copy and its move in parts of its own, and the rule
-// linear-containment refuses a library class with a linear argument
-// (library-holder).  Complexity: linear in the depth of the scopes of the
-// class.
+// __gnu_cxx.  The trait refuses each such class that holds a linear part by
+// value, because a class of the library can drop the part with no door.  The
+// rule linear-containment of the quarantine plugin refuses the same classes
+// in a declaration (library-holder).  Complexity: linear in the depth of the
+// scopes of the class.
 [[nodiscard]] consteval bool is_class_of_the_library(std::meta::info bare) {
     std::meta::info outermost = std::meta::dealias(bare);
     while (std::meta::has_parent(outermost) && std::meta::parent_of(outermost) != ^^::) {
@@ -280,7 +280,8 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
 // the end of some linear part are no door, pins that part, so no code can end
 // it.  A class that can copy makes a second holder with no move of its part.
 // A union that cannot move is no holder: its owner picks the active member.
-// The trait refuses no class of the standard library (is_class_of_the_library).
+// A class of the standard library that holds a linear part stops the build
+// too (is_class_of_the_library).
 // Complexity: linear in the number of bases and members that the type holds
 // by value.
 [[nodiscard]] consteval bool is_linear_type(std::meta::info type) {
@@ -309,9 +310,15 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
         has_part_with_open_end = has_part_with_open_end || !ends_at_scope_door(part.type);
     }
     if (!has_linear_part) return false;
-    const bool is_judged_holder = !is_class_of_the_library(bare);
+    if (is_class_of_the_library(bare)) {
+        throw std::meta::exception(u8"linear: a class of the standard library holds a linear part by value.  The "
+                                   u8"class can drop the part with no door, as a reset, a clear or an assignment "
+                                   u8"does.  Hold the part in a class of the base: Option, Result, Record, OneOf "
+                                   u8"or FixedList.",
+                                   bare);
+    }
     if (!can_move) {
-        if (is_judged_holder && has_part_with_open_end && !has_scope_door(bare)) {
+        if (has_part_with_open_end && !has_scope_door(bare)) {
             throw std::meta::exception(u8"linear: a class holds a linear part by value, it cannot move, and the end "
                                        u8"of its scope is no door, so no code can end that part.  Give the class a "
                                        u8"move constructor or the annotation scope_end_door.",
@@ -319,7 +326,7 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
         }
         return false;
     }
-    if (is_judged_holder && has_live_copy(bare)) {
+    if (has_live_copy(bare)) {
         throw std::meta::exception(u8"linear: a class holds a linear part by value and has a copy constructor or a "
                                    u8"copy assignment that is not deleted.  The copy makes a second holder with no "
                                    u8"move of the linear part.  Delete the copy.",

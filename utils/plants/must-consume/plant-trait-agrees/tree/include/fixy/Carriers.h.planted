@@ -1,7 +1,7 @@
 // A base header with a template of library classes and a union that hold a
-// linear member.  The trait and the plugin read each one as linear, so each
-// local of an instance with a linear type gives a line in the unit that makes
-// the instance.
+// linear member.  The plugin reads each one as linear, so each local of an
+// instance with a linear type gives a line in the unit that makes it.  The
+// trait reads the union as linear, and it refuses each library class.
 #pragma once
 
 #include <foundation/Linear.h>
@@ -25,10 +25,10 @@ union Either {
 template <class T>
 void carriers() {
     static_assert(::foundation::linear::is_linear_v<Either<T>>);
-    static_assert(::foundation::linear::is_linear_v<std::optional<T>>);
-    static_assert(::foundation::linear::is_linear_v<std::expected<T, int>>);
-    static_assert(::foundation::linear::is_linear_v<std::pair<T, int>>);
-    static_assert(::foundation::linear::is_linear_v<std::tuple<T, int>>);
+    // The trait stops the build at std::optional, std::expected, std::pair
+    // and std::tuple of a linear T, because a class of the standard library
+    // can drop its linear part with no door.  So no static_assert reads the
+    // four library classes.
     Either<T> either;
     std::optional<T> optional;
     std::expected<T, int> expected;
