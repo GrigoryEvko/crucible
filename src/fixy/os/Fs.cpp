@@ -45,6 +45,16 @@ using UnitResult = core::Result<core::Unit, os::Errno>;
 // The descriptor of a closed handle, which gets EBADF with no system call.
 [[nodiscard]] constexpr bool is_closed(int descriptor) noexcept { return descriptor < 0; }
 
+// The end of a number that a door of this file opened: the close.
+struct CloseNumber final {
+    static void end_(int descriptor) noexcept { close_descriptor_(descriptor); }
+};
+
+// A number that a door of this file opened, which closes at the end of its
+// scope (the core of an owner of a number of fixy/os/Handle.h).  So no path of
+// a door closes a number by hand.
+using ScopedNumber = ::fixy::os::detail::OwnedNumber<CloseNumber>;
+
 // The word of a call that a signal interrupted.  Each call of this file that
 // gets it runs again.
 constexpr long kInterrupted = -static_cast<long>(std::to_underlying(os::Errno::eintr));
@@ -127,19 +137,14 @@ enum class RenameKind : std::uint8_t {
 constexpr int kDirectoryPartFlags = os::kOpenPath | os::kOpenDirectory | os::kOpenCloseOnExec;
 
 // Gives ACT(PARENT, NAME), where PARENT is the descriptor of the directory
-// PART beneath DIRECTORY.  The door closes PARENT after ACT.  The arm of the
-// open also closes PARENT, so the open is a match and not an and_then.
+// PART beneath DIRECTORY.  The door closes PARENT after ACT.
 template <class T, class Act>
 [[nodiscard]] core::Result<T, os::Errno> act_in_part(int directory, char const* part, char const* name,
                                                      Act const& act) noexcept {
-    return open_beneath_(directory, part, kDirectoryPartFlags, 0)
-        .match(
-            [&](int parent) noexcept -> core::Result<T, os::Errno> {
-                core::Result<T, os::Errno> acted = act(parent, name);
-                close_descriptor_(parent);
-                return acted;
-            },
-            [](os::Errno error) noexcept -> core::Result<T, os::Errno> { return core::err(error); });
+    return open_beneath_(directory, part, kDirectoryPartFlags, 0).and_then([&](int parent) noexcept {
+        ScopedNumber const held{CloseNumber{}, parent};
+        return act(parent, name);
+    });
 }
 
 // Gives ACT(PARENT, NAME) for the split of PATH beneath DIRECTORY (the final
@@ -230,7 +235,7 @@ core::Result<bool, os::Errno> has_entry_beneath_(int directory, core::CText path
     return open_beneath_(directory, core::detail::c_text_first_(path), kEntryFlags, 0)
         .match(
             [](int entry) -> core::Result<bool, os::Errno> {
-                close_descriptor_(entry);
+                ScopedNumber const held{CloseNumber{}, entry};
                 return true;
             },
             [](os::Errno error) -> core::Result<bool, os::Errno> {
@@ -276,7 +281,7 @@ enum class WalkEnd : std::uint8_t {
 // of a sum in a sum, which the visitor of the listing inlines.
 struct WalkStep {
     WalkEnd end = WalkEnd::removed;
-    int below = -1;
+    ScopedNumber below{};
     os::Errno error = os::Errno::eio;
 };
 
@@ -301,7 +306,7 @@ struct WalkStep {
         .match(
             [&step](int descriptor) noexcept {
                 step.end = WalkEnd::opened;
-                step.below = descriptor;
+                step.below = ScopedNumber{CloseNumber{}, descriptor};
             },
             [&step](os::Errno error) noexcept { step.error = error; });
     return step;
@@ -323,16 +328,15 @@ struct WalkStep {
     return step;
 }
 
-// Removes each entry below the directory LEVEL, whose descriptor lists from the
-// first entry, and closes LEVEL.  DEPTH counts the directories of the walk
-// above LEVEL.  After the walk below one directory, a new open lists LEVEL
-// again, because the pass stopped in the middle of the listing.
-[[nodiscard]] UnitResult clear_and_close(int level, std::size_t depth) noexcept {
-    int current = level;
+// Removes each entry below the directory CURRENT, whose descriptor lists from
+// the first entry, and closes CURRENT.  DEPTH counts the directories of the
+// walk above CURRENT.  After the walk below one directory, a new open lists
+// the directory again, because the pass stopped in the middle of the listing.
+[[nodiscard]] UnitResult clear_and_close(ScopedNumber current, std::size_t depth) noexcept {
     UnitResult outcome = core::Unit{};
     bool is_done = false;
     while (!is_done) {
-        WalkStep const pass = clear_pass(current);
+        WalkStep pass = clear_pass(current.number());
         switch (pass.end) {
             case WalkEnd::removed:
                 is_done = true;
@@ -344,31 +348,26 @@ struct WalkStep {
             case WalkEnd::opened:
             default: {
                 if (depth + 1 == kRemoveTreeDepth) {
-                    close_descriptor_(pass.below);
                     outcome = core::err(os::Errno::enametoolong);
                     is_done = true;
                     break;
                 }
-                UnitResult inner = clear_and_close(pass.below, depth + 1);
+                UnitResult inner = clear_and_close(std::move(pass.below), depth + 1);
                 if (inner.is_err()) {
                     outcome = std::move(inner);
                     is_done = true;
                     break;
                 }
-                open_again(current).match(
-                    [&current](int again) noexcept {
-                        close_descriptor_(current);
-                        current = again;
-                    },
-                    [&](os::Errno error) noexcept {
-                        outcome = core::err(error);
-                        is_done = true;
-                    });
+                open_again(current.number())
+                    .match([&current](int again) noexcept { current = ScopedNumber{CloseNumber{}, again}; },
+                           [&](os::Errno error) noexcept {
+                               outcome = core::err(error);
+                               is_done = true;
+                           });
                 break;
             }
         }
     }
-    close_descriptor_(current);
     return outcome;
 }
 
@@ -378,7 +377,8 @@ UnitResult remove_entries_below_(int directory) noexcept {
     if (is_closed(directory)) {
         return core::err(os::Errno::ebadf);
     }
-    return open_again(directory).and_then([](int level) noexcept { return clear_and_close(level, 0); });
+    return open_again(directory).and_then(
+        [](int level) noexcept { return clear_and_close(ScopedNumber{CloseNumber{}, level}, 0); });
 }
 
 UnitResult remove_tree_beneath_(int directory, core::CText path) noexcept {
@@ -387,14 +387,15 @@ UnitResult remove_tree_beneath_(int directory, core::CText path) noexcept {
     }
     return act_on_final_name<core::Unit>(directory, path, [](int parent, char const* name) noexcept -> UnitResult {
         return unlink_entry(parent, name)
-            .match([](core::Unit) noexcept -> UnitResult { return core::Unit{}; },
-                   [parent, name](os::Errno unlinked) noexcept -> UnitResult {
-                       if (unlinked != os::Errno::eisdir) return core::err(unlinked);
-                       return open_beneath_(parent, name, kTreeLevelFlags, 0)
-                           .and_then([](int level) noexcept { return clear_and_close(level, 0); })
-                           .and_then(
-                               [parent, name](core::Unit) noexcept { return remove_directory_entry(parent, name); });
-                   });
+            .match(
+                [](core::Unit) noexcept -> UnitResult { return core::Unit{}; },
+                [parent, name](os::Errno unlinked) noexcept -> UnitResult {
+                    if (unlinked != os::Errno::eisdir) return core::err(unlinked);
+                    return open_beneath_(parent, name, kTreeLevelFlags, 0)
+                        .and_then(
+                            [](int level) noexcept { return clear_and_close(ScopedNumber{CloseNumber{}, level}, 0); })
+                        .and_then([parent, name](core::Unit) noexcept { return remove_directory_entry(parent, name); });
+                });
     });
 }
 
@@ -411,9 +412,9 @@ core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(int di
     constexpr int kDirectoryOnlyFlags = os::kOpenPath | os::kOpenDirectory | os::kOpenNoFollow | os::kOpenCloseOnExec;
     return open_beneath_(directory, core::detail::c_text_first_(name), kDirectoryOnlyFlags, 0)
         .and_then([](int entry) noexcept -> core::Result<::fixy::process::UserId, os::Errno> {
+            ScopedNumber const held{CloseNumber{}, entry};
             ::stat status{};
             long const word = os::raw_syscall(os::Syscall::fstat, entry, static_cast<void const*>(&status));
-            close_descriptor_(entry);
             return os::result_of(word).map(
                 [&status](std::uint64_t) noexcept { return static_cast<::fixy::process::UserId>(status.st_uid); });
         });
@@ -723,19 +724,14 @@ constexpr unsigned int kMemoryFileFlags = os::kMemoryFileCloseOnExec | os::kMemo
 }  // namespace
 
 core::Result<int, os::Errno> make_sealed_memory_(std::int64_t length) noexcept {
-    return open_memory_file().match(
-        [length](int descriptor) noexcept -> core::Result<int, os::Errno> {
-            UnitResult const sealed = take_pages(descriptor, length).and_then([descriptor](core::Unit) noexcept {
-                return seal_size(descriptor);
-            });
-            return sealed.match(
-                [descriptor](core::Unit) noexcept -> core::Result<int, os::Errno> { return descriptor; },
-                [descriptor](os::Errno error) noexcept -> core::Result<int, os::Errno> {
-                    close_descriptor_(descriptor);
-                    return core::err(error);
-                });
-        },
-        [](os::Errno error) noexcept -> core::Result<int, os::Errno> { return core::err(error); });
+    return open_memory_file().and_then([length](int descriptor) noexcept -> core::Result<int, os::Errno> {
+        // The number closes on a failure, and the caller owns it on a success.
+        ScopedNumber held{CloseNumber{}, descriptor};
+        CRUCIBLE_TRY(_, take_pages(descriptor, length).and_then([descriptor](core::Unit) noexcept {
+            return seal_size(descriptor);
+        }));
+        return held.release();
+    });
 }
 
 }  // namespace fixy::fs::detail
