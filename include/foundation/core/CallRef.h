@@ -51,7 +51,8 @@
 //     brand (foundation/Brand.h), as erase_brand of foundation/core/Ref.h
 //     refuses a scope brand.
 //
-//     The walk of the gate reads the template arguments of each class, and
+//     The walk of the gate (HoldsScopeBrand of foundation/core/ScopeMint.h)
+//     reads the template arguments of each class, and
 //     the members and the bases of each local class: a closure, or a class
 //     that a function defines, also inside a class of that function.  A
 //     class of a namespace cannot name a scope brand in a member, because
@@ -71,6 +72,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/ScopeMint.h>
 
 #include <cstddef>
 #include <meta>
@@ -79,68 +81,11 @@ namespace foundation::core {
 
 namespace detail {
 
-// The type with no reference, no cv-qualifier, no pointer and no array
-// extent.  Complexity: linear in the pointers and extents of the type.
-[[nodiscard]] consteval std::meta::info scope_brand_core_(std::meta::info type) {
-    std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(type));
-    while (std::meta::is_pointer_type(bare) || std::meta::is_array_type(bare)) {
-        std::meta::info const inner =
-            std::meta::is_pointer_type(bare) ? std::meta::remove_pointer(bare) : std::meta::remove_all_extents(bare);
-        bare = std::meta::dealias(std::meta::remove_cv(inner));
-    }
-    return bare;
-}
-
-// True when a function defines the class, directly or through the classes
-// that enclose it (scope brand).  Complexity: linear in the classes that
-// enclose the class.
-[[nodiscard]] consteval bool is_local_class_(std::meta::info type) {
-    std::meta::info scope = std::meta::parent_of(type);
-    while (!std::meta::is_namespace(scope)) {
-        if (std::meta::is_function(scope)) return true;
-        scope = std::meta::parent_of(scope);
-    }
-    return false;
-}
-
-// The predicate "a value of the type holds a scope brand" (scope brand), on
-// the walk engine of foundation/core/TypeWalk.h.  A hit is a class with no
-// name that is a scope brand or names one (is_scope_brand_ of
-// foundation/core/TypeParts.h).  A class lists the core of each type argument
-// (scope_brand_core_), and a complete local class lists the core of each base
-// and each member, from the one step of foundation/reflect/TypeComponents.h.
-// The walk names each type, and it asks a class whether it is complete only
-// when it reads the class.  A local class whose state reflection does not show
-// stops the build at the door of the engine.  Complexity: the template
-// arguments of each class, and the members and bases of each local class.
-struct HoldsScopeBrand {
-    // Lists the core of the type in the region.
-    static consteval void push_core_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
-        walk.push_named(scope_brand_core_(type), region);
-    }
-
-    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        namespace refl = ::foundation::reflect;
-        std::meta::info const type = scope_brand_core_(node.type);
-        if (!std::meta::is_class_type(type)) return false;
-        if (!std::meta::has_identifier(type) && is_scope_brand_(type)) return true;
-        if (std::meta::has_template_arguments(type)) {
-            for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
-                if (!argument.is_value_argument) push_core_(walk, argument.type, node.region);
-            }
-        }
-        if (!std::meta::is_complete_type(type) || !is_local_class_(type)) return false;
-        for (refl::TypeNode const& part : walk.direct_parts(WalkNode{type, std::meta::info{}, node.region, true})) {
-            push_core_(walk, part.type, node.region);
-        }
-        return false;
-    }
-};
-
 // True when type holds a scope brand at a step of the walk of the gate (scope
-// brand, HoldsScopeBrand).  The unit keeps the answer of each type that the
-// walk reaches, and the answer of a closure is the union of the answers of its
-// captures (the closure rule of foundation/core/TypeWalk.h).
+// brand, HoldsScopeBrand of foundation/core/ScopeMint.h with no brand).  The
+// unit keeps the answer of each type that the walk reaches, and the answer of
+// a closure is the union of the answers of its captures (the closure rule of
+// foundation/core/TypeWalk.h).
 [[nodiscard]] consteval bool holds_scope_brand_(std::meta::info type) {
     return !is_clear_named_root_<HoldsScopeBrand>(type, WalkRegion::first);
 }
