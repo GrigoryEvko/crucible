@@ -3,7 +3,8 @@
 //   1. An accept on a DelegatedSession that a move emptied.  A second
 //      accept would build a second handle over a Resource that moved.
 //   2. A delegation of a handle that a move consumed.  The payload would
-//      claim the token of a region that the slots of the moved handle hold.
+//      claim the Resource and the slots that the moved handle holds.  The
+//      report names the site of the mint of the handle.
 //   3. An assignment over a DelegatedSession that holds a live endpoint.
 //      The assignment drops that endpoint, and its policy acts.
 //
@@ -25,19 +26,12 @@
 namespace {
 
 namespace s = ::fixy::session;
-namespace fp = ::foundation::permissions;
 
 struct Wire {
     int sent = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 using Inner = s::Send<int, s::End>;
-
-struct Region {
-    using permission_row = ::foundation::effects::Row<>;
-};
-template <class Brand>
-using SendsRegion = s::Send<s::Transferable<int, Region, Brand>, s::End>;
 
 void accept_after_a_move() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
@@ -50,9 +44,7 @@ void accept_after_a_move() {
 
 void delegate_a_consumed_handle() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto root = fp::mint_permission_root<Region>();
-    using Brand = ::foundation::brand::brand_of_t<decltype(root)>;
-    auto handle = s::mint_permissioned_session<SendsRegion<Brand>>(ctx, Wire{}, std::move(root));
+    auto handle = s::mint_session<Inner>(ctx, Wire{});
     auto kept = std::move(handle);
     auto parcel = s::mint_delegated_session(std::move(handle));
     (void)kept;
@@ -73,6 +65,9 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     ::fixy::check::expect_dies(test, accept_after_a_move, ::fixy::TextView{"ACCEPT OF AN EMPTY DELEGATION"});
     ::fixy::check::expect_dies(test, delegate_a_consumed_handle, ::fixy::TextView{"USE OF A CONSUMED HANDLE"});
+    // The report names the site of the mint of the consumed handle.
+    ::fixy::check::expect_dies(test, delegate_a_consumed_handle,
+                               ::fixy::TextView{"test_session_delegation_aborts.cpp"});
     ::fixy::check::expect_dies(test, assign_over_a_live_endpoint,
                                ::fixy::TextView{"ABANDONMENT DETECTED (non-terminal handle)"});
     ::fixy::check::pass(test, "test_session_delegation_aborts: accept after a move, consumed handle and assignment "

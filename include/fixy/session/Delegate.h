@@ -297,15 +297,14 @@ concept DelegatableHandle = detail::is_delegatable_handle(^^H);
 class DelegationDoor final : ::foundation::NoObject<DelegationDoor> {
 public:
     // Moves the live handle, with the tokens in its slots, into the payload.
-    // A consumed handle aborts here, as at every operation.
+    // A consumed handle aborts here, as at every operation, and the report
+    // names the site of its mint.
     template <typename Proto, typename Resource, AbandonmentPolicy Policy, typename PS>
         requires DelegatableHandle<SessionHandle<Proto, Resource, void, Policy, PS>>
     [[nodiscard]] static constexpr DelegatedSession<Proto, Resource, Policy, PS>
     give(SessionHandle<Proto, Resource, void, Policy, PS>&& handle) noexcept(
         std::is_nothrow_move_constructible_v<Resource>) {
-        using Handle = SessionHandle<Proto, Resource, void, Policy, PS>;
-        if (!handle.is_live()) [[unlikely]]
-            detail::report_use_after_consume(Handle::wrapper_name(), Handle::protocol_name(), HandleSite{});
+        HandleFactory::require_live(handle);
         return DelegatedSession<Proto, Resource, Policy, PS>{DelegationKey{}, std::move(handle)};
     }
 };

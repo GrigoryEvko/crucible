@@ -901,7 +901,7 @@ struct [[nodiscard]] StoppedSend {
 // Its builders are private.  They build a handle at a protocol position,
 // with a loop context, a permission set and a session record that the
 // caller names, so a builder in reach of other code would give a handle
-// that no mint admitted.  Its public members are of three kinds, and
+// that no mint admitted.  Its public members are of four kinds, and
 // none of them gives more than the mints and the steps give:
 //
 //   - open_ takes a SessionOpenKey, which only the door of the mints
@@ -914,6 +914,8 @@ struct [[nodiscard]] StoppedSend {
 //     opens a new session on its Resource at a position that the gate of
 //     rewind admits.  rewind_channel does the same for the two ends of a
 //     channel, and links the two new records in the watch.
+//   - require_live takes a handle and only runs the liveness check of a
+//     step on it, for a door of another header that moves the handle.
 //
 // No object of the class exists, and foundation/NoObject.h tells why no
 // constructor and no byte route makes one.
@@ -1123,6 +1125,15 @@ public:
               typename PS = ::foundation::permissions::EmptyPermSet>
     using handle_at = decltype(step_<R, Resource, LoopCtx, Policy, PS>(
         std::declval<Resource>(), std::declval<HoldSlots<PS>>(), detail::step_origin{}));
+
+    // The precondition of a door outside this class that takes a handle, as
+    // the give of fixy/session/Delegate.h does: the handle is live.  A
+    // consumed handle ends the process with the report of each step, which
+    // names the site of the mint of the handle.
+    template <typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS>
+    static constexpr void require_live(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>& handle) noexcept {
+        core_(handle).require_live_();
+    }
 
     // Rewinds a session.  It takes a handle at End and opens a new session
     // on its Resource at position R in the loop context LoopCtx, with a new
