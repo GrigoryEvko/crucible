@@ -338,10 +338,19 @@ concept CtxFitsCopyRangeTransfer =
 
 namespace detail {
 
+// Where the completion ring of a ring lives.  With IORING_FEAT_SINGLE_MMAP
+// the kernel gives one map that holds the two rings, and the release unmaps
+// it one time.
+enum class CompletionMap : std::uint8_t {
+    own_map,
+    in_submission_map
+};
+
 // The parts of a ring that the kernel gave: its descriptor, the address and
 // the count of bytes of each of the three maps, and the two counts of
-// entries.  A completion size of zero marks a completion ring that aliases
-// the submission ring.
+// entries.  sq_size counts the bytes of the map at sq_ring, and cq_size counts
+// the bytes of the completion ring, its entries included.  When cq_map is
+// in_submission_map, cq_ring is sq_ring, and the map holds the two rings.
 //
 // The mark names_data_bytes (the erased object of foundation/core/Frame.h):
 // each pointer to void names a map that the kernel shares with the ring, and
@@ -357,14 +366,18 @@ struct[[= ::foundation::core::names_data_bytes{}]] RingParts {
     std::size_t sqes_size = 0;
     std::uint32_t sq_entries = 0;
     std::uint32_t cq_entries = 0;
+    CompletionMap cq_map = CompletionMap::own_map;
 };
 
 // The door of the setup, in src/fixy/os/Io.cpp.  It makes a ring with
 // SQ_ENTRIES submission entries, CQ_ENTRIES completion entries or the
 // default of the kernel for zero, and the IORING_SETUP_* bits flags.  It maps
 // the submission ring, the completion ring and the submission entries, and
-// it gives only what the kernel gave.  On an error it releases each part that
-// it made, and it gives the error.
+// it gives only what the kernel gave.  The layout that the kernel gives is
+// outside data, so the door checks it once: each count is not zero, and each
+// field of a ring lies inside the ring.  A layout that fails the check gives
+// eproto.  On an error it releases each part that it made, and it gives the
+// error.
 [[nodiscard]] ::foundation::core::Result<RingParts, ::foundation::os::Errno>
 set_up_ring_(std::uint32_t sq_entries, std::uint32_t cq_entries, std::uint32_t flags) noexcept;
 
@@ -383,8 +396,7 @@ class IoRingDoor;
 // one friend is mint_io_uring_ring.  A Result of a ring needs the complete
 // class, so the door, which comes after the class, builds the ring.
 class [[nodiscard]] IoUringRing {
-    // The empty parts are the empty handle.  A completion size of zero marks
-    // a completion ring that aliases the submission ring (SINGLE_MMAP).
+    // The empty parts are the empty handle.
     detail::RingParts parts_{};
 
     explicit IoUringRing(detail::RingParts const& parts) noexcept : parts_{parts} {}
@@ -429,8 +441,8 @@ public:
 private:
     // Unmaps the three parts of the ring and closes its descriptor, in the
     // reverse of the order of the setup, in src/fixy/os/Io.cpp.  A
-    // completion size of zero marks a completion ring that aliases the
-    // submission ring, and the release unmaps it one time.
+    // completion ring in the map of the submission ring has no map of its
+    // own, so the release unmaps that map one time.
     void release_() noexcept;
 };
 

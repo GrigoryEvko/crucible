@@ -183,11 +183,14 @@ descriptor_of(fixy::Result<fixy::Linear<File>, foundation::os::Errno> minted) {
     (void)first_sq_byte;
     (void)first_sqe_byte;
 
-    // A zero cq_ring_size is the SINGLE_MMAP marker and means the
-    // completion ring aliases the submission one, so the destructor must
-    // unmap it once rather than twice.
-    if (handle.cq_ring_size() == 0 && handle.cq_ring() != handle.sq_ring()) {
-        std::fprintf(stderr, "a zero completion-ring size marks the aliased mapping, but the two differ\n");
+    // The completion ring holds each of its entries.  When the kernel gives
+    // one map for the two rings (SINGLE_MMAP), that map holds the two rings.
+    if (handle.cq_ring_size() < static_cast<std::size_t>(handle.cq_entries()) * sizeof(::io_uring_cqe)) {
+        fixy::report(fixy::Sink::Err, "the completion ring is too small for the entries the ring claims\n");
+        return 1;
+    }
+    if (handle.cq_ring() == handle.sq_ring() && handle.sq_ring_size() < handle.cq_ring_size()) {
+        fixy::report(fixy::Sink::Err, "the one map of the two rings is smaller than the completion ring\n");
         return 1;
     }
 

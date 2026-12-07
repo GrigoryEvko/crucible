@@ -58,6 +58,26 @@ void unmap_part(void* address, std::size_t bytes) noexcept {
 
 void close_ring(int descriptor) noexcept { static_cast<void>(os::raw_syscall(os::Syscall::close, descriptor)); }
 
+// True when a word of four bytes at OFFSET lies inside the first BYTES bytes.
+[[nodiscard]] constexpr bool holds_word(std::size_t bytes, std::uint32_t offset) noexcept {
+    return static_cast<std::size_t>(offset) + sizeof(std::uint32_t) <= bytes;
+}
+
+// True when the layout of PARAMS is one that the ring reads: each count is
+// not zero, each field of the submission ring lies inside its map of
+// SQ_MAP_BYTES bytes, and each field of the completion ring lies before its
+// entries.  The layout comes from the kernel, so the setup checks it once.
+[[nodiscard]] bool is_readable_layout(::io_uring_params const& params, std::size_t sq_map_bytes) noexcept {
+    ::io_sqring_offsets const& sq = params.sq_off;
+    ::io_cqring_offsets const& cq = params.cq_off;
+    return params.sq_entries != 0 && params.cq_entries != 0 && holds_word(sq_map_bytes, sq.head)
+        && holds_word(sq_map_bytes, sq.tail) && holds_word(sq_map_bytes, sq.ring_mask)
+        && holds_word(sq_map_bytes, sq.ring_entries) && holds_word(sq_map_bytes, sq.flags)
+        && holds_word(sq_map_bytes, sq.dropped) && holds_word(cq.cqes, cq.head) && holds_word(cq.cqes, cq.tail)
+        && holds_word(cq.cqes, cq.ring_mask) && holds_word(cq.cqes, cq.ring_entries) && holds_word(cq.cqes, cq.overflow)
+        && holds_word(cq.cqes, cq.flags);
+}
+
 // One step of a transfer: the count that it moved, zero at the end of the
 // source, or the error of the kernel.
 using Step = core::Result<std::uint64_t, os::Errno>;
@@ -111,58 +131,68 @@ core::Result<detail::RingParts, os::Errno> detail::set_up_ring_(std::uint32_t sq
                                     + static_cast<std::size_t>(params.cq_entries) * sizeof(::io_uring_cqe);
     std::size_t const sqes_bytes = static_cast<std::size_t>(params.sq_entries) * sizeof(::io_uring_sqe);
 
+    // Linux 5.4 and later hand back one map that the two rings live in
+    // (IORING_FEAT_SINGLE_MMAP).  The map then holds the larger of the two
+    // rings, as liburing maps it.  The sq array of a ring with flags 0 lies
+    // after the completion entries, so the submission ring is the larger one.
+    // Without the array (IORING_SETUP_NO_SQARRAY) the submission ring is 32
+    // bytes of a map whose completion ring is 320 bytes at 8 entries.
+    CompletionMap const cq_map =
+        (params.features & IORING_FEAT_SINGLE_MMAP) != 0 ? CompletionMap::in_submission_map : CompletionMap::own_map;
+    std::size_t const sq_map_bytes =
+        cq_map == CompletionMap::in_submission_map && cq_ring_bytes > sq_ring_bytes ? cq_ring_bytes : sq_ring_bytes;
+    if (!is_readable_layout(params, sq_map_bytes)) {
+        close_ring(descriptor);
+        return core::err(os::Errno::eproto);
+    }
+
     // A failed map closes each part that the setup made before it, and then
     // the error goes up.
-    CRUCIBLE_TRY(
-        sq_address,
-        map_part(descriptor, sq_ring_bytes, IORING_OFF_SQ_RING).map_err([descriptor](os::Errno error) noexcept {
-            close_ring(descriptor);
-            return error;
-        }));
+    CRUCIBLE_TRY(sq_address,
+                 map_part(descriptor, sq_map_bytes, IORING_OFF_SQ_RING).map_err([descriptor](os::Errno error) noexcept {
+                     close_ring(descriptor);
+                     return error;
+                 }));
 
-    // Linux 5.4 and later hand back one allocation that both rings live in,
-    // and aliasing them is the documented contract.  A zero size tells the
-    // release not to unmap the second one.
     void* cq_address = sq_address;
-    std::size_t cq_bytes_to_unmap = 0;
-    if ((params.features & IORING_FEAT_SINGLE_MMAP) == 0) {
+    if (cq_map == CompletionMap::own_map) {
         CRUCIBLE_TRY(cq_mapped, map_part(descriptor, cq_ring_bytes, IORING_OFF_CQ_RING)
-                                    .map_err([descriptor, sq_address, sq_ring_bytes](os::Errno error) noexcept {
-                                        unmap_part(sq_address, sq_ring_bytes);
+                                    .map_err([descriptor, sq_address, sq_map_bytes](os::Errno error) noexcept {
+                                        unmap_part(sq_address, sq_map_bytes);
                                         close_ring(descriptor);
                                         return error;
                                     }));
         cq_address = cq_mapped;
-        cq_bytes_to_unmap = cq_ring_bytes;
     }
 
     CRUCIBLE_TRY(sqes_address, map_part(descriptor, sqes_bytes, IORING_OFF_SQES)
-                                   .map_err([descriptor, sq_address, sq_ring_bytes, cq_address,
-                                             cq_bytes_to_unmap](os::Errno error) noexcept {
-                                       if (cq_bytes_to_unmap != 0) {
-                                           unmap_part(cq_address, cq_bytes_to_unmap);
+                                   .map_err([descriptor, sq_address, sq_map_bytes, cq_address, cq_ring_bytes,
+                                             cq_map](os::Errno error) noexcept {
+                                       if (cq_map == CompletionMap::own_map) {
+                                           unmap_part(cq_address, cq_ring_bytes);
                                        }
-                                       unmap_part(sq_address, sq_ring_bytes);
+                                       unmap_part(sq_address, sq_map_bytes);
                                        close_ring(descriptor);
                                        return error;
                                    }));
 
     return RingParts{.descriptor = descriptor,
                      .sq_ring = sq_address,
-                     .sq_size = sq_ring_bytes,
+                     .sq_size = sq_map_bytes,
                      .cq_ring = cq_address,
-                     .cq_size = cq_bytes_to_unmap,
+                     .cq_size = cq_ring_bytes,
                      .sqes = sqes_address,
                      .sqes_size = sqes_bytes,
                      .sq_entries = params.sq_entries,
-                     .cq_entries = params.cq_entries};
+                     .cq_entries = params.cq_entries,
+                     .cq_map = cq_map};
 }
 
 void IoUringRing::release_() noexcept {
     if (parts_.sqes != nullptr) {
         unmap_part(parts_.sqes, parts_.sqes_size);
     }
-    if (parts_.cq_size != 0 && parts_.cq_ring != nullptr) {
+    if (parts_.cq_map == detail::CompletionMap::own_map && parts_.cq_ring != nullptr) {
         unmap_part(parts_.cq_ring, parts_.cq_size);
     }
     if (parts_.sq_ring != nullptr) {
