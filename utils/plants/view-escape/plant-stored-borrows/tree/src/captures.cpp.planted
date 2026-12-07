@@ -122,4 +122,38 @@ bool closure_with_two_captures() noexcept {
     return keeper.kept.is_some();
 }
 
+// A mutable closure keeps a capture by value in the closure object, which a
+// later call reads, and which a copy or a move of the closure copies.  A store
+// into it of a borrow of the parameter or of a local of the call operator is a
+// finding.  A borrow of an object of the caller that the closure captures by
+// reference gives no line.
+bool value_capture_of_a_parameter() noexcept {
+    Keeper keeper{};
+    auto stash = [keeper](Outside part) mutable noexcept {
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(part))));
+        return keeper.kept.is_some();
+    };
+    return stash(Outside{12});
+}
+
+bool value_capture_of_a_local() noexcept {
+    fc::Option<OutsideRef> kept{fc::none};
+    auto stash = [kept]() mutable noexcept {
+        Outside local{13};
+        kept.fill(fc::erase_brand(fc::to(static_cast<Outside const&>(local))));
+        return kept.is_some();
+    };
+    return stash();
+}
+
+bool value_capture_of_a_reference_capture() noexcept {
+    Keeper keeper{};
+    Outside outside{14};
+    auto stash = [keeper, &outside]() mutable noexcept {
+        keeper.kept = fc::Option<OutsideRef>::some(fc::erase_brand(fc::to(static_cast<Outside const&>(outside))));
+        return keeper.kept.is_some();
+    };
+    return stash();
+}
+
 }  // namespace planted

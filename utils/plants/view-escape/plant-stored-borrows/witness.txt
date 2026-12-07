@@ -112,7 +112,13 @@ error holders src/holders.cpp:38 | this function stores a borrow of the local nu
 # (29 and 34).  A store of a borrow of an object of the caller, through a
 # parameter by reference of the closure (110) or a second capture by reference
 # (120), gives no line.  The plugin of main gave no line from 41 to 101, and
-# the caller read a borrow of an object that had ended.
+# the caller read a borrow of an object that had ended.  A mutable closure
+# that stores a borrow of its parameter (133) or of its own local (143) into a
+# capture by value keeps it in the closure object, which a later call reads
+# and a copy or a move copies, so each store is an error too.  A borrow of an
+# object that the closure captures by reference (153) gives no line.  The
+# plugin of main gave no line at 133 and 143: the front end names the object
+# parameter of a call operator __closure, and the walk read only this.
 
 compile captures src/captures.cpp
 flag captures -freflection
@@ -126,6 +132,8 @@ finding captures view-escape stored-borrow src/captures.cpp:74:114 | borrow of t
 finding captures view-escape stored-borrow src/captures.cpp:84:110 | borrow of the parameter part into the capture keeper
 finding captures view-escape stored-borrow src/captures.cpp:93:111 | borrow of the local local into the capture keeper
 finding captures view-escape stored-borrow src/captures.cpp:101:110 | borrow of the parameter part into the capture keeper
+finding captures view-escape stored-borrow src/captures.cpp:133:110 | borrow of the parameter part into the closure object
+finding captures view-escape stored-borrow src/captures.cpp:143:18 | borrow of the local local into the closure object
 error captures src/captures.cpp:29 | this function stores a borrow of the parameter part into the parameter keeper, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:34 | this function stores a borrow of the local local into the parameter keeper, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:41 | this function stores a borrow of the parameter part into the capture keeper, and the borrowed object can end before the object that keeps the borrow
@@ -135,3 +143,5 @@ error captures src/captures.cpp:74 | this function stores a borrow of the parame
 error captures src/captures.cpp:84 | this function stores a borrow of the parameter part into the capture keeper, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:93 | this function stores a borrow of the local local into the capture keeper, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:101 | this function stores a borrow of the parameter part into the capture keeper, and the borrowed object can end before the object that keeps the borrow
+error captures src/captures.cpp:133 | this function stores a borrow of the parameter part into the closure object, and the borrowed object can end before the object that keeps the borrow
+error captures src/captures.cpp:143 | this function stores a borrow of the local local into the closure object, and the borrowed object can end before the object that keeps the borrow

@@ -162,7 +162,8 @@
 //   stores the borrow into an object that outlives the frame.  Such an object
 //   is the object of a parameter by reference, an object of the caller that a
 //   closure captures by reference, a member of the object of a member function
-//   or of a constructor, or an object of static or thread storage, through its
+//   or of a constructor (a capture by value is a member of the closure object
+//   of a call operator), or an object of static or thread storage, through its
 //   members and its elements.  The rule reads each assignment and
 //   initialization of such an object, each call of its assignment operator,
 //   each constructor that builds it in place, and each call that can store
@@ -2241,14 +2242,43 @@ bool is_reference_capture(tree decl) {
         && !OriginWalk::is_value_capture(decl);
 }
 
+// True for the proxy of a capture by value of a closure.  Its value is a field
+// of the closure object, read through the object parameter of the call
+// operator.
+bool is_value_capture_proxy(tree decl) {
+    return decl != NULL_TREE && VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) && is_capture_proxy(decl)
+        && OriginWalk::is_value_capture(decl);
+}
+
+// True for the object parameter of the call operator of a closure: the first
+// parameter of a member function of a closure type.  The front end names it
+// __closure and not this, so is_this_parameter does not read it.
+bool is_closure_object_parameter(tree decl) {
+    if (decl == NULL_TREE || TREE_CODE(decl) != PARM_DECL || !DECL_ARTIFICIAL(decl)) {
+        return false;
+    }
+    tree const function = DECL_CONTEXT(decl);
+    if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL || DECL_ARGUMENTS(function) != decl) {
+        return false;
+    }
+    tree const owner = DECL_CONTEXT(function);
+    return owner != NULL_TREE && TYPE_P(owner) && LAMBDA_TYPE_P(owner);
+}
+
+// True for the object parameter of a member function, also of the call
+// operator of a closure.
+bool is_member_object_parameter(tree decl) { return is_this_parameter(decl) || is_closure_object_parameter(decl); }
+
 // The object outside the frame that the lvalue TARGET names, through its
-// members and its elements: a parameter by reference, the object parameter
-// this, an object of the caller that a closure captures by reference, or an
-// object of static or thread storage.  Null for each other target, such as a
-// local.  With IS_ADDRESS, TARGET is the address of the object, as the object
-// argument of an assignment operator or a constructor is.  The front end reads
-// a parameter by reference and a capture by reference through a dereference,
-// and the address of the object is the parameter or the proxy itself.
+// members and its elements: a parameter by reference, the object parameter of
+// a member function, an object of the caller that a closure captures by
+// reference, or an object of static or thread storage.  A capture by value is
+// a member of the closure object, so its place is the object parameter of the
+// call operator.  Null for each other target, such as a local.  With
+// IS_ADDRESS, TARGET is the address of the object, as the object argument of
+// an assignment operator or a constructor is.  The front end reads a parameter
+// by reference and a capture by reference through a dereference, and the
+// address of the object is the parameter or the proxy itself.
 tree outer_place_of(tree target, bool is_address) {
     target = strip_conversions(target);
     if (target == NULL_TREE) {
@@ -2256,7 +2286,8 @@ tree outer_place_of(tree target, bool is_address) {
     }
     if (is_address) {
         if (TREE_CODE(target) == PARM_DECL) {
-            return is_this_parameter(target) || TREE_CODE(TREE_TYPE(target)) == REFERENCE_TYPE ? target : NULL_TREE;
+            bool const is_outer = is_member_object_parameter(target) || TREE_CODE(TREE_TYPE(target)) == REFERENCE_TYPE;
+            return is_outer ? target : NULL_TREE;
         }
         if (is_reference_capture(target)) {
             return target;
@@ -2267,6 +2298,10 @@ tree outer_place_of(tree target, bool is_address) {
         target = strip_conversions(TREE_OPERAND(target, 0));
     }
     for (int depth = 0; target != NULL_TREE && depth < kEscapeDepth; ++depth) {
+        if (is_value_capture_proxy(target)) {
+            target = strip_conversions(DECL_VALUE_EXPR(target));
+            continue;
+        }
         if (TREE_CODE(target) != COMPONENT_REF && TREE_CODE(target) != ARRAY_REF) {
             break;
         }
@@ -2277,9 +2312,10 @@ tree outer_place_of(tree target, bool is_address) {
     }
     if (TREE_CODE(target) == INDIRECT_REF) {
         tree object = strip_conversions(TREE_OPERAND(target, 0));
-        bool const is_outer = (object != NULL_TREE && TREE_CODE(object) == PARM_DECL
-                               && (is_this_parameter(object) || TREE_CODE(TREE_TYPE(object)) == REFERENCE_TYPE))
-                           || is_reference_capture(object);
+        bool const is_outer =
+            (object != NULL_TREE && TREE_CODE(object) == PARM_DECL
+             && (is_member_object_parameter(object) || TREE_CODE(TREE_TYPE(object)) == REFERENCE_TYPE))
+            || is_reference_capture(object);
         return is_outer ? object : NULL_TREE;
     }
     bool const is_static =
@@ -2349,6 +2385,9 @@ void collect_store(tree current, std::vector<Store>& stores) {
 std::string place_text(tree place) {
     if (TREE_CODE(place) == PARM_DECL && is_this_parameter(place)) {
         return "the object of the member function";
+    }
+    if (is_closure_object_parameter(place)) {
+        return "the closure object";
     }
     std::string const name = DECL_NAME(place) != NULL_TREE ? identifier_text(DECL_NAME(place)) : "(unnamed)";
     if (TREE_CODE(place) == PARM_DECL) {
