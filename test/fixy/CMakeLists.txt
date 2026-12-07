@@ -7409,9 +7409,27 @@ fixy_test(test_os_mmap)
 fixy_test(test_os_stdio)
 fixy_test(test_os_io)
 # A step of a reader of lines that holds a token by value: the linear twin of
-# next_line_with_ refuses it at the call with its reason.
+# with_next_line_from_ refuses it at the call with its reason.
 fixy_neg_compile_test(neg_os_line_reader_step_holds_a_linear_value
-  "use of deleted function .void fixy::os::LineReader<Capacity>::next_line_with_\\("
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line_from_\\("
+  "the body holds a linear value by value, and the door calls it with no consume")
+# A body of a line that gives the line, or a value that holds a part of it:
+# the result twin of with_next_line refuses it at the call with its reason.
+fixy_neg_compile_test(neg_os_line_reader_body_gives_the_line
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
+  "the result of a frame door leaves the frame, so it holds no reference and no address")
+fixy_neg_compile_test(neg_os_line_reader_body_gives_a_part_of_the_line
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
+  "the result of a frame door leaves the frame, so it holds no reference and no address")
+# A body of a line that writes the line into a place of the caller: the store
+# twin of with_next_line refuses it at the call with its reason.
+fixy_neg_compile_test(neg_os_line_reader_body_stores_the_line
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
+  "a body of a frame door stores no borrow outside the frame")
+# A body of a line that holds a token by value: the linear twin of
+# with_next_line refuses it at the call with its reason.
+fixy_neg_compile_test(neg_os_line_reader_body_holds_a_linear_value
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
   "the body holds a linear value by value, and the door calls it with no consume")
 
 # The ring mint: a context without Block, a submission count that is not

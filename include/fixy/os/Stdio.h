@@ -7,11 +7,14 @@
 //                          Capacity characters
 //
 // Lines
-//   next_line(ctx) gives the next line of standard input as a TextView,
-//   without its newline.  The view borrows the buffer of the reader, and
-//   the next call writes that buffer, so a caller copies a line that it
-//   keeps.  The end of the input gives no value, and an empty line gives an
-//   empty view, so the two differ.  A last line with no newline is a line.
+//   with_next_line(ctx, body) lends the next line of standard input to body
+//   as a TextView, without its newline, and gives the value of body.  The
+//   view borrows the buffer of the reader, and the next call moves the unread
+//   bytes over that buffer.  So the line lives only in the call of body: the
+//   value of body holds no borrow, and body stores no borrow outside the call
+//   (LineBody).  The end of the input gives no value, and an empty line
+//   gives an empty view, so the two differ.  A last line with no newline is a
+//   line.
 //
 //   A line of more than Capacity characters gives the error LineTooLong,
 //   and no part of the line.  The reader then drops the rest of that line
@@ -25,9 +28,9 @@
 //   The reads go through the door file src/fixy/os/Stdio.cpp, which issues
 //   the raw read of foundation/os/Syscall.h on descriptor 0.  A read can
 //   park the caller, so the call takes a context that owns IO and Block.
-//   next_line_with_ takes a read step in the place of the door, as the full
-//   transfers of fixy/os/Fs.h do, so a test gives the reader a step of its
-//   own.  Complexity: one compare for each byte of the input, one copy of
+//   with_next_line_from_ takes a read step in the place of the door, as the
+//   full transfers of fixy/os/Fs.h do, so a test gives the reader a step of
+//   its own.  Complexity: one compare for each byte of the input, one copy of
 //   the bytes after the last line when the buffer fills, and one read for
 //   each part of the input that the kernel gives.
 
@@ -55,6 +58,22 @@ struct LineTooLong final {};
 // The error of a read of a line: the error of the kernel, or a line that
 // does not fit.
 using LineError = ::foundation::core::OneOf<::foundation::os::Errno, LineTooLong>;
+
+// A body of a line: it takes the line by value with no throw, its value holds
+// no borrow, and it holds no linear value and stores no borrow outside the call
+// (FrameGates of foundation/core/DoorGates.h).  The line borrows the buffer of
+// the reader, so no part of it leaves the call.
+template <class Body>
+concept LineBody = std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
+                && ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, ::foundation::core::TextView>>
+                && ::foundation::core::FrameGates<Body>;
+
+// The answer of a door of a line: the value of the body on the line, or Unit
+// for a body that gives nothing, none at the end of the input, or the error.
+template <class Body>
+using LineAnswer = ::foundation::core::Result<::foundation::core::Option<::foundation::core::body_value_t<
+                                                  std::invoke_result_t<Body&&, ::foundation::core::TextView>>>,
+                                              LineError>;
 
 namespace detail {
 
@@ -142,29 +161,72 @@ public:
     LineReader& operator=(LineReader&&) = delete("a line that the reader gave borrows its buffer");
     ~LineReader() = default;
 
-    // The next line of standard input (see the lines).
-    template <::foundation::effects::IsExecCtx Ctx>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx>
-    [[nodiscard]] LineResult next_line(Ctx const&) & noexcept {
-        return next_line_with_([](::foundation::core::View<char> room) noexcept {
-            return detail::read_standard_input_(first_of_(::foundation::core::detail::BaseLayerRead{}, room),
-                                                room.size());
-        });
+    // The next line of standard input, lent to body (see the lines).
+    template <::foundation::effects::IsExecCtx Ctx, class Body>
+        requires ::fixy::fs::CtxAdmitsFs<Ctx> && LineBody<Body>
+    [[nodiscard]] LineAnswer<Body> with_next_line(Ctx const&, Body&& body) & noexcept {
+        return with_next_line_from_(
+            [](::foundation::core::View<char> room) noexcept {
+                return detail::read_standard_input_(first_of_(::foundation::core::detail::BaseLayerRead{}, room),
+                                                    room.size());
+            },
+            static_cast<Body&&>(body));
     }
 
-    // The next line, with step in the place of the read of standard input:
-    // step(room) puts bytes at the start of the View room, and gives their
-    // count, zero at the end of the input, or an Errno.
+    // A body that holds a linear value by value, a body that stores a borrow
+    // outside the call, and a body whose value holds a borrow of the line
+    // bind to these overloads, so each refusal gives its reason.
+    template <::foundation::effects::IsExecCtx Ctx, class Body>
+        requires ::fixy::fs::CtxAdmitsFs<Ctx> && ::foundation::core::LinearBody<Body>
+    void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <::foundation::effects::IsExecCtx Ctx, class Body>
+        requires ::fixy::fs::CtxAdmitsFs<Ctx> && ::foundation::core::StoringBody<Body>
+    void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <::foundation::effects::IsExecCtx Ctx, class Body>
+        requires ::fixy::fs::CtxAdmitsFs<Ctx> && std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
+                  && ::foundation::core::FrameGates<Body>
+                  && (!::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body &&, ::foundation::core::TextView>>)
+    void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
+
+    // The next line, lent to body, with step in the place of the read of
+    // standard input: step(room) puts bytes at the start of the View room,
+    // and gives their count, zero at the end of the input, or an Errno.  The
+    // reader calls step many times with no consume, so step holds no linear
+    // value by value (HoldsNoLinearValue of foundation/Linear.h).
+    template <class Step, class Body>
+        requires ::foundation::linear::HoldsNoLinearValue<Step> && LineBody<Body>
+    [[nodiscard]] LineAnswer<Body> with_next_line_from_(Step step, Body&& body) & noexcept {
+        using Value = ::foundation::core::body_value_t<std::invoke_result_t<Body&&, ::foundation::core::TextView>>;
+        CRUCIBLE_TRY(line, next_line_(step));
+        return LineAnswer<Body>{std::move(line).match(
+            [&body](::foundation::core::TextView text) noexcept {
+                if constexpr (std::is_void_v<std::invoke_result_t<Body&&, ::foundation::core::TextView>>) {
+                    ::foundation::linear::call_lent(static_cast<Body&&>(body), text);
+                    return ::foundation::core::Option<Value>::some(::foundation::core::Unit{});
+                } else {
+                    return ::foundation::core::Option<Value>::some(
+                        ::foundation::linear::call_lent(static_cast<Body&&>(body), text));
+                }
+            },
+            []() noexcept { return ::foundation::core::Option<Value>{::foundation::core::none}; })};
+    }
+
+    // A step that holds a linear value by value binds to this overload, so the
+    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    template <class Step, class Body>
+        requires ::foundation::core::LinearBody<Step>
+    void with_next_line_from_(Step step, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+private:
+    // The next line, with step in the place of the read.  The line borrows
+    // the buffer, so only the two doors above see it, each in its frame.
     //
     // Each pass searches the unread bytes for a newline.  A newline ends a
     // line, or the dropped rest of a long line.  With no newline, the end of
     // the input ends the last line, a full buffer is a long line, and each
-    // other case reads more bytes after the unread ones.  The reader calls step
-    // many times with no consume, so step holds no linear value by value
-    // (HoldsNoLinearValue of foundation/Linear.h).
+    // other case reads more bytes after the unread ones.
     template <class Step>
-        requires ::foundation::linear::HoldsNoLinearValue<Step>
-    [[nodiscard]] LineResult next_line_with_(Step step) & noexcept {
+    [[nodiscard]] LineResult next_line_(Step& step) & noexcept {
         while (true) {
             std::size_t position = first_;
             while (position < last_ && bytes_[position] != '\n')
@@ -204,12 +266,6 @@ public:
             }
         }
     }
-
-    // A step that holds a linear value by value binds to this overload, so the
-    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-    template <class Step>
-        requires ::foundation::core::LinearBody<Step>
-    void next_line_with_(Step step) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 };
 
 }  // namespace fixy::os

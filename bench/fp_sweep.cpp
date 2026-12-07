@@ -533,16 +533,15 @@ void check_hard_input(Function function, double input, HardCounts& counts) noexc
     bool has_ended = false;
     bool has_failed = false;
     while (!has_ended && !has_failed) {
-        g_list_reader.next_line(ctx).match(
-            [&](::fixy::Option<::fixy::TextView> line) {
-                line.match(
-                    [&](::fixy::TextView text) {
-                        parse_hex_double(text).match([&](double input) { check_hard_input(function, input, counts); },
-                                                     [] {});
-                    },
-                    [&]() { has_ended = true; });
-            },
-            [&](::fixy::os::LineError) { has_failed = true; });
+        g_list_reader
+            .with_next_line(ctx,
+                            [&](::fixy::TextView text) noexcept {
+                                parse_hex_double(text).match(
+                                    [&](double input) noexcept { check_hard_input(function, input, counts); },
+                                    []() noexcept {});
+                            })
+            .match([&](::fixy::Option<::fixy::Unit> line) noexcept { has_ended = line.is_none(); },
+                   [&](::fixy::os::LineError) noexcept { has_failed = true; });
     }
     if (has_failed) {
         ::fixy::report(::fixy::Sink::Err, "bench_fp_sweep: the read of the list on standard input failed\n");

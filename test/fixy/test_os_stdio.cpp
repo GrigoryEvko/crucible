@@ -1,5 +1,5 @@
-// Tests of fixy/os/Stdio.h.  The line reader gives each line of its input
-// without the newline, tells the end of the input from an empty line,
+// Tests of fixy/os/Stdio.h.  The line reader lends each line of its input to
+// a body without the newline, tells the end of the input from an empty line,
 // gives a last line with no newline, refuses a line longer than its buffer
 // and then gives the line after it, and gives the error of a read.  A read
 // step over a fixed input stands in the place of standard input, and gives
@@ -19,7 +19,8 @@ namespace {
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
-using LineResult = ::fixy::Result<::fixy::Option<::fixy::TextView>, ::fixy::os::LineError>;
+// The answer of one line to a body that compares it with an expected line.
+using LineAnswer = ::fixy::Result<::fixy::Option<bool>, ::fixy::os::LineError>;
 
 // The count of the bytes that one read of a test input gives at most.
 using PartBytes = ::fixy::Quantity<::fixy::unit::Byte, std::size_t>;
@@ -47,35 +48,39 @@ public:
     }
 };
 
-// True when the result is the line expected.
-[[nodiscard]] bool gives_line(LineResult result, ::fixy::TextView expected) noexcept {
-    return std::move(result).match(
-        [expected](::fixy::Option<::fixy::TextView> line) noexcept {
-            return line.match([expected](::fixy::TextView text) noexcept { return text == expected; },
-                              []() noexcept { return false; });
-        },
+// The next line of the reader, lent to a body that compares it with expected.
+template <std::size_t Capacity, class Step>
+[[nodiscard]] LineAnswer next_is(::fixy::os::LineReader<Capacity>& reader, Step step,
+                                 ::fixy::TextView expected) noexcept {
+    return reader.with_next_line_from_(step, [expected](::fixy::TextView line) noexcept { return line == expected; });
+}
+
+// True when the answer is a line equal to the line expected.
+[[nodiscard]] bool gives_line(LineAnswer answer) noexcept {
+    return std::move(answer).match(
+        [](::fixy::Option<bool> is_expected) noexcept { return std::move(is_expected).value_or(false); },
         [](::fixy::os::LineError) noexcept { return false; });
 }
 
-// True when the result is the end of the input.
-[[nodiscard]] bool gives_end(LineResult result) noexcept {
-    return std::move(result).match([](::fixy::Option<::fixy::TextView> line) noexcept { return line.is_none(); },
+// True when the answer is the end of the input.
+[[nodiscard]] bool gives_end(LineAnswer answer) noexcept {
+    return std::move(answer).match([](::fixy::Option<bool> line) noexcept { return line.is_none(); },
                                    [](::fixy::os::LineError) noexcept { return false; });
 }
 
-// True when the result is the error of a line that does not fit.
-[[nodiscard]] bool gives_too_long(LineResult result) noexcept {
-    return std::move(result).match([](::fixy::Option<::fixy::TextView>) noexcept { return false; },
+// True when the answer is the error of a line that does not fit.
+[[nodiscard]] bool gives_too_long(LineAnswer answer) noexcept {
+    return std::move(answer).match([](::fixy::Option<bool>) noexcept { return false; },
                                    [](::fixy::os::LineError error) noexcept {
                                        return error.match([](::foundation::os::Errno) noexcept { return false; },
                                                           [](::fixy::os::LineTooLong) noexcept { return true; });
                                    });
 }
 
-// True when the result is the error expected of the kernel.
-[[nodiscard]] bool gives_errno(LineResult result, ::foundation::os::Errno expected) noexcept {
-    return std::move(result).match(
-        [](::fixy::Option<::fixy::TextView>) noexcept { return false; },
+// True when the answer is the error expected of the kernel.
+[[nodiscard]] bool gives_errno(LineAnswer answer, ::foundation::os::Errno expected) noexcept {
+    return std::move(answer).match(
+        [](::fixy::Option<bool>) noexcept { return false; },
         [expected](::fixy::os::LineError error) noexcept {
             return error.match([expected](::foundation::os::Errno code) noexcept { return code == expected; },
                                [](::fixy::os::LineTooLong) noexcept { return false; });
@@ -88,11 +93,11 @@ void test_lines_and_the_end(::fixy::check::Tally& checks, PartBytes part) {
     ::fixy::os::LineReader<8> reader;
     InputSteps input{::fixy::TextView{"ab\n\ncd"}, part};
     auto step = [&input](::fixy::View<char> room) noexcept { return input.read(room); };
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{"ab"}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{"cd"}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_end(reader.next_line_with_(step)));
-    CRUCIBLE_TEST_EXPECT(checks, gives_end(reader.next_line_with_(step)));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{"ab"})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{"cd"})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_end(next_is(reader, step, ::fixy::TextView{})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_end(next_is(reader, step, ::fixy::TextView{})));
 }
 
 // A newline at the end of the input gives no empty line after it, and an
@@ -101,13 +106,13 @@ void test_a_newline_at_the_end(::fixy::check::Tally& checks) {
     ::fixy::os::LineReader<8> reader;
     InputSteps input{::fixy::TextView{"x\n"}, PartBytes{4}};
     auto step = [&input](::fixy::View<char> room) noexcept { return input.read(room); };
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{"x"}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_end(reader.next_line_with_(step)));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{"x"})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_end(next_is(reader, step, ::fixy::TextView{})));
 
     ::fixy::os::LineReader<8> empty_reader;
     InputSteps empty{::fixy::TextView{}, PartBytes{4}};
     auto empty_step = [&empty](::fixy::View<char> room) noexcept { return empty.read(room); };
-    CRUCIBLE_TEST_EXPECT(checks, gives_end(empty_reader.next_line_with_(empty_step)));
+    CRUCIBLE_TEST_EXPECT(checks, gives_end(next_is(empty_reader, empty_step, ::fixy::TextView{})));
 }
 
 // A line of the capacity fits.  A longer line gives one error, also when it
@@ -117,13 +122,13 @@ void test_a_long_line(::fixy::check::Tally& checks, PartBytes part) {
     ::fixy::os::LineReader<4> reader;
     InputSteps input{::fixy::TextView{"abcd\nabcde\nfg\naaaaaaaaaaaaaaaaaaaa\nh\nabcdef"}, part};
     auto step = [&input](::fixy::View<char> room) noexcept { return input.read(room); };
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{"abcd"}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_too_long(reader.next_line_with_(step)));
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{"fg"}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_too_long(reader.next_line_with_(step)));
-    CRUCIBLE_TEST_EXPECT(checks, gives_line(reader.next_line_with_(step), ::fixy::TextView{"h"}));
-    CRUCIBLE_TEST_EXPECT(checks, gives_too_long(reader.next_line_with_(step)));
-    CRUCIBLE_TEST_EXPECT(checks, gives_end(reader.next_line_with_(step)));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{"abcd"})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_too_long(next_is(reader, step, ::fixy::TextView{})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{"fg"})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_too_long(next_is(reader, step, ::fixy::TextView{})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(next_is(reader, step, ::fixy::TextView{"h"})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_too_long(next_is(reader, step, ::fixy::TextView{})));
+    CRUCIBLE_TEST_EXPECT(checks, gives_end(next_is(reader, step, ::fixy::TextView{})));
 }
 
 // An error of the read comes out as its Errno.
@@ -132,7 +137,22 @@ void test_an_error_of_the_read(::fixy::check::Tally& checks) {
     auto step = [](::fixy::View<char>) noexcept {
         return ::fixy::Result<std::size_t, ::foundation::os::Errno>{::fixy::err(::foundation::os::Errno::eio)};
     };
-    CRUCIBLE_TEST_EXPECT(checks, gives_errno(reader.next_line_with_(step), ::foundation::os::Errno::eio));
+    CRUCIBLE_TEST_EXPECT(checks, gives_errno(next_is(reader, step, ::fixy::TextView{}), ::foundation::os::Errno::eio));
+}
+
+// The value of a body stays after the next call moves the unread bytes over
+// the line, and a body that gives nothing gives Unit.  The first read gives
+// "ab\nc", so the second call moves "c" to the start of the buffer.
+void test_a_value_after_the_next_line(::fixy::check::Tally& checks) {
+    ::fixy::os::LineReader<8> reader;
+    InputSteps input{::fixy::TextView{"ab\ncd\n"}, PartBytes{4}};
+    auto step = [&input](::fixy::View<char> room) noexcept { return input.read(room); };
+    LineAnswer first = next_is(reader, step, ::fixy::TextView{"ab"});
+    bool const is_unit = reader.with_next_line_from_(step, [](::fixy::TextView) noexcept {})
+                             .match([](::fixy::Option<::fixy::Unit> value) noexcept { return value.is_some(); },
+                                    [](::fixy::os::LineError) noexcept { return false; });
+    CRUCIBLE_TEST_EXPECT(checks, is_unit);
+    CRUCIBLE_TEST_EXPECT(checks, gives_line(std::move(first)));
 }
 
 }  // namespace
@@ -147,6 +167,7 @@ int main() {
     test_a_long_line(checks, PartBytes{3});
     test_a_long_line(checks, PartBytes{64});
     test_an_error_of_the_read(checks);
+    test_a_value_after_the_next_line(checks);
     std::move(checks).close();
     ::fixy::check::pass(kTest, "test_os_stdio: all tests passed\n");
     return 0;

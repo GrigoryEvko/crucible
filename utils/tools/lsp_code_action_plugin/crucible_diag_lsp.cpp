@@ -29,31 +29,29 @@ int main() {
     while (true) {
         bool has_ended = false;
         bool has_failed = false;
-        g_reader.next_line(ctx).match(
-            [&](::fixy::Option<::fixy::TextView> line) {
-                line.match(
-                    [&](::fixy::TextView text) {
-                        if (text.size() == 0) return;
-                        lsp::write_lsp_code_action(ctx.cap().alloc, text);
-                    },
-                    [&]() { has_ended = true; });
-            },
-            [&](::fixy::os::LineError error) {
-                has_failed = true;
-                error.match(
-                    [](::foundation::os::Errno code) {
-                        ::fixy::report(::fixy::Sink::Err,
-                                       "crucible_diag_lsp: the read of standard input failed "
-                                       "(errno {})\n",
-                                       ::foundation::os::error_number(code));
-                    },
-                    [](::fixy::os::LineTooLong) {
-                        ::fixy::report(::fixy::Sink::Err,
-                                       "crucible_diag_lsp: a line of standard input holds more "
-                                       "than {} characters\n",
-                                       lsp::kMaxLineCharacters);
-                    });
-            });
+        g_reader
+            .with_next_line(ctx,
+                            [&ctx](::fixy::TextView text) noexcept {
+                                if (text.size() == 0) return;
+                                lsp::write_lsp_code_action(ctx.cap().alloc, text);
+                            })
+            .match([&](::fixy::Option<::fixy::Unit> line) { has_ended = line.is_none(); },
+                   [&](::fixy::os::LineError error) {
+                       has_failed = true;
+                       error.match(
+                           [](::foundation::os::Errno code) {
+                               ::fixy::report(::fixy::Sink::Err,
+                                              "crucible_diag_lsp: the read of standard input failed "
+                                              "(errno {})\n",
+                                              ::foundation::os::error_number(code));
+                           },
+                           [](::fixy::os::LineTooLong) {
+                               ::fixy::report(::fixy::Sink::Err,
+                                              "crucible_diag_lsp: a line of standard input holds more "
+                                              "than {} characters\n",
+                                              lsp::kMaxLineCharacters);
+                           });
+                   });
         if (has_failed) return 1;
         if (has_ended) return 0;
     }
