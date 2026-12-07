@@ -985,6 +985,12 @@ foundation_neg_compile_test(neg_specialization_home_friend_box
 foundation_neg_compile_test(neg_specialization_home_friend_address_of
   "neg_specialization_home_friend_address_of\\.cpp:15:[0-9]+: error: this file specializes the template .foundation::core::address_of. outside its home .include/foundation/core/Ref\\.h."
   "an explicit specialization gives the function a different body")
+foundation_neg_compile_test(neg_run_read_key_built_outside_the_verbs
+  "neg_run_read_key_built_outside_the_verbs\\.cpp:9:[0-9]+: error: .constexpr foundation::core::RunReadKey::RunReadKey\\(\\). is private within this context"
+  "include/foundation/core/Array\\.h:[0-9]+:[0-9]+: note: declared private here")
+foundation_neg_compile_test(neg_run_read_key_forged_by_derivation
+  "neg_run_read_key_forged_by_derivation\\.cpp:7:[0-9]+: error: cannot derive from .final. base .foundation::core::RunReadKey."
+  "in derived type .ForgedKey.")
 foundation_neg_compile_test(neg_specialization_home_friend_heap_array
   "neg_specialization_home_friend_heap_array\\.cpp:15:[0-9]+: error: this file specializes the template .foundation::core::mint_heap_array. outside its home .include/foundation/core/Array\\.h."
   "an explicit specialization gives the function a different body")

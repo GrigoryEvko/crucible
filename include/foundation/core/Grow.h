@@ -285,15 +285,17 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText 
     // empty base stands first, and the text stays a bare owner (BareOwner of
     // foundation/core/Owner.h).
     using Reads = RunReadVerbs<HeapText, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>;
-    friend Reads;
 
     // The characters of the text, which view() of the base gives as a
-    // TextView.  No operation of the text ends what the TextView borrows.  The
-    // GrowText that gave the characters bounds the count at __PTRDIFF_MAX__, so
-    // the TextView comes through the door of the two texts, with no check.
-    [[nodiscard]] constexpr TextView read_run_() const noexcept {
-        return GrowTextDoor::text_(state_.first, state_.size);
+    // TextView, with the key RunReadKey that only the base builds.  No
+    // operation of the text ends what the TextView borrows.  The GrowText that
+    // gave the characters bounds the count at __PTRDIFF_MAX__, so the TextView
+    // comes through the door of the two texts, with no check.
+    [[nodiscard]] friend constexpr TextView read_run_(RunReadKey const& /*key*/, HeapText const& text) noexcept {
+        return GrowTextDoor::text_(text.state_.first, text.state_.size);
     }
+    friend void read_run_(RunReadKey const& key, HeapText const&& text) =
+        delete("the characters of a temporary text end with the full expression: name the text first");
 
 public:
     // The core of foundation/core/Owner.h gives the moves and the end of a

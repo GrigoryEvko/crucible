@@ -154,14 +154,17 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArra
     // row of the lend table names them, and at from the base FixedRunDoors.
     // The two empty bases stand first.
     using Reads = RunReadVerbs<FixedHeapArray, T, N, N, ReadVerbSet::view_and_loop>;
-    friend Reads;
 
-    // The View of the const elements, which view() of the base gives.  A
-    // write takes with_element for one element, or a door of a holder Keyed
-    // for the run, so no two Views of one array write the same elements.
-    [[nodiscard]] constexpr View<T const, N> read_run_() const noexcept {
-        return FixedHeapArrayCountDoor::held_run_<N>(first_());
+    // The View of the const elements, which view() of the base gives with the
+    // key RunReadKey that only the base builds.  A write takes with_element
+    // for one element, or a door of a holder Keyed for the run, so no two
+    // Views of one array write the same elements.
+    [[nodiscard]] friend constexpr View<T const, N> read_run_(RunReadKey const& /*key*/,
+                                                              FixedHeapArray const& array) noexcept {
+        return FixedHeapArrayCountDoor::held_run_<N>(array.first_());
     }
+    friend void read_run_(RunReadKey const& key, FixedHeapArray const&& array) =
+        delete("the run of a temporary array ends with the full expression: name the array first");
 
 public:
     using element_type = T;

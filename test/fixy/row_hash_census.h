@@ -1149,6 +1149,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::ArenaBuildKey,
      "the key of the build of one object of an arena: it lives for one constructor, and never a value in a kernel "
      "signature"},
+    {^^::foundation::core::RunReadKey,
+     "the key of the read verbs to the run of an owner: it lives for one call of a verb, and never a value in a "
+     "kernel signature"},
     {^^::foundation::core::carrier_brand,
      "the brand that a door gives for an object of a class: a type function, never a value"},
     {^^::foundation::core::Ref,

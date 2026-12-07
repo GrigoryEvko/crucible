@@ -962,6 +962,11 @@
       "constructor": "(?<!~)\\bRunAddress\\("
     },
     {
+      "name": "neg_witness_core_runreadkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRunReadKey\\("
+    },
+    {
       "name": "neg_witness_core_runsetlayoutdoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bRunSetLayoutDoor\\("
@@ -2904,6 +2909,10 @@
     },
     {
       "type": "foundation::core::detail::HeapArrayKey",
+      "header": "foundation/core/Array.h"
+    },
+    {
+      "type": "foundation::core::RunReadKey",
       "header": "foundation/core/Array.h"
     },
     {

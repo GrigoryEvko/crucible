@@ -237,6 +237,7 @@
 //                       fill the bytes, with no raw address at the call
 
 #include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -319,6 +320,28 @@ enum class ReadVerbSet : std::uint8_t {
 // names it as a friend, so this declaration stands before the door.
 template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
 class RunReadVerbs;
+
+// The key of the read verbs to the run of an owner.  Each owner of the verbs
+// gives its run through the hidden friend read_run_(key, owner), and an owner
+// with get also gives its first live element through read_first_(key, owner).
+// The constructor is private and user-provided, the base RunReadVerbs is the
+// one friend, and the key does not copy.  So only the verbs read the run
+// through the two friends, and an owner in a different header names no
+// friend of this header.  The seal keeps std::bit_cast and the checked
+// lifetime start from a key built of bytes (foundation/ByteSeal.h).
+class RunReadKey final {
+    template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
+    friend class RunReadVerbs;
+
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    constexpr RunReadKey() noexcept {}
+
+public:
+    RunReadKey(RunReadKey const&) = delete("the key of the read verbs stays in the call of the verb that built it");
+    RunReadKey&
+    operator=(RunReadKey const&) = delete("the key of the read verbs stays in the call of the verb that built it");
+};
 
 // The door of the read verbs of an owner to the body of each get of a run and
 // to the root stage of enumerate() (RegionRefDoor of
@@ -1126,13 +1149,13 @@ concept KeyedStoringElementBody = StoringElementBody<Body, T> && ReachesNoLoanKe
 // is the extent of the View of the run, and Bound is the largest count of
 // elements that the owner can hold, dynamic_extent for no bound.  Verbs is the
 // set that the row of the owner in the lend table names (ReadVerbSet).  The
-// owner gives its run through its private member read_run_(), and it names
-// this base as a friend.  Each verb reads that run with no call of view(), so
-// the verbs of an owner type compile one function fewer.  An owner with get
-// also gives its first live element through its private member read_first_(),
-// and get reads it with size() and builds no View, so a unit that only calls
-// get compiles no View class for the owner.  view() gives the type of that
-// run, a View or a TextView, by deduction.  The type of the run
+// owner gives its run through its hidden friend read_run_(key, owner), whose
+// key RunReadKey only this base builds.  Each verb reads that run with no call
+// of view(), so the verbs of an owner type compile one function fewer.  An
+// owner with get also gives its first live element through its hidden friend
+// read_first_(key, owner), and get reads it with size() and builds no View,
+// so a unit that only calls get compiles no View class for the owner.  view()
+// gives the type of that run, a View or a TextView, by deduction.  The type of the run
 // is no argument of the base: a walk of the parts of a class reads each
 // template argument of a base, and a View there reads as a borrow.
 // The base is empty and each code can build it, so the owner keeps its size,
@@ -1164,7 +1187,7 @@ template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbS
 class RunReadVerbs {
 public:
     [[nodiscard]] constexpr auto view(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
-        return self.read_run_();
+        return read_run_(RunReadKey{}, self);
     }
     void view(this Owner const&& self) =
         delete("a view of a temporary owner points into elements that the full expression ends: name the owner first");
@@ -1172,13 +1195,13 @@ public:
     [[nodiscard]] constexpr ViewCursor<T const> begin(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept
         requires(Verbs >= ReadVerbSet::view_and_loop)
     {
-        return self.read_run_().begin();
+        return read_run_(RunReadKey{}, self).begin();
     }
     [[nodiscard]] constexpr typename ViewCursor<T const>::End end(this Owner const& self
                                                                   CRUCIBLE_LIFETIMEBOUND) noexcept
         requires(Verbs >= ReadVerbSet::view_and_loop)
     {
-        return self.read_run_().end();
+        return read_run_(RunReadKey{}, self).end();
     }
     void begin(this Owner const&& self)
         requires(Verbs >= ReadVerbSet::view_and_loop)
@@ -1191,7 +1214,7 @@ public:
         requires(sizeof...(Refused) == 0) && (Verbs == ReadVerbSet::all_verbs)
     [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
     get(this Owner const& self CRUCIBLE_LIFETIMEBOUND, std::size_t position) noexcept {
-        return ArrayRefDoor::element_at_<Fresh>(self.read_first_(), self.size(), position);
+        return ArrayRefDoor::element_at_<Fresh>(read_first_(RunReadKey{}, self), self.size(), position);
     }
     void get(this Owner const&& self, std::size_t position)
         requires(Verbs == ReadVerbSet::all_verbs)
@@ -1201,7 +1224,7 @@ public:
         requires(sizeof...(Refused) == 0) && (Verbs == ReadVerbSet::all_verbs) && (Extent != dynamic_extent)
     [[nodiscard]] constexpr auto enumerate(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
         using Stage = detail::EnumerateStage<T const, Extent, Fresh, Extent>;
-        return Walk<Stage>{ArrayRefDoor::enumerate_stage_<Fresh>(self.read_run_())};
+        return Walk<Stage>{ArrayRefDoor::enumerate_stage_<Fresh>(read_run_(RunReadKey{}, self))};
     }
     void enumerate(this Owner const&& self)
         requires(Verbs == ReadVerbSet::all_verbs) && (Extent != dynamic_extent)
@@ -1210,7 +1233,7 @@ public:
     [[nodiscard]] constexpr auto reverse(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept
         requires(Verbs == ReadVerbSet::all_verbs)
     {
-        return self.read_run_().reverse();
+        return read_run_(RunReadKey{}, self).reverse();
     }
     void reverse(this Owner const&& self)
         requires(Verbs == ReadVerbSet::all_verbs)
@@ -1220,7 +1243,7 @@ public:
         requires(Verbs == ReadVerbSet::all_verbs) && ViewExtent<T, Width> && (Width != dynamic_extent)
              && (Width <= Bound)
     [[nodiscard]] constexpr auto windows(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
-        return self.read_run_().template windows<Width>();
+        return read_run_(RunReadKey{}, self).template windows<Width>();
     }
     template <std::size_t Width>
         requires(Verbs == ReadVerbSet::all_verbs)
@@ -1231,7 +1254,7 @@ public:
         requires(Verbs == ReadVerbSet::all_verbs) && ViewExtent<T, Width> && (Width != dynamic_extent)
              && (Width <= Bound)
     [[nodiscard]] constexpr auto chunks(this Owner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
-        return self.read_run_().template chunks<Width>();
+        return read_run_(RunReadKey{}, self).template chunks<Width>();
     }
     template <std::size_t Width>
         requires(Verbs == ReadVerbSet::all_verbs)
@@ -1489,7 +1512,6 @@ class[[= equal_parts{}]] FixedArray final : public RunReadVerbs<FixedArray<T, N>
     // The read verbs view, the loop, get, enumerate and the iteration verbs
     // come from the base RunReadVerbs, and at from the base FixedRunDoors.
     using Reads = RunReadVerbs<FixedArray, T, N, N, ReadVerbSet::all_verbs>;
-    friend Reads;
 
     // The View of the const elements, which view() of the base gives.  The
     // array holds its N elements in a C array, so the View comes through the
@@ -1497,12 +1519,19 @@ class[[= equal_parts{}]] FixedArray final : public RunReadVerbs<FixedArray<T, N>
     // write takes a value door, or a door of a holder Keyed, so no two Views of
     // one array write the same elements.  Each call names N: GCC 16 deduces the
     // bound of an array of 2^34 - 1 bytes as the largest size_t.
-    [[nodiscard]] constexpr View<T const, N> read_run_() const noexcept {
-        return detail::view_of_array_<T const, N>(elements_);
+    [[nodiscard]] friend constexpr View<T const, N> read_run_(RunReadKey const& /*key*/,
+                                                              FixedArray const& array) noexcept {
+        return detail::view_of_array_<T const, N>(array.elements_);
     }
+    friend void read_run_(RunReadKey const& key, FixedArray const&& array) =
+        delete("the run of a temporary array ends with the full expression: name the array first");
 
     // The first of the N elements, which get() of the base reads.
-    [[nodiscard]] constexpr T const* read_first_() const noexcept { return &elements_[0]; }
+    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/, FixedArray const& array) noexcept {
+        return &array.elements_[0];
+    }
+    friend void read_first_(RunReadKey const& key, FixedArray const&& array) =
+        delete("an element of a temporary array ends with the full expression: name the array first");
 
 public:
     using element_type = T;
@@ -2350,7 +2379,6 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // base RunReadVerbs.  The empty base stands first, and the array stays a
     // bare owner (BareOwner of foundation/core/Owner.h).
     using Reads = RunReadVerbs<HeapArray, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>;
-    friend Reads;
 
     // The View of the const elements, which view() of the base gives.  The
     // mint bounds the count and gives storage for each count above zero, so
@@ -2359,12 +2387,18 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // heap_array_sum two checks and a spill to the stack.  A write takes
     // with_element for one element, or the frame door with_mut for the run, so
     // no two Views of one array write the same elements.
-    [[nodiscard]] constexpr View<T const> read_run_() const noexcept {
-        return View<T const>{this->run_key_(), this->state_.first, this->state_.count};
+    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/, HeapArray const& array) noexcept {
+        return View<T const>{array.run_key_(), array.state_.first, array.state_.count};
     }
+    friend void read_run_(RunReadKey const& key, HeapArray const&& array) =
+        delete("the run of a temporary array ends with the full expression: name the array first");
 
     // The first element, which get() of the base reads with size().
-    [[nodiscard]] constexpr T const* read_first_() const noexcept { return this->state_.first; }
+    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/, HeapArray const& array) noexcept {
+        return array.state_.first;
+    }
+    friend void read_first_(RunReadKey const& key, HeapArray const&& array) =
+        delete("an element of a temporary array ends with the full expression: name the array first");
 
     // The body of exchange, and its fatal exit for an element that put a value
     // into this array while the exchange moved an element.
@@ -2950,16 +2984,18 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // first, and the array stays a bare owner (BareOwner of
     // foundation/core/Owner.h).
     using Reads = RunReadVerbs<MaskedArray, T, dynamic_extent, dynamic_extent, ReadVerbSet::view_alone>;
-    friend Reads;
 
     // The View of the const elements, which view() of the base gives.  The
     // mint bounds the count and gives storage for each count, so the View
     // comes through the key of an owner on the core, with no check.  A write
     // takes with_masked for one element, or the frame door with_mut for the
     // run.
-    [[nodiscard]] constexpr View<T const> read_run_() const noexcept {
-        return View<T const>{this->run_key_(), this->state_.first, this->state_.count};
+    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/,
+                                                           MaskedArray const& array) noexcept {
+        return View<T const>{array.run_key_(), array.state_.first, array.state_.count};
     }
+    friend void read_run_(RunReadKey const& key, MaskedArray const&& array) =
+        delete("the run of a temporary array ends with the full expression: name the array first");
 
     // The first element.  A default or moved-from array holds no storage.
     // The use-after-move guard refuses a use of a moved-from local that it

@@ -377,7 +377,6 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // table names them.  The View has no fixed extent, and N bounds the Width
     // of windows and chunks.  The empty base stands first.
     using Reads = RunReadVerbs<FixedList, T, dynamic_extent, N, ReadVerbSet::all_verbs>;
-    friend Reads;
 
     // The list maps start each element of the list that they give in its
     // slot, and they read the elements of the list that they take.
@@ -410,26 +409,31 @@ class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(
     // base layer, with no check and no test of a null pointer.  A constant
     // evaluation of an empty list gives the empty View, because the union
     // starts no element, and the evaluation forms no pointer into it.
-    [[nodiscard]] constexpr View<T const> read_run_() const noexcept {
+    // The key RunReadKey of the base opens the two reads to its verbs alone.
+    [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/, FixedList const& list) noexcept {
         if consteval {
-            if (count_ == 0) {
+            if (list.count_ == 0) {
                 return View<T const>{};
             }
         }
-        return FixedListSlotsDoor::live_slots_(first_(), size());
+        return FixedListSlotsDoor::live_slots_(list.first_(), list.size());
     }
+    friend void read_run_(RunReadKey const& key, FixedList const&& list) =
+        delete("the run of a temporary list ends with the full expression: name the list first");
 
     // The first slot, which get() of the base reads with size().  A constant
     // evaluation of an empty list gives no pointer, and get then reads no
     // element, because the position is at or past the count.
-    [[nodiscard]] constexpr T const* read_first_() const noexcept {
+    [[nodiscard]] friend constexpr T const* read_first_(RunReadKey const& /*key*/, FixedList const& list) noexcept {
         if consteval {
-            if (count_ == 0) {
+            if (list.count_ == 0) {
                 return nullptr;
             }
         }
-        return first_();
+        return list.first_();
     }
+    friend void read_first_(RunReadKey const& key, FixedList const&& list) =
+        delete("an element of a temporary list ends with the full expression: name the list first");
 
     // The door that ends the element in one slot: a take ends the element
     // that it moved out, and the end of the list ends each element that it

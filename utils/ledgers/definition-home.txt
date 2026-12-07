@@ -13,7 +13,6 @@ include/fixy/ | undefined | 1 | - | the deduction of the row that a surface obse
 include/fixy/os/ | elsewhere | 6 | - | -
 include/fixy/os/ | friend | 1 | - | -
 include/foundation/core/ | elsewhere | 1 | - | -
-include/foundation/core/ | friend | 3 | - | FixedHeapArray.h, List.h and Grow.h name the base RunReadVerbs of Array.h as a friend: each owner names its own specialization of the base for its private run, and the base keeps no home row, so it stays sealed for the gates of the rule home
 include/foundation/diag/ | undefined | 2 | - | each deduction of a statement of an identity and of a pointer to member is declared and never defined, because only an unevaluated decltype reads its return type
 include/foundation/effects/ | elsewhere | 4 | - | -
 include/foundation/permissions/ | elsewhere | 2 | - | -
