@@ -37,7 +37,8 @@ void swap_pass_after(First&& first, Second&& second) noexcept {
     ::plant::swap_pass_first(second, first);
 }
 
-// Two gated doors that call the body and give it to each other.
+// Two gated doors that give the body to each other, and one calls it through
+// the lent door.
 template <class Body>
     requires ::foundation::linear::HoldsNoLinearValue<Body>
 void gated_pass_after(Body&& body) noexcept;
@@ -46,7 +47,7 @@ template <class Body>
     requires ::foundation::linear::HoldsNoLinearValue<Body>
 void gated_pass_first(Body&& body) noexcept {
     ::plant::gated_pass_after(body);
-    body();
+    ::foundation::linear::call_lent(body);
 }
 
 template <class Body>

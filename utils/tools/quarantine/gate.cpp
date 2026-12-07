@@ -1,14 +1,17 @@
 // The family door gate, the kind ungated-body of the rule must-consume: each
-// public function template of the base that calls a body of its caller states
-// the gate HoldsNoLinearValue of include/foundation/Linear.h.
+// public function template of the base that calls a body of its caller calls
+// it through the lent door call_lent of include/foundation/Linear.h, whose
+// constraint states the gate HoldsNoLinearValue.
 //
 // Why a gate
 //     A door that calls a body ends no linear value that the body holds by
 //     value, because a call is no consume.  The body ends after the call, in
 //     the frame of the door or as a temporary of the caller, where no path of
-//     the rule must-consume reads it.  So each such door states the concept
-//     HoldsNoLinearValue on the type of the body, and a deleted twin gives the
-//     reason of the refusal.  This family finds a door that states no gate.
+//     the rule must-consume reads it.  So each such door calls the body
+//     through call_lent, whose constraint states the concept
+//     HoldsNoLinearValue on the type of the body, and whose deleted twin gives
+//     the reason of the refusal.  This family finds a door that calls its body
+//     with no lent door.
 //
 // Doors
 //     A door is a primary function template of a base file: a template at
@@ -70,17 +73,23 @@
 //     answers start empty, so a cycle in which no door calls the body gives no
 //     body, and the lines do not depend on the order of the definitions.
 //
-// Gate
-//     The constraints of the door, or of a class template that holds it, hold
-//     the gate when a conjunction reaches HoldsNoLinearValue with an argument
-//     that names the type of the body, through the definition of each concept
-//     and each fold of &&.  A disjunction holds the gate when each of its arms
-//     does, and a negation holds none.  A concept with more than one argument
-//     counts when the gate of its definition names the place of an argument
-//     that names the type.
+// Lent doors
+//     The gate is in C++: call_lent of foundation/Linear.h carries the
+//     annotation lent_door, and its constraint states HoldsNoLinearValue on the
+//     body.  lend_kept, the check of a door that keeps a body and calls it
+//     later, carries the same annotation and the same constraint.  call_once carries once_door, and the rule must-consume reads the
+//     call operator of the closure that it owns.  A door calls its body through
+//     one of the two, so the family reads no constraint for the gate.  A body
+//     that a door gives to a function with one of the two annotations is lent,
+//     and so is a body that it gives to a function of the base that lends that
+//     parameter, read to the same fixed point as the passes.  A lent body is no
+//     pass, and a lent body that the door only tests gives no line.
+//     A call of the body itself is a line, also when the door states the
+//     concept HoldsNoLinearValue.
 //
 // Kinds
-//     ungated-body    a door with a body that no gate holds.  The line stands
+//     ungated-body    a door that calls its body with no lent door, or that
+//                     tests a body that it gives to no lent door.  The line stands
 //                     at the name of the door, one line for each door, and the
 //                     entity names the door and each such body.  The count
 //                     ledger counts the lines of each header (is_file_keyed_kind
@@ -116,6 +125,7 @@ std::vector<tree> parsed_doors;
 // them (the cycles).
 struct CalledBodies {
     std::unordered_set<tree> parameters;
+    std::unordered_set<tree> lent;  // the parameters that the function gives to a lent door or a once door
     bool is_settled = false;
 };
 
@@ -243,34 +253,36 @@ tree body_parameter(tree operand, tree function, int depth = 0) {
     }
 }
 
-// The functions of a base file with a body that the callee of a call names.
-void collect_candidates(tree callee, std::vector<tree>& candidates, int depth = 0) {
+// The functions that the callee of a call names: each function, when
+// IS_ANY_FUNCTION, or only each function of a base file with a body.
+void collect_candidates(tree callee, std::vector<tree>& candidates, bool is_any_function = false, int depth = 0) {
     if (callee == NULL_TREE || depth > kTypeDepth) {
         return;
     }
     switch (TREE_CODE(callee)) {
         case TEMPLATE_ID_EXPR:
         case ADDR_EXPR:
-            collect_candidates(TREE_OPERAND(callee, 0), candidates, depth + 1);
+            collect_candidates(TREE_OPERAND(callee, 0), candidates, is_any_function, depth + 1);
             return;
         case BASELINK:
-            collect_candidates(BASELINK_FUNCTIONS(callee), candidates, depth + 1);
+            collect_candidates(BASELINK_FUNCTIONS(callee), candidates, is_any_function, depth + 1);
             return;
         case COMPONENT_REF:
         case SCOPE_REF:
-            collect_candidates(TREE_OPERAND(callee, 1), candidates, depth + 1);
+            collect_candidates(TREE_OPERAND(callee, 1), candidates, is_any_function, depth + 1);
             return;
         case OVERLOAD:
             for (ovl_iterator candidate(callee, true); candidate; ++candidate) {
-                collect_candidates(*candidate, candidates, depth + 1);
+                collect_candidates(*candidate, candidates, is_any_function, depth + 1);
             }
             return;
         case TEMPLATE_DECL:
-            collect_candidates(DECL_TEMPLATE_RESULT(callee), candidates, depth + 1);
+            collect_candidates(DECL_TEMPLATE_RESULT(callee), candidates, is_any_function, depth + 1);
             return;
         case FUNCTION_DECL:
-            if (DECL_SAVED_TREE(callee) != NULL_TREE
-                && place_of(DECL_SOURCE_LOCATION(callee), Scope::quarantine).file_class == FileClass::base) {
+            if (is_any_function
+                || (DECL_SAVED_TREE(callee) != NULL_TREE
+                    && place_of(DECL_SOURCE_LOCATION(callee), Scope::quarantine).file_class == FileClass::base)) {
                 candidates.push_back(callee);
             }
             return;
@@ -332,11 +344,54 @@ bool passes_to_caller(tree call, int position, tree function) {
     return is_called;
 }
 
+// True when each candidate of CALL that takes its count of arguments lends
+// its parameter at POSITION to a lent door, and one does (the lent bodies).
+// A pass to such a function lends the body too.
+bool passes_to_lender(tree call, int position, tree function) {
+    std::vector<tree> candidates;
+    collect_candidates(CALL_EXPR_FN(call), candidates);
+    int count = call_expr_nargs(call);
+    bool is_lent = false;
+    for (tree candidate : candidates) {
+        if (candidate == function || !takes_count(candidate, count)) {
+            continue;
+        }
+        tree parameter = parameter_at(candidate, position);
+        bodies_of(candidate);
+        if (parameter == NULL_TREE || called_bodies[candidate].lent.count(parameter) == 0) {
+            return false;
+        }
+        is_lent = true;
+    }
+    return is_lent;
+}
+
 struct BodyWalk {
     tree function;
     std::unordered_set<tree>* bodies;
+    std::unordered_set<tree>* lent;
     hash_set<tree>* visited;
 };
+
+// True when a candidate of the callee of CALL carries the annotation
+// lent_door or once_door of foundation/Linear.h: the door calls the body that
+// it takes, and its constraint or the rule must-consume carries the fact, so
+// a body given to it is lent and not called (the lent bodies).  The walk
+// trusts the annotation only on a function of a namespace of the base, which
+// the rule base-namespace keeps in the base.
+bool lends_to_door(tree call) {
+    std::vector<tree> candidates;
+    collect_candidates(CALL_EXPR_FN(call), candidates, true);
+    tree linear = get_identifier("linear");
+    for (tree candidate : candidates) {
+        bool const is_marked = function_carries_base_annotation(candidate, get_identifier("lent_door"), linear)
+                            || function_carries_base_annotation(candidate, get_identifier("once_door"), linear);
+        if (is_marked && in_base_namespace(CP_DECL_CONTEXT(candidate))) {
+            return true;
+        }
+    }
+    return false;
+}
 
 tree walk_body_node(tree* node, int* walk_subtrees, void* data);
 
@@ -358,11 +413,18 @@ void note_call(tree call, BodyWalk* walk) {
     if (is_invoke) {
         return;
     }
+    bool const is_lending = lends_to_door(call);
     for (int position = 0; position < call_expr_nargs(call); ++position) {
         tree passed = body_parameter(CALL_EXPR_ARG(call, position), walk->function);
-        if (passed != NULL_TREE && walk->bodies->count(passed) == 0 && type_parameter_of(TREE_TYPE(passed)) != NULL_TREE
-            && passes_to_caller(call, position, walk->function)) {
+        if (passed == NULL_TREE || type_parameter_of(TREE_TYPE(passed)) == NULL_TREE) {
+            continue;
+        }
+        if (is_lending) {
+            walk->lent->insert(passed);
+        } else if (walk->bodies->count(passed) == 0 && passes_to_caller(call, position, walk->function)) {
             walk->bodies->insert(passed);
+        } else if (passes_to_lender(call, position, walk->function)) {
+            walk->lent->insert(passed);
         }
     }
 }
@@ -410,12 +472,16 @@ const std::unordered_set<tree>& bodies_of(tree function) {
     round_walks.insert(function);
     open_walks.insert(function);
     std::unordered_set<tree> bodies;
+    std::unordered_set<tree> lent;
     hash_set<tree> visited;
-    BodyWalk walk{function, &bodies, &visited};
+    BodyWalk walk{function, &bodies, &lent, &visited};
     walk_tree_of(DECL_SAVED_TREE(function), &walk);
     open_walks.erase(function);
     for (tree parameter : bodies) {
         has_grown = known.parameters.insert(parameter).second || has_grown;
+    }
+    for (tree parameter : lent) {
+        has_grown = known.lent.insert(parameter).second || has_grown;
     }
     return known.parameters;
 }
@@ -656,67 +722,6 @@ bool is_invocation_tested(tree function, int level, int index) {
     return type != NULL_TREE && FUNC_OR_METHOD_TYPE_P(type) && tests_invocation(TREE_TYPE(type), level, index, 0);
 }
 
-// True when the constraint NODE, read as a requirement, holds the gate for
-// the template type parameter at LEVEL and INDEX (the gate).
-bool holds_gate(tree node, int level, int index, int depth) {
-    if (node == NULL_TREE || depth > kTypeDepth * 2) {
-        return false;
-    }
-    node = tree_strip_any_location_wrapper(node);
-    switch (TREE_CODE(node)) {
-        case TRUTH_ANDIF_EXPR:
-        case TRUTH_AND_EXPR:
-            return holds_gate(TREE_OPERAND(node, 0), level, index, depth + 1)
-                || holds_gate(TREE_OPERAND(node, 1), level, index, depth + 1);
-        case TRUTH_ORIF_EXPR:
-        case TRUTH_OR_EXPR:
-            return holds_gate(TREE_OPERAND(node, 0), level, index, depth + 1)
-                && holds_gate(TREE_OPERAND(node, 1), level, index, depth + 1);
-        case PAREN_EXPR:
-        case NON_LVALUE_EXPR:
-        case NOP_EXPR:
-            return holds_gate(TREE_OPERAND(node, 0), level, index, depth + 1);
-        case UNARY_LEFT_FOLD_EXPR:
-        case UNARY_RIGHT_FOLD_EXPR:
-        case BINARY_LEFT_FOLD_EXPR:
-        case BINARY_RIGHT_FOLD_EXPR:
-            return FOLD_EXPR_OP(node) == TRUTH_ANDIF_EXPR && holds_gate(FOLD_EXPR_PACK(node), level, index, depth + 1);
-        case EXPR_PACK_EXPANSION:
-            return holds_gate(PACK_EXPANSION_PATTERN(node), level, index, depth + 1);
-        default:
-            break;
-    }
-    if (!concept_check_p(node)) {
-        return false;
-    }
-    tree concept_template = TREE_OPERAND(node, 0);
-    tree arguments = TREE_OPERAND(node, 1);
-    if (arguments == NULL_TREE || TREE_CODE(arguments) != TREE_VEC) {
-        return false;
-    }
-    if (is_named(DECL_NAME(concept_template), "HoldsNoLinearValue")
-        && in_base_namespace(CP_DECL_CONTEXT(concept_template))) {
-        return names_parameter(arguments, level, index, 0);
-    }
-    tree definition = DECL_INITIAL(DECL_TEMPLATE_RESULT(concept_template));
-    for (int position = 0; position < TREE_VEC_LENGTH(arguments); ++position) {
-        if (names_parameter(TREE_VEC_ELT(arguments, position), level, index, 0)
-            && holds_gate(definition, 1, concept_place(concept_template, position), depth + 1)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool is_gated(tree function, int level, int index) {
-    for (tree template_decl : binding_templates(function)) {
-        if (holds_gate(constraints_of(template_decl), level, index, 0)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool is_detail_namespace(tree scope) {
     return scope != NULL_TREE && TREE_CODE(scope) == NAMESPACE_DECL
         && (DECL_NAME(scope) == NULL_TREE || is_named(DECL_NAME(scope), "detail"));
@@ -725,7 +730,8 @@ bool is_detail_namespace(tree scope) {
 // True when a caller outside the base can name FUNCTION (the doors).
 bool is_public_door(tree function) {
     if (TREE_PRIVATE(function) || TREE_PROTECTED(function) || DECL_IMMEDIATE_FUNCTION_P(function)
-        || function_carries_base_annotation(function, get_identifier("once_door"), get_identifier("linear"))) {
+        || function_carries_base_annotation(function, get_identifier("once_door"), get_identifier("linear"))
+        || function_carries_base_annotation(function, get_identifier("lent_door"), get_identifier("linear"))) {
         return false;
     }
     for (tree context = DECL_CONTEXT(function); context != NULL_TREE && context != global_namespace;) {
@@ -786,6 +792,7 @@ void check_door(tree template_decl) {
     }
     int level = static_cast<int>(TMPL_PARMS_DEPTH(DECL_TEMPLATE_PARMS(template_decl)));
     const std::unordered_set<tree>& called = settled_bodies(function);
+    const std::unordered_set<tree>& lent = called_bodies[function].lent;
     std::string ungated;
     for (tree parameter = FUNCTION_FIRST_USER_PARM(function); parameter != NULL_TREE;
          parameter = DECL_CHAIN(parameter)) {
@@ -795,8 +802,11 @@ void check_door(tree template_decl) {
             continue;
         }
         int index = TEMPLATE_TYPE_IDX(type);
-        bool is_body = called.count(parameter) != 0 || is_invocation_tested(function, level, index);
-        if (!is_body || is_gated(function, level, index)) {
+        // A call of the body is a line.  A body that the door only tests and
+        // gives to a lent door or a once door is no line.
+        bool const is_called = called.count(parameter) != 0;
+        bool const is_tested = is_invocation_tested(function, level, index);
+        if (!is_called && (!is_tested || lent.count(parameter) != 0)) {
             continue;
         }
         ungated += (ungated.empty() ? "" : ", ") + identifier_text(DECL_NAME(parameter));

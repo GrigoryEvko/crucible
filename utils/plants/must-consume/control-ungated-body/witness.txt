@@ -1,6 +1,9 @@
 # A door of a base header gives no line of the kind ungated-body (the family
-# door gate of gate.cpp) when it states the gate, also through a concept and a
-# fold, when no caller outside the base can name it (a namespace detail, a
+# door gate of gate.cpp) when it calls its body through the lent door
+# call_lent, also in a fold and when a concept tests the body, when it tests a
+# body that it keeps and states the lent check lend_kept, or that it gives to
+# a function of the base that lends it, when no caller
+# outside the base can name it (a namespace detail, a
 # private member, a private nested class, a key of a namespace detail), when it
 # is consteval or the once door, when it takes the body by an lvalue reference
 # that is not const, which binds only a named object of the caller, or when it

@@ -38,18 +38,19 @@ void through_move_count(Body body) noexcept {
     ::plant::count_body(std::move(body));
 }
 
-// A gated door that calls its body through std::forward.
+// A gated door that gives its body through std::forward to the lent door.
 template <class Body>
     requires ::foundation::linear::HoldsNoLinearValue<Body>
 void gated_forward(Body&& body) noexcept {
-    std::forward<Body>(body)();
+    ::foundation::linear::call_lent(std::forward<Body>(body));
 }
 
-// A gated door whose constraint tests the invocation through std::invocable.
+// A gated door whose constraint tests the invocation through std::invocable,
+// and that lends its body to the lent door.
 template <class Body>
     requires std::invocable<Body const&> && ::foundation::linear::HoldsNoLinearValue<Body>
 void gated_invocable(Body const& body) noexcept {
-    static_cast<void>(body);
+    ::foundation::linear::call_lent(body);
 }
 
 }  // namespace plant

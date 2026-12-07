@@ -1,10 +1,11 @@
-# Each public door of a base header that uses a body of its caller and states
-# no gate HoldsNoLinearValue is a line of the kind ungated-body (the family door
-# gate of gate.cpp): a call through a forwarding reference (13), a pass to a
+# Each public door of a base header that uses a body of its caller with no
+# lent door call_lent is a line of the kind ungated-body (the family door gate
+# of gate.cpp): a call through a forwarding reference (13), a pass to a
 # function of the base that calls the body (26), a call in a lambda of the door
 # (32), a call of an arm through an index of a pack (39), a body that the door
-# keeps and that its constraint calls (52), and a member template of a class
-# template (62).  The ledger keys the kind on the header, and this tree holds
+# keeps and that its constraint calls (52), a member template of a class
+# template (62), and a call by a door that states the gate HoldsNoLinearValue
+# (71).  The ledger keys the kind on the header, and this tree holds
 # no ledger, so the header counts no line and each line is a compile error in
 # the enforce mode error.
 
@@ -17,9 +18,11 @@ finding doors must-consume ungated-body include/fixy/Doors.h:32:6 | plant::later
 finding doors must-consume ungated-body include/fixy/Doors.h:39:6 | plant::first_arm: arms
 finding doors must-consume ungated-body include/fixy/Doors.h:52:12 | plant::keep: body
 finding doors must-consume ungated-body include/fixy/Doors.h:62:10 | plant::Cell::visit: visitor
+finding doors must-consume ungated-body include/fixy/Doors.h:71:6 | plant::run_gated: body
 error doors include/fixy/Doors.h:13 | quarantine: ungated-body plant::run: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error
 error doors include/fixy/Doors.h:26 | quarantine: ungated-body plant::pass: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error
 error doors include/fixy/Doors.h:32 | quarantine: ungated-body plant::later: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error
 error doors include/fixy/Doors.h:39 | quarantine: ungated-body plant::first_arm: arms; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error
 error doors include/fixy/Doors.h:52 | quarantine: ungated-body plant::keep: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error
 error doors include/fixy/Doors.h:62 | quarantine: ungated-body plant::Cell::visit: visitor; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error
+error doors include/fixy/Doors.h:71 | quarantine: ungated-body plant::run_gated: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Doors.h, whose enforce mode is error

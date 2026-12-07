@@ -183,9 +183,9 @@ ACTIONS = {
     "capture-unconsumed": "the once door owns the closure, and its call operator leaves a linear capture by value live "
     "on a path, so the end of the closure drops it.  Consume each such capture on each path of the body, or capture "
     "the value by reference and consume it in the caller",
-    "ungated-body": "the door of the base calls a body of its caller, and no gate keeps a linear value out of the "
-    "body, so the body can drop one.  State the gate HoldsNoLinearValue of include/foundation/Linear.h for the type "
-    "of the body in the constraints of the door",
+    "ungated-body": "the door of the base calls a body of its caller with no lent door, so no gate keeps a linear "
+    "value out of the body, and the body can drop one.  Call the body through call_lent of "
+    "include/foundation/Linear.h, or state lend_kept(body) at the start of a door that keeps the body",
 }
 # The kinds of the sums and of the statics of a linear value: each kind of the mode each_mode of kinds.def other than
 # the self-move.  Each line is a compile error in each mode, and no ledger row admits one.

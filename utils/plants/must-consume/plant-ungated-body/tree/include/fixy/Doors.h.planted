@@ -64,4 +64,12 @@ struct Cell {
     }
 };
 
+// A door that states the gate and calls its body with no lent door.  The gate
+// is the constraint of call_lent, so a call outside it is a line.
+template <class Body>
+    requires ::foundation::linear::HoldsNoLinearValue<Body>
+void run_gated(Body&& body) noexcept {
+    static_cast<Body&&>(body)();
+}
+
 }  // namespace plant

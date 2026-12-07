@@ -1,33 +1,32 @@
 // The doors of a base header that give no line of the kind ungated-body (the
-// family door gate of gate.cpp): each one states the gate, no caller outside
-// the base can name it, or it uses no body of its caller.
+// family door gate of gate.cpp): each one calls its body through the lent
+// door, no caller outside the base can name it, or it uses no body of its
+// caller.
 #pragma once
 
 #include <foundation/Linear.h>
 
 namespace plant {
 
-// A door that states the gate.
+// A door that calls its body through the lent door.
 template <class Body>
-    requires ::foundation::linear::HoldsNoLinearValue<Body>
-void run_gated(Body&& body) noexcept {
-    static_cast<Body&&>(body)();
+void run_lent(Body&& body) noexcept {
+    ::foundation::linear::call_lent(static_cast<Body&&>(body));
 }
 
-// A concept that reaches the gate.
+// A door that tests its body in a concept and calls it through the lent door.
 template <class Body>
-concept GatedBody = ::foundation::linear::HoldsNoLinearValue<Body> && requires(Body& body) { body(); };
+concept CalledBody = requires(Body& body) { body(); };
 
-template <GatedBody Body>
+template <CalledBody Body>
 void run_through_concept(Body&& body) noexcept {
-    body();
+    ::foundation::linear::call_lent(body);
 }
 
-// A fold of the gate over a pack of arms.
+// A fold of the lent door over a pack of arms.
 template <class... Arms>
-    requires(::foundation::linear::HoldsNoLinearValue<Arms> && ...)
 void each_arm(Arms&&... arms) noexcept {
-    (arms(), ...);
+    (::foundation::linear::call_lent(arms), ...);
 }
 
 namespace detail {
@@ -41,6 +40,12 @@ struct DoorTicket {
 template <class Body>
 void run_detail(Body&& body) noexcept {
     body();
+}
+
+// A function of a namespace detail that lends its body to the lent door.
+template <class Body>
+void run_lent_detail(Body& body) noexcept {
+    ::foundation::linear::call_lent(body);
 }
 
 // Two overloads of one name, and only the first calls its third parameter.
@@ -122,15 +127,37 @@ void send(int slot, Value value) noexcept {
 }
 
 // The result argument of a test of an invocation of the form invocable_r,
-// which is no body.  The step states the gate.
+// which is no body.  The step goes through the lent door.
 template <class Result, class Step>
 concept is_plant_invocable_r = requires(Step const& step) { step(); };
 
 template <class Accumulator, class Step>
-    requires is_plant_invocable_r<Accumulator, Step> && ::foundation::linear::HoldsNoLinearValue<Step>
+    requires is_plant_invocable_r<Accumulator, Step>
 Accumulator fold_once(Accumulator initial, Step step) noexcept {
-    step();
+    ::foundation::linear::call_lent(step);
     return initial;
+}
+
+// A door that tests its body and keeps it for a later call states the lent
+// check lend_kept.
+template <class Body>
+struct KeptBody {
+    Body body;
+};
+
+template <class Body>
+    requires CalledBody<Body>
+KeptBody<Body> keep_lent(Body body) noexcept {
+    ::foundation::linear::lend_kept(body);
+    return KeptBody<Body>{static_cast<Body&&>(body)};
+}
+
+// A door that tests its body and gives it to a function of the base that
+// lends it: the body is lent through the pass.
+template <class Body>
+    requires CalledBody<Body>
+void lend_through_pass(Body&& body) noexcept {
+    detail::run_lent_detail(body);
 }
 
 }  // namespace plant

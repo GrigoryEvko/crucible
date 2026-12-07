@@ -6,18 +6,24 @@
 # and so does a door whose constraint names a concept of the base with
 # invocable in its name (83).  A call through std::forward (60) and through
 # std::invoke (66), and a pass through std::move to a gated door that calls the
-# body (72), give a line.  The ledger keys the kind on the header, and this
+# body (72), give a line.  The gated member move (22) and the gated door
+# run_gated (54) call the body with no lent door, so each is a line too.  The
+# ledger keys the kind on the header, and this
 # tree holds no ledger, so each line is a compile error in the enforce mode
 # error.
 
 compile names src/names.cpp must-consume=on sentinel=include/fixy/Names.h
 flag names -freflection
 exit names fail
+finding names must-consume ungated-body include/fixy/Names.h:22:10 | plant::Mover::move: body
 finding names must-consume ungated-body include/fixy/Names.h:29:6 | plant::through_member_move: body
+finding names must-consume ungated-body include/fixy/Names.h:54:6 | plant::run_gated: body
 finding names must-consume ungated-body include/fixy/Names.h:60:6 | plant::through_forward: body
 finding names must-consume ungated-body include/fixy/Names.h:66:6 | plant::through_invoke: body
 finding names must-consume ungated-body include/fixy/Names.h:72:6 | plant::through_move_pass: body
+error names include/fixy/Names.h:22 | quarantine: ungated-body plant::Mover::move: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
 error names include/fixy/Names.h:29 | quarantine: ungated-body plant::through_member_move: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
+error names include/fixy/Names.h:54 | quarantine: ungated-body plant::run_gated: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
 error names include/fixy/Names.h:60 | quarantine: ungated-body plant::through_forward: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
 error names include/fixy/Names.h:66 | quarantine: ungated-body plant::through_invoke: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
 error names include/fixy/Names.h:72 | quarantine: ungated-body plant::through_move_pass: body; the ledger of the rule must-consume counts no line of this kind in include/fixy/Names.h, whose enforce mode is error
