@@ -12,7 +12,9 @@
 //   view borrows the buffer of the reader, and the next call moves the unread
 //   bytes over that buffer.  So the line lives only in the call of body: the
 //   value of body holds no borrow, and body stores no borrow outside the call
-//   (LineBody).  The end of the input gives no value, and an empty line
+//   (LineBody).  Body reaches no reader of the same capacity, so no call
+//   inside body reads over the line (ReachesNoLineReader).  The end of the
+//   input gives no value, and an empty line
 //   gives an empty view, so the two differ.  A last line with no newline is a
 //   line.
 //
@@ -39,6 +41,8 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
+#include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
@@ -89,6 +93,17 @@ template <std::size_t Capacity>
     requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
 class LineReader;
 
+// True when no value of Root reaches a reader of lines of the capacity
+// Capacity: no part of it, by value, through a reference, a pointer or a
+// template argument, is such a reader (the walk of foundation/core/Frame.h,
+// which finds the reader by its loan_key_mark).  A body or a step that
+// reaches its reader could read the next line inside the call, and that read
+// moves the unread bytes over the line that the outer body holds.  A class
+// that the walk cannot read counts as a reach, so the gate fails closed.
+template <class Root, std::size_t Capacity>
+concept ReachesNoLineReader =
+    !::foundation::core::detail::reaches_loan_key_(^^std::remove_cvref_t<Root>, ^^LineReader<Capacity>);
+
 }  // namespace fixy::os
 
 namespace foundation::core {
@@ -114,10 +129,14 @@ class LineReaderTextDoor final : ::foundation::NoObject<LineReaderTextDoor> {
 namespace fixy::os {
 
 // A reader of the lines of standard input (see the lines).  It does not copy
-// and does not move, because a line that it gave borrows its buffer.
+// and does not move, because a line that it gave borrows its buffer.  It
+// states loan_key_mark, so the gate of each door refuses a body and a step
+// that reach the reader (ReachesNoLineReader), and the kind loan-key-static
+// of the plugin refuses a reader with static storage in the base and the
+// product.
 template <std::size_t Capacity>
     requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
-class LineReader final {
+class[[= ::foundation::core::loan_key_mark{}]] LineReader final {
     // The state of the input after the last read.
     enum class Input : std::uint8_t {
         open,
@@ -163,7 +182,7 @@ public:
 
     // The next line of standard input, lent to body (see the lines).
     template <::foundation::effects::IsExecCtx Ctx, class Body>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx> && LineBody<Body>
+        requires ::fixy::fs::CtxAdmitsFs<Ctx> && LineBody<Body> && ReachesNoLineReader<Body, Capacity>
     [[nodiscard]] LineAnswer<Body> with_next_line(Ctx const&, Body&& body) & noexcept {
         return with_next_line_from_(
             [](::foundation::core::View<char> room) noexcept {
@@ -173,9 +192,15 @@ public:
             static_cast<Body&&>(body));
     }
 
-    // A body that holds a linear value by value, a body that stores a borrow
-    // outside the call, and a body whose value holds a borrow of the line
-    // bind to these overloads, so each refusal gives its reason.
+    // A body that reaches its reader, a body that holds a linear value by
+    // value, a body that stores a borrow outside the call, and a body whose
+    // value holds a borrow of the line bind to these overloads, so each
+    // refusal gives its reason.
+    template <::foundation::effects::IsExecCtx Ctx, class Body>
+        requires ::fixy::fs::CtxAdmitsFs<Ctx> && LineBody<Body> && (!ReachesNoLineReader<Body, Capacity>)
+    void with_next_line(Ctx const&, Body&& body) & = delete(
+        "a body of a line reaches its reader, so code in the body could read the next line over the line that the "
+        "body holds: capture only what the body reads, and read the next line after the call");
     template <::foundation::effects::IsExecCtx Ctx, class Body>
         requires ::fixy::fs::CtxAdmitsFs<Ctx> && ::foundation::core::LinearBody<Body>
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -192,9 +217,12 @@ public:
     // standard input: step(room) puts bytes at the start of the View room,
     // and gives their count, zero at the end of the input, or an Errno.  The
     // reader calls step many times with no consume, so step holds no linear
-    // value by value (HoldsNoLinearValue of foundation/Linear.h).
+    // value by value (HoldsNoLinearValue of foundation/Linear.h).  The reader
+    // calls step in the middle of its read, so step reaches no reader of its
+    // capacity, as body does not.
     template <class Step, class Body>
-        requires ::foundation::linear::HoldsNoLinearValue<Step> && LineBody<Body>
+        requires ::foundation::linear::HoldsNoLinearValue<Step> && LineBody<Body> && ReachesNoLineReader<Step, Capacity>
+              && ReachesNoLineReader<Body, Capacity>
     [[nodiscard]] LineAnswer<Body> with_next_line_from_(Step step, Body&& body) & noexcept {
         using Value = ::foundation::core::body_value_t<std::invoke_result_t<Body&&, ::foundation::core::TextView>>;
         CRUCIBLE_TRY(line, next_line_(step));
@@ -211,11 +239,18 @@ public:
             []() noexcept { return ::foundation::core::Option<Value>{::foundation::core::none}; })};
     }
 
-    // A step that holds a linear value by value binds to this overload, so the
-    // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+    // A step that holds a linear value by value, and a step or a body that
+    // reaches its reader, bind to these overloads, so the refusal gives its
+    // reason (LinearBody of foundation/core/DoorGates.h).
     template <class Step, class Body>
         requires ::foundation::core::LinearBody<Step>
     void with_next_line_from_(Step step, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Step, class Body>
+        requires ::foundation::linear::HoldsNoLinearValue<Step> && LineBody<Body>
+                  && (!ReachesNoLineReader<Step, Capacity> || !ReachesNoLineReader<Body, Capacity>)
+    void with_next_line_from_(Step step, Body&& body) & = delete(
+        "a step or a body of a line reaches its reader, so code in it could read the next line over the line that "
+        "the body holds: capture only what the step and the body read");
 
 private:
     // The next line, with step in the place of the read.  The line borrows

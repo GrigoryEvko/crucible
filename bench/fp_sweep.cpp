@@ -442,10 +442,6 @@ constexpr double kExpFastBound = 0x1.ca40b9e178b1cp-66;
     return ::fixy::some(is_negative ? -value : value);
 }
 
-// The reader of the list: a line of a list .wc holds far fewer than 256
-// characters.  It has static storage, as the one reader of standard input.
-::fixy::os::LineReader<256> g_list_reader;
-
 // The bound of the three doubles of the slow path of log: eps_acc = 2^-137.16
 // of the budget of fixy/fp/Log.h, rounded up to 2^-137.15.
 constexpr double kLogSlowBound = 0x1.cd70b35cd634cp-138;
@@ -530,10 +526,13 @@ void check_hard_input(Function function, double input, HardCounts& counts) noexc
 [[nodiscard]] int sweep_hard(Function function) noexcept {
     ::fixy::InitLoadCtx const ctx{::foundation::effects::host::InitOwner::mint_init_context()};
     HardCounts counts{};
+    // The reader of the list: a line of a list .wc holds far fewer than 256
+    // characters.  A local reader is out of the reach of each body.
+    ::fixy::os::LineReader<256> list_reader;
     bool has_ended = false;
     bool has_failed = false;
     while (!has_ended && !has_failed) {
-        g_list_reader
+        list_reader
             .with_next_line(ctx,
                             [&](::fixy::TextView text) noexcept {
                                 parse_hex_double(text).match(

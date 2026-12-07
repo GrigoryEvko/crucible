@@ -18,18 +18,15 @@ namespace {
 
 namespace lsp = ::crucible::tools::lsp_code_action;
 
-// The reader holds a buffer of one megabyte, so it has static storage and
-// not a place on the stack.
-::fixy::os::LineReader<lsp::kMaxLineCharacters> g_reader;
+using Reader = ::fixy::os::LineReader<lsp::kMaxLineCharacters>;
 
-}  // namespace
-
-int main() {
-    ::fixy::InitLoadCtx const ctx{::foundation::effects::host::InitOwner::mint_init_context()};
+// The exit status of each line of standard input, until the end of the input
+// or the first error.
+[[nodiscard]] int write_each_action(::fixy::InitLoadCtx const& ctx, Reader& reader) noexcept {
     while (true) {
         bool has_ended = false;
         bool has_failed = false;
-        g_reader
+        reader
             .with_next_line(ctx,
                             [&ctx](::fixy::TextView text) noexcept {
                                 if (text.size() == 0) return;
@@ -55,4 +52,16 @@ int main() {
         if (has_failed) return 1;
         if (has_ended) return 0;
     }
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::InitLoadCtx const ctx{::foundation::effects::host::InitOwner::mint_init_context()};
+    // The reader holds a buffer of one megabyte, so it lives in a Box of main
+    // and not on the stack.  No body reaches it there.
+    auto [status, reader] = ::fixy::with_mut(::fixy::mint_box<Reader>(ctx.cap().alloc),
+                                             [&ctx](Reader& lines) noexcept { return write_each_action(ctx, lines); });
+    static_cast<void>(reader);
+    return status;
 }

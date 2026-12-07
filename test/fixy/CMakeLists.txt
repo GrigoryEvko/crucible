@@ -7431,6 +7431,18 @@ fixy_neg_compile_test(neg_os_line_reader_body_stores_the_line
 fixy_neg_compile_test(neg_os_line_reader_body_holds_a_linear_value
   "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# A body or a step of a line that reaches its reader, by a capture, or through
+# a member of a class that it holds: the reach twin of the door refuses it at
+# the call with its reason.
+fixy_neg_compile_test(neg_os_line_reader_body_reaches_its_reader
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
+  "a body of a line reaches its reader")
+fixy_neg_compile_test(neg_os_line_reader_body_reaches_its_reader_through_a_class
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line\\("
+  "a body of a line reaches its reader")
+fixy_neg_compile_test(neg_os_line_reader_step_reaches_its_reader
+  "use of deleted function .void fixy::os::LineReader<Capacity>::with_next_line_from_\\("
+  "a step or a body of a line reaches its reader")
 
 # The ring mint: a context without Block, a submission count that is not
 # a power of two, and one ring flag named two times.
