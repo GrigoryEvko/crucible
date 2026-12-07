@@ -199,6 +199,11 @@ int main() {
     // it only as a part of a class.
     static_assert(::fixy::Encodable<Point> && ::fixy::Encodable<Dims> && ::fixy::Encodable<crucible::Guard>);
     static_assert(::fixy::Encodable<crucible::TensorSlot> && ::fixy::Decodable<crucible::TensorSlot>);
+    // The flags and the rank of a descriptor hold claims that only their doors
+    // keep, so decode refuses them: a byte of outside could hold a reserved
+    // flag bit or a rank above kMaxTensorNDim.
+    static_assert(::fixy::Encodable<crucible::TensorFlags> && !::fixy::Decodable<crucible::TensorFlags>);
+    static_assert(::fixy::Encodable<crucible::TensorRank> && !::fixy::Decodable<crucible::TensorRank>);
     static_assert(!::fixy::Encodable<int> && !::fixy::Encodable<float> && !::fixy::Encodable<int*>);
 
     // Under the strict avalanche criterion, flipping any one input bit

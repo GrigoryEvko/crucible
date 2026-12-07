@@ -1082,13 +1082,13 @@ encode_trace_meta(TensorMeta const& meta) noexcept {
     return ::fixy::build_fixed_array<std::byte, TRACE_META_BYTES>([&meta](auto run) noexcept {
         write_record_field_<offsetof(TensorMeta, sizes)>(run, record_lanes_(meta.sizes));
         write_record_field_<offsetof(TensorMeta, strides)>(run, record_lanes_(meta.strides));
-        write_record_field_<offsetof(TensorMeta, ndim)>(run, meta.ndim);
+        write_record_field_<offsetof(TensorMeta, ndim)>(run, meta.ndim.count());
         write_record_field_<offsetof(TensorMeta, dtype)>(run, std::to_underlying(meta.dtype));
         write_record_field_<offsetof(TensorMeta, device_type)>(run, std::to_underlying(meta.device_type));
         write_record_field_<offsetof(TensorMeta, device_idx)>(run, meta.device_idx);
         write_record_field_<offsetof(TensorMeta, layout)>(run, std::to_underlying(meta.layout));
         write_record_field_<offsetof(TensorMeta, requires_grad)>(run, static_cast<uint8_t>(meta.requires_grad ? 1 : 0));
-        write_record_field_<offsetof(TensorMeta, flags)>(run, meta.flags);
+        write_record_field_<offsetof(TensorMeta, flags)>(run, meta.flags.bits());
         write_record_field_<offsetof(TensorMeta, output_nr)>(run, meta.output_nr);
         write_record_field_<offsetof(TensorMeta, storage_offset)>(run, meta.storage_offset);
         write_record_field_<offsetof(TensorMeta, version)>(run, meta.version);

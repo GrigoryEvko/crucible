@@ -185,11 +185,13 @@ inline constexpr uint8_t KNOWN_BITS = IS_LEAF | IS_CONTIGUOUS | HAS_GRAD_FN | IS
 // and 7, which are reserved and hold zero.  TensorMeta::set_flags is the one
 // writer, and it writes zero in each reserved bit, so each value of the type
 // holds zero there.  A copy of the flags of another descriptor keeps that
-// rule, so the copy is public.
+// rule, so the copy is public.  A byte of outside can hold a reserved bit, so
+// no byte door makes the flags: no_start_over_bytes refuses decode of the
+// Protocol family and a lifetime start over bytes.
 //
 // The conversion to uint8_t gives the byte to a reader that takes a byte.
 // The named readers give each bit.
-class[[= ::fixy::derive_protocol{}]] TensorFlags {
+class[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] TensorFlags {
 public:
     constexpr TensorFlags() noexcept = default;
 
@@ -229,10 +231,11 @@ using ValidNDim = ::fixy::Refined<::fixy::bounded_above<kMaxTensorNDim>, uint8_t
 // lanes.  No door makes a rank from a byte outside TensorShape.  A copy of the
 // rank of another descriptor would put that rank beside lanes that it does not
 // match, so the copy constructor and the copy assignment are private, and
-// each is trivial.
+// each is trivial.  no_start_over_bytes refuses decode of the Protocol family
+// and a lifetime start over bytes, which would make a rank from a byte.
 //
 // The conversion to uint8_t gives the rank to a reader that takes a byte.
-class[[= ::fixy::derive_protocol{}]] TensorRank {
+class[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] TensorRank {
 public:
     constexpr TensorRank() noexcept = default;
 
