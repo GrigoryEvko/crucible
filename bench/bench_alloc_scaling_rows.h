@@ -1024,7 +1024,15 @@ public:
 
     private:
         ::fixy::Atomic<bool> is_full_{false};
+        // The bytes from the mark to the item, and from the item to the end of
+        // the line, named, so the ring of cells holds no padding byte
+        // (PaddedListFits of foundation/core/Scalar.h).  The members are
+        // const, as the bytes after the flag of a ThreadLine.
+        const ::fixy::FixedArray<unsigned char, alignof(::fixy::Option<Item>) - sizeof(::fixy::Atomic<bool>)>
+            pad_after_is_full{};
         ::fixy::Option<Item> item_{};
+        const ::fixy::FixedArray<unsigned char, 64 - alignof(::fixy::Option<Item>) - sizeof(::fixy::Option<Item>)>
+            pad_after_item{};
     };
 
     // Puts the item into the next cell, or gives it back when that cell is
