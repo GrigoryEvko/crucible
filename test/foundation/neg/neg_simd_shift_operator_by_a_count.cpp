@@ -5,7 +5,8 @@
 
 #include <foundation/Simd.h>
 
-int main(int count, char** /*arguments*/) {
+int main() {
+    int const count = 64;
     ::foundation::simd::vec<long, 4> const shifted = ::foundation::simd::vec<long, 4>{-5L} >> count;
     return static_cast<int>(shifted[0]);
 }

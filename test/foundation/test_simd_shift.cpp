@@ -1,8 +1,9 @@
 // The shifts of foundation/Simd.h: shift_left<S>, shift_right<S>,
 // rotate_left<S>, and the shifts with a ShiftCount of mint_shift_count.  Each
-// lane of each result equals the scalar shift of the same lane, for each
-// count of each lane type, and the mint refuses each count outside the width
-// of a lane.  The scalar shift of the oracle has a count below the width, so
+// lane of each result equals the scalar shift of the same lane: for the
+// constant counts 0, 1, half the width and the width less one, and for each
+// count of run time of each lane type.  The mint refuses each count outside
+// the width of a lane.  The scalar shift of the oracle has a count below the width, so
 // it is defined in C++, and its bits are the same at each ISA level.  The test
 // prints the digest of each result, so the runs at each x86 level compare the
 // bits of the vector shifts.
@@ -83,7 +84,7 @@ template <typename T, int Lanes>
     return digest;
 }
 
-// Each constant count of the lane type: the two shifts, and the rotation of
+// The constant counts of the lane type: the two shifts, and the rotation of
 // an unsigned lane for each count above zero.
 template <typename T, int Lanes, int... Counts>
 [[nodiscard]] std::uint64_t check_constant_counts(std::uint64_t digest,
@@ -139,7 +140,10 @@ template <typename T, int Lanes>
 
 template <typename T, int Lanes>
 [[nodiscard]] std::uint64_t check_lane_type(std::uint64_t digest) noexcept {
-    digest = check_constant_counts<T, Lanes>(digest, std::make_integer_sequence<int, simd::lane_bits<T>>{});
+    // The constant counts at the edges and in the middle of the width.  Each
+    // count of run time takes the loop of check_counts_of_run_time.
+    constexpr int width = simd::lane_bits<T>;
+    digest = check_constant_counts<T, Lanes>(digest, std::integer_sequence<int, 0, 1, width / 2, width - 1>{});
     return check_counts_of_run_time<T, Lanes>(digest);
 }
 

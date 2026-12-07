@@ -28,7 +28,7 @@ include/fixy/concurrent/ | width-cut | 3 | - | the wrappers convert between the 
 include/fixy/fp/ | float-to-integer | 3 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | sign-change | 12 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/fp/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
-include/fixy/os/ | sign-change | 11 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
+include/fixy/os/ | sign-change | 10 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/os/ | width-cut | 3 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | sign-change | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/session/ | width-cut | 11 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
