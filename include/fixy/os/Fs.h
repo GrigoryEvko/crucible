@@ -362,12 +362,12 @@ struct FinalSplit {
         index += 1;
     }
     if (end == 0) return FinalSplit{.parent = path, .final_at = 0, .is_whole = path.size() != 0};
-    ::foundation::core::TextView const last = path.window(start, end - start).expect("the last part is in the path");
+    ::foundation::core::TextView const last = path.suffix_after(start).prefix_up_to(end - start);
     if (last == ::foundation::core::TextView{"."} || last == ::foundation::core::TextView{".."}) {
         return FinalSplit{.parent = path, .final_at = 0, .is_whole = true};
     }
     return FinalSplit{
-        .parent = path.window(0, start).expect("the directory part is in the path"),
+        .parent = path.prefix_up_to(start),
         .final_at = start,
         .is_whole = false,
     };

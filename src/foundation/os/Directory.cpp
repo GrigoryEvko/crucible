@@ -67,12 +67,17 @@ enum class Walk : std::uint8_t {
             continue;
         }
         // The name and its zero are bytes that the kernel wrote, so the CText
-        // comes through the foreign door and the check of its zero.
-        core::CText const entry = core::mint_c_text(core::mint_foreign_text(name, size + 1).characters())
-                                      .expect("the walk of the record found the zero after the name");
-        if (visit.call(visit.visitor, entry) == Visit::stop) {
-            return Walk::stopped;
-        }
+        // comes through the foreign door and the check of its zero.  A
+        // record that fails the check is malformed.  next_buffer here means
+        // that the walk goes to the next record.
+        Walk const answer =
+            core::mint_c_text(core::mint_foreign_text(name, size + 1).characters())
+                .match(
+                    [&visit](core::CText entry) noexcept {
+                        return visit.call(visit.visitor, entry) == Visit::stop ? Walk::stopped : Walk::next_buffer;
+                    },
+                    []() noexcept { return Walk::malformed; });
+        if (answer != Walk::next_buffer) return answer;
         offset += length;
     }
     return Walk::next_buffer;

@@ -282,18 +282,18 @@ private:
                 return LineResult{::foundation::core::Option<::foundation::core::TextView>{::foundation::core::none}};
             }
             compact_();
-            if (last_ == buffer_bytes) {
+            // After this test the room after last_ holds at least one byte,
+            // so a read of zero bytes means the end of the input.
+            if (last_ >= buffer_bytes) {
                 last_ = 0;
                 if (!is_dropping_) {
                     is_dropping_ = true;
                     return LineResult{::foundation::core::err(LineError{LineTooLong{}})};
                 }
             }
-            CRUCIBLE_TRY(count,
-                         ::foundation::linear::call_lent(step, ::foundation::core::detail::view_of_array_(bytes_)
-                                                                   .window(last_, buffer_bytes - last_)
-                                                                   .expect("the read buffer holds its last position"))
-                             .map_err([](::foundation::os::Errno error) noexcept { return LineError{error}; }));
+            CRUCIBLE_TRY(count, ::foundation::linear::call_lent(
+                                    step, ::foundation::core::detail::view_of_array_(bytes_).suffix_after(last_))
+                                    .map_err([](::foundation::os::Errno error) noexcept { return LineError{error}; }));
             if (count == 0) {
                 input_ = Input::ended;
             } else {

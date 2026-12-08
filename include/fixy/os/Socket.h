@@ -1063,15 +1063,18 @@ read_tcp_congestion(Ctx const&, Borrow socket) noexcept {
     char bytes[congestion_name_bytes + 1]{};
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
     return detail::read_tcp_option_(number, TcpOption::congestion, bytes, sizeof(bytes))
-        .map([&bytes](std::size_t length) noexcept {
+        .and_then([&bytes](std::size_t length) noexcept {
+            using Name = ::foundation::core::FixedText<congestion_name_bytes>;
             std::size_t count = 0;
-            while (count < length && count < congestion_name_bytes && bytes[count] != '\0') {
+            while (count < length && bytes[count] != '\0') {
                 ++count;
             }
-            ::foundation::core::FixedText<congestion_name_bytes> name{};
-            name.append(::foundation::core::mint_foreign_text(bytes, count).characters())
-                .expect("the name holds at most congestion_name_bytes characters");
-            return name;
+            // The kernel writes a name with its zero.  A name with no zero in
+            // the bytes does not fit the text, and gives ERANGE.
+            Name name{};
+            return name.append(::foundation::core::mint_foreign_text(bytes, count).characters())
+                .map([&name](::foundation::core::Unit) noexcept { return name; })
+                .map_err([](::foundation::core::Full<char>) noexcept { return ::foundation::os::Errno::erange; });
         });
 }
 

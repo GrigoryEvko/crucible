@@ -133,9 +133,11 @@ UnitResult set_hardware_timestamping_(os::OpenNumber number, core::TextView inte
         .receive_filter = hardware_filter_all,
     };
     // The name fills the front of the name field, and the zero of the empty
-    // field ends it.
+    // field ends it.  The test above keeps that zero, and the copy gives the
+    // same error for a name that does not fit.
     InterfaceRequest request{};
-    request.name.copy_window(0, core::detail::view_of_text_(interface_name)).expect("the name is below the capacity");
+    CRUCIBLE_TRY(_, request.name.copy_window(0, core::detail::view_of_text_(interface_name))
+                        .map_err([](core::LengthMismatch) noexcept { return os::Errno::enametoolong; }));
     request.data = os::Word{static_cast<void const*>(&config)}.bits();
     return os::unit_of(os::result_of_restarted([socket, &request] {
         return os::raw_syscall(os::Syscall::ioctl, socket, set_hardware_timestamping_request,

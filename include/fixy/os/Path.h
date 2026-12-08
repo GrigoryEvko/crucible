@@ -90,7 +90,7 @@ struct PathPart final {
     ::foundation::core::TextView rest = text;
     while (rest.size() != 0) {
         std::size_t const length = ::foundation::core::find(rest, '/').value_or(rest.size());
-        ::foundation::core::TextView const part = rest.window(0, length).expect("a find gives an offset in the text");
+        ::foundation::core::TextView const part = rest.prefix_up_to(length);
         // The rest after the part and its slash, or no character after the
         // last part.
         rest = rest.suffix_after(length + 1);
@@ -161,8 +161,9 @@ check_absolute_root_locked(::foundation::core::TextView candidate, ::foundation:
 //   RootLockedPath  check_no_dotdot, then check_absolute_root_locked under the
 //                   anchor of the context
 //   PathOfText      check_no_dotdot of a text, then the copy of the text into
-//                   a path.  The check refuses a zero byte and a text longer
-//                   than the bound, so the copy cannot fail.
+//                   a path.  The copy refuses a text that does not fit with
+//                   TooLong and a zero byte with EmbeddedNul, as the check
+//                   does.
 struct NoDotDotPath {
     using earned_tag = tags::source::Sanitized;
     [[nodiscard]] static ::foundation::core::Result<::foundation::os::PathText<kPathBytes>, PathTraversalError>
@@ -189,7 +190,10 @@ struct PathOfText {
     check(::foundation::core::TextView text) noexcept {
         CRUCIBLE_TRY(_, check_no_dotdot(text));
         ::foundation::os::PathText<kPathBytes> characters{};
-        characters.append(text).expect("the check refused a zero byte and a text longer than the bound");
+        CRUCIBLE_TRY(_, characters.append(text).map_err([](::foundation::os::Errno error) noexcept {
+            return error == ::foundation::os::Errno::einval ? PathTraversalError::EmbeddedNul
+                                                            : PathTraversalError::TooLong;
+        }));
         return characters;
     }
 };

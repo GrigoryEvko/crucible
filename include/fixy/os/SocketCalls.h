@@ -204,43 +204,65 @@ template <class Value>
         []() -> Decoded { return ::foundation::core::none; });
 }
 
+// The software stamp and the raw hardware stamp of a timestamping message,
+// whose three stamps start at offset stamps of control.  A stamp past the end
+// of the bytes gives ShortTimestampMessage.
+[[nodiscard]] constexpr TimestampControl read_stamps_(::foundation::core::View<std::byte const> control,
+                                                      std::size_t stamps) noexcept {
+    using Stamp = ::foundation::os::KernelTimespec;
+    return decode_at_<Stamp>(control, stamps)
+        .match(
+            [control, stamps](Stamp software) noexcept -> TimestampControl {
+                return decode_at_<Stamp>(control, stamps + 2 * sizeof(Stamp))
+                    .match(
+                        [software](Stamp raw) noexcept -> TimestampControl {
+                            return ReceiveStamps{.software = software, .raw_hardware = raw};
+                        },
+                        []() noexcept -> TimestampControl { return ShortTimestampMessage{}; });
+            },
+            []() noexcept -> TimestampControl { return ShortTimestampMessage{}; });
+}
+
 // The stamps of the control data of one receive, the bytes that the kernel
 // wrote.  The walk reads the messages in order, as CMSG_FIRSTHDR and
 // CMSG_NXTHDR do, and the first SCM_TIMESTAMPING message gives the result.
 // A header that gives less than its own size, or more than the bytes after
-// it, ends the walk, so each step moves forward and stays in the bytes.
-// Complexity: linear in the count of the messages.
+// it, ends the walk, so each step moves forward and stays in the bytes.  Each
+// read of a header and of a stamp is an Option of the bytes, so the walk
+// ends at the end of the bytes with no second test.  Complexity: linear in
+// the count of the messages.
 [[nodiscard]] constexpr TimestampControl
 read_timestamp_control_(::foundation::core::View<std::byte const> control) noexcept {
+    TimestampControl found{NoTimestampMessage{}};
     std::size_t offset = 0;
-    while (control.size() - offset >= sizeof(ControlHeader)) {
-        ControlHeader const header =
-            decode_at_<ControlHeader>(control, offset).expect("the loop leaves room for the header");
-        bool const is_inside = header.length >= sizeof(ControlHeader) && header.length <= control.size() - offset;
-        if (!is_inside) {
-            return NoTimestampMessage{};
-        }
-        if (header.level == socket_level && header.type == timestamping_option) {
-            if (header.length < timestamping_message_bytes) {
-                return ShortTimestampMessage{};
-            }
-            std::size_t const stamps = offset + sizeof(ControlHeader);
-            return ReceiveStamps{
-                .software = decode_at_<::foundation::os::KernelTimespec>(control, stamps)
-                                .expect("the message holds its three stamps"),
-                .raw_hardware = decode_at_<::foundation::os::KernelTimespec>(
-                                    control, stamps + 2 * sizeof(::foundation::os::KernelTimespec))
-                                    .expect("the message holds its three stamps"),
-            };
-        }
-        std::size_t const step = ::foundation::core::align_up(header.length, control_alignment)
-                                     .expect("a length inside the control bytes fits in size_t after its padding");
-        if (step > control.size() - offset) {
-            return NoTimestampMessage{};
-        }
-        offset += step;
+    bool is_walking = true;
+    while (is_walking) {
+        is_walking = decode_at_<ControlHeader>(control, offset)
+                         .match(
+                             [&found, &offset, control](ControlHeader header) noexcept -> bool {
+                                 bool const is_inside =
+                                     header.length >= sizeof(ControlHeader) && header.length <= control.size() - offset;
+                                 if (!is_inside) return false;
+                                 if (header.level == socket_level && header.type == timestamping_option) {
+                                     if (header.length < timestamping_message_bytes) {
+                                         found = ShortTimestampMessage{};
+                                         return false;
+                                     }
+                                     found = read_stamps_(control, offset + sizeof(ControlHeader));
+                                     return false;
+                                 }
+                                 return ::foundation::core::align_up(header.length, control_alignment)
+                                     .match(
+                                         [&offset, control](std::size_t step) noexcept -> bool {
+                                             if (step > control.size() - offset) return false;
+                                             offset += step;
+                                             return true;
+                                         },
+                                         []() noexcept -> bool { return false; });
+                             },
+                             []() noexcept -> bool { return false; });
     }
-    return NoTimestampMessage{};
+    return found;
 }
 
 // Opens a socket of domain, type and protocol with socket_close_on_exec_flag
