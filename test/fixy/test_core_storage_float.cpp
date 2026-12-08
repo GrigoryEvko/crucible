@@ -114,10 +114,12 @@ static_assert(torch_round_bytes[0] == 'r' && torch_round_bytes[6] == 'v' && torc
 
 [[nodiscard]] bool host_has_f16c() noexcept { return __builtin_cpu_supports("f16c") != 0; }
 
-// The MXCSR states: each rounding mode, with and without DAZ and FTZ.  The
-// door of foundation/os/FpControl.h writes each state, and it keeps each
+// The MXCSR states: each rounding mode, with and without DAZ and FTZ.  An FP
+// scope of foundation/os/FpControl.h writes each state, and it keeps each
 // exception masked as the process started.
-[[nodiscard]] ::foundation::core::FpMode mxcsr_state(int index) noexcept {
+inline constexpr int mxcsr_state_count = 16;
+
+[[nodiscard]] constexpr ::foundation::core::FpMode mxcsr_state(int index) noexcept {
     using ::foundation::core::FpDenormalInput;
     using ::foundation::core::FpFtz;
     using ::foundation::core::RoundingMode;
@@ -176,13 +178,15 @@ struct MxcsrCounts final {
 };
 
 // The counts of one MXCSR state: each f16 word for the widen, and each row
-// of the round table and each binary32 subnormal for the two rounds.  MXCSR
-// goes back to its state before the return.
-[[gnu::noipa, nodiscard]] MxcsrCounts count_f16c_differences_under(::foundation::core::FpMode mode) noexcept {
+// of the round table and each binary32 subnormal for the two rounds.  The
+// scope of the state ends before the return, and MXCSR goes back to its
+// state before the call.
+template <int State>
+[[gnu::noipa, nodiscard]] MxcsrCounts count_f16c_differences_under() noexcept {
+    constexpr ::foundation::core::FpMode mode = mxcsr_state(State);
+    ::foundation::os::FpScope<mode> const scope = ::foundation::os::mint_fp_scope<mode>();
     std::uint64_t differences = 0;
     std::uint64_t control_differences = 0;
-    ::foundation::os::FpControlWord const saved = ::foundation::os::FpControlWord::read();
-    ::foundation::os::write_fp_control(saved.with_mode(mode));
     for (std::uint32_t word = 0; word < 65536; ++word) {
         auto const half = static_cast<std::uint16_t>(word);
         bool const differs = widen_by_f16c(half) != detail::widen_portable<detail::Binary16Format>(half);
@@ -208,7 +212,6 @@ struct MxcsrCounts final {
         count_round(magnitude);
         count_round(magnitude | 0x80000000u);
     }
-    ::foundation::os::write_fp_control(saved);
     return MxcsrCounts{.differences = differences, .control_differences = control_differences};
 }
 
@@ -416,20 +419,32 @@ void test_round_against_torch(Test const& test) {
                         std::uint64_t{differences.saturation});
 }
 
+#if defined(__x86_64__)
+
+// Compares F16C with the portable code under the MXCSR state State and each
+// state after it, and gives the sum of the control differences.
+template <int State>
+[[nodiscard]] std::uint64_t count_control_differences_from(Test const& test) {
+    if constexpr (State == mxcsr_state_count) {
+        return 0;
+    } else {
+        MxcsrCounts const counts = count_f16c_differences_under<State>();
+        bool const is_nearest = (State & 3) == 0;
+        CRUCIBLE_TEST_ASSERT(test, counts.differences == 0);
+        CRUCIBLE_TEST_ASSERT(test, is_nearest ? counts.control_differences == 0 : counts.control_differences > 0);
+        return counts.control_differences + count_control_differences_from<State + 1>(test);
+    }
+}
+
+#endif
+
 void test_f16c_under_each_mxcsr_state(Test const& test) {
 #if defined(__x86_64__)
     if (!host_has_f16c()) {
         ::fixy::check::pass(test, "the host has no F16C, so no instruction is compared\n");
         return;
     }
-    std::uint64_t control_differences = 0;
-    for (int state = 0; state < 16; ++state) {
-        MxcsrCounts const counts = count_f16c_differences_under(mxcsr_state(state));
-        bool const is_nearest = (state & 3) == 0;
-        CRUCIBLE_TEST_ASSERT(test, counts.differences == 0);
-        CRUCIBLE_TEST_ASSERT(test, is_nearest ? counts.control_differences == 0 : counts.control_differences > 0);
-        control_differences += counts.control_differences;
-    }
+    std::uint64_t const control_differences = count_control_differences_from<0>(test);
     ::fixy::check::pass(test,
                         "F16C gives the bits of the portable code under each of the 16 MXCSR states.  The control, "
                         "which reads MXCSR.RC, differs on {} rows\n",

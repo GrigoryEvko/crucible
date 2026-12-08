@@ -1,6 +1,6 @@
 #pragma once
 
-// The FP control door of the base.  It is the only code of the tree that
+// The FP control door of the base.  It is the only code of the base that
 // reads or writes the floating-point control register of a thread: MXCSR on
 // x86_64, FPCR on aarch64.
 //
@@ -30,9 +30,12 @@
 //
 // Scope
 //   FpScope<Mode> sets the register of the calling thread to Mode for its
-//   life, and it writes back the word of before at its end.  Each scope takes
-//   a new epoch, which is unique in the process, and the thread keeps the
-//   epoch of its innermost scope in a thread-local slot.  So the one compare
+//   life, and it writes back the word of before at its end.  The scope holds
+//   the one write of the base, as a private member.  A write from outside
+//   the base, such as fesetround of the C library, leaves each epoch as it
+//   was, so a kernel context also reads the register itself.  Each scope
+//   takes a new epoch, which is unique in the process, and the thread keeps
+//   the epoch of its innermost scope in a thread-local slot.  So the compare
 //   is_innermost_fp_scope(epoch) tells that the calling thread is the thread
 //   of the scope, that the scope is live, and that no inner scope of another
 //   mode is open.  A kernel context keeps the epoch of the scope that it came
@@ -41,7 +44,8 @@
 // Cost
 //   A write of MXCSR can serialize the FP pipeline, so a scope writes the
 //   register only when the mode of the register differs from its mode.
-//   bench/bench_fp_control.cpp measures one read and one write.
+//   bench/bench_fp_control.cpp measures one read, and a scope that writes
+//   nothing and a scope that writes two times.
 //
 // The register is a state of the thread.  GCC does not model it: with no
 // -frounding-math, GCC can move an FP operation across a write.  A caller
@@ -209,15 +213,6 @@ private:
     std::uint64_t bits_ = 0;
 };
 
-// Writes the word to the register of the calling thread.
-CRUCIBLE_INLINE void write_fp_control(FpControlWord word) noexcept {
-#if defined(__x86_64__)
-    __builtin_ia32_ldmxcsr(static_cast<unsigned>(word.bits()));
-#else
-    asm volatile("msr fpcr, %0" : : "r"(word.bits()) : "memory");
-#endif
-}
-
 namespace detail {
 
 // The epoch of the innermost FP scope of the calling thread, or zero when
@@ -267,7 +262,7 @@ public:
     ~FpScope() noexcept {
         CRUCIBLE_FATAL_INVARIANT(detail::fp_scope_epoch_of_thread == epoch_);
         detail::fp_scope_epoch_of_thread = previous_epoch_;
-        if (previous_word_.mode() != Mode) write_fp_control(previous_word_);
+        if (previous_word_.mode() != Mode) write_(previous_word_);
     }
 
     // The epoch of this scope, unique in the process.
@@ -278,8 +273,20 @@ private:
         : previous_word_{FpControlWord::read()},
           previous_epoch_{detail::fp_scope_epoch_of_thread},
           epoch_{detail::fp_scope_epochs.fetch_add_acq_rel(1) + 1} {
-        if (previous_word_.mode() != Mode) write_fp_control(previous_word_.with_mode(Mode));
+        if (previous_word_.mode() != Mode) write_(previous_word_.with_mode(Mode));
         detail::fp_scope_epoch_of_thread = epoch_;
+    }
+
+    // Writes the word to the register of the calling thread.  It is the one
+    // write of the register in the tree, so each write of the base has a
+    // scope, and the epoch of the innermost scope names the mode that the
+    // register holds.
+    CRUCIBLE_INLINE static void write_(FpControlWord word) noexcept {
+#if defined(__x86_64__)
+        __builtin_ia32_ldmxcsr(static_cast<unsigned>(word.bits()));
+#else
+        asm volatile("msr fpcr, %0" : : "r"(word.bits()) : "memory");
+#endif
     }
 
     template <core::FpMode FriendMode>

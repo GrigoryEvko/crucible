@@ -1120,9 +1120,9 @@ namespace host {
 // calling thread is the thread of the mint, and that the scope of the
 // context is the innermost FP scope of that thread.  The epoch is unique in
 // the process, so the second check also proves that the scope lives and
-// that no inner scope of another mode is open.  A raw write of the register
-// under a live scope leaves the epoch as it was, so the third check reads the
-// mode of the register itself.
+// that no inner scope of another mode is open.  A write of the register from
+// outside the base, such as fesetround of the C library, leaves the epoch as
+// it was, so the third check reads the mode of the register itself.
 template <class Brand, ::foundation::core::FpMode Mode>
 void require_kernel_scope(KernelCtx<Brand, Mode> const& ctx) noexcept {
     CRUCIBLE_FATAL_INVARIANT(ctx.cap().thread() == ::foundation::core::calling_thread_identity());

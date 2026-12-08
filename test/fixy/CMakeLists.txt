@@ -7011,6 +7011,14 @@ crucible_test_reads_emulator(test_os_time)
 fixy_neg_compile_test(neg_os_args_of_a_count_and_an_array
   "too many arguments to function .fixy::os::Args fixy::os::args\\(\\)."
   "error: too many arguments")
+# The one write of the FP register in the base is a private member of
+# FpScope: no free door writes it, and code outside the scope cannot call it.
+fixy_neg_compile_test(neg_os_write_fp_control_outside_a_scope
+  ".write_fp_control. is not a member of .foundation::os."
+  "error: .write_fp_control. is not a member")
+fixy_neg_compile_test(neg_os_fp_scope_write_from_outside
+  "is private within this context"
+  "error: .static void foundation::os::FpScope<Mode>::write_\\(foundation::os::FpControlWord\\)")
 # A wait on a word takes an arm that the core offers, which only the record
 # of the start-up hook makes.  The witness row of OfferedSpinArm holds its
 # private constructor.
