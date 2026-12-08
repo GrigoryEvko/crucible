@@ -332,39 +332,30 @@ private:
 // changes no set, and its brand is at argument 1, so the stable hash of a
 // share erases its brand as it erases the brand of a marker.  The row of a
 // marker is the row of its value, and a share carries no row.
+namespace detail {
+
+// The rule of a marker of one shape and one role.  The four markers differ
+// only in these two, so one body gives each rule.
+template <std::meta::info Shape, ::fixy::session::transition::payload_role Role>
+inline constexpr ::fixy::session::transition::payload_rule marker_rule{.shape = Shape,
+                                                                       .role = Role,
+                                                                       .tag_argument = 1,
+                                                                       .brand_argument = 2,
+                                                                       .value_argument = 0,
+                                                                       .row_arguments = std::uint64_t{1}};
+
+}  // namespace detail
+
 namespace combinators::perm {
 
-inline constexpr ::fixy::session::transition::payload_rule transferable{
-    .shape = ^^Transferable,
-    .role = ::fixy::session::transition::payload_role::moves,
-    .tag_argument = 1,
-    .brand_argument = 2,
-    .value_argument = 0,
-    .row_arguments = std::uint64_t{1}};
-
-inline constexpr ::fixy::session::transition::payload_rule returned{
-    .shape = ^^Returned,
-    .role = ::fixy::session::transition::payload_role::moves,
-    .tag_argument = 1,
-    .brand_argument = 2,
-    .value_argument = 0,
-    .row_arguments = std::uint64_t{1}};
-
-inline constexpr ::fixy::session::transition::payload_rule borrowed{
-    .shape = ^^Borrowed,
-    .role = ::fixy::session::transition::payload_role::lends,
-    .tag_argument = 1,
-    .brand_argument = 2,
-    .value_argument = 0,
-    .row_arguments = std::uint64_t{1}};
-
-inline constexpr ::fixy::session::transition::payload_rule released{
-    .shape = ^^Released,
-    .role = ::fixy::session::transition::payload_role::releases,
-    .tag_argument = 1,
-    .brand_argument = 2,
-    .value_argument = 0,
-    .row_arguments = std::uint64_t{1}};
+inline constexpr ::fixy::session::transition::payload_rule transferable =
+    detail::marker_rule<^^Transferable, ::fixy::session::transition::payload_role::moves>;
+inline constexpr ::fixy::session::transition::payload_rule returned =
+    detail::marker_rule<^^Returned, ::fixy::session::transition::payload_role::moves>;
+inline constexpr ::fixy::session::transition::payload_rule borrowed =
+    detail::marker_rule<^^Borrowed, ::fixy::session::transition::payload_role::lends>;
+inline constexpr ::fixy::session::transition::payload_rule released =
+    detail::marker_rule<^^Released, ::fixy::session::transition::payload_role::releases>;
 
 inline constexpr ::fixy::session::transition::payload_rule shared_reader{
     .shape = ^^SharedReader, .role = ::fixy::session::transition::payload_role::share, .brand_argument = 1};
