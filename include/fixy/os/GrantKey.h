@@ -40,6 +40,9 @@
 //     the release of an OwnedMmap, whose owner state cannot hold a key.
 //   - LoadProbeKey of src/fixy/os/Topology.cpp makes the keys of getpid and
 //     sched_getaffinity, for the count of the CPUs of the process before main.
+//   - ShutDownKey of fixy/os/Socket.h makes the key of shutdown, for the end
+//     of the write half of a stream socket, whose end policy takes the number
+//     alone.
 
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
@@ -100,6 +103,10 @@ namespace topology::detail {
 class LoadProbeKey;
 }  // namespace topology::detail
 
+namespace net::detail {
+class ShutDownKey;
+}  // namespace net::detail
+
 // Makes the key of the call S from the grant set Grants.  A call that Grants
 // does not hold is a compile error: add the atom per<S> to the grant set of
 // the module, and do not make a second grant set for one call.
@@ -143,6 +150,9 @@ private:
     // CPUs of the process, which runs before main with no context
     // (src/fixy/os/Topology.cpp).
     friend class ::fixy::topology::detail::LoadProbeKey;
+    // The key of shutdown of the end of the write half of a stream socket,
+    // whose end policy takes the number alone (fixy/os/Socket.h).
+    friend class ::fixy::net::detail::ShutDownKey;
 
     // A copy of bytes builds no key, so each key comes from the mint
     // (foundation/ByteSeal.h).

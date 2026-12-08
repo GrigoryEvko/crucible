@@ -38,9 +38,9 @@ using SI = syscall::SyscallId;
 [[nodiscard]] consteval bool every_row_names_a_call_() noexcept {
     static constexpr ::foundation::reflect::ReflectionList calls =
         ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^SI));
-    for (const auto& [row_id, row_family] : syscall_family_table) {
+    for (const SyscallFamilyRow& row : syscall_family_table) {
         bool known = false;
-        template for (constexpr auto call_member : calls) { known = known || ([:call_member:] == row_id); }
+        template for (constexpr auto call_member : calls) { known = known || ([:call_member:] == row.call); }
         if (!known) return false;
     }
     return true;
@@ -68,11 +68,14 @@ static_assert(every_call_has_exactly_one_row_(),
 static_assert(every_row_names_a_call_(),
               "fixy/atoms/Syscall.h: a row of syscall_family_table names a value that is not an enumerator "
               "of SyscallId.");
+// A row of the family table is the call, the family and the named reserved
+// byte, with no padding.
+static_assert(sizeof(SyscallFamilyRow) == 4);
 static_assert(syscall_family_table.size() == ::foundation::reflect::enum_count<SI>,
               "fixy/atoms/Syscall.h: the table and the catalog must have the same size.");
 
 // The catalog is append-only.  A new call raises this count.
-static_assert(::foundation::reflect::enum_count<SI> == 62,
+static_assert(::foundation::reflect::enum_count<SI> == 69,
               "fixy/atoms/Syscall.h: SyscallId has a different number of calls than this pin records.  A new "
               "call appends at the next free ordinal and raises the count.  A call that disappeared moves "
               "stored federation keys, and somebody has to justify it.");
@@ -122,11 +125,11 @@ static_assert(every_roster_member_on_axis_<syscall_atom_roster, Axis::SyscallSur
               "fixy/atoms/Syscall.h: every system-call atom engages Axis::SyscallSurface.");
 static_assert(every_roster_member_lifts_<syscall_atom_roster>(),
               "fixy/atoms/Syscall.h: every system-call atom lifts to an effect row.");
-static_assert(std::tuple_size_v<syscall_atom_roster> == 62 + 9,
+static_assert(std::tuple_size_v<syscall_atom_roster> == 69 + 9,
               "fixy/atoms/Syscall.h: the roster holds one atom per call and one per family.");
 static_assert(std::is_same_v<std::tuple_element_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
 static_assert(std::is_same_v<std::tuple_element_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
-static_assert(std::is_same_v<std::tuple_element_t<62 + 8, syscall_atom_roster>, syscall::family<SF::Privilege>>);
+static_assert(std::is_same_v<std::tuple_element_t<69 + 8, syscall_atom_roster>, syscall::family<SF::Privilege>>);
 
 // The family of a call, read off the atom, at one call per family.
 static_assert(syscall::per<SI::clock_gettime>::family == SF::VdsoOnly);
@@ -235,7 +238,7 @@ concept per_is_admitted_ = requires { typename syscall::per<Id>; };
 template <SF F>
 concept family_is_admitted_ = requires { typename syscall::family<F>; };
 static_assert(per_is_admitted_<SI::bpf>);
-static_assert(!per_is_admitted_<static_cast<SI>(62)>);
+static_assert(!per_is_admitted_<static_cast<SI>(69)>);
 static_assert(family_is_admitted_<SF::Privilege>);
 static_assert(!family_is_admitted_<static_cast<SF>(9)>);
 
@@ -254,5 +257,12 @@ static_assert(std::to_underlying(SI::mbind) == 58);
 static_assert(std::to_underlying(SI::move_pages) == 59);
 static_assert(std::to_underlying(SI::get_mempolicy) == 60);
 static_assert(std::to_underlying(SI::set_mempolicy) == 61);
+static_assert(std::to_underlying(SI::setsockopt) == 62);
+static_assert(std::to_underlying(SI::getsockopt) == 63);
+static_assert(std::to_underlying(SI::shutdown) == 64);
+static_assert(std::to_underlying(SI::bind) == 65);
+static_assert(std::to_underlying(SI::sendto) == 66);
+static_assert(std::to_underlying(SI::recvfrom) == 67);
+static_assert(std::to_underlying(SI::ioctl) == 68);
 
 }  // namespace fixy::atom::detail::syscall_atom_self_test

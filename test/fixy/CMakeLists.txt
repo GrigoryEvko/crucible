@@ -7136,7 +7136,7 @@ fixy_neg_compile_test(neg_endpoint_mpsc_consumer_ctx_without_nondet
   "required for the satisfaction of .CtxFitsEndpointMint<Substr, Dir, Ctx>.")
 fixy_neg_compile_test(neg_os_socket_receive_ctx_without_nondet
   "no matching function for call to .receive_bytes\\(const \\{anonymous\\}::IoBlockCtx&"
-  "required for the satisfaction of .CtxFitsSocketCall<Ctx>.")
+  "required for the satisfaction of .CtxFitsSocketCallWith<Ctx, fixy::atom::syscall::SyscallId::recvfrom, Rights, fixy::os::RightSet::read>.")
 # The read of a clock reader takes the bare tag of Nondet, so the gate holds
 # at each read and not only at the mint.  A read with no tag has no
 # overload.  A reader that a reference takes into a body under the drain
@@ -8081,7 +8081,7 @@ fixy_neg_compile_test(neg_os_fs_file_door_is_private
 
 fixy_neg_compile_test(neg_os_socket_door_is_private
   "is private within this context"
-  "fixy::net::SocketDoor::open_\\(\\) .with Kind = fixy::net::socket_kind::NetlinkRoute.")
+  "fixy::net::SocketDoor::open_\\(fixy::net::detail::SocketKey<fixy::atom::syscall::SyscallId::socket>\\) .with Kind = fixy::net::socket_kind::NetlinkRoute")
 
 fixy_neg_compile_test(neg_os_ptp_device_door_is_private
   "is private within this context"

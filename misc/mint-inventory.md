@@ -277,8 +277,8 @@ that the axis does not apply to the row.
 | `mint_empty_ptp_clock_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_file_copy` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
-| `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 6 |
-| `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 6 |
+| `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 7 |
+| `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 7 |
 | `mint_io_uring_ring` | `include/fixy/os/Io.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_locked_mmap` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_locked_mmap_anon` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |

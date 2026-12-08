@@ -178,6 +178,16 @@ enum class SyscallId : std::uint16_t {
     move_pages = 59,
     get_mempolicy = 60,
     set_mempolicy = 61,
+
+    // The options, the shutdown, the bind, the send and the receive of a
+    // socket of fixy/os/Socket.h, and the control call of a descriptor.
+    setsockopt = 62,
+    getsockopt = 63,
+    shutdown = 64,
+    bind = 65,
+    sendto = 66,
+    recvfrom = 67,
+    ioctl = 68,
 };
 
 }  // namespace fixy::atom::syscall
@@ -186,9 +196,17 @@ namespace fixy::atom::detail {
 
 namespace sc = ::fixy::atom::syscall;
 
+// One row of the family table: a call and its family.  The byte after the
+// family is a named member, so a row has no padding.
+struct SyscallFamilyRow final {
+    sc::SyscallId call{};
+    sc::SyscallFamily family{};
+    std::uint8_t reserved = 0;
+};
+
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 62> syscall_family_table{{
+inline constexpr std::array<SyscallFamilyRow, 69> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -220,6 +238,9 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 62> sys
     {sc::SyscallId::io_uring_setup, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::sendfile, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::copy_file_range, sc::SyscallFamily::FileMutation},
+    // The control call of a descriptor configures the file or the device
+    // behind it, such as the hardware stamps of the NIC of a socket.
+    {sc::SyscallId::ioctl, sc::SyscallFamily::FileMutation},
 
     {sc::SyscallId::mmap, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::munmap, sc::SyscallFamily::MemoryMapping},
@@ -264,6 +285,12 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 62> sys
     {sc::SyscallId::sendmsg, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::recvmsg, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::socketpair, sc::SyscallFamily::NetworkIo},
+    {sc::SyscallId::setsockopt, sc::SyscallFamily::NetworkIo},
+    {sc::SyscallId::getsockopt, sc::SyscallFamily::NetworkIo},
+    {sc::SyscallId::shutdown, sc::SyscallFamily::NetworkIo},
+    {sc::SyscallId::bind, sc::SyscallFamily::NetworkIo},
+    {sc::SyscallId::sendto, sc::SyscallFamily::NetworkIo},
+    {sc::SyscallId::recvfrom, sc::SyscallFamily::NetworkIo},
 
     {sc::SyscallId::clone, sc::SyscallFamily::ProcessControl},
     {sc::SyscallId::execve, sc::SyscallFamily::ProcessControl},
@@ -282,11 +309,11 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 62> sys
 // cheapest read of a constant evaluation, so the loop reads the rows
 // through one.  Complexity: linear in the table.
 [[nodiscard]] consteval std::size_t syscall_rows_naming_(sc::SyscallId id) noexcept {
-    const std::pair<sc::SyscallId, sc::SyscallFamily>* const table_rows = syscall_family_table.data();
+    const SyscallFamilyRow* const table_rows = syscall_family_table.data();
     const std::size_t row_count = syscall_family_table.size();
     std::size_t rows = 0;
     for (std::size_t place = 0; place < row_count; ++place) {
-        if (table_rows[place].first == id) ++rows;
+        if (table_rows[place].call == id) ++rows;
     }
     return rows;
 }
@@ -297,10 +324,10 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 62> sys
 // after it is the top of the chain, the most restrictive answer, and it
 // is there only because a function must end in a return.
 [[nodiscard]] consteval sc::SyscallFamily syscall_family_of_(sc::SyscallId id) noexcept {
-    const std::pair<sc::SyscallId, sc::SyscallFamily>* const table_rows = syscall_family_table.data();
+    const SyscallFamilyRow* const table_rows = syscall_family_table.data();
     const std::size_t row_count = syscall_family_table.size();
     for (std::size_t place = 0; place < row_count; ++place) {
-        if (table_rows[place].first == id) return table_rows[place].second;
+        if (table_rows[place].call == id) return table_rows[place].family;
     }
     return sc::SyscallFamily::Privilege;
 }
@@ -356,7 +383,8 @@ inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>
 // schedule, a receive from a peer, the id of the process or of the thread,
 // and the state of the host that sysinfo reads (the uptime, the load and the
 // free memory).  The node of a page and the memory policy that a thread
-// takes from its parent process also change from host to host.  Each one
+// takes from its parent process also change from host to host, and so do the
+// options that the kernel reads off the state of a connection.  Each one
 // lifts Nondet.  The other calls of a family give the same result for the
 // same inputs.
 inline constexpr sc::SyscallId syscall_nondet_calls[] = {
@@ -367,7 +395,8 @@ inline constexpr sc::SyscallId syscall_nondet_calls[] = {
     sc::SyscallId::recvmsg,       sc::SyscallId::getpid,
     sc::SyscallId::gettid,        sc::SyscallId::sysinfo,
     sc::SyscallId::pidfd_open,    sc::SyscallId::move_pages,
-    sc::SyscallId::get_mempolicy,
+    sc::SyscallId::get_mempolicy, sc::SyscallId::getsockopt,
+    sc::SyscallId::recvfrom,
 };
 
 // True when the call lifts Nondet.  Complexity: linear in the list.
@@ -528,7 +557,10 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::pidfd_open>, syscall::per<sc::SyscallId::io_uring_setup>,
     syscall::per<sc::SyscallId::sendfile>, syscall::per<sc::SyscallId::copy_file_range>,
     syscall::per<sc::SyscallId::mbind>, syscall::per<sc::SyscallId::move_pages>,
-    syscall::per<sc::SyscallId::get_mempolicy>, syscall::per<sc::SyscallId::set_mempolicy>>;
+    syscall::per<sc::SyscallId::get_mempolicy>, syscall::per<sc::SyscallId::set_mempolicy>,
+    syscall::per<sc::SyscallId::setsockopt>, syscall::per<sc::SyscallId::getsockopt>,
+    syscall::per<sc::SyscallId::shutdown>, syscall::per<sc::SyscallId::bind>, syscall::per<sc::SyscallId::sendto>,
+    syscall::per<sc::SyscallId::recvfrom>, syscall::per<sc::SyscallId::ioctl>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

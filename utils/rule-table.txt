@@ -1542,6 +1542,10 @@ witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::
 # of its own would append to a poisoned file.
 witness <fixy/os/Fs.h> private | fixy::fs::DurableLog | fixy::fs::DurableLog{forge::rvalue<fixy::fs::FileOf<fixy::atom::fs::mode<fixy::fs::open_mode::WriteAppend>>>(), fixy::fs::FileIdentity{}}
 witness <fixy/os/Socket.h> deleted | fixy::net::SocketDoor | fixy::net::SocketDoor{}
+# The key of shutdown with no context comes only from the end of the write
+# half of a stream socket, whose end policy takes the number alone.  No
+# object of its source exists, and its one friend is ShutDownAndClose::end_.
+witness <fixy/os/Socket.h> deleted | fixy::net::detail::ShutDownKey | fixy::net::detail::ShutDownKey{}
 witness <fixy/os/Time.h> deleted | fixy::time::PtpDeviceDoor | fixy::time::PtpDeviceDoor{}
 witness <fixy/os/PerfEvent.h> deleted | fixy::perf::PerfEventDoor | fixy::perf::PerfEventDoor{}
 

@@ -1412,6 +1412,11 @@
       "constructor": "(?<!~)\\bMonotonic\\("
     },
     {
+      "name": "neg_witness_net_detail_shutdownkey_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bShutDownKey\\("
+    },
+    {
       "name": "neg_witness_net_foreignsocketref_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bForeignSocketRef\\("
@@ -3531,6 +3536,10 @@
     },
     {
       "type": "fixy::net::SocketDoor",
+      "header": "fixy/os/Socket.h"
+    },
+    {
+      "type": "fixy::net::detail::ShutDownKey",
       "header": "fixy/os/Socket.h"
     },
     {

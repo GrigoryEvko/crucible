@@ -434,7 +434,7 @@ packet_of_receive(::fixy::net::TimestampedReceive<::fixy::View<std::byte>> const
 // Turns on the receive stamps of a socket: the software stamp of the
 // kernel, and the raw stamp of the hardware clock of the NIC.
 template <::foundation::effects::IsExecCtx Ctx>
-    requires ::fixy::net::CtxFitsSocketCall<Ctx>
+    requires ::fixy::net::CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PtpError> enable_socket_timestamping(Ctx const& ctx,
                                                                                 cntp::SocketFd socket) noexcept {
     return ::fixy::net::set_socket_timestamping(ctx, socket).map_err([](::foundation::os::Errno) noexcept {
@@ -446,7 +446,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // received packet.  The kernel needs CAP_NET_ADMIN for the call, and a NIC
 // with no hardware clock refuses it.
 template <::foundation::effects::IsExecCtx Ctx>
-    requires ::fixy::net::CtxFitsSocketCall<Ctx>
+    requires ::fixy::net::CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::ioctl>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PtpError>
 configure_hardware_timestamping(Ctx const& ctx, cntp::SocketFd control_socket, cntp::NicInterfaceName iface) noexcept {
     return ::fixy::net::set_hardware_timestamping(ctx, control_socket, iface.view())
@@ -457,7 +457,7 @@ configure_hardware_timestamping(Ctx const& ctx, cntp::SocketFd control_socket, c
 // socket with no datagram gives RecvFailed.  The payload of the packet
 // borrows buffer.
 template <::foundation::effects::IsExecCtx Ctx>
-    requires ::fixy::net::CtxFitsSocketCall<Ctx>
+    requires ::fixy::net::CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::recvmsg>
 [[nodiscard]] ::fixy::Result<TimestampedPacket, PtpError>
 recv_with_hw_timestamp(Ctx const& ctx, cntp::SocketFd socket, ::fixy::View<std::byte> buffer) noexcept {
     using Received = ::fixy::Result<TimestampedPacket, PtpError>;

@@ -18,6 +18,8 @@
 //   file of fixy/os/Socket.h compares each word, each size and each offset
 //   with those headers.
 
+#include <fixy/atoms/Syscall.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -265,11 +267,16 @@ read_timestamp_control_(::foundation::core::View<std::byte const> control) noexc
     return found;
 }
 
+// The keys of the calls of the socket door (fixy/os/GrantKey.h).  Each door of
+// fixy/os/Socket.h mints the keys of its calls from its context.
+template <::fixy::atom::syscall::SyscallId Call>
+using SocketKey = ::fixy::GrantKey<Call>;
+
 // Opens a socket of domain, type and protocol with socket_close_on_exec_flag
 // in its type, and gives its descriptor.  The kernel answers socket(2) at
 // once, so the call does not wait.
-[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno> open_socket_(int domain, int type,
-                                                                                    int protocol) noexcept;
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+open_socket_(SocketKey<::fixy::atom::syscall::SyscallId::socket> key, int domain, int type, int protocol) noexcept;
 
 // The two descriptors of a pair of connected sockets, in the order that
 // socketpair(2) writes them.
@@ -282,48 +289,57 @@ struct SocketPairNumbers final {
 // socket_close_on_exec_flag in its type, and gives their two descriptors.  The
 // kernel answers socketpair(2) at once, so the call does not wait.
 [[nodiscard]] ::foundation::core::Result<SocketPairNumbers, ::foundation::os::Errno>
-open_socket_pair_(int domain, int type, int protocol) noexcept;
+open_socket_pair_(SocketKey<::fixy::atom::syscall::SyscallId::socketpair> key, int domain, int type,
+                  int protocol) noexcept;
 
 // Ends the write direction of socket (shutdown with SHUT_WR), so the peer
 // reads the end of the stream.  The kernel answers at once.  A socket with no
 // connection gives ENOTCONN.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-shut_down_writes_(::foundation::os::OpenNumber socket) noexcept;
+shut_down_writes_(SocketKey<::fixy::atom::syscall::SyscallId::shutdown> key,
+                  ::foundation::os::OpenNumber socket) noexcept;
 
 // Sets the TCP option option of socket to the size bytes at value.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_tcp_option_(::foundation::os::OpenNumber socket, TcpOption option, void const* value, std::uint32_t size) noexcept;
+set_tcp_option_(SocketKey<::fixy::atom::syscall::SyscallId::setsockopt> key, ::foundation::os::OpenNumber socket,
+                TcpOption option, void const* value, std::uint32_t size) noexcept;
 
 // Reads the TCP option option of socket into the capacity bytes at value,
 // and gives the count of the bytes that the kernel wrote.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_tcp_option_(::foundation::os::OpenNumber socket, TcpOption option, void* value, std::uint32_t capacity) noexcept;
+read_tcp_option_(SocketKey<::fixy::atom::syscall::SyscallId::getsockopt> key, ::foundation::os::OpenNumber socket,
+                 TcpOption option, void* value, std::uint32_t capacity) noexcept;
 
 // Sets the option name of level of socket to the size bytes at value.
 // fixy/os/Socket.h gives level and name from the kernel words above.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_option_(::foundation::os::OpenNumber socket, int level, int name, void const* value, std::uint32_t size) noexcept;
+set_option_(SocketKey<::fixy::atom::syscall::SyscallId::setsockopt> key, ::foundation::os::OpenNumber socket, int level,
+            int name, void const* value, std::uint32_t size) noexcept;
 
 // Binds socket to the size bytes of the address at address.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-bind_address_(::foundation::os::OpenNumber socket, void const* address, std::uint32_t size) noexcept;
+bind_address_(SocketKey<::fixy::atom::syscall::SyscallId::bind> key, ::foundation::os::OpenNumber socket,
+              void const* address, std::uint32_t size) noexcept;
 
 // Sends the count bytes at first with the given flags and send_no_signal_flag,
 // and gives the count that the kernel took (sendto with no address).
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-send_with_flags_(::foundation::os::OpenNumber socket, void const* first, std::size_t count, int flags) noexcept;
+send_with_flags_(SocketKey<::fixy::atom::syscall::SyscallId::sendto> key, ::foundation::os::OpenNumber socket,
+                 void const* first, std::size_t count, int flags) noexcept;
 
 // Receives at most count bytes at first with the given flags, and gives the
 // count of the bytes (recvfrom with no address).
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-receive_with_flags_(::foundation::os::OpenNumber socket, void* first, std::size_t count, int flags) noexcept;
+receive_with_flags_(SocketKey<::fixy::atom::syscall::SyscallId::recvfrom> key, ::foundation::os::OpenNumber socket,
+                    void* first, std::size_t count, int flags) noexcept;
 
 // Sets the hardware stamps of the NIC of the interface interface_name
 // (SIOCSHWTSTAMP with HWTSTAMP_TX_ON and HWTSTAMP_FILTER_ALL).  A name of
 // interface_name_capacity characters or more gives ENAMETOOLONG and makes no
 // system call.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_hardware_timestamping_(::foundation::os::OpenNumber socket, ::foundation::core::TextView interface_name) noexcept;
+set_hardware_timestamping_(SocketKey<::fixy::atom::syscall::SyscallId::ioctl> key, ::foundation::os::OpenNumber socket,
+                           ::foundation::core::TextView interface_name) noexcept;
 
 // One receive of receive_with_timestamps_: the count of the bytes that the
 // kernel wrote at first, and the stamps of the control data.  The doors of
@@ -336,6 +352,7 @@ struct TimestampedCount final {
 // Receives at most count bytes at first with the given flags, and reads the
 // stamps of the control data (recvmsg with one buffer and no address).
 [[nodiscard]] ::foundation::core::Result<TimestampedCount, ::foundation::os::Errno>
-receive_with_timestamps_(::foundation::os::OpenNumber socket, void* first, std::size_t count, int flags) noexcept;
+receive_with_timestamps_(SocketKey<::fixy::atom::syscall::SyscallId::recvmsg> key, ::foundation::os::OpenNumber socket,
+                         void* first, std::size_t count, int flags) noexcept;
 
 }  // namespace fixy::net::detail

@@ -372,6 +372,38 @@ filled_part_(::foundation::core::ViewMut<std::byte, Brand, Extent>&& buffer,
         [](::foundation::os::Errno error) noexcept -> Filled { return ::foundation::core::err(error); });
 }
 
+// The end of a number of the write half of a stream socket that no door
+// ended: the end of the write direction of the socket, so the peer reads the
+// end of the stream, and the close.  A socket with no connection refuses the
+// shutdown, and the close follows.  The owner of the number calls it with the
+// number alone, so it takes the key of shutdown from ShutDownKey.
+struct ShutDownAndClose final {
+    static void end_(int descriptor) noexcept;
+};
+
+// The one source of the key of shutdown with no context.  A write half comes
+// only from the split of a stream socket of a frame, after a mint of the
+// socket that took the keys of its context, and its end policy takes the
+// number alone.  GrantKey of fixy/os/GrantKey.h names this class as a
+// friend, and the class makes only that key.  Its one friend is
+// ShutDownAndClose::end_.  No object of the class exists.
+class ShutDownKey final : ::foundation::NoObject<ShutDownKey> {
+    friend void ShutDownAndClose::end_(int descriptor) noexcept;
+
+    [[nodiscard]] static constexpr SocketKey<::fixy::atom::syscall::SyscallId::shutdown> make_() noexcept {
+        return SocketKey<::fixy::atom::syscall::SyscallId::shutdown>{};
+    }
+};
+
+inline void ShutDownAndClose::end_(int descriptor) noexcept {
+    SocketKey<::fixy::atom::syscall::SyscallId::shutdown> const key = ShutDownKey::make_();
+    static_cast<void>(
+        ::foundation::os::OpenNumber::admit(descriptor).and_then([key](::foundation::os::OpenNumber number) noexcept {
+            return shut_down_writes_(key, number);
+        }));
+    ::fixy::fs::detail::close_owned_descriptor_(descriptor);
+}
+
 }  // namespace detail
 
 // Halves of a stream
@@ -550,25 +582,14 @@ template <class Kind, ::fixy::os::RightSet Rights, class Brand>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::owns_by_number{}]]
     StreamWriteHalf final {
-    // The end of a number that no door ended: the end of the write direction
-    // of the socket, so the peer reads the end of the stream, and the close.
-    // A socket with no connection refuses the shutdown, and the close follows.
-    struct ShutDownAndClose final {
-        static void end_(int descriptor) noexcept {
-            static_cast<void>(::foundation::os::OpenNumber::admit(descriptor)
-                                  .and_then([](::foundation::os::OpenNumber number) noexcept {
-                                      return detail::shut_down_writes_(number);
-                                  }));
-            ::fixy::fs::detail::close_owned_descriptor_(descriptor);
-        }
-    };
-
-    // The number of the duplicate, or -1 for a half that a move emptied.
-    ::fixy::os::detail::OwnedNumber<ShutDownAndClose> descriptor_{};
+    // The number of the duplicate, or -1 for a half that a move emptied.  Its
+    // end is detail::ShutDownAndClose.
+    ::fixy::os::detail::OwnedNumber<detail::ShutDownAndClose> descriptor_{};
     // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    [[nodiscard]] explicit StreamWriteHalf(int descriptor) noexcept : descriptor_{ShutDownAndClose{}, descriptor} {}
+    [[nodiscard]] explicit StreamWriteHalf(int descriptor) noexcept
+        : descriptor_{detail::ShutDownAndClose{}, descriptor} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
     [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
@@ -585,7 +606,7 @@ public:
     // The end of a number that a transit carried and that did not arrive: the
     // end of the write direction and the close.  Only a transit has the key.
     static void end_number_(::fixy::os::TransitKey, int descriptor) noexcept {
-        if (descriptor >= 0) ShutDownAndClose::end_(descriptor);
+        if (descriptor >= 0) detail::ShutDownAndClose::end_(descriptor);
     }
 
     using kind_type = Kind;
@@ -874,10 +895,10 @@ private:
     // gives the error of the kernel on failure and no handle.
     template <MappedSocketKind Kind>
     [[nodiscard]] static ::foundation::core::Result<Linear<SocketHandle<Kind>>, ::foundation::os::Errno>
-    open_() noexcept {
+    open_(detail::SocketKey<::fixy::atom::syscall::SyscallId::socket> key) noexcept {
         constexpr detail::socket_triple triple = socket_triple_of(^^Kind);
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
-            detail::open_socket_(triple.domain, triple.type, triple.protocol),
+            detail::open_socket_(key, triple.domain, triple.type, triple.protocol),
             [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> opened) noexcept {
                 return mint_linear<SocketHandle<Kind>>(SocketHandle<Kind>{std::move(opened)});
             });
@@ -886,10 +907,11 @@ private:
     // The pair door of src/fixy/os/Socket.cpp adds SOCK_CLOEXEC to the type of
     // the two ends.  It gives the error of the kernel on failure and no handle.
     template <PairedSocketKind Kind>
-    [[nodiscard]] static ::foundation::core::Result<SocketPair<Kind>, ::foundation::os::Errno> open_pair_() noexcept {
+    [[nodiscard]] static ::foundation::core::Result<SocketPair<Kind>, ::foundation::os::Errno>
+    open_pair_(detail::SocketKey<::fixy::atom::syscall::SyscallId::socketpair> key) noexcept {
         using Opened = ::foundation::core::Result<SocketPair<Kind>, ::foundation::os::Errno>;
         constexpr detail::socket_triple triple = socket_triple_of(^^Kind);
-        return detail::open_socket_pair_(triple.domain, triple.type, triple.protocol)
+        return detail::open_socket_pair_(key, triple.domain, triple.type, triple.protocol)
             .match([](detail::SocketPairNumbers numbers) noexcept -> Opened { return own_pair_<Kind>(numbers); },
                    [](::foundation::os::Errno error) noexcept -> Opened { return ::foundation::core::err(error); });
     }
@@ -927,8 +949,8 @@ private:
 template <typename Kind, eff::IsExecCtx Ctx>
     requires CtxFitsSocketMint<Ctx, Kind>
 [[nodiscard]] inline ::foundation::core::Result<Linear<SocketHandle<Kind>>, ::foundation::os::Errno>
-mint_socket(Ctx const&) noexcept {
-    return SocketDoor::open_<Kind>();
+mint_socket(Ctx const& ctx) noexcept {
+    return SocketDoor::open_<Kind>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::socket>(ctx));
 }
 
 namespace detail {
@@ -992,8 +1014,8 @@ void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
 template <typename Kind, eff::IsExecCtx Ctx>
     requires CtxFitsSocketPairMint<Ctx, Kind>
 [[nodiscard]] inline ::foundation::core::Result<SocketPair<Kind>, ::foundation::os::Errno>
-mint_socket_pair(Ctx const&) noexcept {
-    return SocketDoor::open_pair_<Kind>();
+mint_socket_pair(Ctx const& ctx) noexcept {
+    return SocketDoor::open_pair_<Kind>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::socketpair>(ctx));
 }
 
 // Socket calls
@@ -1009,14 +1031,12 @@ mint_socket_pair(Ctx const&) noexcept {
 //   the send returns, and the receive of a dump makes its next part.  A
 //   receive with no bytes gives eagain.  The door adds MSG_NOSIGNAL to each
 //   send, so a send to a socket with no connection gives epipe and raises no
-//   SIGPIPE.  Each call takes a context that admits the row of the network
-//   family of the syscall catalog.
+//   SIGPIPE.  Each call takes a context that admits the row of each system
+//   call of the door, whose key the door mints.  A read of an option and a
+//   receive lift Nondet, and a set, a bind and a send do not.
 
-using socket_call_row_t =
-    eff::lift_row_t<::fixy::atom::syscall::family<::fixy::atom::syscall::SyscallFamily::NetworkIo>>;
-
-template <typename Ctx>
-concept CtxFitsSocketCall = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, socket_call_row_t>;
+template <typename Ctx, ::fixy::atom::syscall::SyscallId... Calls>
+concept CtxFitsSocketCall = eff::IsExecCtx<Ctx> && (::fixy::ContextAdmitsCall<Calls, Ctx> && ...);
 
 // The longest name of a congestion control of the kernel, with no zero
 // (TCP_CA_NAME_MAX of the kernel, less one).
@@ -1042,27 +1062,31 @@ struct NetlinkAddress final {
 // first zero, so it would set a shorter name.  The name comes from the
 // caller, so the one append of the path checks it at this door.
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
+          && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_tcp_congestion(Ctx const&, Borrow socket, ::foundation::core::TextView name) noexcept {
+set_tcp_congestion(Ctx const& ctx, Borrow socket, ::foundation::core::TextView name) noexcept {
     ::foundation::os::PathText<congestion_name_bytes> bytes{};
     CRUCIBLE_TRY(_, bytes.append(name));
     // The option takes the characters and the zero after them.
     ::foundation::core::TextView const characters = bytes.c_text().view();
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    return detail::set_tcp_option_(number, TcpOption::congestion, ::foundation::core::detail::text_first_(characters),
+    return detail::set_tcp_option_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::setsockopt>(ctx), number,
+                                   TcpOption::congestion, ::foundation::core::detail::text_first_(characters),
                                    static_cast<std::uint32_t>(characters.size() + 1));
 }
 
 // The name of the congestion control of a TCP socket (TCP_CONGESTION).
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::getsockopt>
+          && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::FixedText<congestion_name_bytes>,
                                                 ::foundation::os::Errno>
-read_tcp_congestion(Ctx const&, Borrow socket) noexcept {
+read_tcp_congestion(Ctx const& ctx, Borrow socket) noexcept {
     char bytes[congestion_name_bytes + 1]{};
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    return detail::read_tcp_option_(number, TcpOption::congestion, bytes, sizeof(bytes))
+    return detail::read_tcp_option_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getsockopt>(ctx), number,
+                                    TcpOption::congestion, bytes, sizeof(bytes))
         .and_then([&bytes](std::size_t length) noexcept {
             using Name = ::foundation::core::FixedText<congestion_name_bytes>;
             std::size_t count = 0;
@@ -1086,15 +1110,17 @@ read_tcp_congestion(Ctx const&, Borrow socket) noexcept {
 // (TcpOption::congestion_info), reads into a run of its size, and a kernel
 // with a shorter struct writes fewer bytes.
 template <eff::IsExecCtx Ctx, typename Borrow, class Brand, std::size_t Extent>
-    requires CtxFitsSocketCall<Ctx> && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::getsockopt>
+          && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ViewMut<std::byte, Brand>, ::foundation::os::Errno>
-read_tcp_option(Ctx const&, Borrow socket, TcpOption option,
+read_tcp_option(Ctx const& ctx, Borrow socket, TcpOption option,
                 ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer) noexcept {
     std::size_t const size = buffer.size();
     std::uint32_t const capacity = size < 0xFFFFFFFFU ? static_cast<std::uint32_t>(size) : 0xFFFFFFFFU;
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    ::foundation::core::Result<std::size_t, ::foundation::os::Errno> const read = detail::read_tcp_option_(
-        number, option, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), capacity);
+    ::foundation::core::Result<std::size_t, ::foundation::os::Errno> const read =
+        detail::read_tcp_option_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getsockopt>(ctx), number,
+                                 option, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), capacity);
     return detail::filled_part_(std::move(buffer), read);
 }
 
@@ -1109,50 +1135,56 @@ using PacingRate = ::foundation::core::Quantity<::foundation::core::unit::BytePe
 // Sets the least retransmission timeout of a TCP socket (TCP_RTO_MIN_US).  A
 // kernel with no such option gives enoprotoopt.
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
+          && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_tcp_rto_min(Ctx const&, Borrow socket, RetransmitTimeout timeout) noexcept {
+set_tcp_rto_min(Ctx const& ctx, Borrow socket, RetransmitTimeout timeout) noexcept {
     std::uint32_t const microseconds = timeout.raw();
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    return detail::set_tcp_option_(number, TcpOption::rto_min_us, &microseconds, sizeof(microseconds));
+    return detail::set_tcp_option_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::setsockopt>(ctx), number,
+                                   TcpOption::rto_min_us, &microseconds, sizeof(microseconds));
 }
 
 // Sets the largest pacing rate of a socket (SO_MAX_PACING_RATE).
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
+          && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_max_pacing_rate(Ctx const&, Borrow socket, PacingRate rate) noexcept {
+set_max_pacing_rate(Ctx const& ctx, Borrow socket, PacingRate rate) noexcept {
     std::uint64_t const bytes_per_second = rate.raw();
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    return detail::set_option_(number, detail::socket_level, detail::max_pacing_rate_option, &bytes_per_second,
+    return detail::set_option_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::setsockopt>(ctx), number,
+                               detail::socket_level, detail::max_pacing_rate_option, &bytes_per_second,
                                sizeof(bytes_per_second));
 }
 
-// A socket call that needs the rights Needed of a socket with the rights
-// Held.
-template <typename Ctx, ::fixy::os::RightSet Held, ::fixy::os::RightSet Needed>
-concept CtxFitsSocketCallWith = CtxFitsSocketCall<Ctx> && ::fixy::os::HoldsRights<Held, Needed>;
+// A socket call of the system call Call that needs the rights Needed of a
+// socket with the rights Held.
+template <typename Ctx, ::fixy::atom::syscall::SyscallId Call, ::fixy::os::RightSet Held, ::fixy::os::RightSet Needed>
+concept CtxFitsSocketCallWith = CtxFitsSocketCall<Ctx, Call> && ::fixy::os::HoldsRights<Held, Needed>;
 
 // Binds a netlink socket to a port that the kernel gives, with no group.
 // Two threads of one process then get the replies of their own requests.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsSocketCall<Ctx>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::bind>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-bind_netlink(Ctx const&, SocketRef<socket_kind::NetlinkRoute, Rights> socket) noexcept {
+bind_netlink(Ctx const& ctx, SocketRef<socket_kind::NetlinkRoute, Rights> socket) noexcept {
     detail::NetlinkAddress const address{};
     CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(socket));
-    return detail::bind_address_(number, &address, sizeof(address));
+    return detail::bind_address_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bind>(ctx), number, &address,
+                                 sizeof(address));
 }
 
 // Sends the bytes of buffer, and gives the count that the kernel took.  A
 // socket with no connection gives epipe, and the process gets no SIGPIPE.
 template <typename Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsSocketCallWith<Ctx, Rights, ::fixy::os::RightSet::write>
+    requires CtxFitsSocketCallWith<Ctx, ::fixy::atom::syscall::SyscallId::sendto, Rights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-send_bytes(Ctx const&, SocketRef<Kind, Rights> socket, ::foundation::core::View<std::byte const> buffer) noexcept {
+send_bytes(Ctx const& ctx, SocketRef<Kind, Rights> socket, ::foundation::core::View<std::byte const> buffer) noexcept {
     CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(socket));
-    return detail::send_with_flags_(number, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
-                                    buffer.size(), detail::no_wait_flag);
+    return detail::send_with_flags_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sendto>(ctx), number,
+                                    first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(),
+                                    detail::no_wait_flag);
 }
 
 // Receives the bytes that the socket holds into the run of a frame, at most
@@ -1163,13 +1195,14 @@ send_bytes(Ctx const&, SocketRef<Kind, Rights> socket, ::foundation::core::View<
 // that bound with one compare.  It does not wait: a socket with no bytes
 // gives eagain.
 template <typename Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::size_t Extent>
-    requires CtxFitsSocketCallWith<Ctx, Rights, ::fixy::os::RightSet::read>
+    requires CtxFitsSocketCallWith<Ctx, ::fixy::atom::syscall::SyscallId::recvfrom, Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ViewMut<std::byte, Brand>, ::foundation::os::Errno>
-receive_bytes(Ctx const&, SocketRef<Kind, Rights> socket,
+receive_bytes(Ctx const& ctx, SocketRef<Kind, Rights> socket,
               ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer) noexcept {
     CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(socket));
     ::foundation::core::Result<std::size_t, ::foundation::os::Errno> const received = detail::receive_with_flags_(
-        number, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(), detail::no_wait_flag);
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::recvfrom>(ctx), number,
+        first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(), detail::no_wait_flag);
     return detail::filled_part_(std::move(buffer), received);
 }
 
@@ -1182,12 +1215,14 @@ inline constexpr std::size_t interface_name_bytes = detail::interface_name_capac
 // when the NIC takes one.  receive_with_timestamps gives the stamps of each
 // datagram.
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
+          && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_socket_timestamping(Ctx const&, Borrow socket) noexcept {
+set_socket_timestamping(Ctx const& ctx, Borrow socket) noexcept {
     std::uint32_t const flags = detail::receive_timestamping_flags;
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    return detail::set_option_(number, detail::socket_level, detail::timestamping_option, &flags, sizeof(flags));
+    return detail::set_option_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::setsockopt>(ctx), number,
+                               detail::socket_level, detail::timestamping_option, &flags, sizeof(flags));
 }
 
 // Turns on the hardware stamps of the NIC of the network interface
@@ -1196,11 +1231,13 @@ set_socket_timestamping(Ctx const&, Borrow socket) noexcept {
 // with no hardware clock refuses it.  A name of more than
 // interface_name_bytes characters gives enametoolong.
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::ioctl>
+          && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_hardware_timestamping(Ctx const&, Borrow socket, ::foundation::core::TextView interface_name) noexcept {
+set_hardware_timestamping(Ctx const& ctx, Borrow socket, ::foundation::core::TextView interface_name) noexcept {
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
-    return detail::set_hardware_timestamping_(number, interface_name);
+    return detail::set_hardware_timestamping_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::ioctl>(ctx),
+                                              number, interface_name);
 }
 
 // Receives one datagram into buffer with the stamps of its control data
@@ -1212,16 +1249,18 @@ set_hardware_timestamping(Ctx const&, Borrow socket, ::foundation::core::TextVie
 // This form takes a plain View that no frame lends, such as the View of an
 // arena run.
 template <eff::IsExecCtx Ctx, typename Borrow>
-    requires CtxFitsSocketCall<Ctx> && SocketBorrowWith<Borrow, ::fixy::os::RightSet::read>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::recvmsg>
+          && SocketBorrowWith<Borrow, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<TimestampedReceive<::foundation::core::View<std::byte>>,
                                                 ::foundation::os::Errno>
-receive_with_timestamps(Ctx const&, Borrow socket, ::foundation::core::View<std::byte> buffer) noexcept {
+receive_with_timestamps(Ctx const& ctx, Borrow socket, ::foundation::core::View<std::byte> buffer) noexcept {
     using Received =
         ::foundation::core::Result<TimestampedReceive<::foundation::core::View<std::byte>>, ::foundation::os::Errno>;
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
     ::foundation::core::Result<detail::TimestampedCount, ::foundation::os::Errno> const received =
-        detail::receive_with_timestamps_(number, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
-                                         buffer.size(), detail::no_wait_flag);
+        detail::receive_with_timestamps_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::recvmsg>(ctx), number,
+                                         first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(),
+                                         detail::no_wait_flag);
     return received.match(
         [buffer](detail::TimestampedCount const& counted) noexcept -> Received {
             return TimestampedReceive<::foundation::core::View<std::byte>>{
@@ -1237,17 +1276,19 @@ receive_with_timestamps(Ctx const&, Borrow socket, ::foundation::core::View<std:
 // The door takes the ViewMut of the frame by value, as fill does, so the
 // receive is the one writer of the run.
 template <eff::IsExecCtx Ctx, typename Borrow, class Brand, std::size_t Extent>
-    requires CtxFitsSocketCall<Ctx> && SocketBorrowWith<Borrow, ::fixy::os::RightSet::read>
+    requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::recvmsg>
+          && SocketBorrowWith<Borrow, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<TimestampedReceive<::foundation::core::ViewMut<std::byte, Brand>>,
                                                 ::foundation::os::Errno>
-receive_with_timestamps(Ctx const&, Borrow socket,
+receive_with_timestamps(Ctx const& ctx, Borrow socket,
                         ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer) noexcept {
     using Payload = ::foundation::core::ViewMut<std::byte, Brand>;
     using Received = ::foundation::core::Result<TimestampedReceive<Payload>, ::foundation::os::Errno>;
     CRUCIBLE_TRY(number, detail::socket_number_of(socket));
     ::foundation::core::Result<detail::TimestampedCount, ::foundation::os::Errno> const received =
-        detail::receive_with_timestamps_(number, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
-                                         buffer.size(), detail::no_wait_flag);
+        detail::receive_with_timestamps_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::recvmsg>(ctx), number,
+                                         first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(),
+                                         detail::no_wait_flag);
     return received.match(
         [run = std::move(buffer)](detail::TimestampedCount const& counted) mutable noexcept -> Received {
             return TimestampedReceive<Payload>{
