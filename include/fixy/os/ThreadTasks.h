@@ -944,18 +944,18 @@ run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::
         frame_run_(::foundation::core::ThreadTasksFrameKeyDoor::key_(), frames);
     ::foundation::core::View<detail::thread_task, Bound> const task_run =
         frame_run_(::foundation::core::ThreadTasksFrameKeyDoor::key_(), tasks);
+    // Each slot is below Bound, so its index fits the 32 bits of a BesideIndex.
+    static_assert(Bound <= (std::size_t{1} << 32), "run_beside_each: the index of a thread fits in 32 bits");
     for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
         if (slot.raw() >= count.raw()) break;
-        BesideIndex const index{::foundation::core::narrow<std::uint32_t>(slot.raw())
-                                    .expect("run_beside_each: the index of a thread fits in 32 bits")};
+        BesideIndex const index{static_cast<std::uint32_t>(slot.raw())};
         frame_run.at(slot) = detail::beside_each_frame_<Body>{&body, index};
         task_run.at(slot) = detail::thread_task{::foundation::core::mint_erased_address(frame_run.at(slot)),
                                                 &detail::run_beside_each_body_<Body>};
     }
-    // The first count tasks.  An index of the bound is below the bound, so the
-    // window always fits.
-    ::foundation::core::View<detail::thread_task> const started_tasks =
-        task_run.window(0, count.raw()).expect("an index of the bound is below the count of the frame");
+    // The first count tasks.  The count is an index of the bound, so the
+    // prefix of the run of Bound tasks holds them with no check.
+    ::foundation::core::View<detail::thread_task> const started_tasks = task_run.prefix(count);
     // The start keeps a test and an expect.  A fixture refuses the body with
     // the static_assert above, and GCC then goes on in this body with the
     // reflected constraints of Option and Result spoiled.  A loop over the

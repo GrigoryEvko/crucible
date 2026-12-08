@@ -177,6 +177,15 @@ static_assert(single_view().prefix_up_to(dynamic_extent).size() == 1);
 static_assert(View<int const>{}.prefix_up_to(5).size() == 0);
 static_assert(sum_of(detail::view_of_object_(single_value).prefix_up_to(4)) == 7, "a View of a fixed extent too");
 
+// prefix of an index of the extent plus one: each count from zero to the
+// extent, with no check.  A View of the dynamic extent has no such door.
+static_assert(detail::view_of_object_(single_value).prefix(index<0>()).size() == 0);
+static_assert(sum_of(detail::view_of_object_(single_value).prefix(index<1>())) == 7);
+template <class Viewed>
+concept TakesIndexPrefix = requires(Viewed viewed) { viewed.prefix(index<0>()); };
+static_assert(TakesIndexPrefix<View<int const, 1>>);
+static_assert(!TakesIndexPrefix<View<int const>>);
+
 // suffix_after is the rest of prefix_up_to, and it is total too: a count at or
 // past the size gives the empty View at the end.
 static_assert(sum_of(single_view().suffix_after(0)) == 7);

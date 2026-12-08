@@ -1187,6 +1187,17 @@ public:
         return View<T, Count>{first_};
     }
 
+    // The first count elements of a View of a fixed extent, where count is an
+    // index of the extent plus one.  The type proves them inside the View, so
+    // the prefix has no check and no Option.  The result is a View<T>, as for
+    // prefix_up_to.  Fixed is Extent.  It is a parameter of the template, so a
+    // View of the dynamic extent does not form the type of the count.
+    template <std::size_t Fixed = Extent>
+        requires(Fixed == Extent && Extent != dynamic_extent)
+    [[nodiscard]] constexpr auto prefix(Index<Fixed + 1> count) const noexcept {
+        return View<T>{first_, count.raw()};
+    }
+
     // The last Count elements of a View of a fixed extent, with no check, as
     // for prefix().
     template <std::size_t Count>
