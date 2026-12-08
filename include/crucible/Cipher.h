@@ -505,7 +505,7 @@ public:
     template <typename Ctx>
         requires ::crucible::CtxFitsCipherPersistence<Ctx>
     [[nodiscard]] CommitResult record_event(Ctx const& ctx, OpenView const& view, ContentHash content_hash,
-                                            uint64_t step_id) {
+                                            ::fixy::session::StepId step_id) {
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         return advance_head(file_ctx_(ctx), view, content_hash, step_id);
     }
@@ -555,7 +555,7 @@ public:
         return load_session_events_(file_ctx_(ctx), view, a, session, from_step);
     }
 
-    [[nodiscard]] ContentHash hash_at_step(OpenView const&, uint64_t step_id) const;
+    [[nodiscard]] ContentHash hash_at_step(OpenView const&, ::fixy::session::StepId step_id) const;
 
     [[nodiscard]] ContentHash head() const { return head_; }
     [[nodiscard]] bool empty() const { return !head_; }
@@ -686,7 +686,7 @@ private:
     // of commits_, and the in-memory event and the log line each hold that
     // place.
     [[nodiscard]] CommitResult advance_head(FileCtx const& file_ctx, OpenView const&, ContentHash content_hash,
-                                            uint64_t step_id);
+                                            ::fixy::session::StepId step_id);
 
     [[nodiscard]] PersistResult persist_session_events_(FileCtx const& file_ctx, OpenView const&,
                                                         ::foundation::effects::Alloc allocation,

@@ -21,6 +21,7 @@ namespace {
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
+using StepId = ::fixy::session::StepId;
 
 }  // namespace
 
@@ -80,7 +81,7 @@ static crucible::DagRef<crucible::RegionNode> make_test_region(::fixy::BumpArena
 
 // Commits a head and requires that the commit happened.
 static void commit_head(crucible::Cipher& cipher, crucible::Cipher::OpenView const& view, crucible::ContentHash hash,
-                        std::uint64_t step) {
+                        StepId step) {
     const auto committed = cipher.record_event(store_ctx(), view, hash, step);
     CRUCIBLE_TEST_ASSERT(kTest, committed.is_ok() && "record_event must commit when the writes pass");
 }
@@ -421,7 +422,7 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
         auto first_run = open_cipher_under(root, ::fixy::TextView{"steps"});
         auto first_ov = first_run.mint_open_view(store_ctx());
         for (std::uint64_t step = 1; step <= 10; ++step) {
-            commit_head(first_run, first_ov, crucible::ContentHash{0x5700000000000000ULL + step}, step);
+            commit_head(first_run, first_ov, crucible::ContentHash{0x5700000000000000ULL + step}, StepId{step});
         }
     }
     auto second_run = open_cipher_under(root, ::fixy::TextView{"steps"});
@@ -437,7 +438,8 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
                                              const bool is_refused =
                                                  second_run
                                                      .record_event(child_ctx, second_ov,
-                                                                   crucible::ContentHash{0x5800000000000000ULL}, step)
+                                                                   crucible::ContentHash{0x5800000000000000ULL},
+                                                                   StepId{step})
                                                      .is_err();
                                              if (is_refused != is_refusal_expected) {
                                                  ::fixy::fatal("the commit gave another result than the test expects");
@@ -458,15 +460,15 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
     // reopen skips each line whose place does not grow, so its head is the
     // commit of the first child.
     using crucible::Cipher;
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         is_commit_error(second_run.record_event(store_ctx(), second_ov,
-                                                                 crucible::ContentHash{0x5800000000000001ULL}, 1),
-                                         Cipher::CommitError::step_order));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_commit_error(second_run.record_event(store_ctx(), second_ov,
+                                                       crucible::ContentHash{0x5800000000000001ULL}, StepId{1}),
+                               Cipher::CommitError::step_order));
     CRUCIBLE_TEST_ASSERT(kTest, is_commit_error(second_run.record_event(store_ctx(), second_ov,
                                                                         crucible::ContentHash{0x5800000000000002ULL},
-                                                                        Cipher::MAX_COMMIT_STEP + 1),
+                                                                        StepId{Cipher::MAX_COMMIT_STEP + 1}),
                                                 Cipher::CommitError::step_above_limit));
-    commit_head(second_run, second_ov, crucible::ContentHash{0x5800000000000003ULL}, 10);
+    commit_head(second_run, second_ov, crucible::ContentHash{0x5800000000000003ULL}, StepId{10});
     CRUCIBLE_TEST_ASSERT(kTest, second_run.head() == crucible::ContentHash{0x5800000000000003ULL});
     CRUCIBLE_TEST_ASSERT(kTest, second_run.last_committed_step().is_some_and(
                                     [](::fixy::session::StepId step) { return step.raw() == 10; }));
@@ -496,7 +498,8 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
             ::fixy::process::spawn_child(
                 child_ctx,
                 [&cipher, &ov, &child_ctx] noexcept {
-                    if (cipher.record_event(child_ctx, ov, crucible::ContentHash{0x5900000000000003ULL}, 6).is_err()) {
+                    if (cipher.record_event(child_ctx, ov, crucible::ContentHash{0x5900000000000003ULL}, StepId{6})
+                            .is_err()) {
                         ::fixy::fatal("a commit after the last sound step fails");
                     }
                 })
@@ -511,12 +514,12 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, at_ceiling.last_committed_step().is_some_and([](::fixy::session::StepId step) {
         return step.raw() == crucible::Cipher::MAX_COMMIT_STEP;
     }) && "a line at the ceiling is a commit");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         is_commit_error(at_ceiling.record_event(store_ctx(), at_ceiling_ov,
-                                                                 crucible::ContentHash{0x5900000000000005ULL}, 1),
-                                         crucible::Cipher::CommitError::step_order));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_commit_error(at_ceiling.record_event(store_ctx(), at_ceiling_ov,
+                                                       crucible::ContentHash{0x5900000000000005ULL}, StepId{1}),
+                               crucible::Cipher::CommitError::step_order));
     commit_head(at_ceiling, at_ceiling_ov, crucible::ContentHash{0x5900000000000006ULL},
-                crucible::Cipher::MAX_COMMIT_STEP);
+                StepId{crucible::Cipher::MAX_COMMIT_STEP});
 }
 
 // A crash in the middle of an append leaves a torn last record with no
@@ -533,7 +536,7 @@ static void test_commit_after_a_torn_record(::fixy::TextView root) {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_log"});
         auto ov = cipher.mint_open_view(store_ctx());
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == crucible::ContentHash{0x5b00000000000001ULL});
-        commit_head(cipher, ov, crucible::ContentHash{0x5b00000000000002ULL}, 2);
+        commit_head(cipher, ov, crucible::ContentHash{0x5b00000000000002ULL}, StepId{2});
     }
     const crucible::Cipher torn_reopened = open_cipher_under(root, ::fixy::TextView{"torn_log"});
     CRUCIBLE_TEST_ASSERT(kTest, torn_reopened.head() == crucible::ContentHash{0x5b00000000000002ULL}
@@ -544,11 +547,12 @@ static void test_commit_after_a_torn_record(::fixy::TextView root) {
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_digit"});
         auto ov = cipher.mint_open_view(store_ctx());
-        commit_head(cipher, ov, crucible::ContentHash{0x5b00000000000004ULL}, 3);
+        commit_head(cipher, ov, crucible::ContentHash{0x5b00000000000004ULL}, StepId{3});
     }
     auto digit_reopened = open_cipher_under(root, ::fixy::TextView{"torn_digit"});
     auto digit_ov = digit_reopened.mint_open_view(store_ctx());
-    CRUCIBLE_TEST_ASSERT(kTest, digit_reopened.hash_at_step(digit_ov, 5) == crucible::ContentHash{0x5b00000000000004ULL}
+    CRUCIBLE_TEST_ASSERT(kTest, digit_reopened.hash_at_step(digit_ov, StepId{5})
+                                        == crucible::ContentHash{0x5b00000000000004ULL}
                                     && "the commit after a torn digit keeps its step 3");
 }
 
@@ -928,7 +932,7 @@ int main() {
 
         // The log line of the first commit of the store holds the first
         // place, one.
-        commit_head(cipher, ov, expected_hash, 10);
+        commit_head(cipher, ov, expected_hash, StepId{10});
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == expected_hash);
         CRUCIBLE_TEST_ASSERT(kTest, last_log_order(cipher) == 1u);
 
@@ -943,7 +947,7 @@ int main() {
         // still succeeds, because the head names a commit rather than
         // an object that has to be resident.
         const crucible::ContentHash hash2{0xDEADBEEF12345678ULL};
-        commit_head(cipher, ov, hash2, 50);
+        commit_head(cipher, ov, hash2, StepId{50});
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash2);
         CRUCIBLE_TEST_ASSERT(kTest, last_log_order(cipher) == 2u && "the second commit takes the next place");
     }
@@ -958,15 +962,15 @@ int main() {
         const crucible::ContentHash hash2{0xDEADBEEF12345678ULL};
 
         // A step before the first commit has no answer.
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             !cipher.hash_at_step(ov, 0) && "hash_at_step before first commit must return default");
+        CRUCIBLE_TEST_ASSERT(kTest, !cipher.hash_at_step(ov, StepId{0})
+                                        && "hash_at_step before first commit must return default");
 
         // The log holds commits at steps 10 and 50.  A step between or
         // beyond them resolves to the last commit at or before it.
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 10) == expected_hash);
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 30) == expected_hash);
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 50) == hash2);
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 999) == hash2);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{10}) == expected_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{30}) == expected_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{50}) == hash2);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{999}) == hash2);
     }
 
     // Each refusal of a load names its reason.  The files below have hashes
@@ -1091,9 +1095,9 @@ int main() {
         const auto hash =
             cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(make_test_region(dag_arena)));
         CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(hash));
-        commit_head(cipher, ov, hash, 100);
+        commit_head(cipher, ov, hash, StepId{100});
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash);
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 100) == hash);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{100}) == hash);
     }
 
     {
@@ -1132,16 +1136,19 @@ int main() {
 
         auto cipher = open_cipher(dir2.path().view());
         auto ov = cipher.mint_open_view(store_ctx());
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 10) == crucible::ContentHash{0xdeadbeef00000001ULL});
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 40) == crucible::ContentHash{0xdeadbeef00000004ULL});
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             cipher.hash_at_step(ov, StepId{10}) == crucible::ContentHash{0xdeadbeef00000001ULL});
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             cipher.hash_at_step(ov, StepId{40}) == crucible::ContentHash{0xdeadbeef00000004ULL});
         // A writer ends each record with a newline in the same write, so the
         // last line is a record whose append did not end, and it is no commit.
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 50) == crucible::ContentHash{0xdeadbeef00000004ULL}
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{50}) == crucible::ContentHash{0xdeadbeef00000004ULL}
                                         && "a last line with no newline is a torn record");
         // Step 30 falls where a skipped line claimed a commit.  It must
         // resolve back to step 10, which is what shows the bad line was
         // dropped rather than half-parsed.
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, 30) == crucible::ContentHash{0xdeadbeef00000001ULL});
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             cipher.hash_at_step(ov, StepId{30}) == crucible::ContentHash{0xdeadbeef00000001ULL});
     }
 
     // One batch of session events at steps 10 to 19, and one at steps 20

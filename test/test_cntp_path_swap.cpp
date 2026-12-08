@@ -72,10 +72,19 @@ cntp::DeclaredPathSwapPlan make_plan() { return make_plan_for({.flow = 10, .old_
 // plan, so a read that mixes the two plans names paths that no plan named.
 cntp::DeclaredPathSwapPlan make_other_plan() { return make_plan_for({.flow = 11, .old_path = 40, .new_path = 50}); }
 
-[[nodiscard]] bool names_one_declared_plan(std::uint64_t flow_id, std::uint64_t old_path_id,
-                                           std::uint64_t new_path_id) noexcept {
-    return (flow_id == 10 && old_path_id == 20 && new_path_id == 30)
-        || (flow_id == 11 && old_path_id == 40 && new_path_id == 50);
+[[nodiscard]] bool names_one_declared_plan(cntp::PositiveFlowId flow_id, cntp::OldPathId const& old_path,
+                                           cntp::NewPathId const& new_path) noexcept {
+    std::uint64_t const flow = flow_id.value().raw();
+    std::uint64_t const from_path = old_path.value().value().raw();
+    std::uint64_t const to_path = new_path.value().value().raw();
+    return (flow == 10 && from_path == 20 && to_path == 30) || (flow == 11 && from_path == 40 && to_path == 50);
+}
+
+// The event of a sequence number that the ring of the swapper still holds.
+template <class Swapper>
+[[nodiscard]] cntp::PathSwapEvent held_event(Swapper const& swapper, ::fixy::BgLoadCtx const& ctx,
+                                             std::uint64_t sequence) noexcept {
+    return swapper.event_at(ctx, cntp::SwapSequence{sequence}).expect("the ring holds the event");
 }
 
 // A count that each thread of a race adds to.
@@ -154,7 +163,7 @@ void test_state_machine_and_session_resource_transition() {
                                     == ::fixy::some(cntp::SwapError::InvalidTransition));
     CRUCIBLE_TEST_ASSERT(kTest, swapper.complete_receiver(bg, Nanos{50}).err()
                                     == ::fixy::some(cntp::SwapError::InvalidTransition));
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{0});
     CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Stable);
 
     auto plan = make_plan();
@@ -174,10 +183,12 @@ void test_state_machine_and_session_resource_transition() {
     auto swapped = swapper.commit_sender(bg, std::move(old_handle), Wire{.id = 2}, Nanos{400})
                        .expect("the swap is at NewPathFlushing");
     CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Complete);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 4);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.sequence(bg) == 4);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, 3).to == cntp::SwapState::Complete);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, 0).flow_id == 10);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{4});
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.sequence(bg) == cntp::SwapSequence{4});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 4).to.take() == cntp::SwapState::Complete);
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 1).flow_id.value() == cntp::FlowId{10});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 1).at == Nanos{100});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 4).sequence == cntp::SwapSequence{4});
     CRUCIBLE_TEST_ASSERT(kTest, swapped.resource().id == 2);
 
     auto end = std::move(swapped).send(42, send_int);
@@ -314,7 +325,7 @@ void test_refused_commit_gives_the_handle_back() {
         cntp::SwapError::InvalidTransition);
     CRUCIBLE_TEST_ASSERT(kTest, early.id == 3 && early.last == 11);
     CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Stable);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{0});
 
     // The swap passes its deadline.  The commit that finds the deadline
     // passed fails the swap.
@@ -350,7 +361,7 @@ void test_concurrent_complete_receiver_exactly_one_wins() {
     CRUCIBLE_TEST_ASSERT(kTest, swapper.begin_swap(bg, plan, Nanos{100}).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, swapper.receiver_accepts_bidir(bg, Nanos{200}).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, swapper.sender_observed_drain_ack(bg, Nanos{300}).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{3});
 
     RaceCount winners{0};
     RaceCount losers{0};
@@ -389,9 +400,9 @@ void test_concurrent_complete_receiver_exactly_one_wins() {
 
     // One winner is not enough on its own: the log must have gained one
     // event and not one per thread that observed the source state.
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 4);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, 3).from == cntp::SwapState::NewPathFlushing);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, 3).to == cntp::SwapState::Complete);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{4});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 4).from.take() == cntp::SwapState::NewPathFlushing);
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 4).to.take() == cntp::SwapState::Complete);
     CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Complete);
 
     ::fixy::check::pass(kTest, "  test_concurrent_complete_receiver_exactly_one_wins: PASSED\n");
@@ -415,18 +426,18 @@ void test_plan_reader_races_the_writer() {
         do {
             auto const seen = swapper.plan(ctx);
             for (cntp::PathSwapPlan const& plan : seen) {
-                if (!names_one_declared_plan(plan.flow_id().value().raw(), plan.old_path().value().raw(),
-                                             plan.new_path().value().raw())) {
+                if (!names_one_declared_plan(plan.flow_id(), cntp::OldPathId{plan.old_path()},
+                                             cntp::NewPathId{plan.new_path()})) {
                     static_cast<void>(mixed_reads.fetch_add_relaxed(1));
                 }
             }
-            if (swapper.event_count(ctx) > 0) {
-                // The latest event.  The ring holds each event at its
-                // sequence number minus one, modulo the ring size.
-                const auto event = swapper.event_at(ctx, swapper.sequence(ctx) - 1);
+            // The latest event, read with the sequence number of a read
+            // before it.  A transition between the two reads can move the
+            // event out of the ring, and then the read gives no value.
+            auto const latest = swapper.event_at(ctx, swapper.sequence(ctx));
+            for (cntp::PathSwapEvent const& event : latest) {
                 if (!names_one_declared_plan(event.flow_id, event.old_path, event.new_path)
-                    || !cntp::is_valid_path_swap_transition(cntp::SwapFromState{event.from},
-                                                            cntp::SwapToState{event.to})) {
+                    || !cntp::is_valid_path_swap_transition(event.from, event.to)) {
                     static_cast<void>(mixed_reads.fetch_add_relaxed(1));
                 }
             }
@@ -482,11 +493,11 @@ void test_concurrent_begin_swap_keeps_the_winning_plan() {
         run_race(bg, std::move(left), std::move(right), std::move(opener));
         CRUCIBLE_TEST_ASSERT(kTest, winners.load_acquire() == 1);
         cntp::PathSwapPlan const held = swapper.plan(bg).expect("one racer won the swap");
-        CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 1);
-        const auto event = swapper.event_at(bg, 0);
-        CRUCIBLE_TEST_ASSERT(kTest, event.flow_id == held.flow_id().value().raw());
-        CRUCIBLE_TEST_ASSERT(kTest, event.old_path == held.old_path().value().raw());
-        CRUCIBLE_TEST_ASSERT(kTest, event.new_path == held.new_path().value().raw());
+        CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{1});
+        const auto event = held_event(swapper, bg, 1);
+        CRUCIBLE_TEST_ASSERT(kTest, event.flow_id.value() == held.flow_id().value());
+        CRUCIBLE_TEST_ASSERT(kTest, event.old_path.value().value() == held.old_path().value());
+        CRUCIBLE_TEST_ASSERT(kTest, event.new_path.value().value() == held.new_path().value());
     }
 
     ::fixy::check::pass(kTest, "  test_concurrent_begin_swap_keeps_the_winning_plan: PASSED\n");
@@ -499,7 +510,7 @@ void test_invalid_transition_and_timeout() {
     auto swapper = cntp::mint_path_swapper<4>(init);
     CRUCIBLE_TEST_ASSERT(kTest, swapper.sender_observed_drain_ack(bg, Nanos{1}).err()
                                     == ::fixy::some(cntp::SwapError::InvalidTransition));
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{0});
 
     auto plan = make_plan();
     CRUCIBLE_TEST_ASSERT(kTest, swapper.begin_swap(bg, plan, Nanos{10}).is_ok());
@@ -525,6 +536,38 @@ void test_deadline_overflow() {
     CRUCIBLE_TEST_ASSERT(kTest, swapper.plan(bg).is_none());
 
     ::fixy::check::pass(kTest, "  test_deadline_overflow: PASSED\n");
+}
+
+// The read of an event by its sequence number gives a value only for an
+// event that the ring holds: not the sequence zero, not a sequence after the
+// last event, and not an event that a later event replaced in the ring.
+void test_event_at_gives_only_a_held_event() {
+    ::fixy::ColdInitCtx init{fe::testing::init()};
+    ::fixy::BgLoadCtx bg{fe::testing::bg()};
+
+    auto swapper = cntp::mint_path_swapper<2>(init);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, cntp::SwapSequence{0}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, cntp::SwapSequence{1}).is_none());
+
+    auto plan = make_plan();
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.begin_swap(bg, plan, Nanos{100}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.receiver_accepts_bidir(bg, Nanos{200}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.sender_observed_drain_ack(bg, Nanos{300}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.complete_receiver(bg, Nanos{400}).is_ok());
+
+    // Four events in a ring of two: the ring holds the events 3 and 4.
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.sequence(bg) == cntp::SwapSequence{4});
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == ::fixy::ElementCount{2});
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, cntp::SwapSequence{0}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, cntp::SwapSequence{1}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, cntp::SwapSequence{2}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 3).at == Nanos{300});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 3).sequence == cntp::SwapSequence{3});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 4).at == Nanos{400});
+    CRUCIBLE_TEST_ASSERT(kTest, held_event(swapper, bg, 4).to.take() == cntp::SwapState::Complete);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_at(bg, cntp::SwapSequence{5}).is_none());
+
+    ::fixy::check::pass(kTest, "  test_event_at_gives_only_a_held_event: PASSED\n");
 }
 
 }  // namespace
@@ -562,6 +605,7 @@ int main() {
     test_concurrent_begin_swap_keeps_the_winning_plan();
     test_invalid_transition_and_timeout();
     test_deadline_overflow();
+    test_event_at_gives_only_a_held_event();
     ::fixy::check::pass(kTest, "test_cntp_path_swap: all PASSED\n");
     return 0;
 }

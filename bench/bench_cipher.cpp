@@ -190,8 +190,8 @@ int main() {
                           }));
 
         bench::add_report(reports, bench::run(label_record_event, [&] {
-                              const uint64_t step = ++record_step;
-                              const ContentHash event_hash{warm_h.raw() ^ step};
+                              const ::fixy::session::StepId step{++record_step};
+                              const ContentHash event_hash{warm_h.raw() ^ step.raw()};
                               const bool recorded = cipher.record_event(ctx, open_view, event_hash, step).is_ok();
                               bench::do_not_optimize(recorded);
                           }));

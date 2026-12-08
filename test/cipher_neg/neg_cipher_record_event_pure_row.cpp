@@ -18,6 +18,6 @@ int main() {
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
     cipher.record_event(::foundation::effects::testing::foreground(), view, ::crucible::ContentHash{1u},
-                        std::uint64_t{1u});
+                        ::fixy::session::StepId{1u});
     return 0;
 }

@@ -175,14 +175,22 @@ mint_path_swap_plan(PositiveFlowId flow_id, OldPathId const& old_path, NewPathId
         PathSwapPlanDoor::build(flow_id, old_path, new_path, timeout));
 }
 
+// The sequence number of an event of the audit log of a swapper.  The first
+// event has the sequence one, and each event the sequence after the event
+// before it.
+struct SwapSequenceKind final {};
+using SwapSequence = ::fixy::Id<SwapSequenceKind, std::uint64_t>;
+
+// One transition of a swapper: the plan of its swap, the two states, the time
+// of the transition on the clock of the caller, and its sequence number.
 struct PathSwapEvent {
-    std::uint64_t flow_id = 0;
-    std::uint64_t old_path = 0;
-    std::uint64_t new_path = 0;
-    SwapState from = SwapState::Stable;
-    SwapState to = SwapState::Stable;
-    std::uint64_t at_ns = 0;
-    std::uint64_t sequence = 0;
+    PositiveFlowId flow_id;
+    OldPathId old_path;
+    NewPathId new_path;
+    SwapFromState from;
+    SwapToState to;
+    SwapNanoseconds at{0};
+    SwapSequence sequence{0};
 };
 
 // A swapper is built at startup.
@@ -282,7 +290,7 @@ private:
     // The audit log: a ring of the events and the sequence number of the
     // last event.
     struct SwapLog {
-        ::fixy::FixedArray<PathSwapEvent, MaxEvents> events{};
+        ::fixy::FixedArray<::fixy::Option<PathSwapEvent>, MaxEvents> events{};
         EventIndex next_event = ::fixy::index<0>();
         std::size_t event_count = 0;
         std::uint64_t sequence = 0;
@@ -320,14 +328,14 @@ private:
     static void append_event(SwapLog& log, SwapRun const& run, SwapFromState const& from, SwapToState const& to,
                              SwapNanoseconds at) noexcept {
         ++log.sequence;
-        PathSwapEvent const event{.flow_id = run.plan.flow_id().value().raw(),
-                                  .old_path = run.plan.old_path().value().raw(),
-                                  .new_path = run.plan.new_path().value().raw(),
-                                  .from = from.value(),
-                                  .to = to.value(),
-                                  .at_ns = at.raw(),
-                                  .sequence = log.sequence};
-        log.events.set(log.next_event, event);
+        PathSwapEvent const event{.flow_id = run.plan.flow_id(),
+                                  .old_path = OldPathId{run.plan.old_path()},
+                                  .new_path = NewPathId{run.plan.new_path()},
+                                  .from = from,
+                                  .to = to,
+                                  .at = at,
+                                  .sequence = SwapSequence{log.sequence}};
+        log.events.set(log.next_event, ::fixy::some(event));
         log.next_event = log.next_event.next_cyclic();
         if (log.event_count < MaxEvents) {
             ++log.event_count;
@@ -436,24 +444,33 @@ public:
 
     template <class Ctx>
         requires CtxFitsPathSwapRead<Ctx>
-    [[nodiscard]] std::uint64_t sequence(Ctx const& ctx) const noexcept {
-        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.log.sequence; });
+    [[nodiscard]] SwapSequence sequence(Ctx const& ctx) const noexcept {
+        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return SwapSequence{guarded.log.sequence}; });
     }
 
     template <class Ctx>
         requires CtxFitsPathSwapRead<Ctx>
-    [[nodiscard]] std::size_t event_count(Ctx const& ctx) const noexcept {
-        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.log.event_count; });
+    [[nodiscard]] ::fixy::ElementCount event_count(Ctx const& ctx) const noexcept {
+        return guarded_.with(
+            ctx, [](Guarded const& guarded) noexcept { return ::fixy::ElementCount{guarded.log.event_count}; });
     }
 
-    // The ring holds the event with sequence number s at index s - 1,
-    // modulo MaxEvents.
+    // The event of the sequence number, or no value when the log has no such
+    // event or the ring holds it no more.  The ring holds the event with
+    // sequence number s at index s - 1, modulo MaxEvents, and it holds the
+    // last event_count events.
     template <class Ctx>
         requires CtxFitsPathSwapRead<Ctx>
-    [[nodiscard]] PathSwapEvent event_at(Ctx const& ctx, std::size_t index) const noexcept {
-        const EventIndex slot =
-            EventIndex::check(index % MaxEvents).expect("a remainder of a division by MaxEvents is below MaxEvents");
-        return guarded_.with(ctx, [slot](Guarded const& guarded) noexcept { return guarded.log.events.at(slot); });
+    [[nodiscard]] ::fixy::Option<PathSwapEvent> event_at(Ctx const& ctx, SwapSequence sequence) const noexcept {
+        return guarded_.with(ctx, [sequence](Guarded const& guarded) noexcept {
+            std::uint64_t const wanted = sequence.raw();
+            std::uint64_t const last = guarded.log.sequence;
+            bool const is_held = wanted != 0 && wanted <= last && last - wanted < guarded.log.event_count;
+            if (!is_held) return ::fixy::Option<PathSwapEvent>{::fixy::none};
+            const EventIndex slot = EventIndex::check((wanted - 1) % MaxEvents)
+                                        .expect("a remainder of a division by MaxEvents is below MaxEvents");
+            return guarded.log.events.at(slot);
+        });
     }
 
     template <class Ctx>

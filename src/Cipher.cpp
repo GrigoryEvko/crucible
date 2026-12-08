@@ -1096,7 +1096,7 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
     return loaded;
 }
 
-ContentHash Cipher::hash_at_step(OpenView const&, uint64_t step_id) const {
+ContentHash Cipher::hash_at_step(OpenView const&, ::fixy::session::StepId step_id) const {
     if (log_.empty()) return ContentHash{};
 
     // Find the first entry after step_id, then walk back to the latest
@@ -1108,7 +1108,7 @@ ContentHash Cipher::hash_at_step(OpenView const&, uint64_t step_id) const {
 
     while (lo < hi) {
         auto const mid = ::fixy::midpoint(lo, hi);
-        if (log_[mid].step_id().raw() <= step_id) {
+        if (log_[mid].step_id().raw() <= step_id.raw()) {
             lo = mid + 1;
         } else {
             hi = mid;
@@ -1164,7 +1164,7 @@ ContentHash Cipher::latest_committed_head() const noexcept {
 }
 
 Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView const&, ContentHash content_hash,
-                                          uint64_t step_id) {
+                                          ::fixy::session::StepId step_id) {
     // Weakly increasing, not strictly: duplicate step ids are accepted
     // at this gate.  The strict consecutive-by-one check belongs to the
     // session-event batch invariant, not to the head log.  The log of an
@@ -1172,11 +1172,11 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // order is an error of the commit.  A refused step writes nothing and
     // takes no place, and load_log refuses a step above the ceiling, so each
     // commit that this function makes loads again.
-    if (step_id > MAX_COMMIT_STEP) {
+    if (step_id.raw() > MAX_COMMIT_STEP) {
         return ::fixy::err(CommitError::step_above_limit);
     }
     for (const ::fixy::session::StepId last : last_committed_step()) {
-        if (step_id < last.raw()) return ::fixy::err(CommitError::step_order);
+        if (step_id.raw() < last.raw()) return ::fixy::err(CommitError::step_order);
     }
     // The commit takes the next place before its append.  A write that
     // passed before a failed flush can leave the record in the file, and a
@@ -1200,7 +1200,7 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // regular file atomic.
     const ::fixy::FixedText<16> hash_digits = hex_digits_(content_hash.raw());
     const ::fixy::FixedText<64> record =
-        ::fixy::join_text<64>(::fixy::DecimalText{step_id}, ::fixy::TextLiteral{","}, hash_digits,
+        ::fixy::join_text<64>(::fixy::DecimalText{step_id.raw()}, ::fixy::TextLiteral{","}, hash_digits,
                               ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()}, ::fixy::TextLiteral{"\n"});
     const ::fixy::TextView log_line = record.view();
     const bool is_appended = with_file_ctx_(
@@ -1208,9 +1208,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     if (!is_appended) {
         return ::fixy::err(CommitError::log_append);
     }
-    log_.append(allocation_,
-                SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, ::fixy::session::StepId{step_id},
-                                           ::fixy::session::StateHash{content_hash.raw()}, order));
+    log_.append(allocation_, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, step_id,
+                                                        ::fixy::session::StateHash{content_hash.raw()}, order));
     head_ = content_hash;
 
     // HEAD is a copy of the last commit of the log.  The durable replace of
@@ -1228,7 +1227,7 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // the check is an oracle of the test builds.
     static constexpr ::foundation::core::Site here{};
     ::foundation::core::require_oracle(
-        [&] noexcept { return head_ == content_hash && !log_.empty() && log_.back().step_id().raw() == step_id; },
+        [&] noexcept { return head_ == content_hash && !log_.empty() && log_.back().step_id() == step_id; },
         ::foundation::core::OracleKind::restated_write, here);
     if (!is_head_written) {
         return ::fixy::err(CommitError::head_write);

@@ -20,5 +20,5 @@
 #   python3 utils/bin/guard write --rule instruction-total --build-dir build --reason TEXT
 format 1
 rule instruction-total
-- | x86_64-debug-asan-v3 | 27748546051438 | fixtures | the owner decision of 2026-11-15 on budget limits
-- | x86_64-debug-asan-v3 | 31374312453519 | objects | the owner decision of 2026-11-15 on budget limits
+- | x86_64-debug-asan-v3 | 30192468570144 | fixtures | the owner decision of 2026-11-15 on budget limits
+- | x86_64-debug-asan-v3 | 33662188135461 | objects | the owner decision of 2026-11-15 on budget limits

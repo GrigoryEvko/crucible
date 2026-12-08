@@ -130,7 +130,7 @@ static void test_refused_load_reports_its_reason(::fixy::TextView directory) {
             crucible::Cipher::open(ctx, ctx.cap().alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path))
                 .expect("the test opens its store");
         const auto open_view = store.mint_open_view(ctx);
-        store.record_event(ctx, open_view, crucible::ContentHash{0x0123456789ABCDEFULL}, 1)
+        store.record_event(ctx, open_view, crucible::ContentHash{0x0123456789ABCDEFULL}, ::fixy::session::StepId{1})
             .expect("the store commits a head that names no object");
     });
     crucible::Vigil vigil = crucible::mint_vigil(kStartup, std::move(cfg));
@@ -176,7 +176,9 @@ static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView dir
                 .expect("the test opens its store");
         const auto open_view = store.mint_open_view(ctx);
         for (std::uint64_t step = 1; step <= 10; ++step) {
-            store.record_event(ctx, open_view, crucible::ContentHash{0x5A00000000000000ULL + step}, step)
+            store
+                .record_event(ctx, open_view, crucible::ContentHash{0x5A00000000000000ULL + step},
+                              ::fixy::session::StepId{step})
                 .expect("the earlier run commits its step");
         }
     });

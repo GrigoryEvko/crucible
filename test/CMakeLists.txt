@@ -3252,6 +3252,10 @@ crucible_neg_compile_test(neg_pacing_raw_config_ensure
 #     SessionResource.
 #   * neg_path_swap_commit_result_dropped: the Result of a commit holds the
 #     new handle or the handle of the old path, so no caller drops it.
+#   * neg_path_swap_event_at_raw_index: the read of an event takes its
+#     sequence number, not a raw slot index.
+#   * neg_path_swap_event_flow_from_path: an event holds its flow as a flow
+#     id, so a path id cannot stand for it.
 crucible_neg_compile_test(neg_path_swap_raw_plan_begin
   "no matching function for call to .crucible::cntp::PathSwapper<[^>]*>::begin_swap.fixy::BgLoadCtx&, crucible::cntp::PathSwapPlan&, crucible::cntp::SwapNanoseconds.."
   "cannot convert .raw. .type .crucible::cntp::PathSwapPlan.. to type .const crucible::cntp::DeclaredPathSwapPlan&.")
@@ -3270,6 +3274,12 @@ crucible_neg_compile_test(neg_path_swap_transition_swapped_states
 crucible_neg_compile_test(neg_path_swap_raw_now
   "no matching function for call to .crucible::cntp::PathSwapper<[^>]*>::receiver_accepts_bidir.fixy::BgLoadCtx&, const uint64_t&.."
   "cannot convert .now_us. .type .const uint64_t. .aka .const long unsigned int... to type .crucible::cntp::SwapNanoseconds.")
+crucible_neg_compile_test(neg_path_swap_event_at_raw_index
+  "no matching function for call to .crucible::cntp::PathSwapper<[^>]*>::event_at.fixy::BgLoadCtx&, const uint64_t&.."
+  "cannot convert .slot. .type .const uint64_t. .aka .const long unsigned int... to type .crucible::cntp::SwapSequence.")
+crucible_neg_compile_test(neg_path_swap_event_flow_from_path
+  "could not convert .path. from .Refinement<.*crucible::cntp::SwapPathKind"
+  "to .Refinement<.*crucible::cntp::SwapFlowKind")
 crucible_neg_compile_test(neg_path_swap_mint_bg_ctx
   "no matching function for call to .mint_path_swapper.fixy::BgDrainCtx&.."
   "required for the satisfaction of .CtxFitsPathSwapMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >.")
@@ -4594,6 +4604,14 @@ crucible_neg_compile_test(neg_cipher_record_event_alloc_only
 crucible_neg_compile_test(neg_cipher_record_event_bg_only
   "no matching function for call to .crucible::Cipher::record_event."
   "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >")
+# record_event and hash_at_step take the step as a step id, so a raw
+# integer of another kind cannot stand for it.
+crucible_neg_compile_test(neg_cipher_record_event_raw_step
+  "no matching function for call to .crucible::Cipher::record_event.const fixy::TestRunnerCtx&, const fixy::ScopedView<crucible::Cipher, crucible::cipher_state::Open>&, crucible::ContentHash, const uint64_t&.."
+  "cannot convert .commit_order. .type .const uint64_t. .aka .const long unsigned int... to type .fixy::session::StepId.")
+crucible_neg_compile_test(neg_cipher_hash_at_step_raw_step
+  "neg_cipher_hash_at_step_raw_step.cpp:[0-9]+:[0-9]+: error: cannot convert .const uint64_t. .aka .const long unsigned int.. to .fixy::session::StepId."
+  "aka .foundation::core::Id<fixy::session::StepKind, long unsigned int>.")
 crucible_neg_compile_test(neg_cipher_open_view_hot_fg_ctx
   "no matching function for call to .crucible::Cipher::mint_open_view.foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. const."
   "required for the satisfaction of .CtxFitsCipherPersistence<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")

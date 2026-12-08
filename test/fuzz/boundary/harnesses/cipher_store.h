@@ -163,8 +163,7 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     // head: the hash of its last commit, which is not zero.
     cipher.last_committed_step().match(
         [&cipher, &view](::fixy::session::StepId last) noexcept {
-            CRUCIBLE_FUZZ_CLAIM("cipher_store",
-                                !cipher.empty() && cipher.head() == cipher.hash_at_step(view, last.raw()));
+            CRUCIBLE_FUZZ_CLAIM("cipher_store", !cipher.empty() && cipher.head() == cipher.hash_at_step(view, last));
         },
         [] noexcept {});
 
@@ -238,8 +237,8 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
 
     // A commit at the last step of the log, or at step zero when the log
     // holds no commit.
-    const std::uint64_t step = cipher.last_committed_step().match(
-        [](::fixy::session::StepId last) noexcept { return last.raw(); }, [] noexcept { return std::uint64_t{0}; });
+    const ::fixy::session::StepId step = cipher.last_committed_step().match(
+        [](::fixy::session::StepId last) noexcept { return last; }, [] noexcept { return ::fixy::session::StepId{0}; });
     constexpr ContentHash kCommitted{0x5eed5eed5eed5eedULL};
     const Cipher::CommitResult committed = cipher.record_event(kHarnessCtx, view, kCommitted, step);
     const auto is_error = [&committed](Cipher::CommitError error) noexcept {
@@ -261,7 +260,7 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
                                     .expect("the harness opens its store again");
         CRUCIBLE_FUZZ_CLAIM("cipher_store", reopened.head() == kCommitted);
         CRUCIBLE_FUZZ_CLAIM("cipher_store", reopened.last_committed_step().is_some_and(
-                                                [step](::fixy::session::StepId last) { return last.raw() == step; }));
+                                                [step](::fixy::session::StepId last) { return last == step; }));
     }
 }
 

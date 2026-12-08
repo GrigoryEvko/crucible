@@ -22,7 +22,16 @@ static_assert(!std::is_default_constructible_v<PathSwapPlan> && !std::is_aggrega
 // route may build a refined value.  A copy still costs what a copy of the
 // bytes costs.
 static_assert(std::is_trivially_copy_constructible_v<PathSwapPlan> && std::is_trivially_destructible_v<PathSwapPlan>);
-static_assert(std::is_trivially_copyable_v<PathSwapEvent>);
+// An event holds the refined ids of its plan, so it is not trivially
+// copyable either, but a copy of it costs a copy of its bytes.
+static_assert(std::is_trivially_copy_constructible_v<PathSwapEvent> && std::is_trivially_destructible_v<PathSwapEvent>);
+static_assert(!std::is_default_constructible_v<PathSwapEvent>, "an event names the plan of its swap");
+// The read of an event takes its sequence number, and no raw number stands
+// for that number or for a slot index of the ring.
+static_assert(!std::is_convertible_v<std::uint64_t, SwapSequence>);
+static_assert(std::is_same_v<decltype(std::declval<PathSwapper<4> const&>().event_at(
+                                 std::declval<::fixy::BgLoadCtx const&>(), SwapSequence{1})),
+                             ::fixy::Option<PathSwapEvent>>);
 
 static_assert(CtxFitsPathSwapMint<::fixy::ColdInitCtx>);
 static_assert(!CtxFitsPathSwapMint<::fixy::BgDrainCtx>);

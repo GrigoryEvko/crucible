@@ -581,7 +581,7 @@ public:
         // region belongs to the leases of the producer thread, so the call
         // claims the thread, as load does, and the store reads the region in
         // the body that lends it.
-        uint64_t const step = current_step();
+        ::fixy::session::StepId const step{current_step()};
         return with_newest_region_(assert_producer_thread_(),
                                    [&ctx, &held_cipher = cipher_, step](RegionNode const& region) noexcept {
                                        return held_cipher.with_mut(

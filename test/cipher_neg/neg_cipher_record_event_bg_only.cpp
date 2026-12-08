@@ -18,6 +18,6 @@ int main() {
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
     const ::fixy::BgDrainCtx drain{eff::testing::bg()};
-    cipher.record_event(drain, view, ::crucible::ContentHash{1u}, std::uint64_t{1u});
+    cipher.record_event(drain, view, ::crucible::ContentHash{1u}, ::fixy::session::StepId{1u});
     return 0;
 }
