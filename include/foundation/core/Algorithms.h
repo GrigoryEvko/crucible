@@ -102,6 +102,28 @@ template <class Key, class T>
 concept KeyOf =
     std::is_nothrow_invocable_v<Key&, T const&> && TotalKey<std::invoke_result_t<Key&, T const&>> && FrameGates<Key>;
 
+// The first position from 0 to count at which is_below gives false, for the
+// lower bound of an ordered search.  is_below takes a position below count,
+// and it gives true for each position before the bound and false for each
+// other.  The halving of a search: the result is from 0 to count, so an
+// is_below of no such order gives a position of no meaning and no read past
+// count.  find_lower_bound_by_key and find_lower_bound of
+// foundation/core/Sort.h search with it.  Complexity: O(log count) calls.
+template <class IsBelow>
+[[nodiscard]] constexpr std::size_t first_position_not_below_(std::size_t count, IsBelow const& is_below) noexcept {
+    std::size_t low = 0;
+    std::size_t high = count;
+    while (low < high) {
+        std::size_t const middle = low + (high - low) / 2;
+        if (is_below(middle)) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
 }  // namespace detail
 
 // True when the two Views hold the same count of elements, and each
@@ -306,17 +328,9 @@ template <class T, std::size_t Extent, class Key>
 find_lower_bound_by_key(View<T, Extent> view, Key key,
                         std::invoke_result_t<Key&, std::remove_const_t<T> const&> probe) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, view);
-    std::size_t low = 0;
-    std::size_t high = view.size();
-    while (low < high) {
-        std::size_t const middle = low + (high - low) / 2;
-        if (::foundation::linear::call_lent(key, first[middle]) < probe) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    return low;
+    return detail::first_position_not_below_(view.size(), [&key, first, &probe](std::size_t position) noexcept {
+        return ::foundation::linear::call_lent(key, first[position]) < probe;
+    });
 }
 
 // A key function that holds a linear value by value binds to this overload,

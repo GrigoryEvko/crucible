@@ -83,6 +83,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/CaptureStore.h>
@@ -1550,17 +1551,9 @@ template <class T, std::size_t Extent, class Less = Ascending>
                                                      std::type_identity_t<std::remove_const_t<T>> const& value,
                                                      Less less = Less{}) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, sorted);
-    std::size_t low = 0;
-    std::size_t high = sorted.size();
-    while (low < high) {
-        std::size_t const middle = low + (high - low) / 2;
-        if (::foundation::linear::call_lent(less, first[middle], value)) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    return low;
+    return detail::first_position_not_below_(sorted.size(), [&less, first, &value](std::size_t position) noexcept {
+        return ::foundation::linear::call_lent(less, first[position], value);
+    });
 }
 
 template <class T, std::size_t Extent, class Less>
