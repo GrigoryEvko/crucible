@@ -1786,9 +1786,11 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             [](c10::DispatchKeySet dispatch_keys, Args... args) -> Ret { return call(dispatch_keys, args...); });
     }
 
+    // The match takes the Option by value, so the arm gets the Ref by value and
+    // borrows no Option.  The arm gate of a borrow match would walk the
+    // PyTorch values of the arm, and a gate cannot read a class of CPython.
     static Ret call(c10::DispatchKeySet dispatch_keys, Args... args) {
-        const ::fixy::Option<::fixy::Ref<crucible::Vigil>> vigil = recording_vigil();
-        return vigil.match(
+        return recording_vigil().match(
             [&](::fixy::Ref<crucible::Vigil> recorder) -> Ret {
                 return call_recording(*recorder, dispatch_keys, args...);
             },
