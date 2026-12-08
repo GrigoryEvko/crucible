@@ -2234,6 +2234,19 @@ private:
 
 namespace detail {
 
+// The errno of a step that failed, or the errno zero for a step that passed:
+// the kernel gives no error zero.  A door of a linear file reads the result of
+// a step here, because an arm of a match takes no linear value.
+template <class T>
+[[nodiscard]] constexpr ::foundation::os::Errno
+failure_of_(::foundation::core::Result<T, ::foundation::os::Errno> const& result) noexcept {
+    return result.match([](T const&) noexcept { return ::foundation::os::Errno{}; },
+                        [](::foundation::os::Errno const& error) noexcept { return error; });
+}
+
+// The errno zero, which failure_of_ gives for a step that passed.
+inline constexpr ::foundation::os::Errno kStepPassed{};
+
 // The doors of the durable file.  Each door takes the file by an rvalue, and
 // it gives the file to the next state or ends it at end_.
 class DurableFileDoor final : ::foundation::NoObject<DurableFileDoor> {
@@ -2270,12 +2283,9 @@ public:
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Written, Commit>, DurableFault>
     write_(Ctx const& ctx, DurableFile<State, Commit>&& file, Bytes bytes) noexcept {
         DurableFile<State, Commit> held{std::move(file)};
-        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const written =
-            ::fixy::fs::write_full(ctx, held.file_.ref(), bytes);
-        if (written.is_err()) {
-            return ::foundation::core::err(
-                end_(std::move(held),
-                     DurableFault{DurableStep::write, written.err().value_or(::foundation::os::Errno::eio)}));
+        ::foundation::os::Errno const failure = failure_of_(::fixy::fs::write_full(ctx, held.file_.ref(), bytes));
+        if (failure != kStepPassed) {
+            return ::foundation::core::err(end_(std::move(held), DurableFault{DurableStep::write, failure}));
         }
         return advance_<durable_state::Written>(std::move(held));
     }
@@ -2295,9 +2305,9 @@ public:
             synced = ::fixy::os::detail::HandleDoor::number_of(held.file_.ref())
                          .and_then([](::foundation::os::OpenNumber number) noexcept { return sync_data_(number); });
         }
-        if (synced.is_err()) {
-            return ::foundation::core::err(end_(
-                std::move(held), DurableFault{DurableStep::sync, synced.err().value_or(::foundation::os::Errno::eio)}));
+        ::foundation::os::Errno const failure = failure_of_(synced);
+        if (failure != kStepPassed) {
+            return ::foundation::core::err(end_(std::move(held), DurableFault{DurableStep::sync, failure}));
         }
         return advance_<durable_state::Synced>(std::move(held));
     }
@@ -2321,10 +2331,21 @@ public:
         if (placed.is_ok()) {
             placed = is_named ? place_named_(held, name) : place_unnamed_(held, name);
         }
-        if (placed.is_err()) {
-            return core::err(end_(std::move(held), DurableFault{entry_step, placed.err().value_or(Errno::eio)}));
+        Errno const failure = failure_of_(placed);
+        if (failure != kStepPassed) {
+            return core::err(end_(std::move(held), DurableFault{entry_step, failure}));
         }
-        ReplaceOutcome const outcome = std::move(placed).expect("the entry step gave its outcome");
+        return finish_commit_<Commit>(std::move(held), std::move(placed).value_or(ReplaceOutcome::written));
+    }
+
+    // The end of a commit whose entry step gave outcome: the sync of the
+    // directory when the step wrote the entry, and the end of the file.
+    template <ReplaceCommit Commit>
+    [[nodiscard]] static ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
+    finish_commit_(DurableFile<durable_state::Synced, Commit>&& file, ReplaceOutcome outcome) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        DurableFile<durable_state::Synced, Commit> held{std::move(file)};
         // A renamed name of the fallback is the name of the entry now, so the
         // end removes no name.
         if (outcome == ReplaceOutcome::written) held.fallback_name_ = core::none;
@@ -2336,14 +2357,20 @@ public:
         }
         DurableFault const ended = end_(std::move(held), DurableFault{});
         static_cast<void>(ended);
-        if (directory_synced.is_err()) {
-            return core::err(DurableFault{DurableStep::directory_sync, directory_synced.err().value_or(Errno::eio)});
-        }
-        if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
-            return core::Unit{};
-        } else {
-            return outcome;
-        }
+        using Committed = core::Result<DurableCommitted<Commit>, DurableFault>;
+        return std::move(directory_synced)
+            .match(
+                [outcome](core::Unit) noexcept -> Committed {
+                    if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
+                        static_cast<void>(outcome);
+                        return core::Unit{};
+                    } else {
+                        return outcome;
+                    }
+                },
+                [](Errno error) noexcept -> Committed {
+                    return core::err(DurableFault{DurableStep::directory_sync, error});
+                });
     }
 
     // The end of file with no commit.  It removes the exclusive name of a file
@@ -2436,44 +2463,68 @@ private:
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
-        core::Result<::foundation::os::OpenNumber, Errno> number =
-            ::fixy::os::detail::HandleDoor::number_of(held.file_.ref());
-        if (number.is_err()) return core::err(number.err().value_or(Errno::ebadf));
-        ::foundation::os::OpenNumber const descriptor = std::move(number).expect("the number of the file is read");
+        return ::fixy::os::detail::HandleDoor::number_of(held.file_.ref())
+            .and_then([at, name](::foundation::os::OpenNumber descriptor) noexcept {
+                return place_number_<Commit>(descriptor, at, name);
+            });
+    }
+
+    // The entry at name of the file of descriptor under the directory at, as
+    // place_unnamed_ tells.  A replace commit tries kReplaceTries temporary
+    // names, and a temporary name that an entry holds gives the next one.
+    template <ReplaceCommit Commit>
+    [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
+    place_number_(::foundation::os::OpenNumber descriptor, int at, ::foundation::core::CText name) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        using Placed = core::Result<ReplaceOutcome, Errno>;
         if constexpr (std::is_same_v<Commit, atomicity::RenameAt2NoReplace>) {
             return kept_or_written_(link_beneath_(descriptor, at, name));
         } else {
-            Errno refusal = Errno::eexist;
-            for (std::uint64_t attempt = 0; attempt < kReplaceTries && refusal == Errno::eexist; ++attempt) {
+            for (std::uint64_t attempt = 0; attempt < kReplaceTries; ++attempt) {
                 ::foundation::os::PathText<kPathBytes> temporary{};
                 bool const is_named = temporary.append(name).is_ok()
                                    && temporary.append(core::TextView{".tmp-"}).is_ok()
                                    && temporary.append_hex<2>(attempt).is_ok();
                 if (!is_named) return core::err(Errno::enametoolong);
-                core::Result<core::Unit, Errno> const linked = link_beneath_(descriptor, at, temporary.c_text());
-                if (linked.is_ok()) {
-                    core::Result<core::Unit, Errno> const renamed =
-                        rename_replacing_beneath_(at, temporary.c_text(), name);
-                    if (renamed.is_err()) {
-                        static_cast<void>(unlink_beneath_(at, temporary.c_text()).is_ok());
-                        return core::err(renamed.err().value_or(Errno::eio));
-                    }
-                    return ReplaceOutcome::written;
-                }
-                refusal = linked.err().value_or(Errno::eio);
+                Placed const placed = link_beneath_(descriptor, at, temporary.c_text())
+                                          .match(
+                                              [at, name, &temporary](core::Unit) noexcept -> Placed {
+                                                  return rename_temporary_(at, temporary.c_text(), name);
+                                              },
+                                              [](Errno error) noexcept -> Placed { return core::err(error); });
+                bool const is_taken =
+                    placed.is_err_and([](Errno const& error) noexcept { return error == Errno::eexist; });
+                if (!is_taken) return placed;
             }
-            return core::err(refusal);
+            return core::err(Errno::eexist);
         }
+    }
+
+    // The rename of the linked temporary name onto name under the directory
+    // at.  A failed rename removes the temporary name.
+    [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
+    rename_temporary_(int at, ::foundation::core::CText temporary, ::foundation::core::CText name) noexcept {
+        using Placed = ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>;
+        return rename_replacing_beneath_(at, temporary, name)
+            .match([](::foundation::core::Unit) noexcept -> Placed { return ReplaceOutcome::written; },
+                   [at, temporary](::foundation::os::Errno error) noexcept -> Placed {
+                       static_cast<void>(unlink_beneath_(at, temporary).is_ok());
+                       return ::foundation::core::err(error);
+                   });
     }
 
     // The outcome of a call that makes an entry and refuses one at the name with
     // eexist: kept_entry for eexist, written for Unit, and each other error.
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
     kept_or_written_(::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> made) noexcept {
-        if (made.is_ok()) return ReplaceOutcome::written;
-        ::foundation::os::Errno const error = made.err().value_or(::foundation::os::Errno::eio);
-        if (error == ::foundation::os::Errno::eexist) return ReplaceOutcome::kept_entry;
-        return ::foundation::core::err(error);
+        using Placed = ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>;
+        return std::move(made).match(
+            [](::foundation::core::Unit) noexcept -> Placed { return ReplaceOutcome::written; },
+            [](::foundation::os::Errno error) noexcept -> Placed {
+                if (error == ::foundation::os::Errno::eexist) return ReplaceOutcome::kept_entry;
+                return ::foundation::core::err(error);
+            });
     }
 };
 
@@ -2625,10 +2676,9 @@ public:
                     },
                     [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
         return std::move(opened).and_then([&ctx, dir](DurableLog log) noexcept -> Opened {
-            core::Result<core::Unit, Errno> const synced = sync<sync_op::FsyncParentDir>(ctx, dir);
-            if (synced.is_err()) {
-                return core::err(close_(std::move(log),
-                                        DurableFault{DurableStep::directory_sync, synced.err().value_or(Errno::eio)}));
+            Errno const failure = failure_of_(sync<sync_op::FsyncParentDir>(ctx, dir));
+            if (failure != kStepPassed) {
+                return core::err(close_(std::move(log), DurableFault{DurableStep::directory_sync, failure}));
             }
             return log;
         });
@@ -2652,9 +2702,9 @@ public:
         }
         ::foundation::core::Result<::foundation::core::Unit, Errno> cut = set_file_size(ctx, held.file_.ref(), size);
         if (cut.is_ok()) cut = sync_<Ctx>(held);
-        if (cut.is_err()) {
-            return ::foundation::core::err(
-                close_(std::move(held), DurableFault{DurableStep::cut, cut.err().value_or(Errno::eio)}));
+        Errno const failure = failure_of_(cut);
+        if (failure != kStepPassed) {
+            return ::foundation::core::err(close_(std::move(held), DurableFault{DurableStep::cut, failure}));
         }
         return held;
     }
@@ -2671,27 +2721,11 @@ public:
             return core::err(close_(std::move(held), DurableFault{DurableStep::poisoned, Errno::eio}));
         }
         core::Result<FileOffset, Errno> before = file_size(ctx, held.file_.ref());
-        if (before.is_err()) {
-            return core::err(
-                close_(std::move(held), DurableFault{DurableStep::write, before.err().value_or(Errno::eio)}));
+        Errno const failure = failure_of_(before);
+        if (failure != kStepPassed) {
+            return core::err(close_(std::move(held), DurableFault{DurableStep::write, failure}));
         }
-        FileOffset const whole = std::move(before).value_or(FileOffset{0});
-        core::Result<core::Unit, Errno> const written = ::fixy::fs::write_full(ctx, held.file_.ref(), bytes);
-        if (written.is_err()) {
-            // The cut removes a part of the record that the write left.  Its
-            // sync is the first sync after the write, so a success holds.
-            if (set_file_size(ctx, held.file_.ref(), whole).is_ok()) {
-                static_cast<void>(sync_<Ctx>(held).is_ok());
-            }
-            return core::err(
-                close_(std::move(held), DurableFault{DurableStep::write, written.err().value_or(Errno::eio)}));
-        }
-        core::Result<core::Unit, Errno> const synced = sync_<Ctx>(held);
-        if (synced.is_err()) {
-            return core::err(
-                close_(std::move(held), DurableFault{DurableStep::sync, synced.err().value_or(Errno::eio)}));
-        }
-        return held;
+        return write_and_sync_<Ctx>(ctx, std::move(held), bytes, std::move(before).value_or(FileOffset{0}));
     }
 
     // The end of log: the close of its file.  It gives fault, so a door ends
@@ -2703,22 +2737,46 @@ public:
     }
 
 private:
+    // The write of bytes at the end of the file of log, whose whole records end
+    // at whole, and the sync of the write.  A failed write cuts the file to
+    // whole: the cut removes a part of the record that the write left.  The
+    // sync of the cut is the first sync after the write, so a success holds.
+    template <class Ctx, class Bytes>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
+    write_and_sync_(Ctx const& ctx, DurableLog&& log, Bytes bytes, FileOffset whole) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        DurableLog held{std::move(log)};
+        Errno const write_failure = failure_of_(::fixy::fs::write_full(ctx, held.file_.ref(), bytes));
+        if (write_failure != kStepPassed) {
+            if (set_file_size(ctx, held.file_.ref(), whole).is_ok()) {
+                static_cast<void>(sync_<Ctx>(held).is_ok());
+            }
+            return core::err(close_(std::move(held), DurableFault{DurableStep::write, write_failure}));
+        }
+        Errno const sync_failure = failure_of_(sync_<Ctx>(held));
+        if (sync_failure != kStepPassed) {
+            return core::err(close_(std::move(held), DurableFault{DurableStep::sync, sync_failure}));
+        }
+        return held;
+    }
+
     // The log of the file of a new open: its identity, and the refusal of a
     // poisoned file.
     [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
     log_of_(DurableLog::AppendFile&& file) noexcept {
+        namespace core = ::foundation::core;
         using ::foundation::os::Errno;
-        ::foundation::core::Result<FileIdentity, Errno> identity =
-            ::fixy::os::detail::HandleDoor::number_of(file.ref())
-                .and_then([](::foundation::os::OpenNumber number) noexcept { return file_identity_(number); });
-        if (identity.is_err()) {
-            return ::foundation::core::err(DurableFault{DurableStep::open, identity.err().value_or(Errno::eio)});
-        }
-        FileIdentity const key = std::move(identity).value_or(FileIdentity{});
-        if (is_log_poisoned_(key)) {
-            return ::foundation::core::err(DurableFault{DurableStep::poisoned, Errno::eio});
-        }
-        return DurableLog{std::move(file), key};
+        using Logged = core::Result<DurableLog, DurableFault>;
+        DurableLog::AppendFile held{std::move(file)};
+        return ::fixy::os::detail::HandleDoor::number_of(held.ref())
+            .and_then([](::foundation::os::OpenNumber number) noexcept { return file_identity_(number); })
+            .match(
+                [&held](FileIdentity key) noexcept -> Logged {
+                    if (is_log_poisoned_(key)) return core::err(DurableFault{DurableStep::poisoned, Errno::eio});
+                    return DurableLog{std::move(held), key};
+                },
+                [](Errno error) noexcept -> Logged { return core::err(DurableFault{DurableStep::open, error}); });
     }
 
     // The sync of the data of the file of log (fdatasync), with the sync
@@ -2810,18 +2868,19 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
         .match(
             [](Linear<FileOf<read_only>> opened) noexcept -> Checked {
                 FileOf<read_only> const file = std::move(opened).consume();
-                core::Result<FileIdentity, Errno> identity =
-                    ::fixy::os::detail::HandleDoor::number_of(file.ref())
-                        .and_then([](::foundation::os::OpenNumber number) noexcept {
-                            return detail::file_identity_(number);
+                return ::fixy::os::detail::HandleDoor::number_of(file.ref())
+                    .and_then(
+                        [](::foundation::os::OpenNumber number) noexcept { return detail::file_identity_(number); })
+                    .match(
+                        [](FileIdentity key) noexcept -> Checked {
+                            if (detail::is_log_poisoned_(key)) {
+                                return core::err(DurableFault{DurableStep::poisoned, Errno::eio});
+                            }
+                            return core::Unit{};
+                        },
+                        [](Errno error) noexcept -> Checked {
+                            return core::err(DurableFault{DurableStep::open, error});
                         });
-                if (identity.is_err()) {
-                    return core::err(DurableFault{DurableStep::open, identity.err().value_or(Errno::eio)});
-                }
-                if (detail::is_log_poisoned_(std::move(identity).value_or(FileIdentity{}))) {
-                    return core::err(DurableFault{DurableStep::poisoned, Errno::eio});
-                }
-                return core::Unit{};
             },
             [](Errno error) noexcept -> Checked { return core::err(DurableFault{DurableStep::open, error}); });
 }
