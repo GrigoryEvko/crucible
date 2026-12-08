@@ -1799,18 +1799,14 @@ concept BoxFrameCallableWith = std::is_nothrow_invocable_v<Body&&, T&, Args...>
                                     && RecordElement<std::remove_cv_t<std::invoke_result_t<Body&&, T&, Args...>>>));
 
 // An argument of a frame of a Box of T with arguments that gives the body no
-// writer of a Box of T and no erased object.  The body gets the argument by
-// reference.  So an argument that is not const is itself a place that the body
-// can write (HoldsNoWriterOf), and a const argument gives what it reaches alone
-// (ReachesNoWriterOf).  The read frame needs the gate, because its Box stays
-// with the caller.  The Box of the write frame moves into the frame before the
-// body runs, so no argument names it there.  The write frame states the same
-// gate, so each frame door of a Box has one type rule, as the arm gate has.
+// writer of a Box of T and no erased object (GivesNoWriterOf of
+// foundation/core/DoorGates.h).  The read frame needs the gate, because its
+// Box stays with the caller.  The Box of the write frame moves into the frame
+// before the body runs, so no argument names it there.  The write frame states
+// the same gate, so each frame door of a Box has one type rule, as the arm
+// gate has.
 template <class Arg, class T>
-concept GivesNoBoxWriter =
-    ReachesNoErasedObject<Arg>
-    && ((std::is_const_v<std::remove_reference_t<Arg>> && ReachesNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>)
-        || (!std::is_const_v<std::remove_reference_t<Arg>> && HoldsNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>));
+concept GivesNoBoxWriter = GivesNoWriterOf<Arg, Box<T>>;
 
 // The body of the frame door of a Box of T with arguments: the gates of
 // BoxFrameBody, with the arguments after the object, and the gate of each
@@ -1980,9 +1976,7 @@ template <BoxPayload T, class Body, class... Args>
 template <BoxPayload T, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameCallableWith<Body, T, Args...>
               && FrameGates<Body> && (!(GivesNoBoxWriter<Args, T> && ...))
-void with_mut(Box<T>&& box, Body&& body, Args&&... args) =
-    delete("an argument of the frame of a Box is a writer of a Box of the type of the frame, or it reaches an erased "
-           "object: give such an argument as const, or write that Box before or after the frame");
+void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_ARGUMENT_WRITER_REFUSAL);
 
 template <BoxPayload T, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && std::is_nothrow_invocable_v<Body&&, T&, Args...>

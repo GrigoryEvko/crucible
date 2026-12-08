@@ -177,6 +177,24 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "payload that it borrows: capture by name only the parts that the arm writes, as const where it "   \
     "reads, or copy a small payload out of the sum before the write"
 
+// An argument of a frame door with arguments that gives the body no writer of
+// an object of the class of the receiver and no erased object.  The body gets
+// the argument by reference.  So an argument that is not const is itself a
+// place that the body can write (HoldsNoWriterOf), and a const argument gives
+// what it reaches alone (ReachesNoWriterOf).  It judges by type, as the arm
+// gate does.
+template <class Arg, class Receiver>
+concept GivesNoWriterOf =
+    ReachesNoErasedObject<Arg>
+    && ((std::is_const_v<std::remove_reference_t<Arg>> && ReachesNoWriterOf<std::remove_cvref_t<Arg>, Receiver>)
+        || (!std::is_const_v<std::remove_reference_t<Arg>> && HoldsNoWriterOf<std::remove_cvref_t<Arg>, Receiver>));
+
+// The reason of the argument twin of a frame door with arguments: an argument
+// is a writer of an object of the class of the receiver (GivesNoWriterOf).
+#define CRUCIBLE_ARGUMENT_WRITER_REFUSAL                                                                         \
+    "an argument of a frame door is a writer of an object of the type of the receiver, or it reaches an erased " \
+    "object: give such an argument as const, or write that object before or after the frame"
+
 // The arm door.  A borrow match calls each arm that gets a reference into its
 // receiver through this function.  The gate refuses an arm that reaches a
 // writer of an object of the class of the receiver: through a capture by

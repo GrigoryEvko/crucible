@@ -1040,10 +1040,14 @@ public:
     [[nodiscard, gnu::always_inline]] ::fixy::Option<Item> try_push(Item&& item) noexcept {
         ::foundation::SoleWriterProof<Mailbox, push_role_> const proof{};
         std::uint64_t const head = head_.load_owned(proof);
-        ::fixy::Option<Item> rest =
-            cells_.with_element(cell_of_(head), [this, &item] [[gnu::always_inline]] (Cell & cell) noexcept {
-                return cell.try_claim_empty(producer_, std::move(item));
-            });
+        // The arm captures the item alone and gets the token as an argument,
+        // so it reaches no writer of the cells.
+        ::fixy::Option<Item> rest = cells_.with_element(
+            cell_of_(head),
+            [&item] [[gnu::always_inline]] (Cell & cell, typename Cell::Producer & producer) noexcept {
+                return cell.try_claim_empty(producer, std::move(item));
+            },
+            producer_);
         if (rest.is_none()) head_.store_release(proof, head + 1);
         return rest;
     }
@@ -1052,10 +1056,12 @@ public:
     [[nodiscard, gnu::always_inline]] ::fixy::Option<Item> try_pop() noexcept {
         ::foundation::SoleWriterProof<Mailbox, pop_role_> const proof{};
         std::uint64_t const tail = tail_.load_owned(proof);
-        ::fixy::Option<Item> taken =
-            cells_.with_element(cell_of_(tail), [this] [[gnu::always_inline]] (Cell & cell) noexcept {
-                return cell.try_claim_full(consumer_);
-            });
+        ::fixy::Option<Item> taken = cells_.with_element(
+            cell_of_(tail),
+            [] [[gnu::always_inline]] (Cell & cell, typename Cell::Consumer & consumer) noexcept {
+                return cell.try_claim_full(consumer);
+            },
+            consumer_);
         if (taken.is_some()) tail_.store_release(proof, tail + 1);
         return taken;
     }

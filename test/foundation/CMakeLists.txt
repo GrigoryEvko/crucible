@@ -4868,7 +4868,7 @@ foundation_neg_compile_test(neg_core_box_frame_linear_payload
 foreach(_frame_argument box closure)
   foundation_neg_compile_test(neg_core_box_frame_argument_${_frame_argument}
     "neg_core_box_frame_argument_${_frame_argument}\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
-    "an argument of the frame of a Box is a writer of a Box of the type of the frame")
+    "an argument of a frame door is a writer of an object of the type of the receiver")
 endforeach()
 
 # A borrow match calls each arm that gets a reference into its receiver
@@ -5738,6 +5738,14 @@ foundation_neg_compile_test(neg_core_fixed_array_at_wider_index
 foundation_neg_compile_test(neg_core_fixed_array_nested_element_door
   "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
   "an arm of a borrow match reaches a writer of an object of the type of the sum")
+# The element door with arguments refuses an argument that is a writer of an
+# array of the type of the receiver: the array itself, and a closure that
+# captures it (GivesNoWriterOf of foundation/core/DoorGates.h).
+foreach(_element_argument array closure)
+  foundation_neg_compile_test(neg_core_fixed_array_element_argument_${_element_argument}
+    "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\(this Owner&, foundation::core::Index<Extent>, Body&&, Args&& \\.\\.\\.\\)"
+    "an argument of a frame door is a writer of an object of the type of the receiver")
+endforeach()
 # An array with no key opens no frame, also when the second frame comes
 # through a closure, a helper or a Ref that no rule reads.
 foreach(_second_frame nested_frame_door frame_in_nested_closure frame_in_closure_with_parameter

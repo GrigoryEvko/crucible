@@ -195,6 +195,26 @@ void test_fixed_array_element_door_with_no_key() {
                          counters.at(index<1>()).load_acquire() == 3 && counters.at(index<0>()).load_acquire() == 0);
 }
 
+// The element door with arguments gives the body the element and then each
+// argument.  A linear value of the caller goes in by a reference that is not
+// const, as the token of a door of a synchronized element does, and the
+// caller ends it after the door.  The body writes a second argument, and the
+// caller reads the change.
+void test_fixed_array_element_door_takes_arguments() {
+    FixedArray<::foundation::core::Atomic<std::uint64_t>, 2> counters;
+    LinearEnd token{4};
+    int seen = 0;
+    std::uint64_t const before = counters.with_element(
+        index<0>(),
+        [](::foundation::core::Atomic<std::uint64_t>& counter, LinearEnd& proof, int& out) noexcept {
+            out = proof.handle;
+            return counter.fetch_add_acq_rel(1);
+        },
+        token, seen);
+    CRUCIBLE_TEST_ASSERT(kTest, before == 0 && seen == 4 && counters.at(index<0>()).load_acquire() == 1);
+    ::foundation::linear::drop(std::move(token));
+}
+
 // One element of the value door: a value and the count of the calls that
 // built it.
 struct Built {
@@ -835,6 +855,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_fixed_array_reads_at_proven_indexes();
     test_fixed_array_element_door_writes_in_place();
     test_fixed_array_element_door_with_no_key();
+    test_fixed_array_element_door_takes_arguments();
     test_fixed_array_value_door_builds_in_place();
     test_fixed_array_value_door_keeps_the_old_element_while_it_builds();
     test_fixed_array_value_door_takes_a_value_of_the_element();

@@ -1501,6 +1501,36 @@ public:
     void with_element(this Owner const&& self, Index<N> index, Body&& body) =
         delete("a frame door of a temporary array lends an element that the full expression ends");
 
+    // The element door with arguments: body gets the element at a proven index
+    // in place and then each argument with its value category,
+    // body(element, static_cast<Args&&>(args)...).  An lvalue argument stays
+    // with the caller, and the body gets a reference to it, such as the token
+    // that a door of a synchronized element takes as its proof.  No argument is
+    // a writer of an array of this type (GivesNoWriterOf of
+    // foundation/core/DoorGates.h), and the door calls body exactly once.
+    // Complexity: O(1), and the cost of body.
+    template <class Body, class... Args>
+        requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
+              && std::is_invocable_v<Body, T&, Args...> && HoldsNoBorrow<std::invoke_result_t<Body, T&, Args...>>
+              && FrameGates<Body> && (GivesNoWriterOf<Args, Owner> && ...)
+    [[= ::foundation::linear::borrow_match{}]] constexpr auto
+        with_element(this Owner& self, Index<N> index, Body&& body,
+                     Args&&... args) noexcept(std::is_nothrow_invocable_v<Body, T&, Args...>) {
+        return ::foundation::core::call_arm(self, static_cast<Body&&>(body), element_of_(self, index),
+                                            static_cast<Args&&>(args)...);
+    }
+    template <class Body, class... Args>
+        requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
+                  && std::is_invocable_v<Body, T&, Args...> && FrameGates<Body>
+                  && (!(GivesNoWriterOf<Args, Owner> && ...))
+    void with_element(this Owner& self, Index<N> index, Body&& body,
+                      Args&&... args) = delete(CRUCIBLE_ARGUMENT_WRITER_REFUSAL);
+    template <class Body, class... Args>
+        requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
+                  && LinearBody<Body> && std::is_invocable_v<Body, T&, Args...>
+    void with_element(this Owner& self, Index<N> index, Body&& body,
+                      Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
     // An array opens no frame of its own, so each body binds to these
     // overloads, and the refusal gives its reason.  They read no call of the
     // body, so a body with an error of its own binds to them too.

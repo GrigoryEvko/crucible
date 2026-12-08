@@ -332,8 +332,10 @@ template <class Calls>
         }
     });
     core::Box<Picks> picks = core::mint_box<Picks>(foundation::effects::testing::test().alloc);
-    picks = core::with_mut(std::move(picks), [&blocks](Picks& held) noexcept {
-        core::with_view(blocks, [&held](Picks const& source) noexcept {
+    // The frame of picks reads the table of blocks, so the body gets it as const.
+    core::Box<Picks> const& table = blocks;
+    picks = core::with_mut(std::move(picks), [&table](Picks& held) noexcept {
+        core::with_view(table, [&held](Picks const& source) noexcept {
             for (PickIndex const pick : core::IndexRange<kPicks>{}) {
                 alloc::AddressWord const first = source.addresses.at(
                     PickIndex::check(draw_of(pick.raw()) & (kBlocks - 1)).expect("a masked block lies below kPicks"));
