@@ -497,6 +497,11 @@
       "constructor": "(?<!~)\\bBitSet\\("
     },
     {
+      "name": "neg_witness_core_block_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bBlock\\("
+    },
+    {
       "name": "neg_witness_core_box_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bBox\\("
@@ -862,6 +867,11 @@
       "constructor": "(?<!~)\\bIndexCursor\\("
     },
     {
+      "name": "neg_witness_core_io_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bIO\\("
+    },
+    {
       "name": "neg_witness_core_keyedmintframekeydoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bKeyedMintFrameKeyDoor\\("
@@ -1165,16 +1175,6 @@
       "name": "neg_witness_effects_bg_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bBg\\("
-    },
-    {
-      "name": "neg_witness_effects_cap_block_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bBlock\\("
-    },
-    {
-      "name": "neg_witness_effects_cap_io_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bIO\\("
     },
     {
       "name": "neg_witness_effects_cap_mint_key_direct_construction",
@@ -2226,6 +2226,14 @@
       "header": "foundation/core/AllocTag.h"
     },
     {
+      "type": "foundation::core::IO",
+      "header": "foundation/core/IoTag.h"
+    },
+    {
+      "type": "foundation::core::Block",
+      "header": "foundation/core/IoTag.h"
+    },
+    {
       "type": "foundation::core::BumpArena<forge::arena>",
       "header": "foundation/core/BumpArena.h"
     },
@@ -2268,14 +2276,6 @@
     {
       "type": "foundation::heap::HeapScope<forge::brand>",
       "header": "foundation/heap/HeapScope.h"
-    },
-    {
-      "type": "foundation::effects::cap::IO",
-      "header": "foundation/effects/Effect.h"
-    },
-    {
-      "type": "foundation::effects::cap::Block",
-      "header": "foundation/effects/Effect.h"
     },
     {
       "type": "foundation::effects::cap::Nondet",

@@ -64,6 +64,7 @@
 //     reads each spelling.
 
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Text.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/os/KernelFloor.h>
@@ -192,29 +193,11 @@ namespace cap {
 // that search would not find it.
 using Alloc = ::foundation::core::Alloc;
 
-class IO {
-public:
-    constexpr IO(const IO&) noexcept {}
-    constexpr IO& operator=(const IO&) noexcept { return *this; }
-    ~IO() = default;
-
-private:
-    constexpr IO() noexcept {}
-
-    friend struct ::foundation::effects::host::AtomOwner;
-};
-
-class Block {
-public:
-    constexpr Block(const Block&) noexcept {}
-    constexpr Block& operator=(const Block&) noexcept { return *this; }
-    ~Block() = default;
-
-private:
-    constexpr Block() noexcept {}
-
-    friend struct ::foundation::effects::host::AtomOwner;
-};
+// The doors of foundation/os take the tags of foundation/core/IoTag.h, a
+// layer below this one.  So these two names are aliases too, for the reason
+// that Alloc above gives.
+using IO = ::foundation::core::IO;
+using Block = ::foundation::core::Block;
 
 // The right to read a source of nondeterminism: a door that takes no
 // context and reads a clock, a counter, a merge or a peer takes this tag.

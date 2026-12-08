@@ -350,10 +350,10 @@ fixy_neg_compile_test(neg_mutation_ordered_append_only_copied
   "a copy of an OrderedAppendOnly allocates, and no allocation capability shows at a copy")
 fixy_neg_compile_test(neg_mutation_append_only_append_without_allocation
   "no matching function for call to .fixy::AppendOnly<int>::append\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 fixy_neg_compile_test(neg_mutation_ordered_append_only_append_without_allocation
   "no matching function for call to .fixy::OrderedAppendOnly<int, std::identity, std::less<void> >::append\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 fixy_neg_compile_test(neg_mutation_append_only_write_through_subscript
   "binding reference of type .int&. to .const int. discards qualifiers"
   "neg_mutation_append_only_write_through_subscript\\.cpp:10:")
@@ -4523,7 +4523,7 @@ fixy_neg_compile_test(neg_sess_record_temporary_log
 # mint of the writer takes the allocation capability for its appends.
 fixy_neg_compile_test(neg_sess_event_writer_without_allocation
   "no matching function for call to .mint_session_event_writer\\(foundation::effects::cap::IO, fixy::session::SessionEventLog&\\)"
-  "no known conversion for argument 1 from .foundation::effects::cap::IO. to .foundation::core::Alloc.")
+  "no known conversion for argument 1 from .foundation::effects::cap::IO. \\{aka .foundation::core::IO.\\} to .foundation::core::Alloc.")
 fixy_neg_compile_test(neg_sess_record_log_without_writer
   "use of deleted function .void fixy::session::mint_recorded_session\\(H, SessionEventLog&, RoleTagId, RoleTagId\\)"
   "\\[Event_Log_Needs_Its_Writer\\] mint_recorded_session takes the one writer of a log")

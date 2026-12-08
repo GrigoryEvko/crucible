@@ -2557,7 +2557,7 @@ foundation_neg_compile_test(neg_swiss_table_buffer_view_of_temporary
 foundation_test(test_aligned_bytes)
 foundation_neg_compile_test(neg_aligned_bytes_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes\\(foundation::effects::cap::IO, foundation::alloc::Layout\\)."
-  "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_aligned_bytes_view_of_temporary
   "use of deleted function .void foundation::AlignedBytes::view\\(\\) &&."
   "a view of a temporary AlignedBytes points into a block that the full expression gives back")
@@ -2627,7 +2627,7 @@ foundation_neg_compile_test(neg_layout_of_incomplete_type
   "required for the satisfaction of .LayoutType<T>. \\[with T = Opaque\\]")
 foundation_neg_compile_test(neg_aligned_bytes_zeroed_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes_zeroed\\(foundation::effects::cap::IO, foundation::alloc::Layout\\)."
-  "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
 # The bytes of a new block hold no value, so the block has no view until a
 # door writes each byte.
 foundation_neg_compile_test(neg_aligned_bytes_unwritten_view
@@ -4604,7 +4604,7 @@ foundation_neg_compile_test(neg_core_ref_compared
 
 foundation_neg_compile_test(neg_core_box_without_allocation_marker
   "no matching function for call to .mint_box<int>\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_box_homemade_marker
   "no matching function for call to .mint_box<int>\\(HomemadeMarker, int\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = HomemadeMarker\\]")
@@ -4920,7 +4920,7 @@ foundation_neg_compile_test(neg_core_arm_heap_array_element_ends_its_box
 # builds in a Hole of its exact size and alignment that the caller gives up.
 foundation_neg_compile_test(neg_core_hole_without_allocation_tag
   "no matching function for call to .mint_hole<8, 8>\\(foundation::effects::cap::IO\\)."
-  "required for the satisfaction of .CanMintHole<Size, Align, Marker>. \\[with Size = 8; Align = 8; Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .CanMintHole<Size, Align, Marker>. \\[with Size = 8; Align = 8; Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_hole_alignment_not_power
   "no matching function for call to .mint_hole<24, 12>\\(foundation::core::Alloc\\)."
   "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
@@ -6103,7 +6103,7 @@ crucible_property_test(test_core_grow)
 # An append takes the allocation capability, and a text does not copy.
 foundation_neg_compile_test(neg_core_grow_text_append_without_allocation_marker
   "no matching function for call to .foundation::core::GrowText::append\\(foundation::effects::cap::IO, const char \\[9\\]\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_grow_text_copied
   "use of deleted function .foundation::core::GrowText::GrowText\\(const foundation::core::GrowText&\\)."
   "a copy of a GrowText allocates, and no allocation capability shows at a copy")
@@ -6128,10 +6128,10 @@ crucible_property_test(test_core_segment_list)
 # refuses an element whose address is its identity.
 foundation_neg_compile_test(neg_core_segment_list_append_without_allocation_marker
   "no matching function for call to .foundation::core::SegmentList<int>::append\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_segment_list_append_with_without_allocation_marker
   "no matching function for call to .foundation::core::SegmentList<int>::append_with\\(foundation::effects::cap::IO,"
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_segment_list_copied
   "use of deleted function .foundation::core::SegmentList<T>::SegmentList\\(const foundation::core::SegmentList<T>&\\)"
   "a copy of a SegmentList allocates, and no allocation capability shows at a copy")
@@ -6307,7 +6307,7 @@ foundation_neg_compile_test(neg_core_heap_bit_set_copied
   "a copy of a HeapBitSet allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_heap_bit_set_mint_without_allocation_marker
   "no matching function for call to .mint_heap_bit_set<SlotTag>\\(foundation::effects::cap::IO,"
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_bit_set_mint_raw_count
   "no matching function for call to .mint_heap_bit_set<SlotTag>\\(foundation::core::Alloc, uint32_t\\)."
   "cannot convert .8. \\(type .uint32_t. \\{aka .unsigned int.\\}\\) to type .foundation::core::Quantity<foundation::core::unit::Element, unsigned int>.")
@@ -6397,7 +6397,7 @@ foundation_neg_compile_test(neg_core_slot_map_copied
   "a copy of a SlotMap allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_slot_map_mint_without_allocation_marker
   "no matching function for call to .mint_slot_map<int, HandleTag>\\(foundation::effects::cap::IO,"
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_slot_map_wide_generation
   "no matching function for call to .mint_slot_map<int, HandleTag, uint64_t>\\(foundation::core::Alloc,"
   "required for the satisfaction of .GenerationWord<Generation>. \\[with Generation = long unsigned int\\]")
@@ -6466,7 +6466,7 @@ target_link_options(test_core_small_list PRIVATE -Wl,--wrap=malloc,--wrap=aligne
 # count of zero.
 foundation_neg_compile_test(neg_core_small_list_append_without_allocation_marker
   "no matching function for call to .foundation::core::SmallList<int, 4>::append\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_small_list_copied
   "use of deleted function .foundation::core::SmallList<T, Inline>::SmallList\\(const foundation::core::SmallList<T, Inline>&\\)"
   "a copy of a SmallList past its inline slots allocates, and no allocation capability shows at a copy")
@@ -7623,7 +7623,7 @@ foundation_neg_compile_test(neg_core_fixed_array_get_of_temporary
   "an element of a temporary owner dangles at the end of the full expression: name the owner first")
 foundation_neg_compile_test(neg_core_heap_array_without_allocation_marker
   "no matching function for call to .mint_heap_array\\(foundation::effects::cap::IO, foundation::core::ElementCount, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_fill_not_copyable
   "no matching function for call to .mint_heap_array\\(foundation::core::Alloc, foundation::core::ElementCount, const MoveOnly&\\)."
   "the expression .is_nothrow_copy_constructible_v<T> \\[with T = MoveOnly\\]. evaluated to .false.")
@@ -7666,7 +7666,7 @@ foundation_neg_compile_test(neg_core_heap_array_nested_frame_door
 # annotation borrow_match.
 foundation_neg_compile_test(neg_core_fixed_heap_array_without_allocation_marker
   "no matching function for call to .mint_fixed_heap_array<int, 4>\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_fixed_heap_array_alignment_not_power
   "no matching function for call to .mint_fixed_heap_array<int, 4, 12>\\(foundation::core::Alloc, int\\)."
   "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
@@ -7982,25 +7982,25 @@ foundation_neg_compile_test(neg_core_heap_array_mint_forged_body
 # The WriteLease of the writer has no read.
 foundation_neg_compile_test(neg_core_heap_array_with_without_allocation_marker
   "no matching function for call to .mint_heap_array_with<int>\\(foundation::effects::cap::IO, foundation::core::ElementCount, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_with_init_of_other_type
   "no matching function for call to .mint_heap_array_with<int>\\(foundation::core::Alloc, foundation::core::ElementCount, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = long int; _Up = int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_copy_without_allocation_marker
   "no matching function for call to .mint_heap_array_copy<int>\\(foundation::effects::cap::IO, foundation::core::View<const int, 18446744073709551615>\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_copy_not_copyable
   "no matching function for call to .mint_heap_array_copy<MoveOnly>\\(foundation::core::Alloc, const foundation::core::View<const MoveOnly>&\\)."
   "the expression .is_nothrow_copy_constructible_v<T> \\[with T = MoveOnly\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_zeroed_without_allocation_marker
   "no matching function for call to .mint_heap_array_zeroed<int>\\(foundation::effects::cap::IO, foundation::core::ElementCount\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_zeroed_enumeration
   "no matching function for call to .mint_heap_array_zeroed<Mode>\\(foundation::core::Alloc, foundation::core::ElementCount\\)."
   "required for the satisfaction of .BitValid<T>. \\[with T = Mode\\]")
 foundation_neg_compile_test(neg_core_heap_array_written_without_allocation_marker
   "no matching function for call to .mint_heap_array_written<int>\\(foundation::effects::cap::IO, foundation::core::ElementCount, main\\(\\)::<lambda\\(foundation::core::WriteLease<int>&\\)>\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::effects::cap::IO\\]")
+  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_written_proof_element
   "no matching function for call to .mint_heap_array_written<.anonymous.::HoldsToken>\\(foundation::core::Alloc, foundation::core::ElementCount, .anonymous.::WritesNothing\\)."
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = <unnamed>::HoldsToken\\]")
