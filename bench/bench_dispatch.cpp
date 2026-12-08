@@ -457,8 +457,8 @@ int main() {
     bench::print("  sizeof(TraceRing::Entry) : {} B\n", sizeof(TraceRing::Entry));
     bench::print("  sizeof(TensorMeta)       : {} B\n\n", sizeof(TensorMeta));
 
-    // The 20 rows of this function.
-    ::fixy::FixedList<bench::Report, 20> reports{};
+    // The 21 rows of this function.
+    ::fixy::FixedList<bench::Report, 21> reports{};
 
     // ── Sub-component baselines ────────────────────────────────────
     bench::print("--- sub-component baselines ---\n");
@@ -709,6 +709,44 @@ int main() {
                               const auto r = vigil.dispatch_op(certify_synthetic_op(entry, d.records));
                               recorded += static_cast<uint64_t>(r.is_record());
                               bench::do_not_optimize(r);
+                          });
+        CRUCIBLE_BENCH_CHECK(recorded == tick);
+        return report;
+    }());
+
+    // The record door of a kernel (with_recorded_op of crucible/ValidatedOp.h)
+    // as the vessel calls it: the door builds the entry, checks it against the
+    // ladder, and gives the op to a dispatch.  The two records are the slots
+    // of a frame, as the slots of a Recording are.  Each body gives the op a
+    // schema hash that no other body gives, so the Vigil stays in the RECORD
+    // mode, and the run stays below the room of the ring.
+    bench::add_report(reports, [&] {
+        Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        ::foundation::core::WindowStack<TensorMeta, 2> slots{};
+        uint64_t recorded = 0;
+        uint64_t tick = 0;
+        auto report = bench::Run("dispatch_op [RECORDING, built by the record door]")
+                          .warmup(RECORD_WARMUP)
+                          .samples(RECORD_SAMPLES)
+                          .batch(RECORD_BATCH)
+                          .core(bench::env_core())
+                          .measure([&] {
+                              const SchemaHash schema{0x2000000u + tick++};
+                              slots.template with_foreign_window<2>(
+                                  [&vigil, &recorded, schema](auto run) noexcept {
+                                      crucible::with_recorded_op<2>(
+                                          std::move(run), crucible::OpRecordCounts{.inputs = 1, .outputs = 1},
+                                          [schema](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept {
+                                              built.schema_hash = schema;
+                                              built.shape_hash = SHAPE.at(::fixy::index<1>());
+                                          },
+                                          [&vigil, &recorded](crucible::ValidatedOp const& op) noexcept {
+                                              const auto r = vigil.dispatch_op(op);
+                                              recorded += static_cast<uint64_t>(r.is_record());
+                                              bench::do_not_optimize(r);
+                                          });
+                                  },
+                                  []() noexcept { ::fixy::unreachable(); });
                           });
         CRUCIBLE_BENCH_CHECK(recorded == tick);
         return report;
@@ -1005,8 +1043,10 @@ int main() {
     // COMPILED cyclic vs full-iteration (per-op amortized):
     // the full-iteration Report divides its total by 8 (roughly).
     bench::print("\n=== compare — COMPILED cyclic vs full-iteration ===\n  ");
-    bench::compare(*reports.get(10).expect("the row of the COMPILED cyclic dispatch"),
-                   *reports.get(13).expect("the row of the full iteration"))
+    const size_t ri_cyclic = 12;  // dispatch_op [COMPILED, cyclic]
+    const size_t ri_iteration = 15;  // dispatch_op [full 8-op iteration]
+    bench::compare(*reports.get(ri_cyclic).expect("the row of the COMPILED cyclic dispatch"),
+                   *reports.get(ri_iteration).expect("the row of the full iteration"))
         .print_text();
 
     bench::emit_reports_json(reports.view(), json);
