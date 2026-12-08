@@ -757,10 +757,9 @@ struct channel_mark {
 }
 
 /// True when the mark names no peer, so its end is the end of no channel.
-/// Such an end can rewind alone.  An end that the watch did not track names
-/// no record and no peer.  Such an end is no end of a channel that can
-/// rewind, because the mint of a test channel and the rewind of a channel
-/// refuse a full table, and the gate of a rewind refuses each forked end.
+/// An end that the watch did not track names no record and no peer.  The
+/// gate of a rewind of one end refuses each end of a channel by the brand in
+/// its type, so the rewind reads no mark.
 [[nodiscard]] constexpr bool is_end_of_no_channel(channel_mark mark) noexcept { return mark.peer == 0; }
 
 namespace detail {

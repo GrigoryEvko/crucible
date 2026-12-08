@@ -1,15 +1,16 @@
 // Negative compile test.  This file must fail to compile.
 //
 // The two ends of one channel run dual protocols, so the loops around their
-// two handles at End face each other.  The first handle below stands at End
-// in a loop, and the second one stands at End in no loop.  Their types show
-// that they are the ends of two channels, so the rewind of the pair refuses
-// them.
+// two handles at End face each other.  The first handle below, an end of one
+// test channel, stands at End in a loop, and the second one, an end of a
+// second test channel, stands at End in no loop.  Their types show that they
+// are the ends of two channels, so the rewind of the pair refuses them.
 //
 // Expected diagnostic: no rewind of a channel accepts the two loop contexts.
 #include <fixy/Ctx.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Handle.h>
+#include <fixy/session/Mint.h>
 
 #include <utility>
 
@@ -28,8 +29,9 @@ int main() {
     namespace s = ::fixy::session;
     using namespace neg_sess_rewind_channel_loops_differ_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto in_loop = s::mint_session<Repeats>(ctx, LoopWire{}).select_local<1>(ctx);
-    auto in_no_loop = s::mint_session<s::End>(ctx, PlainWire{});
+    auto [loop_head, loop_peer] = s::mint_test_channel<Repeats>(ctx, LoopWire{}, LoopWire{});
+    auto in_loop = std::move(loop_head).select_local<1>(ctx);
+    auto [in_no_loop, plain_peer] = s::mint_test_channel<s::End>(ctx, PlainWire{}, PlainWire{});
     auto rewound = s::HandleFactory::rewind_channel<s::End, void>(std::move(in_loop), std::move(in_no_loop));
     static_cast<void>(rewound);
     return 0;

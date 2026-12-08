@@ -1,7 +1,7 @@
 // The watch of fixy/session/Watch.h when its table of endpoints is full.
 //
-// The precondition of a rewind reads the marks of the records of an end and
-// of its peer.  So a channel whose ends can rewind needs a record for each
+// The precondition of the rewind of a channel reads the marks of the records
+// of its two ends.  So a channel whose ends can rewind needs a record for each
 // end: the mint of a test channel and the rewind of a channel end the
 // process when the table has no free record, and they start no channel that
 // the watch does not see.  Each such case runs in a child process.
@@ -40,8 +40,6 @@ struct RightWire {
     int words = 0;
 };
 
-using Once = s::Send<int, s::End>;
-
 // The text of each claim that fills the table.  A claim takes its text as a
 // template argument, so the text is an object of static storage.
 constexpr ::foundation::core::TextView kFillerText{"a record that fills the table"};
@@ -64,10 +62,10 @@ void fill_the_table(Records& records) noexcept {
     }
 }
 
-// A full table gives the test channel no record.  A rewind of one end of such
-// a channel would pass its precondition and leave the peer at End, so the
-// mint ends the process.  Each handle of the body is closed or detached, so
-// a mint that accepts the full table lets the child exit with the code 0.
+// A full table gives the test channel no record.  A later rewind of the
+// channel would find two marks that name no peer and refuse a correct pair,
+// so the mint ends the process.  Each handle of the body is closed, so a mint
+// that accepts the full table lets the child exit with the code 0.
 void test_channel_on_a_full_table_is_refused(::fixy::TestRunnerCtx const& test) {
     expect_dies(
         test,
@@ -75,8 +73,7 @@ void test_channel_on_a_full_table_is_refused(::fixy::TestRunnerCtx const& test) 
             Records records{};
             fill_the_table(records);
             auto [left_end, right_end] = s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{});
-            auto rewound = s::HandleFactory::rewind<Once, void>(std::move(left_end));
-            std::move(rewound).detach(s::detach_reason::TestInstrumentation{});
+            static_cast<void>(std::move(left_end).close());
             static_cast<void>(std::move(right_end).close());
         },
         kNoRecord);
@@ -84,9 +81,9 @@ void test_channel_on_a_full_table_is_refused(::fixy::TestRunnerCtx const& test) 
 }
 
 // The table fills after the mint of a channel, so the rewind of the channel
-// finds no record for its two new ends.  A later rewind of one rewound end
-// alone would pass its precondition, so the rewind of the channel ends the
-// process.
+// finds no record for its two new ends.  A later rewind of the rewound
+// channel would refuse the correct pair, so the rewind of the channel ends
+// the process.
 void rewind_of_a_channel_on_a_full_table_is_refused(::fixy::TestRunnerCtx const& test) {
     expect_dies(
         test,
@@ -96,8 +93,7 @@ void rewind_of_a_channel_on_a_full_table_is_refused(::fixy::TestRunnerCtx const&
             fill_the_table(records);
             auto [left_again, right_again] =
                 s::HandleFactory::rewind_channel<s::End, void>(std::move(left_end), std::move(right_end));
-            auto rewound = s::HandleFactory::rewind<Once, void>(std::move(left_again));
-            std::move(rewound).detach(s::detach_reason::TestInstrumentation{});
+            static_cast<void>(std::move(left_again).close());
             static_cast<void>(std::move(right_again).close());
         },
         kNoRecord);

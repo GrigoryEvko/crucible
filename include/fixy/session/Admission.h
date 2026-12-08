@@ -441,6 +441,21 @@ concept ProtocolPayloadsTransfer = detail::protocol_payloads_transfer(^^Proto);
 //     (ProtocolPayloadsTransfer above).
 //   - The handle at End belongs to no session that a callback entry owns,
 //     because that entry takes its handle back.
+//   - The handle at End is the end of no channel.  Each end of a channel
+//     that one caller holds carries the brand channel_end_brand: the two
+//     ends of mint_test_channel and of rewind_channel.  Each end of a forked
+//     channel carries the brand of its body.  So an end of a channel rewinds
+//     only with its peer, through rewind_channel, and the type says so under
+//     each policy, also under check::Off.
+
+namespace detail {
+
+// The brand of each end of a channel that one caller holds.  An end of such
+// a channel at End cannot rewind alone, because the new record would have no
+// peer.  The type is empty, and no door gives it to a caller.
+struct channel_end_brand {};
+
+}  // namespace detail
 
 // True when a session can start at position R in the loop context LoopCtx.
 // The concept names each condition itself, and each operand of a
@@ -463,6 +478,12 @@ concept ResumablePosition = (std::is_void_v<LoopCtx> && !std::is_same_v<R, Conti
 template <typename R, typename LoopCtx, typename EndLoopCtx>
 concept RewindableTo = ResumablePosition<R, LoopCtx> && detail::carries_brand<EndLoopCtx, void>
                     && ProtocolPayloadsTransfer<R> && (std::is_void_v<LoopCtx> || ProtocolPayloadsTransfer<LoopCtx>);
+
+// The same for one end of a channel that one caller holds: its handle at End
+// carries the brand of such an end.
+template <typename R, typename LoopCtx, typename EndLoopCtx>
+concept RewindableEndTo = ResumablePosition<R, LoopCtx> && detail::carries_brand<EndLoopCtx, detail::channel_end_brand>
+                       && ProtocolPayloadsTransfer<R> && (std::is_void_v<LoopCtx> || ProtocolPayloadsTransfer<LoopCtx>);
 
 namespace detail {
 
@@ -745,14 +766,15 @@ concept ChannelEndsShareALoop = detail::loops_face_each_other(^^EndLoopCtx, ^^Pe
 
 // The gate of HandleFactory::rewind_channel.  Each end can start at its
 // position: R in the loop context LoopCtx, and the peer at the dual of R in
-// the dual loop context.  The two Resources share one priority, as the two
-// ends of a channel mint do, and the two loops at End face each other.  The
-// rewind refuses at run time two ends of two channels that the types do not
-// show.
+// the dual loop context.  Each handle at End is an end of a channel that one
+// caller holds.  The two Resources share one priority, as the two ends of a
+// channel mint do, and the two loops at End face each other.  The rewind
+// refuses at run time two ends of two channels that the types do not show.
 template <typename R, typename LoopCtx, typename EndLoopCtx, typename PeerEndLoopCtx, typename Resource,
           typename PeerResource>
 concept RewindableChannelTo =
-    RewindableTo<R, LoopCtx, EndLoopCtx> && RewindableTo<dual_of_t<R>, detail::dual_loop_ctx_t<LoopCtx>, PeerEndLoopCtx>
+    RewindableEndTo<R, LoopCtx, EndLoopCtx>
+    && RewindableEndTo<dual_of_t<R>, detail::dual_loop_ctx_t<LoopCtx>, PeerEndLoopCtx>
     && ChannelEndsShareAPriority<Resource, PeerResource> && ChannelEndsShareALoop<EndLoopCtx, PeerEndLoopCtx>;
 
 // ── The effect row of a protocol ────────────────────────────────────

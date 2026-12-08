@@ -2927,9 +2927,21 @@ fixy_neg_compile_test(neg_sess_rewind_channel_priorities_differ
 fixy_neg_compile_test(neg_sess_rewind_channel_loops_differ
   "no matching function for call to .fixy::session::HandleFactory::rewind_channel<fixy::session::End, void>"
   "satisfaction of .ChannelEndsShareALoop<EndLoopCtx, PeerEndLoopCtx>.")
+# Each end of a test channel and of a rewound channel carries the brand of
+# an end of a channel, so no end of a channel rewinds alone, and the rewind
+# of a channel takes no end of no channel.
+fixy_neg_compile_test(neg_sess_rewind_end_of_a_test_channel
+  "no matching function for call to .fixy::session::HandleFactory::rewind<neg_sess_rewind_end_of_a_test_channel_types::Once, void>"
+  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::session_brand<fixy::session::detail::channel_end_brand, void>.")
+fixy_neg_compile_test(neg_sess_rewind_end_of_a_rewound_channel
+  "no matching function for call to .fixy::session::HandleFactory::rewind<neg_sess_rewind_end_of_a_rewound_channel_types::Once, void>"
+  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::session_brand<fixy::session::detail::channel_end_brand, void>.")
+fixy_neg_compile_test(neg_sess_rewind_channel_end_of_no_channel
+  "no matching function for call to .fixy::session::HandleFactory::rewind_channel<fixy::session::End, void>"
+  "satisfaction of .carries_brand<EndLoopCtx, fixy::session::detail::channel_end_brand>. .with EndLoopCtx = void.")
 # Each handle at End keeps the mark of its record, and the rewind of a
 # channel refuses two ends whose marks do not name each other: two ends of
-# two channels, or an end of a channel and an end of no channel.
+# two channels of one type.
 fixy_test(test_session_rewind_channel)
 # A full table of the watch gives an end of a channel no record, so the mint
 # of a test channel and the rewind of a channel end the process.

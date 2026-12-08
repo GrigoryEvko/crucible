@@ -1145,9 +1145,9 @@ public:
     // The handle at End must be the end of no channel.  The new record would
     // have no peer, and the watch would no longer see the channel, so an end
     // of a channel rewinds with its peer, through rewind_channel.  The gate
-    // refuses each end of a forked channel when the program compiles, because
-    // the body of each side brands it.  The precondition refuses an end whose
-    // mark names a peer, as an end of a test channel or of a rewound channel.
+    // refuses each end of a channel when the program compiles: the body of
+    // each side of a forked channel brands its end, and each end of a test
+    // channel or of a rewound channel carries the brand of such an end.
     // The gate refuses a Resource that reaches a pole of a channel, because
     // the protocol of a pole comes from the pole table of its channel, and a
     // rewind names a protocol of its own.
@@ -1161,8 +1161,9 @@ public:
     // End of each end and opens a new session on each Resource: one at
     // position R in the loop context LoopCtx, and one at the dual of R.  The
     // step into End released the record of each end, so a rewind of one end
-    // alone would claim a record with no peer, and rewind refuses such an
-    // end.  This rewind links the two new records, as a channel mint does.
+    // alone would claim a record with no peer, and the gate of rewind refuses
+    // such an end.  This rewind links the two new records, as a channel mint
+    // does, and each new end carries the brand of an end of a channel.
     // The gate is RewindableChannelTo of fixy/session/Admission.h.
     // The result holds the two handles, in the order of the arguments, and a
     // structured binding gives them out.
@@ -2925,22 +2926,13 @@ constexpr auto HandleFactory::open_(SessionOpenKey const&, Resource r, HoldSlots
                                                         session);
 }
 
-// The precondition reads the mark of the handle at End.  An end of a channel
-// names its peer, and an end of a session that is no channel names none.  An
-// end of a test channel or of a rewound channel has a record, because the two
-// mints of such a channel end the process on a full table of the watch.  A
-// policy that keeps no record has no mark to read, and a constant evaluation
-// claims no record.
+// The gate refuses each end of a channel by the brand in its type, so the
+// rewind reads no mark of the watch.
 template <typename R, typename LoopCtx, typename Resource, typename EndLoopCtx, AbandonmentPolicy Policy>
     requires RewindableTo<R, LoopCtx, EndLoopCtx> && (!ReachesAChannelPole<Resource>)
 constexpr auto HandleFactory::rewind(
     SessionHandle<End, Resource, EndLoopCtx, Policy, ::foundation::permissions::EmptyPermSet>&& at_end,
     MintSite site) noexcept {
-    if constexpr (Policy::checks_abandonment) {
-        if !consteval {
-            CRUCIBLE_PRE(watch::is_end_of_no_channel(at_end.mark_.value()));
-        }
-    }
     Resource resource = std::move(at_end).close();
     return step_<R, Resource, LoopCtx, Policy, ::foundation::permissions::EmptyPermSet>(
         std::forward<Resource>(resource), HoldSlots<::foundation::permissions::EmptyPermSet>{},
@@ -2949,7 +2941,9 @@ constexpr auto HandleFactory::rewind(
 
 // The precondition reads the marks of the two handles at End.  The two ends
 // of one channel name each other (watch::are_ends_of_one_channel), and two
-// ends of two channels, or of no channel, do not.  The mint of a test channel
+// ends of two channels do not.  The gate refuses an end of no channel by its
+// type, and two channels of one mint site have one type, so this compare of
+// two instances stays.  The mint of a test channel
 // and this rewind end the process on a full table of the watch, so each end
 // of a channel that reaches this door names its record.  A policy that keeps
 // no record links no record, and it has no mark to read.  A constant
@@ -2959,7 +2953,8 @@ constexpr auto HandleFactory::rewind(
 // calling thread as its holder.  The gate gives the two Resources one
 // priority, so the two records have the priority of one channel.  The link
 // makes them its two ends before either end steps, so a position at End
-// keeps the mark of the channel too.
+// keeps the mark of the channel too.  Each new end carries the brand of an
+// end of a channel that one caller holds around its loop context.
 template <typename R, typename LoopCtx, typename Resource, typename PeerResource, typename EndLoopCtx,
           typename PeerEndLoopCtx, AbandonmentPolicy Policy>
     requires RewindableChannelTo<R, LoopCtx, EndLoopCtx, PeerEndLoopCtx, Resource, PeerResource>
@@ -2974,7 +2969,8 @@ constexpr auto HandleFactory::rewind_channel(
         }
     }
     using PeerR = dual_of_t<R>;
-    using PeerLoopCtx = detail::dual_loop_ctx_t<LoopCtx>;
+    using EndLoop = detail::session_brand<detail::channel_end_brand, LoopCtx>;
+    using PeerEndLoop = detail::session_brand<detail::channel_end_brand, detail::dual_loop_ctx_t<LoopCtx>>;
     Resource resource = std::move(at_end).close();
     PeerResource peer_resource = std::move(peer_at_end).close();
     const watch::session_ref session = claim_<R, Resource, Policy>(site);
@@ -2986,9 +2982,9 @@ constexpr auto HandleFactory::rewind_channel(
         watch::link(session.endpoint, peer_session.endpoint);
     }
     using NoSlots = HoldSlots<::foundation::permissions::EmptyPermSet>;
-    auto rewound = step_<R, Resource, LoopCtx, Policy, ::foundation::permissions::EmptyPermSet>(
+    auto rewound = step_<R, Resource, EndLoop, Policy, ::foundation::permissions::EmptyPermSet>(
         std::forward<Resource>(resource), NoSlots{}, detail::step_origin{session, site.handle_site()});
-    auto peer_rewound = step_<PeerR, PeerResource, PeerLoopCtx, Policy, ::foundation::permissions::EmptyPermSet>(
+    auto peer_rewound = step_<PeerR, PeerResource, PeerEndLoop, Policy, ::foundation::permissions::EmptyPermSet>(
         std::forward<PeerResource>(peer_resource), NoSlots{}, detail::step_origin{peer_session, site.handle_site()});
     return RewoundChannel<decltype(rewound), decltype(peer_rewound)>{std::move(rewound), std::move(peer_rewound)};
 }
@@ -3285,18 +3281,22 @@ public:
         detail::channel_records records{};
         if !consteval {
             records = detail::claim_channel_<Proto, dual_of_t<Proto>, Policy, session_priority(^^ResourceA)>(site);
-            // Each end of a test channel can rewind, and a rewind reads the
-            // records of the two ends, so a full table ends the process here.
+            // The two ends of a test channel can rewind together, and that
+            // rewind reads the records of the two ends, so a full table ends
+            // the process here.
             if constexpr (Policy::checks_abandonment) {
                 watch::require_records_of_a_channel(records.self, records.peer);
             }
         }
+        // Each end carries the brand of an end of a channel that one caller
+        // holds, so a rewind of one end alone does not compile.
+        using EndLoop = detail::brand_ctx_t<detail::channel_end_brand>;
         auto self =
-            open_end_<Proto, dual_of_t<Proto>, ResourceA, ResourceB, Policy, ::foundation::permissions::EmptyPermSet>(
-                std::forward<ResourceA>(resource_a), no_slots_{}, site, records.self);
+            open_end_<Proto, dual_of_t<Proto>, ResourceA, ResourceB, Policy, ::foundation::permissions::EmptyPermSet,
+                      EndLoop>(std::forward<ResourceA>(resource_a), no_slots_{}, site, records.self);
         auto peer =
-            open_end_<dual_of_t<Proto>, Proto, ResourceB, ResourceA, Policy, ::foundation::permissions::EmptyPermSet>(
-                std::forward<ResourceB>(resource_b), no_slots_{}, site, records.peer);
+            open_end_<dual_of_t<Proto>, Proto, ResourceB, ResourceA, Policy, ::foundation::permissions::EmptyPermSet,
+                      EndLoop>(std::forward<ResourceB>(resource_b), no_slots_{}, site, records.peer);
         return TestChannelEnds<decltype(self), decltype(peer)>{std::move(self), std::move(peer)};
     }
 };
