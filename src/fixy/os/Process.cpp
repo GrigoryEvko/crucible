@@ -181,10 +181,11 @@ struct OutputRing {
     }
 }
 
-// Issues one ptrace request.  The word is zero or a value, or -E for the
-// error number E.
-[[nodiscard]] long issue_ptrace(long request, std::int32_t child, os::Word address, os::Word data) noexcept {
-    return os::raw_syscall(os::Syscall::ptrace, request, child, address, data);
+// Issues one ptrace request with the key of the traced child.  The word is
+// zero or a value, or -E for the error number E.
+[[nodiscard]] long issue_ptrace(PtraceKey key, long request, std::int32_t child, os::Word address,
+                                os::Word data) noexcept {
+    return os::raw_syscall(::fixy::granted_call(key), request, child, address, data);
 }
 
 // True when the signal stops a process: the tracer drops it (the traced
@@ -196,10 +197,11 @@ struct OutputRing {
 
 // The stop of a system call of the child, with PTRACE_GET_SYSCALL_INFO.  A
 // stop that is neither an entry nor an exit gives none.
-[[nodiscard]] core::Result<core::Option<SyscallStop>, os::Errno> read_syscall_stop(std::int32_t child) noexcept {
+[[nodiscard]] core::Result<core::Option<SyscallStop>, os::Errno> read_syscall_stop(PtraceKey key,
+                                                                                   std::int32_t child) noexcept {
     using Read = core::Result<core::Option<SyscallStop>, os::Errno>;
     ::ptrace_syscall_info info{};
-    long const read = issue_ptrace(PTRACE_GET_SYSCALL_INFO, child, sizeof info, static_cast<void const*>(&info));
+    long const read = issue_ptrace(key, PTRACE_GET_SYSCALL_INFO, child, sizeof info, static_cast<void const*>(&info));
     if (read < 0) {
         return core::err(static_cast<os::Errno>(-read));
     }
@@ -209,10 +211,10 @@ struct OutputRing {
             arguments.set(index, info.entry.args[index.raw()]);
         }
         return Read{core::Option<SyscallStop>::some(
-            ChildDoor::make_entry_stop(child, SyscallNumber{info.entry.nr}, arguments))};
+            ChildDoor::make_entry_stop(key, child, SyscallNumber{info.entry.nr}, arguments))};
     }
     if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
-        return Read{core::Option<SyscallStop>::some(ChildDoor::make_exit_stop(child, info.exit.rval))};
+        return Read{core::Option<SyscallStop>::some(ChildDoor::make_exit_stop(key, child, info.exit.rval))};
     }
     return Read{core::Option<SyscallStop>{}};
 }
@@ -274,8 +276,8 @@ core::Result<ChildReport, os::Errno> collect_child_within_(ChildParts parts, Wai
     return make_report(ring, end, wait_end);
 }
 
-void enter_trace_(TracedMemory memory) noexcept {
-    if (issue_ptrace(PTRACE_TRACEME, 0, os::Word{}, os::Word{}) < 0) {
+void enter_trace_(PtraceKey key, TracedMemory memory) noexcept {
+    if (issue_ptrace(key, PTRACE_TRACEME, 0, os::Word{}, os::Word{}) < 0) {
         os::detail::exit_child_(kChildTraceRefused);
     }
     if (memory == TracedMemory::readable) {
@@ -284,7 +286,7 @@ void enter_trace_(TracedMemory memory) noexcept {
     ::fixy::signal::detail::stop_self_();
 }
 
-core::Result<TracedChild, os::Errno> attach_tracer_(ChildParts parts) noexcept {
+core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ChildParts parts) noexcept {
     core::Result<os::detail::ChildEvent, os::Errno> first =
         os::detail::wait_child_event_(parts.child, os::detail::ChildWait::block);
     if (first.is_err()) {
@@ -299,13 +301,13 @@ core::Result<TracedChild, os::Errno> attach_tracer_(ChildParts parts) noexcept {
         return core::err(is_refused ? os::Errno::eperm : os::Errno::eio);
     }
     long const options = PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL;
-    long const set = issue_ptrace(PTRACE_SETOPTIONS, parts.child, os::Word{}, options);
+    long const set = issue_ptrace(key, PTRACE_SETOPTIONS, parts.child, os::Word{}, options);
     if (set < 0) {
         static_cast<void>(end_child(parts.child));
         os::detail::close_child_output_(parts.error_output);
         return core::err(static_cast<os::Errno>(-set));
     }
-    return ChildDoor::make_traced(parts.child, parts.error_output);
+    return ChildDoor::make_traced(parts.child, parts.error_output, key);
 }
 
 void discard_traced_child_(ChildParts parts) noexcept {
@@ -313,20 +315,19 @@ void discard_traced_child_(ChildParts parts) noexcept {
     os::detail::close_child_output_(parts.error_output);
 }
 
-core::Result<std::uint64_t, os::Errno> peek_child_word_(std::int32_t child, ChildAddress address) noexcept {
+core::Result<std::uint64_t, os::Errno> peek_child_word_(PtraceKey key, std::int32_t child,
+                                                        ChildAddress address) noexcept {
     std::uint64_t word = 0;
     long const read =
-        issue_ptrace(PTRACE_PEEKDATA, child, static_cast<std::uint64_t>(address), static_cast<void const*>(&word));
+        issue_ptrace(key, PTRACE_PEEKDATA, child, static_cast<std::uint64_t>(address), static_cast<void const*>(&word));
     if (read < 0) {
         return core::err(static_cast<os::Errno>(-read));
     }
     return word;
 }
 
-TraceRun begin_trace_(ChildParts parts, TraceStops stops, WaitLimit limit) noexcept {
-    TraceRun run{};
-    run.parts = parts;
-    run.stops = stops;
+TraceRun begin_trace_(PtraceKey key, ChildParts parts, TraceStops stops, WaitLimit limit) noexcept {
+    TraceRun run{.key = key, .parts = parts, .stops = stops};
     deadline_after(limit).match([&run](std::uint64_t deadline) noexcept { run.deadline = deadline; },
                                 [&run](os::Errno error) noexcept { fail_run(run, error); });
     return run;
@@ -335,7 +336,7 @@ TraceRun begin_trace_(ChildParts parts, TraceStops stops, WaitLimit limit) noexc
 core::Option<SyscallStop> next_syscall_stop_(TraceRun& run) noexcept {
     while (run.state == TraceState::running) {
         long const request = run.stops == TraceStops::system_calls ? PTRACE_SYSCALL : PTRACE_CONT;
-        long const resumed = issue_ptrace(request, run.parts.child, os::Word{}, run.pending_signal);
+        long const resumed = issue_ptrace(run.key, request, run.parts.child, os::Word{}, run.pending_signal);
         run.pending_signal = 0;
         if (resumed < 0) {
             fail_run(run, static_cast<os::Errno>(-resumed));
@@ -361,7 +362,7 @@ core::Option<SyscallStop> next_syscall_stop_(TraceRun& run) noexcept {
             break;
         }
         if (seen.stop_signal == (kTrapSignal | kSystemCallBit)) {
-            core::Result<core::Option<SyscallStop>, os::Errno> stop = read_syscall_stop(run.parts.child);
+            core::Result<core::Option<SyscallStop>, os::Errno> stop = read_syscall_stop(run.key, run.parts.child);
             if (stop.is_err()) {
                 fail_run(run, stop.err().value_or(os::Errno::eio));
                 break;

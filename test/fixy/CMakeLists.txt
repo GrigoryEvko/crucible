@@ -6772,6 +6772,11 @@ fixy_neg_compile_test(neg_exit_now_without_test_context
 fixy_neg_compile_test(neg_trace_within_visit_holds_a_linear_value
   "use of deleted function .void fixy::process::trace_within\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# The traced child door mints the key of ptrace from its context, so a
+# context whose row does not admit the row of ptrace is refused.
+fixy_neg_compile_test(neg_traced_child_context_not_admitted
+  "no matching function for call to .spawn_traced_child\\("
+  "required for the satisfaction of .ContextAdmitsCall<")
 # The child reset of fixy/os/Signal.h: a reset of a signal action from a
 # context with no Test capability, and a proof of a child that the test
 # builds itself.

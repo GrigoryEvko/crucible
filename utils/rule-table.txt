@@ -1401,16 +1401,17 @@ witness <fixy/os/Process.h> private | fixy::process::ChildReport | fixy::process
 # and only spawn_child calls it, after the fork.  The empty Child of the
 # default constructor names no process.
 witness <fixy/os/Process.h> private | fixy::process::Child | fixy::process::Child{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>()}
-# A traced child names a process that the calling thread traces, and its read
-# end of the standard error.  The constructor from the id and the read end is
-# private, and only spawn_traced_child calls it, after the first stop of the
-# child.  The empty TracedChild of the default constructor names no process.
-witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>()}
+# A traced child names a process that the calling thread traces, its read end
+# of the standard error and the key of ptrace of its mint.  The constructor
+# from the id, the read end and the key is private, and only
+# spawn_traced_child calls it, after the first stop of the child.  Only a move
+# or a wait leaves the empty TracedChild, which names no process.
+witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>()}
 # A system call stop claims that a traced child stays in that stop, so a read
-# of its memory reads the child of the stop.  Its default constructor is
-# private, and only trace_within builds one, from the stop that the kernel
-# gives.
-witness <fixy/os/Process.h> private | fixy::process::SyscallStop | fixy::process::SyscallStop{}
+# of its memory reads the child of the stop.  Its constructor from the key of
+# ptrace of the run is private, and only trace_within builds one, from the
+# stop that the kernel gives.
+witness <fixy/os/Process.h> private | fixy::process::SyscallStop | fixy::process::SyscallStop{forge::rvalue<fixy::process::detail::PtraceKey>()}
 # A forked child claims that the code that holds it runs in a child of the
 # child door, after the fork, so a door that takes it changes no state of the
 # parent.  Its default constructor is private, and only spawn_child builds

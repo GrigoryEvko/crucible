@@ -129,6 +129,13 @@
 //   started the child.  So the start and the wait of a traced child run on
 //   one thread.
 //
+//   spawn_traced_child mints the key of ptrace from its context
+//   (mint_grant_key of fixy/os/GrantKey.h).  The TracedChild keeps the key,
+//   the wait gives it to the run, and the run gives it to each stop, so each
+//   ptrace call of a wait and of a stop holds the key of the mint.  The empty
+//   TracedChild is the one that a move or a wait left, so a TracedChild
+//   always holds a key.
+//
 // This header includes no system header.  The door file src/fixy/os/Process.cpp
 // issues each ptrace call and the open of the probe, and src/fixy/os/Signal.cpp
 // raises SIGSTOP and sends SIGKILL.
@@ -277,6 +284,11 @@ namespace detail {
 // of src/fixy/os/Process.cpp use it.
 struct ChildDoor;
 
+// The key of each ptrace call of a traced child.  spawn_traced_child mints it
+// from its context, and the TracedChild, the run of a wait and each stop keep
+// it.  The key is an empty class, so it adds no byte to its holder.
+using PtraceKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ptrace>;
+
 // The signals that a wait of a traced child reads by their numbers: SIGTRAP,
 // which a stop of a system call carries, and the four stop signals, which
 // the tracer drops.  src/fixy/os/Signal.cpp checks each value against
@@ -402,14 +414,12 @@ private:
 // pipe of its standard error (the traced child).  Only spawn_traced_child
 // makes a TracedChild that names a process, and a wait takes it.  A
 // TracedChild that no wait took ends its child with SIGKILL in its
-// destructor.
+// destructor.  A move or a wait leaves the empty TracedChild, which names no
+// process and holds no descriptor, and a wait for it gives the error echild.
+// Each TracedChild holds the key of ptrace of its mint.
 class [[nodiscard]] TracedChild {
 public:
-    // The empty TracedChild names no process and holds no descriptor.  A wait
-    // for it gives the error echild.
-    TracedChild() noexcept = default;
-
-    TracedChild(TracedChild&& other) noexcept : id_{other.id_}, error_output_{other.error_output_} {
+    TracedChild(TracedChild&& other) noexcept : id_{other.id_}, error_output_{other.error_output_}, key_{other.key_} {
         other.id_ = 0;
         other.error_output_ = -1;
     }
@@ -422,12 +432,14 @@ public:
     [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
 
 private:
-    TracedChild(std::int32_t id, std::int32_t error_output) noexcept : id_{id}, error_output_{error_output} {}
+    TracedChild(std::int32_t id, std::int32_t error_output, detail::PtraceKey key) noexcept
+        : id_{id}, error_output_{error_output}, key_{key} {}
 
     friend struct detail::ChildDoor;
 
     std::int32_t id_ = 0;
     std::int32_t error_output_ = -1;
+    [[no_unique_address]] detail::PtraceKey key_;
 };
 
 // Which side of a system call a stop of a traced child is on.
@@ -472,7 +484,8 @@ public:
           kind_{other.kind_},
           number_{other.number_},
           arguments_{other.arguments_},
-          result_{other.result_} {}
+          result_{other.result_},
+          key_{other.key_} {}
     SyscallStop& operator=(SyscallStop const&) = delete("a stop is the view of one stop of the child");
 
     [[nodiscard]] SyscallStopKind kind() const noexcept { return kind_; }
@@ -512,7 +525,7 @@ public:
     read_text(ChildAddress address, ::foundation::core::FixedText<Capacity>& text) const noexcept;
 
 private:
-    SyscallStop() noexcept {}
+    explicit SyscallStop(detail::PtraceKey key) noexcept : key_{key} {}
 
     friend struct detail::ChildDoor;
 
@@ -521,6 +534,8 @@ private:
     SyscallNumber number_{};
     ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> arguments_{};
     std::int64_t result_ = 0;
+    // The key of the run that made the stop, for the reads of read_text.
+    [[no_unique_address]] detail::PtraceKey key_;
 };
 
 namespace detail {
@@ -547,9 +562,13 @@ struct ChildDoor {
         return parts;
     }
 
-    [[nodiscard]] static TracedChild make_traced(std::int32_t child, std::int32_t error_output) noexcept {
-        return TracedChild{child, error_output};
+    [[nodiscard]] static TracedChild make_traced(std::int32_t child, std::int32_t error_output,
+                                                 PtraceKey key) noexcept {
+        return TracedChild{child, error_output, key};
     }
+
+    // The key of ptrace that the traced child holds.
+    [[nodiscard]] static PtraceKey key_of(TracedChild const& child) noexcept { return child.key_; }
 
     // The parts of the traced child.  The TracedChild then names no process.
     [[nodiscard]] static ChildParts take(TracedChild& child) noexcept {
@@ -560,9 +579,9 @@ struct ChildDoor {
     }
 
     [[nodiscard]] static SyscallStop
-    make_entry_stop(std::int32_t child, SyscallNumber number,
+    make_entry_stop(PtraceKey key, std::int32_t child, SyscallNumber number,
                     ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> const& arguments) noexcept {
-        SyscallStop stop{};
+        SyscallStop stop{key};
         stop.child_ = child;
         stop.kind_ = SyscallStopKind::entry;
         stop.number_ = number;
@@ -570,8 +589,8 @@ struct ChildDoor {
         return stop;
     }
 
-    [[nodiscard]] static SyscallStop make_exit_stop(std::int32_t child, std::int64_t result) noexcept {
-        SyscallStop stop{};
+    [[nodiscard]] static SyscallStop make_exit_stop(PtraceKey key, std::int32_t child, std::int64_t result) noexcept {
+        SyscallStop stop{key};
         stop.child_ = child;
         stop.kind_ = SyscallStopKind::exit;
         stop.result_ = result;
@@ -607,15 +626,16 @@ collect_child_within_(ChildParts parts, WaitLimit limit) noexcept;
 // The first step of the child of spawn_traced_child: PTRACE_TRACEME, the
 // dumpable flag of a readable child, then a stop by SIGSTOP.  A refused trace
 // ends the child with kChildTraceRefused.
-void enter_trace_(TracedMemory memory) noexcept;
+void enter_trace_(PtraceKey key, TracedMemory memory) noexcept;
 
 // The parent side of spawn_traced_child: waits for the first stop of the
 // child, and gives it the options PTRACE_O_TRACESYSGOOD and
 // PTRACE_O_EXITKILL.  A child that ended before its stop gives eperm when it
 // exited with kChildTraceRefused, and eio on each other end.  On each error,
-// the child is ended and collected, and the descriptor is closed.
+// the child is ended and collected, and the descriptor is closed.  The
+// TracedChild keeps the key.
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
-attach_tracer_(ChildParts parts) noexcept;
+attach_tracer_(PtraceKey key, ChildParts parts) noexcept;
 
 // Ends the traced child with SIGKILL, collects it, and closes the descriptor.
 void discard_traced_child_(ChildParts parts) noexcept;
@@ -623,7 +643,7 @@ void discard_traced_child_(ChildParts parts) noexcept;
 // Reads the word at address in the memory of the traced child with
 // PTRACE_PEEKDATA.
 [[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-peek_child_word_(std::int32_t child, ChildAddress address) noexcept;
+peek_child_word_(PtraceKey key, std::int32_t child, ChildAddress address) noexcept;
 
 // The stops at which a wait of a traced child calls its visitor: none, or each
 // entry and each exit of a system call.
@@ -641,8 +661,10 @@ enum class TraceState : std::uint8_t {
 // The state of a wait of a traced child between its steps.  deadline is the
 // time of CLOCK_MONOTONIC in nanoseconds at which the wait ends the child.
 // pending_signal is the signal that the next resume delivers.  error holds
-// the first error of the wait, and the wait then ended the child.
+// the first error of the wait, and the wait then ended the child.  key is
+// the key of the TracedChild of the wait, and each stop of the run keeps it.
 struct TraceRun {
+    [[no_unique_address]] PtraceKey key;
     ChildParts parts{};
     TraceStops stops = TraceStops::signals_only;
     TraceState state = TraceState::running;
@@ -654,7 +676,7 @@ struct TraceRun {
 };
 
 // Starts a wait of the traced child with the deadline of now plus limit.
-[[nodiscard]] TraceRun begin_trace_(ChildParts parts, TraceStops stops, WaitLimit limit) noexcept;
+[[nodiscard]] TraceRun begin_trace_(PtraceKey key, ChildParts parts, TraceStops stops, WaitLimit limit) noexcept;
 
 // Resumes the child, and gives its next stop at a system call.  The wait
 // delivers each signal of the child, other than a stop signal.  No stop
@@ -692,7 +714,7 @@ SyscallStop::read_text(ChildAddress address, ::foundation::core::FixedText<Capac
     // Each word either holds the zero or adds eight characters, and a text of
     // Capacity characters ends the loop, so the loop is bounded.
     for (;;) {
-        core::Result<std::uint64_t, os::Errno> read = detail::peek_child_word_(child_, ChildAddress{at});
+        core::Result<std::uint64_t, os::Errno> read = detail::peek_child_word_(key_, child_, ChildAddress{at});
         if (read.is_err()) {
             return core::err(read.err().value_or(os::Errno::eio));
         }
@@ -798,15 +820,17 @@ wait_within(Child&& child, WaitLimit limit) noexcept {
 // goes to the once door, and a lent body or a function gets one call in place
 // (the child door).
 template <eff::IsExecCtx Ctx, typename Body>
-    requires CtxFitsChildProcess<Ctx> && std::is_invocable_v<Body&>
+    requires CtxFitsChildProcess<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::ptrace, Ctx>
+          && std::is_invocable_v<Body&>
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
-spawn_traced_child(Ctx const& /*test*/, TracedMemory memory, Body&& body) noexcept {
+spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
     namespace os = ::foundation::os;
     using Spawned = ::foundation::core::Result<TracedChild, os::Errno>;
+    detail::PtraceKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::ptrace>(test);
     return os::detail::start_child_().match(
-        [&body, memory](os::detail::ChildStart start) noexcept -> Spawned {
+        [&body, memory, key](os::detail::ChildStart start) noexcept -> Spawned {
             if (start.child == 0) {
-                detail::enter_trace_(memory);
+                detail::enter_trace_(key, memory);
                 if constexpr (::foundation::linear::OnceClosure<Body>) {
                     ::foundation::linear::call_once(static_cast<Body&&>(body));
                 } else {
@@ -814,7 +838,7 @@ spawn_traced_child(Ctx const& /*test*/, TracedMemory memory, Body&& body) noexce
                 }
                 os::detail::exit_child_(0);
             }
-            return detail::attach_tracer_(detail::ChildParts{start.child, start.error_output});
+            return detail::attach_tracer_(key, detail::ChildParts{start.child, start.error_output});
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
@@ -828,7 +852,8 @@ wait_within(TracedChild&& child, WaitLimit limit) noexcept {
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
     }
-    detail::TraceRun run = detail::begin_trace_(parts, detail::TraceStops::signals_only, limit);
+    detail::TraceRun run =
+        detail::begin_trace_(detail::ChildDoor::key_of(child), parts, detail::TraceStops::signals_only, limit);
     while (detail::next_syscall_stop_(run).is_some()) {}
     return detail::end_trace_(run);
 }
@@ -848,7 +873,8 @@ trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
     }
-    detail::TraceRun run = detail::begin_trace_(parts, detail::TraceStops::system_calls, limit);
+    detail::TraceRun run =
+        detail::begin_trace_(detail::ChildDoor::key_of(child), parts, detail::TraceStops::system_calls, limit);
     for (;;) {
         ::foundation::core::Option<SyscallStop> stop = detail::next_syscall_stop_(run);
         if (stop.is_none()) {

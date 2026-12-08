@@ -16,8 +16,7 @@
 // a report that lost the output.
 //
 // The traced child: the stops of its system calls, a text in its memory, a
-// signal that ends it, its limit, a TracedChild that no wait takes, and the
-// empty TracedChild.
+// signal that ends it, its limit, and a TracedChild that no wait takes.
 //
 // The probe of a process: the process of the test, a child before and after
 // its wait, an id that no process can hold, two ids that the kernel refuses,
@@ -531,21 +530,6 @@ void traced_child_with_no_wait(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, static_cast<std::uint32_t>(child.id()) > 0);
 }
 
-// The empty TracedChild names no process, so each wait for it gives echild.
-void empty_traced_child_names_no_process(::fixy::TestRunnerCtx const& test) {
-    fp::TracedChild empty{};
-    CRUCIBLE_TEST_ASSERT(test, static_cast<std::uint32_t>(empty.id()) == 0);
-    CRUCIBLE_TEST_ASSERT(test,
-                         fp::wait_within(std::move(empty), kShortLimit).err().value_or(::foundation::os::Errno::eio)
-                             == ::foundation::os::Errno::echild);
-    fp::TracedChild empty_to_trace{};
-    CRUCIBLE_TEST_ASSERT(
-        test, fp::trace_within(std::move(empty_to_trace), kShortLimit, [](fp::SyscallStop const&) noexcept {})
-                      .err()
-                      .value_or(::foundation::os::Errno::eio)
-                  == ::foundation::os::Errno::echild);
-}
-
 // The process probe of fixy/os/Process.h.  A child that ended holds its id
 // until its wait, so it is alive.  After the wait the kernel frees the id, and
 // it gives the ids in a sequence up to 4194304, so no other process takes the
@@ -638,7 +622,6 @@ int main() {
     traced_child_ends_at_the_limit(test);
     traced_child_report_holds_each_write(test);
     traced_child_with_no_wait(test);
-    empty_traced_child_names_no_process(test);
     probe_tells_the_state_of_a_process(test);
     probe_judges_each_error(test);
     current_user_is_the_effective_user(test);
