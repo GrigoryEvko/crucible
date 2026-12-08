@@ -217,11 +217,11 @@ private:
 template <bool Spawn, typename... Children>
 consteval void permission_fork_check_() noexcept {
     static_assert(tags_are_distinct({^^Children...}),
-                  fork_diagnostic(Spawn, Spawn ? ": Child region tags must be PAIRWISE DISTINCT — "
-                                                 "forking two threads with Permission<A> each would alias "
-                                                 "region A and produce a data race."
-                                               : ": Child region tags must be PAIRWISE DISTINCT — "
-                                                 "two bodies with Permission<A> each would alias region A."));
+                  fork_diagnostic(Spawn, Spawn ? ": the tags of the child regions must be distinct.  Two threads "
+                                                 "that each hold a Permission<A> alias region A, and their "
+                                                 "writes race."
+                                               : ": the tags of the child regions must be distinct.  Two bodies "
+                                                 "that each hold a Permission<A> alias region A."));
 }
 
 // The type that a body of a borrow gives, void included (the value of a

@@ -1304,7 +1304,7 @@ foundation_neg_compile_test(neg_permission_fork_body_may_throw
 # own check refuses it with a message that names the arm.
 foundation_neg_compile_test(neg_permission_fork_duplicate_child_names_the_fork
   "static assertion failed"
-  "mint_permission_fork_inline: Child region tags must be PAIRWISE DISTINCT")
+  "mint_permission_fork_inline: the tags of the child regions must be distinct")
 
 # The write borrow door lends a token that the caller gives up for the
 # time of the body.  A named token stays with the caller, so the door
@@ -2019,7 +2019,7 @@ foundation_neg_compile_test(neg_permission_split_n_order_of_children_differs
   "static assertion failed: a split of a permission: the parent tag does not state these children"
   "refuse_split_\\(\\) .with Parent = .anonymous.::Whole. Children = \\{.anonymous.::Right, .anonymous.::Left\\}")
 foundation_neg_compile_test(neg_permission_split_n_duplicate_child
-  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.> requires the child tags to be PAIRWISE DISTINCT"
+  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.> requires distinct child tags"
   "foundation::permissions::tags_are_distinct\\(std::initializer_list<std::meta::info>\\{.*\\{\\^\\^.anonymous.::Half, \\^\\^.anonymous.::Half\\}.*\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_combine_n_parent_row_undeclared
   "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>: a tag named here declares no effect row"
@@ -2046,7 +2046,7 @@ foundation_neg_compile_test(neg_permission_combine_n_children_of_two_regions
 # tokens of one tag that the brand agreement admits.  The distinctness
 # check is what refuses them.
 foundation_neg_compile_test(neg_permission_combine_n_duplicate_child
-  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.> requires the child tags to be PAIRWISE DISTINCT"
+  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.> requires distinct child tags"
   "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Whole. Args = \\{Permission<.anonymous.::Half, "
   "manifest.foundation::permissions::detail::combine_n_manifest::distinct. evaluates to false")
 

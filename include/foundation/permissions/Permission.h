@@ -1563,11 +1563,10 @@ template <typename... Children, typename... Args>
     if constexpr (!SplitsInto<In, Children...>) {
         detail::refuse_split_<In, Children...>();
     }
-    static_assert(tags_are_distinct({^^Children...}), "mint_permission_split_n<Children...> requires the "
-                                                      "child tags to be PAIRWISE DISTINCT.  A split that names "
-                                                      "one tag two times would mint two Permission<A> "
-                                                      "from one parent — aliasing the same region across the "
-                                                      "disjoint children the CSL frame rule promises.");
+    static_assert(tags_are_distinct({^^Children...}), "mint_permission_split_n<Children...> requires distinct "
+                                                      "child tags.  A split that names one tag two times "
+                                                      "mints two Permission<A> from one parent, and the two "
+                                                      "alias one region, which the frame rule of CSL refuses.");
     return ::foundation::core::Record<Permission<Children, Brand>...>{Permission<Children, Brand>{perm_mint_key{}}...};
 }
 
@@ -1642,9 +1641,8 @@ mint_permission_combine_n(Args&&...) noexcept {
         detail::refuse_split_of_<Parent>(detail::perm_children_t<Args...>{});
     }
     static_assert(manifest.distinct, "mint_permission_combine_n<Parent, Children...> "
-                                     "requires the child tags to be PAIRWISE DISTINCT — folding "
-                                     "two Permission<A> back into one parent would require two "
-                                     "aliasing tokens to have existed.");
+                                     "requires distinct child tags.  A combine of two Permission<A> "
+                                     "into one parent needs two tokens that alias one region.");
     return Permission<Parent, Brand>{perm_mint_key{}};
 }
 
