@@ -398,22 +398,23 @@ core::Result<ChildReport, os::Errno> end_trace_(TraceRun& run) noexcept {
     return make_report(ring, run.end, run.wait_end);
 }
 
-ProcessId current_process_() noexcept {
-    return static_cast<ProcessId>(static_cast<std::uint32_t>(os::raw_syscall(os::Syscall::getpid)));
+ProcessId current_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getpid> key) noexcept {
+    return static_cast<ProcessId>(static_cast<std::uint32_t>(os::raw_syscall(::fixy::granted_call(key))));
 }
 
-ThreadId current_thread_() noexcept {
-    return static_cast<ThreadId>(static_cast<std::uint32_t>(os::raw_syscall(os::Syscall::gettid)));
+ThreadId current_thread_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::gettid> key) noexcept {
+    return static_cast<ThreadId>(static_cast<std::uint32_t>(os::raw_syscall(::fixy::granted_call(key))));
 }
 
-UserId current_user_() noexcept {
-    return static_cast<UserId>(static_cast<std::uint32_t>(os::raw_syscall(os::Syscall::geteuid)));
+UserId current_user_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::geteuid> key) noexcept {
+    return static_cast<UserId>(static_cast<std::uint32_t>(os::raw_syscall(::fixy::granted_call(key))));
 }
 
 // The flags word of pidfd_open is zero: a descriptor of the process, with the
 // close on exec that each pidfd has.
-ProcessState probe_process_(ProcessId process) noexcept {
-    return os::result_of(os::raw_syscall(os::Syscall::pidfd_open, std::to_underlying(process), 0))
+ProcessState probe_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pidfd_open> key,
+                            ProcessId process) noexcept {
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), std::to_underlying(process), 0))
         .match(
             [](std::uint64_t descriptor) noexcept {
                 ::fixy::fs::detail::close_descriptor_(static_cast<int>(descriptor));

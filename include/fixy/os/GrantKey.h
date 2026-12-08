@@ -1,10 +1,15 @@
 #pragma once
 
 // Grant keys
-//   A GrantKey<S> is the proof that a grant set holds the system call S.
-//   Only mint_grant_key<S, Grants>() makes a key, and its constraint refuses
-//   a call that the Pack Grants does not hold.  Grants is a Pack of the atoms
-//   syscall::per of fixy/atoms/Syscall.h, such as the grant alias of a module.
+//   A GrantKey<S> is the proof that a grant set holds the system call S, or
+//   that the effect row of a context admits it.  Only the two mints make a
+//   key.  mint_grant_key<S, Grants>() refuses a call that the Pack Grants does
+//   not hold.  Grants is a Pack of the atoms syscall::per of
+//   fixy/atoms/Syscall.h, such as the grant alias of a module.
+//   mint_grant_key<S>(ctx) refuses a context whose row does not admit the row
+//   of the atom per<S>, so a door that takes a context makes the key of each
+//   call that it issues from that context.  The type of a key names its call
+//   for each of the two mints.
 //
 //   Each helper NAME_sys of fixy/os/Sched.h, fixy/os/CpuPinned.h and
 //   fixy/os/Pages.h takes the key of its call, and each public door of the
@@ -25,6 +30,8 @@
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Text.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Lift.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -52,6 +59,13 @@ template <::fixy::atom::syscall::SyscallId S, class Grants>
 concept GrantsCall = ::foundation::reflect::PackType<Grants> && PrimitiveCall<S>
                   && ::foundation::reflect::pack_contains_v<::fixy::atom::syscall::per<S>, Grants>;
 
+// True when the effect row of the context Ctx admits the row of the atom of
+// the call S, and the primitive issues S.
+template <::fixy::atom::syscall::SyscallId S, class Ctx>
+concept ContextAdmitsCall =
+    ::foundation::effects::IsExecCtx<Ctx> && PrimitiveCall<S>
+    && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::lift_row_t<::fixy::atom::syscall::per<S>>>;
+
 template <::fixy::atom::syscall::SyscallId S>
     requires PrimitiveCall<S>
 class GrantKey;
@@ -62,6 +76,13 @@ class GrantKey;
 template <::fixy::atom::syscall::SyscallId S, class Grants>
     requires GrantsCall<S, Grants>
 [[nodiscard]] constexpr auto mint_grant_key() noexcept -> GrantKey<S>;
+
+// Makes the key of the call S from the context of a door.  A context whose row
+// does not admit the row of the call is a compile error: give the door a
+// context with the effects of the family of the call.
+template <::fixy::atom::syscall::SyscallId S, class Ctx>
+    requires ContextAdmitsCall<S, Ctx>
+[[nodiscard]] constexpr auto mint_grant_key(Ctx const& ctx) noexcept -> GrantKey<S>;
 
 template <::fixy::atom::syscall::SyscallId S>
     requires PrimitiveCall<S>
@@ -76,6 +97,9 @@ private:
     template <::fixy::atom::syscall::SyscallId Call, class Grants>
         requires GrantsCall<Call, Grants>
     friend constexpr auto mint_grant_key() noexcept -> GrantKey<Call>;
+    template <::fixy::atom::syscall::SyscallId Call, class Ctx>
+        requires ContextAdmitsCall<Call, Ctx>
+    friend constexpr auto mint_grant_key(Ctx const& ctx) noexcept -> GrantKey<Call>;
 
     // A copy of bytes builds no key, so each key comes from the mint
     // (foundation/ByteSeal.h).
@@ -85,6 +109,12 @@ private:
 template <::fixy::atom::syscall::SyscallId S, class Grants>
     requires GrantsCall<S, Grants>
 [[nodiscard]] constexpr auto mint_grant_key() noexcept -> GrantKey<S> {
+    return GrantKey<S>{};
+}
+
+template <::fixy::atom::syscall::SyscallId S, class Ctx>
+    requires ContextAdmitsCall<S, Ctx>
+[[nodiscard]] constexpr auto mint_grant_key(Ctx const& /*ctx*/) noexcept -> GrantKey<S> {
     return GrantKey<S>{};
 }
 

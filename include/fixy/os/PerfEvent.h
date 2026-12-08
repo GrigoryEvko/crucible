@@ -22,6 +22,7 @@
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <fixy/os/Process.h>
 #include <foundation/NoObject.h>
@@ -158,14 +159,16 @@ struct EventAttributes final {
 // Opens the event of attributes for the task with the id task on each CPU,
 // with no group and with PERF_FLAG_FD_CLOEXEC, and gives the descriptor.  A
 // call of the door file.  PerfEventDoor is the one caller that keeps the
-// descriptor.
-[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno> open_event_(EventAttributes const& attributes,
-                                                                                   std::uint32_t task) noexcept;
+// descriptor.  The key names the call (fixy/os/GrantKey.h).
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+open_event_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key, EventAttributes const& attributes,
+            std::uint32_t task) noexcept;
 
 // The count of the event of descriptor: the one word of a read with no read
-// format.  A call of the door file.
+// format.  A call of the door file, with the key of its call.
 [[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-read_count_(::foundation::os::OpenNumber descriptor) noexcept;
+read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
+            ::foundation::os::OpenNumber descriptor) noexcept;
 
 }  // namespace detail
 
@@ -224,9 +227,10 @@ class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
 
     // Returns the error of the kernel on failure and no handle.
     [[nodiscard]] static ::foundation::core::Result<PerfEventHandle, ::foundation::os::Errno>
-    open_(Event event, SamplePeriod period, Task task) noexcept {
+    open_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key, Event event, SamplePeriod period,
+          Task task) noexcept {
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
-            detail::open_event_(detail::user_sample_attributes(event, period, task.children()), task.id()),
+            detail::open_event_(key, detail::user_sample_attributes(event, period, task.children()), task.id()),
             [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> descriptor) noexcept {
                 return PerfEventHandle{std::move(descriptor)};
             });
@@ -243,8 +247,9 @@ class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
-mint_perf_event(Ctx const&, Event event, SamplePeriod period, Task task) noexcept {
-    return PerfEventDoor::open_(event, period, task).map([](PerfEventHandle handle) noexcept {
+mint_perf_event(Ctx const& ctx, Event event, SamplePeriod period, Task task) noexcept {
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::perf_event_open>(ctx);
+    return PerfEventDoor::open_(key, event, period, task).map([](PerfEventHandle handle) noexcept {
         return mint_linear<PerfEventHandle>(std::move(handle));
     });
 }
@@ -263,9 +268,9 @@ concept CtxFitsPerfCountRead = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, perf_c
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-read_count(Ctx const&, PerfEventRef<Rights> counter) noexcept {
+read_count(Ctx const& ctx, PerfEventRef<Rights> counter) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(counter));
-    return detail::read_count_(descriptor);
+    return detail::read_count_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx), descriptor);
 }
 
 }  // namespace fixy::perf

@@ -134,6 +134,7 @@
 // raises SIGSTOP and sends SIGKILL.
 
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/Linear.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
@@ -191,12 +192,14 @@ namespace detail {
     return ProcessState::unknown;
 }
 
-// The calls of the door file.  current_user_ gives the effective user id of
-// the process (geteuid), which cannot fail.
-[[nodiscard]] ProcessId current_process_() noexcept;
-[[nodiscard]] ThreadId current_thread_() noexcept;
-[[nodiscard]] ProcessState probe_process_(ProcessId process) noexcept;
-[[nodiscard]] UserId current_user_() noexcept;
+// The calls of the door file.  Each one takes the key of its system call
+// (fixy/os/GrantKey.h).  current_user_ gives the effective user id of the
+// process (geteuid), which cannot fail.
+[[nodiscard]] ProcessId current_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getpid> key) noexcept;
+[[nodiscard]] ThreadId current_thread_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::gettid> key) noexcept;
+[[nodiscard]] ProcessState probe_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pidfd_open> key,
+                                          ProcessId process) noexcept;
+[[nodiscard]] UserId current_user_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::geteuid> key) noexcept;
 
 }  // namespace detail
 
@@ -213,29 +216,29 @@ concept CtxFitsIdentityRead = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, identit
 // The id of the calling process.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
-[[nodiscard]] inline ProcessId current_process(Ctx const&) noexcept {
-    return detail::current_process_();
+[[nodiscard]] inline ProcessId current_process(Ctx const& ctx) noexcept {
+    return detail::current_process_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getpid>(ctx));
 }
 
 // The id of the calling thread.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
-[[nodiscard]] inline ThreadId current_thread(Ctx const&) noexcept {
-    return detail::current_thread_();
+[[nodiscard]] inline ThreadId current_thread(Ctx const& ctx) noexcept {
+    return detail::current_thread_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::gettid>(ctx));
 }
 
 // The effective user id of the process.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
-[[nodiscard]] inline UserId current_user(Ctx const&) noexcept {
-    return detail::current_user_();
+[[nodiscard]] inline UserId current_user(Ctx const& ctx) noexcept {
+    return detail::current_user_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::geteuid>(ctx));
 }
 
 // The state of the process of the id process (the process probe).
 template <eff::IsExecCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
-[[nodiscard]] inline ProcessState probe_process(Ctx const&, ProcessId process) noexcept {
-    return detail::probe_process_(process);
+[[nodiscard]] inline ProcessState probe_process(Ctx const& ctx, ProcessId process) noexcept {
+    return detail::probe_process_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::pidfd_open>(ctx), process);
 }
 
 // A context that can start, wait for and end a child process: one that owns

@@ -7422,6 +7422,14 @@ fixy_neg_compile_test(neg_os_grant_key_not_primitive
 fixy_neg_compile_test(neg_os_grant_key_without_mint
   "neg_os_grant_key_without_mint\\.cpp:[0-9]+:[0-9]+: error:"
   "fixy::GrantKey<S>::GrantKey\\(\\) .*. is private within this context")
+# The mint of a key from a context refuses a context whose row does not admit
+# the row of the call, and a call that the primitive does not issue.
+fixy_neg_compile_test(neg_os_grant_key_context_not_admitted
+  "no matching function for call to .mint_grant_key<"
+  "required for the satisfaction of .CtxAdmits<")
+fixy_neg_compile_test(neg_os_grant_key_context_not_primitive
+  "no matching function for call to .mint_grant_key<"
+  "required for the satisfaction of .PrimitiveCall<S>.")
 
 # ── Every scheduling door reads one gate ─────────────────────────────
 #

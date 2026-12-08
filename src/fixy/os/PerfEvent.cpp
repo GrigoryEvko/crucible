@@ -28,22 +28,26 @@ constexpr int kNoGroup = -1;
 
 }  // namespace
 
-core::Result<int, os::Errno> open_event_(EventAttributes const& attributes, std::uint32_t task) noexcept {
+core::Result<int, os::Errno> open_event_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key,
+                                         EventAttributes const& attributes, std::uint32_t task) noexcept {
+    constexpr os::Syscall call = ::fixy::granted_call(key);
     return os::result_of_restarted([&attributes, task] {
-               return os::raw_syscall(os::Syscall::perf_event_open, static_cast<void const*>(&attributes), task,
-                                      kEachCpu, kNoGroup, kCloseOnExec);
+               return os::raw_syscall(call, static_cast<void const*>(&attributes), task, kEachCpu, kNoGroup,
+                                      kCloseOnExec);
            })
         .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
 }
 
-core::Result<std::uint64_t, os::Errno> read_count_(os::OpenNumber number) noexcept {
+core::Result<std::uint64_t, os::Errno> read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
+                                                   os::OpenNumber number) noexcept {
     using Count = core::Result<std::uint64_t, os::Errno>;
     int const descriptor = number.raw();
     std::uint64_t count = 0;
     // The kernel writes the whole word or gives an error, so a shorter read
     // is no count.
+    constexpr os::Syscall call = ::fixy::granted_call(key);
     return os::result_of_restarted([descriptor, &count] {
-               return os::raw_syscall(os::Syscall::read, descriptor, static_cast<void const*>(&count), sizeof(count));
+               return os::raw_syscall(call, descriptor, static_cast<void const*>(&count), sizeof(count));
            })
         .and_then([&count](std::uint64_t bytes) noexcept -> Count {
             if (bytes != sizeof(count)) return core::err(os::Errno::eio);
