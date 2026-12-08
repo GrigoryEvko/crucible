@@ -5,9 +5,12 @@
 // and assigning over the first, whose destructor frees it.
 //
 // The slot type must be an implicit-lifetime type throughout, because the
-// slots begin their lifetime over the allocated bytes and hold no value until
-// the table writes one.  A proof type, or a class that holds one, cannot start
-// its lifetime that way, so it cannot be a slot.
+// slots begin their lifetime over the allocated bytes.  A proof type, or a
+// class that holds one, cannot start its lifetime that way, so it cannot be a
+// slot.  A new buffer holds the empty marker in each control byte and zero
+// bytes in each slot before ctrl() and slots() lend them, so a table reads
+// each slot as empty, and no read gives the bytes of an earlier owner of the
+// storage.
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/Lifetime.h>
@@ -31,6 +34,11 @@ namespace foundation {
 // less.
 inline constexpr std::size_t swiss_table_group_width = 16;
 inline constexpr std::size_t swiss_table_max_capacity = std::size_t{1} << 30;
+
+// The control byte of an empty slot: 0x80, the one control byte with bit 7
+// set.  A full slot holds a tag of 7 bits, so a control byte of 0 names a full
+// slot, and a new buffer fills each control byte with this marker.
+inline constexpr std::int8_t swiss_table_empty_control = std::int8_t{-128};
 
 template <typename SlotPtr>
 concept SwissTableSlot = alignof(SlotPtr) <= swiss_table_group_width && lifetime::ImplicitLifetimeThroughout<SlotPtr>;
@@ -109,11 +117,18 @@ public:
             return SwissTableBuffer{};
         const size_type rounded = detail::aligned_allocation_bytes<kAlignment>(capacity, capacity, sizeof(SlotPtr));
         void* const raw = core::detail::heap_allocate_(State::layout_of(rounded));
+        // ctrl() and slots() lend each byte of the allocation, so each control
+        // byte holds the empty marker and each other byte holds zero before a
+        // View reads it.  The zeroed door of the heap takes an alignment of 16
+        // bytes at most, and the allocation takes 64, so the buffer writes the
+        // bytes itself.  Complexity: O(capacity).
+        __builtin_memset(raw, static_cast<unsigned char>(swiss_table_empty_control), capacity);
+        __builtin_memset(static_cast<char*>(raw) + capacity, 0, rounded - capacity);
 
         // The allocator creates the control bytes implicitly: an array of a
         // byte type is an implicit-lifetime type.  The slots start their
-        // lifetime through the checked start, and the state keeps the first
-        // slot that it gives.
+        // lifetime through the checked start, over the zero bytes, and the
+        // state keeps the first slot that it gives.
         ctrl_type* ctrl = static_cast<ctrl_type*>(raw);
         slot_type* slots = lifetime::start_as_array<slot_type>(static_cast<char*>(raw) + capacity, capacity);
 

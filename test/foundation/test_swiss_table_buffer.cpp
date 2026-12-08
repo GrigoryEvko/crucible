@@ -71,6 +71,31 @@ using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
     return 0;
 }
 
+// A new buffer reads the empty marker in each control byte and zero in each
+// slot, before the table writes one.  A control byte of 0 would name a full
+// slot.  The first buffer writes a pattern and ends, so a second buffer of the
+// same size that took its storage would read the pattern.
+[[nodiscard]] int new_buffer_reads_zero() {
+    static const ::fixy::FixedArray<int, 1> anchor{};
+    {
+        PtrBuffer first = PtrBuffer::allocate(64);
+        const auto ctrl = first.ctrl().window<64>(0).expect("a buffer of capacity 64 holds 64 control bytes");
+        const auto slots = first.slots().window<64>(0).expect("a buffer of capacity 64 holds 64 slots");
+        for (const ::fixy::Index<64> i : ::fixy::IndexRange<64>{}) {
+            ctrl.at(i) = std::int8_t{0x5A};
+            slots.at(i) = &anchor.at(::fixy::index<0>());
+        }
+    }
+    PtrBuffer second = PtrBuffer::allocate(64);
+    const auto ctrl = second.ctrl().window<64>(0).expect("a buffer of capacity 64 holds 64 control bytes");
+    const auto slots = second.slots().window<64>(0).expect("a buffer of capacity 64 holds 64 slots");
+    for (const ::fixy::Index<64> i : ::fixy::IndexRange<64>{}) {
+        if (slots.at(i) != nullptr) return 1;
+        if (ctrl.at(i) != ::foundation::swiss_table_empty_control) return 2;
+    }
+    return 0;
+}
+
 // A move leaves the source empty, and a move assignment frees the old
 // allocation of its target before it takes the new one.
 [[nodiscard]] int move_hands_the_block_on() {
@@ -104,6 +129,7 @@ int main() {
     if (const int failed = slots_hold_values(); failed != 0) return 20 + failed;
     if (const int failed = move_hands_the_block_on(); failed != 0) return 30 + failed;
     if (const int failed = zero_capacity_is_empty(); failed != 0) return 40 + failed;
+    if (const int failed = new_buffer_reads_zero(); failed != 0) return 60 + failed;
 
     // A capacity below the group width, not a power of two or past the
     // bound aborts before anything is allocated, under every semantic.  Each
