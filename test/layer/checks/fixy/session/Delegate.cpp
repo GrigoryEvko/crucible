@@ -14,8 +14,8 @@ static_assert(detail::is_sealed_passkey<DelegationKey>(),
 namespace fixy::session::detail::delegatable_armed_witness {
 struct Wire {};
 using Loose = SessionHandle<End, Wire, void, DefaultAbandonmentPolicy, ::foundation::permissions::EmptyPermSet>;
-using Branded = SessionHandle<End, Wire, session_brand<Wire, void>, DefaultAbandonmentPolicy,
-                              ::foundation::permissions::EmptyPermSet>;
+using Branded =
+    SessionHandle<End, Wire, brand_ctx_t<Wire>, DefaultAbandonmentPolicy, ::foundation::permissions::EmptyPermSet>;
 using InLoop = SessionHandle<End, Wire, Loop<Send<int, Continue>>, DefaultAbandonmentPolicy,
                              ::foundation::permissions::EmptyPermSet>;
 }  // namespace fixy::session::detail::delegatable_armed_witness

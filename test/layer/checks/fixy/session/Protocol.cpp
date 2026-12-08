@@ -2,6 +2,8 @@
 
 #include <fixy/session/Protocol.h>
 
+#include <type_traits>
+
 namespace fixy::session {
 
 namespace detail {
@@ -45,5 +47,25 @@ static_assert(unfold_of(^^Body) == std::meta::dealias(^^Body));
 static_assert(unfold_of(^^End) == (^^End));
 
 }  // namespace detail::unfold_self_test
+
+namespace detail::loop_frame_self_test {
+
+// Each loop context has one spelling.  A frame holds a set or a brand, a
+// brand and a set share one frame, and a rebind to no loop keeps the brand
+// alone.  Protocol.h reads no part of a set, so any type stands for one.
+struct Region {};
+struct HoldsRegion {};
+using Pongs = Loop<Recv<int, Continue>>;
+
+static_assert(std::is_same_v<brand_ctx_t<Region>, LoopFrame<void, void, Region>>);
+static_assert(std::is_same_v<brand_ctx_t<Region, Pongs>, LoopFrame<Pongs, void, Region>>);
+static_assert(
+    std::is_same_v<brand_ctx_t<Region, LoopFrame<Pongs, HoldsRegion, void>>, LoopFrame<Pongs, HoldsRegion, Region>>);
+static_assert(std::is_same_v<session_loop_ctx_rebind_inner_t<brand_ctx_t<Region, Pongs>, void>, brand_ctx_t<Region>>);
+static_assert(std::is_same_v<session_loop_ctx_inner_t<LoopFrame<Pongs, HoldsRegion, Region>>,
+                             LoopFrame<Pongs, HoldsRegion, void>>);
+static_assert(is_brand_alone(^^brand_ctx_t<Region>) && !is_brand_alone(^^brand_ctx_t<Region, Pongs>));
+
+}  // namespace detail::loop_frame_self_test
 
 }  // namespace fixy::session

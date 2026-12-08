@@ -3043,8 +3043,7 @@ constexpr auto HandleFactory::start_(Resource r, HoldSlots<PS> slots, HandleSite
                   "protocol that a mint admits.");
     static_assert(SessionResource<Resource>, "fixy::session::diagnostic [SessionResource_Refused]: the handle "
                                              "factory opens a session only over a Resource that a mint admits.");
-    static_assert(std::is_void_v<LoopCtx>
-                      || std::is_same_v<LoopCtx, detail::session_brand<typename[:detail::brand_of(^^LoopCtx):], void>>,
+    static_assert(std::is_void_v<LoopCtx> || detail::is_brand_alone(^^LoopCtx),
                   "fixy::session::diagnostic [Protocol_Ill_Formed]: the first handle of a session has no loop "
                   "context, or the brand of the body that owns the session.");
     static_assert(PermissionFlowCloses<Proto, PS>,
@@ -3140,8 +3139,8 @@ constexpr auto HandleFactory::rewind_channel(
         }
     }
     using PeerR = dual_of_t<R>;
-    using EndLoop = detail::session_brand<detail::channel_end_brand, LoopCtx>;
-    using PeerEndLoop = detail::session_brand<detail::channel_end_brand, detail::dual_loop_ctx_t<LoopCtx>>;
+    using EndLoop = detail::brand_ctx_t<detail::channel_end_brand, LoopCtx>;
+    using PeerEndLoop = detail::brand_ctx_t<detail::channel_end_brand, detail::dual_loop_ctx_t<LoopCtx>>;
     Resource resource = std::move(at_end).close();
     PeerResource peer_resource = std::move(peer_at_end).close();
     const watch::session_ref session = claim_<R, Resource, Policy>(site);
@@ -3189,9 +3188,6 @@ template <typename SelfProto, typename PeerProto, AbandonmentPolicy Policy, watc
 template <typename Proto, typename Resource, AbandonmentPolicy Policy,
           typename PS = ::foundation::permissions::EmptyPermSet, typename LoopCtx = void>
 using first_handle_t = HandleFactory::first_handle<Proto, Resource, Policy, PS, LoopCtx>;
-
-template <typename Brand>
-using brand_ctx_t = session_brand<Brand, void>;
 
 // Names the class Door through a type that depends on Dep.  A mint body
 // that names a door defined after the mint uses this alias.  The lookup

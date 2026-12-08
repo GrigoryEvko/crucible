@@ -2923,7 +2923,7 @@ fixy_neg_compile_test(neg_sess_rewind_unresumable
   "satisfaction of .ResumablePosition<R, LoopCtx>. \\[with R = fixy::session::Continue; LoopCtx = void\\]")
 fixy_neg_compile_test(neg_sess_rewind_branded
   "no matching function for call to .fixy::session::HandleFactory::rewind<fixy::session::End, void>"
-  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::session_brand<neg_sess_rewind_branded_types::Body, void>.")
+  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::LoopFrame<void, void, neg_sess_rewind_branded_types::Body>.")
 # A rewind of a channel rewinds its two ends together and links the two new
 # records.  The two ends of a channel share one priority.
 fixy_neg_compile_test(neg_sess_rewind_channel_priorities_differ
@@ -2939,10 +2939,10 @@ fixy_neg_compile_test(neg_sess_rewind_channel_loops_differ
 # of a channel takes no end of no channel.
 fixy_neg_compile_test(neg_sess_rewind_end_of_a_test_channel
   "no matching function for call to .fixy::session::HandleFactory::rewind<neg_sess_rewind_end_of_a_test_channel_types::Once, void>"
-  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::session_brand<fixy::session::detail::channel_end_brand, void>.")
+  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::LoopFrame<void, void, fixy::session::detail::channel_end_brand>.")
 fixy_neg_compile_test(neg_sess_rewind_end_of_a_rewound_channel
   "no matching function for call to .fixy::session::HandleFactory::rewind<neg_sess_rewind_end_of_a_rewound_channel_types::Once, void>"
-  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::session_brand<fixy::session::detail::channel_end_brand, void>.")
+  "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::LoopFrame<void, void, fixy::session::detail::channel_end_brand>.")
 fixy_neg_compile_test(neg_sess_rewind_channel_end_of_no_channel
   "no matching function for call to .fixy::session::HandleFactory::rewind_channel<fixy::session::End, void>"
   "satisfaction of .carries_brand<EndLoopCtx, fixy::session::detail::channel_end_brand>. .with EndLoopCtx = void.")
@@ -3002,7 +3002,7 @@ fixy_neg_compile_test(neg_sess_delegation_handle_in_loop
   "is_delegatable_handle\\(.*\\(\\^\\^ H\\) .with H = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>,"
   "evaluated to .false.")
 fixy_neg_compile_test(neg_sess_delegation_branded_handle
-  "is_delegatable_handle\\(.*\\(\\^\\^ H\\) .with H = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::End>, neg_sess_delegation_branded_handle_types::Wire, fixy::session::detail::session_brand<neg_sess_delegation_branded_handle_types::Body, void>,"
+  "is_delegatable_handle\\(.*\\(\\^\\^ H\\) .with H = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::End>, neg_sess_delegation_branded_handle_types::Wire, fixy::session::detail::LoopFrame<void, void, neg_sess_delegation_branded_handle_types::Body>,"
   "evaluated to .false.")
 
 # A channel whose two endpoints are not duals has no deadlock-freedom
@@ -4973,6 +4973,20 @@ fixy_neg_compile_test(neg_sess_local_choice_peer_in_branded_loop_body
 fixy_neg_compile_test(neg_sess_local_choice_unknown_loop_context
   "call to non-.constexpr. function .void fixy::session::detail::a_loop_context_has_no_known_form\\(\\)."
   "required by the constraints of .template<class Resource, class Proto, class LoopCtx> concept fixy::session::AdmitsLocalChoice.")
+# A loop frame holds a set or a brand, and a set only beside its Loop.  The
+# reader of a loop context refuses a frame with no part and a frame with a
+# set and no Loop, so each context has one spelling.
+fixy_neg_compile_test(neg_sess_loop_frame_with_no_part
+  "call to non-.constexpr. function .void fixy::session::detail::a_loop_context_has_no_known_form\\(\\)."
+  "in .constexpr. expansion of .fixy::session::detail::frame_part_of\\(")
+fixy_neg_compile_test(neg_sess_loop_frame_set_with_no_loop
+  "call to non-.constexpr. function .void fixy::session::detail::a_loop_context_has_no_known_form\\(\\)."
+  "in .constexpr. expansion of .fixy::session::detail::frame_part_of\\(")
+# A loop context holds one brand at most, so a brand around a branded
+# context is refused.
+fixy_neg_compile_test(neg_sess_loop_frame_brand_in_a_brand
+  "call to non-.constexpr. function .void fixy::session::detail::a_loop_context_has_no_known_form\\(\\)."
+  "in .constexpr. expansion of .fixy::session::detail::loop_of_inner\\(")
 fixy_neg_compile_test(neg_sess_network_local_two_roles
   "fixy::session::diagnostic \\[Network_Local_Has_A_Peer\\]"
   "the carrier states the Local network, so it has no peer")

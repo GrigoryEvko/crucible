@@ -542,15 +542,15 @@ consteval bool require_registered_spine(std::meta::info protocol) {
 
 // ── Loop context ─────────────────────────────────────────────────────
 //
-// A handle carries a loop context, which has one of four forms:
+// A handle carries a loop context, which has one of three forms:
 //
-//   void                          outside a loop
-//   Loop<Body>                    after the first step of a loop
-//   PermLoopFrame<Loop, EntryPS>  the same, when the loop starts with a
-//                                 permission set that each iteration must
-//                                 give back
-//   session_brand<Brand, Inner>   one of the forms above, lent by an
-//                                 owning entry point to a body
+//   void                             outside a loop
+//   Loop<Body>                       after the first step of a loop
+//   LoopFrame<Loop, EntryPS, Brand>  a loop context with a part more: the
+//                                    permission set that the loop starts
+//                                    with and that each iteration must give
+//                                    back, the brand that an owning entry
+//                                    point lends to a body, or the two
 //
 // One function over reflections reads each form and refuses every other
 // type, and the aliases below splice its answer.  An alias and a function
@@ -561,16 +561,22 @@ consteval bool require_registered_spine(std::meta::info protocol) {
 
 namespace detail {
 
-// The loop context of a handle that an owning entry point lends to a
-// body.  fixy/session/Admission.h states what the brand closes.  Each form
-// is read from its template arguments, so no form has a member.
-template <typename Brand, typename InnerLoopCtx = void>
-struct session_brand {};
+// The loop context with a part more than void or a Loop.  LoopType is void
+// or a Loop.  EntryPS is void or the set that the loop starts with, and it
+// needs a Loop.  Brand is void or the brand of an owning entry point
+// (fixy/session/Admission.h states what the brand closes).  A frame holds
+// a set or a brand, so each context has one spelling, and a context holds
+// one brand at most.  Each part is read from its template arguments, so
+// the frame has no member.
+template <typename LoopType, typename EntryPS, typename Brand>
+struct LoopFrame {};
 
-// The loop context of a loop that starts with the permission set EntryPS.
-// fixy/session/Handle.h builds it and checks the set at each Continue.
-template <typename LoopType, typename EntryPS>
-struct PermLoopFrame {};
+// The parts of a frame, by their position in its template arguments.
+enum class frame_part : std::uint8_t {
+    loop = 0,
+    entry_set = 1,
+    brand = 2
+};
 
 // Called during constant evaluation only for a loop context of no known
 // form, so the call is the diagnostic.
@@ -580,40 +586,92 @@ void a_loop_context_has_no_known_form() noexcept;
     return ::fixy::session::transition::shape_of(type) == family;
 }
 
-// The Loop that an inner loop context stands for, or void for void.
-// Any other type is refused.
-[[nodiscard]] consteval std::meta::info loop_of_inner(std::meta::info inner) {
-    const std::meta::info type = std::meta::dealias(inner);
-    if (type == ^^void || is_instance_of(type, ^^Loop)) return type;
-    if (is_instance_of(type, ^^PermLoopFrame)) {
-        const std::meta::info loop = std::meta::dealias(std::meta::template_arguments_of(type)[0]);
-        if (is_instance_of(loop, ^^Loop)) return loop;
+// One part of a frame whose form is known.  A frame with no set and no
+// brand, a set with no Loop, and a loop part that is not a Loop or void are
+// refused.
+[[nodiscard]] consteval std::meta::info frame_part_of(std::meta::info frame, frame_part part) {
+    const auto arguments = std::meta::template_arguments_of(frame);
+    const std::meta::info loop = std::meta::dealias(arguments[0]);
+    const std::meta::info entry_set = std::meta::dealias(arguments[1]);
+    const std::meta::info brand = std::meta::dealias(arguments[2]);
+    const bool is_loop_part_known = loop == ^^void || is_instance_of(loop, ^^Loop);
+    const bool has_a_part = entry_set != ^^void || brand != ^^void;
+    const bool is_set_in_a_loop = entry_set == ^^void || loop != ^^void;
+    if (!is_loop_part_known || !has_a_part || !is_set_in_a_loop) a_loop_context_has_no_known_form();
+    switch (part) {
+        case frame_part::loop:
+            return loop;
+        case frame_part::entry_set:
+            return entry_set;
+        case frame_part::brand:
+            return brand;
+        default:
+            break;
     }
     a_loop_context_has_no_known_form();
     return ^^void;
 }
 
-// The inner loop context: void, a Loop or a frame, with every brand taken
+// The loop context of the three parts, in its one spelling: the Loop or
+// void alone when the context has no set and no brand.
+[[nodiscard]] consteval std::meta::info loop_ctx_of_parts(std::meta::info loop, std::meta::info entry_set,
+                                                          std::meta::info brand) {
+    const bool has_a_part = (entry_set != ^^void) || (brand != ^^void);
+    if (!has_a_part) return loop;
+    return std::meta::substitute(^^LoopFrame, {loop, entry_set, brand});
+}
+
+// The Loop that an inner loop context stands for, or void for void.  An
+// inner context has no brand.  Any other type is refused.
+[[nodiscard]] consteval std::meta::info loop_of_inner(std::meta::info inner) {
+    const std::meta::info type = std::meta::dealias(inner);
+    if (type == ^^void || is_instance_of(type, ^^Loop)) return type;
+    if (is_instance_of(type, ^^LoopFrame) && frame_part_of(type, frame_part::brand) == ^^void)
+        return frame_part_of(type, frame_part::loop);
+    a_loop_context_has_no_known_form();
+    return ^^void;
+}
+
+// The inner loop context: void, a Loop or a frame, with the brand taken
 // away.
 [[nodiscard]] consteval std::meta::info inner_loop_ctx_of(std::meta::info loop_ctx) {
     const std::meta::info type = std::meta::dealias(loop_ctx);
-    if (is_instance_of(type, ^^session_brand)) return inner_loop_ctx_of(std::meta::template_arguments_of(type)[1]);
+    if (is_instance_of(type, ^^LoopFrame)) {
+        return loop_ctx_of_parts(frame_part_of(type, frame_part::loop), frame_part_of(type, frame_part::entry_set),
+                                 ^^void);
+    }
     static_cast<void>(loop_of_inner(type));
     return type;
 }
 
-// The loop context with its inner context replaced.  A brand stays around
+// The brand of a loop context, or void for a context with no brand.
+[[nodiscard]] consteval std::meta::info brand_of(std::meta::info loop_ctx) {
+    const std::meta::info type = std::meta::dealias(loop_ctx);
+    if (is_instance_of(type, ^^LoopFrame)) return frame_part_of(type, frame_part::brand);
+    return ^^void;
+}
+
+// True for the context of a brand outside each loop: a frame with a brand
+// and no other part.
+[[nodiscard]] consteval bool is_brand_alone(std::meta::info loop_ctx) {
+    const bool has_a_brand = brand_of(loop_ctx) != ^^void;
+    return has_a_brand && inner_loop_ctx_of(loop_ctx) == ^^void;
+}
+
+// The loop context with its inner context replaced.  The brand stays with
 // the new inner context.
 [[nodiscard]] consteval std::meta::info rebind_inner_loop_ctx(std::meta::info loop_ctx, std::meta::info new_inner) {
-    const std::meta::info type = std::meta::dealias(loop_ctx);
-    if (is_instance_of(type, ^^session_brand)) {
-        const auto arguments = std::meta::template_arguments_of(type);
-        return std::meta::substitute(^^session_brand, {arguments[0], rebind_inner_loop_ctx(arguments[1], new_inner)});
-    }
-    static_cast<void>(loop_of_inner(type));
-    static_cast<void>(loop_of_inner(new_inner));
-    return std::meta::dealias(new_inner);
+    static_cast<void>(inner_loop_ctx_of(loop_ctx));
+    const std::meta::info inner = std::meta::dealias(new_inner);
+    const std::meta::info loop = loop_of_inner(inner);
+    const std::meta::info entry_set =
+        is_instance_of(inner, ^^LoopFrame) ? frame_part_of(inner, frame_part::entry_set) : ^^void;
+    return loop_ctx_of_parts(loop, entry_set, brand_of(loop_ctx));
 }
+
+// The loop context InnerLoopCtx with the brand Brand.
+template <typename Brand, typename InnerLoopCtx = void>
+using brand_ctx_t = [:rebind_inner_loop_ctx(^^LoopFrame<void, void, Brand>, ^^InnerLoopCtx):];
 
 // The body of the loop that a loop context or a Loop stands for: the next
 // node of the kept node of the Loop, which is its template argument.

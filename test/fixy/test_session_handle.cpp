@@ -239,27 +239,25 @@ static_assert(sizeof(s::Handle<s::Send<Ping, s::End>, HoldsRegion, ValueWire, vo
 static_assert(std::is_same_v<s::detail::loop_frame_t<s::Loop<s::Send<Ping, s::Continue>>, NoPerms>,
                              s::Loop<s::Send<Ping, s::Continue>>>);
 static_assert(std::is_same_v<s::detail::loop_frame_t<s::Loop<s::Send<Ping, s::Continue>>, HoldsRegion>,
-                             s::detail::PermLoopFrame<s::Loop<s::Send<Ping, s::Continue>>, HoldsRegion>>);
-static_assert(std::is_same_v<s::detail::loop_entry_perm_set_t<s::detail::PermLoopFrame<s::Loop<s::End>, HoldsRegion>>,
+                             s::detail::LoopFrame<s::Loop<s::Send<Ping, s::Continue>>, HoldsRegion, void>>);
+static_assert(std::is_same_v<s::detail::loop_entry_perm_set_t<s::detail::LoopFrame<s::Loop<s::End>, HoldsRegion, void>>,
                              HoldsRegion>);
 
-// A loop context is void, a Loop, a frame or a brand around one of these,
-// and the body comes from the template argument of the Loop.  A brand
-// passes through to the context that it wraps.
+// A loop context is void, a Loop, or a frame with a set, a brand or the
+// two, and the body comes from the template argument of the Loop.  A brand
+// passes through to the context below it.
 using ReceivesForever = s::Loop<s::Recv<Pong, s::Continue>>;
 static_assert(std::is_same_v<s::detail::loop_body_t<ReceivesForever>, s::Recv<Pong, s::Continue>>);
-static_assert(std::is_same_v<s::detail::loop_body_t<s::detail::PermLoopFrame<ReceivesForever, HoldsRegion>>,
+static_assert(std::is_same_v<s::detail::loop_body_t<s::detail::LoopFrame<ReceivesForever, HoldsRegion, void>>,
                              s::Recv<Pong, s::Continue>>);
 static_assert(
-    std::is_same_v<s::session_loop_ctx_inner_t<s::detail::session_brand<Region, ReceivesForever>>, ReceivesForever>);
+    std::is_same_v<s::session_loop_ctx_inner_t<s::detail::brand_ctx_t<Region, ReceivesForever>>, ReceivesForever>);
 static_assert(std::is_same_v<s::session_loop_ctx_inner_t<void>, void>);
-static_assert(
-    std::is_same_v<s::session_loop_ctx_rebind_inner_t<s::detail::session_brand<Region, void>, ReceivesForever>,
-                   s::detail::session_brand<Region, ReceivesForever>>);
+static_assert(std::is_same_v<s::session_loop_ctx_rebind_inner_t<s::detail::brand_ctx_t<Region>, ReceivesForever>,
+                             s::detail::brand_ctx_t<Region, ReceivesForever>>);
 static_assert(std::is_same_v<s::session_loop_ctx_rebind_inner_t<void, ReceivesForever>, ReceivesForever>);
 static_assert(
-    std::is_same_v<s::detail::loop_entry_perm_set_t<s::detail::session_brand<Region, ReceivesForever>>, NoPerms>);
-
+    std::is_same_v<s::detail::loop_entry_perm_set_t<s::detail::brand_ctx_t<Region, ReceivesForever>>, NoPerms>);
 // The delta of one message comes from fixy/session/Flow.h.  A send of
 // a token takes its region from the set, and the matching receive adds
 // it.  A sender that does not hold the region cannot send the token, and
@@ -734,7 +732,7 @@ static_assert(!::fixy::CarrierDeclaresViewState<AtSend, int>, "a tag outside the
     auto head = s::mint_permissioned_session<Forever, s::check::Enforced>(ctx, ValueWire{},
                                                                           s::mint_permission_hold(std::move(root)));
     static_assert(std::is_same_v<typename decltype(head)::perm_set, RootSet>);
-    static_assert(std::is_same_v<typename decltype(head)::loop_ctx, s::detail::PermLoopFrame<Forever, RootSet>>);
+    static_assert(std::is_same_v<typename decltype(head)::loop_ctx, s::detail::LoopFrame<Forever, RootSet, void>>);
     for (int round = 0; round < 3; ++round) {
         auto next = std::move(head).send(Ping{round}, [](ValueWire& w, Ping& p) noexcept {
             w.last_sent = p.value;

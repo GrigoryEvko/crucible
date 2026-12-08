@@ -85,17 +85,17 @@ concept perm_set_admits_close_v = !perm_set_has_open_loan_v<PS>;
 // entry.  If one iteration changed the set, the next iteration would
 // start with a different set, and a permission would be lost or
 // duplicated once per iteration.  The frame records the entry set beside
-// the loop.  With an empty set the frame is the Loop itself, so a handle
+// the loop.  With an empty set the context is the Loop itself, so a handle
 // without permissions has the same loop context as before.  The frame
-// type, PermLoopFrame, stands in fixy/session/Protocol.h beside the other
+// type, LoopFrame, stands in fixy/session/Protocol.h beside the other
 // forms of a loop context.
 
-// The entry set of a loop context: the second argument of a frame, and
-// the empty set for any other form.  The form is checked, so no type of an
+// The entry set of a loop context: the set part of a frame, and the empty
+// set for a context with no set.  The form is checked, so no type of an
 // unknown form gives an entry set.
 [[nodiscard]] consteval std::meta::info entry_perm_set_of(std::meta::info loop_ctx) {
     const std::meta::info inner = inner_loop_ctx_of(loop_ctx);
-    if (is_instance_of(inner, ^^PermLoopFrame)) return std::meta::dealias(std::meta::template_arguments_of(inner)[1]);
+    if (is_instance_of(inner, ^^LoopFrame)) return frame_part_of(inner, frame_part::entry_set);
     return ^^::foundation::permissions::EmptyPermSet;
 }
 
@@ -103,7 +103,7 @@ template <typename Frame>
 using loop_entry_perm_set_t = [:entry_perm_set_of(^^Frame):];
 
 template <typename LoopType, typename PS>
-using loop_frame_t = std::conditional_t<perm_set_is_empty(^^PS), LoopType, PermLoopFrame<LoopType, PS>>;
+using loop_frame_t = std::conditional_t<perm_set_is_empty(^^PS), LoopType, LoopFrame<LoopType, PS, void>>;
 
 // ── The session brand ────────────────────────────────────────────────
 //
@@ -116,15 +116,8 @@ using loop_frame_t = std::conditional_t<perm_set_is_empty(^^PS), LoopType, PermL
 // accepts back only a handle with that brand.  No public mint makes a
 // branded handle, so the returned handle is one that the body received.
 //
-// The brand, session_brand, is a form of loop context, so it stands in
-// fixy/session/Protocol.h with the other forms.
-
-// The brand of a loop context, or void for a context with no brand.
-[[nodiscard]] consteval std::meta::info brand_of(std::meta::info loop_ctx) {
-    const std::meta::info type = std::meta::dealias(loop_ctx);
-    if (is_instance_of(type, ^^session_brand)) return std::meta::dealias(std::meta::template_arguments_of(type)[0]);
-    return ^^void;
-}
+// The brand is a part of a loop frame, so it stands in
+// fixy/session/Protocol.h with the other parts (brand_of and brand_ctx_t).
 
 // True when the loop context carries the brand Brand.  A context with no
 // brand carries the brand void.

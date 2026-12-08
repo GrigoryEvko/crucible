@@ -85,14 +85,14 @@ using PeerLoop = s::Loop<s::Send<s::PeerMsg<test_session_entry_roles::Peer, test
 using LocalChoice = s::Select<s::Send<int, s::Continue>, s::End>;
 using HoldsRegion = ::foundation::permissions::PermSet<EntryToken<Region>>;
 template <class Inner>
-using Branded = s::detail::session_brand<test_session_entry_roles::Brand, Inner>;
+using Branded = s::detail::brand_ctx_t<test_session_entry_roles::Brand, Inner>;
 template <class LoopType>
-using Framed = s::detail::PermLoopFrame<LoopType, HoldsRegion>;
+using Framed = s::detail::LoopFrame<LoopType, HoldsRegion, void>;
 
 static_assert(!s::AdmitsLocalChoice<Counter, LocalChoice, PeerLoop>);
 static_assert(!s::AdmitsLocalChoice<Counter, LocalChoice, Framed<PeerLoop>>, "a loop frame is read through");
 static_assert(!s::AdmitsLocalChoice<Counter, LocalChoice, Branded<PeerLoop>>, "a session brand is read through");
-static_assert(!s::AdmitsLocalChoice<Counter, LocalChoice, Branded<Framed<PeerLoop>>>, "the two forms nest");
+static_assert(!s::AdmitsLocalChoice<Counter, LocalChoice, Branded<Framed<PeerLoop>>>, "a frame holds the two parts");
 static_assert(s::AdmitsLocalChoice<Counter, LocalChoice, void>);
 static_assert(s::AdmitsLocalChoice<Counter, LocalChoice, Stream>);
 static_assert(s::AdmitsLocalChoice<Counter, LocalChoice, Framed<Stream>>);
