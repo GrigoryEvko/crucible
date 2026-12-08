@@ -1341,8 +1341,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
 
     // Starts `threads` workers of a loop of Parts parts with the options, and
     // joins each one before it returns.  Each worker runs Work on the state of
-    // the loop.  The error of the door when no worker started, and then no
-    // part ran (the errors of fixy/os/ThreadTasks.h).
+    // the loop.  The error of the door when a worker did not start, and then
+    // no part ran (the errors of fixy/os/ThreadTasks.h).
     template <std::size_t Parts, auto Work, typename Ctx, typename Loop>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>

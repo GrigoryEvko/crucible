@@ -3,6 +3,8 @@
 // the C library reports for that thread: the stack, the guard area, the
 // name and the CPUs.  The tsan preset runs the same binary.
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/ByteSeal.h>
@@ -72,6 +74,32 @@ ThreadFacts read_calling_thread_facts() noexcept {
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: a limit of the address space makes the C library refuse a thread start")
+#include <sys/resource.h>
+
+#include <cstdio>
+
+namespace {
+
+// Limits the address space of the process to its size at the call and room
+// bytes more, so a later mmap of a stack past that room fails, and
+// pthread_create gives EAGAIN.  True when the kernel took the limit.
+[[nodiscard]] bool limit_address_space(std::size_t room) noexcept {
+    std::FILE* const statm = std::fopen("/proc/self/statm", "r");
+    if (statm == nullptr) return false;
+    unsigned long pages = 0;
+    bool const is_read = std::fscanf(statm, "%lu", &pages) == 1;
+    static_cast<void>(std::fclose(statm));
+    if (!is_read) return false;
+    ::rlimit limit{};
+    limit.rlim_cur = pages * 4096ul + room;
+    limit.rlim_max = RLIM_INFINITY;
+    return ::setrlimit(RLIMIT_AS, &limit) == 0;
+}
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 namespace {
 
 namespace eff = ::foundation::effects;
@@ -81,6 +109,9 @@ using ::foundation::os::Errno;
 using ::fixy::thread::ThreadOptions;
 
 using WorkerCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+
+// The context of the test, which the checks of the Check family take.
+constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 
 // A value of one owner thread, which does not move to another thread.
 struct[[= ::foundation::transfer::thread_bound{}]] OwnerThreadValue {
@@ -433,6 +464,60 @@ void test_a_refused_start_gives_a_linear_body_back() {
     CRUCIBLE_FATAL_INVARIANT(ended_error == Errno::einval);
 }
 
+// A start that fails after other threads of the call started gives the
+// error of the start and each body back, and no body runs.  The child limits
+// its address space so that two stacks of 1 GiB fit and the third does not,
+// so the third start of four fails with EAGAIN.  Each body holds a linear
+// token, so the error is a RefusedStart with the four bodies, and the child
+// ends each one through end_unrun_body.  The child then ends with the text
+// that the parent expects.  A door that ends the process at the failed start
+// gives a different text, and the test fails.
+void test_a_partial_start_gives_each_body_back() {
+    ::fixy::check::expect_dies(
+        kTestRunner,
+        [] noexcept {
+            if (!limit_address_space(std::size_t{5} << 29)) {
+                ::foundation::core::fatal("the kernel refused the limit of the address space");
+            }
+            WorkerCtx const ctx{eff::testing::bg()};
+            Atomic<std::uint32_t> runs{0};
+            auto const body_of = [&runs](std::uint32_t value) noexcept {
+                return [owned = LinearToken{value}, &runs]() mutable noexcept {
+                    static_cast<void>(runs.fetch_add_acq_rel(1));
+                    return std::move(owned).consume();
+                };
+            };
+            auto first = body_of(1);
+            auto second = body_of(2);
+            auto third = body_of(3);
+            auto fourth = body_of(4);
+            using Refused =
+                ::fixy::thread::RefusedStart<decltype(first), decltype(second), decltype(third), decltype(fourth)>;
+            using Values = ::foundation::core::Record<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+            ThreadOptions const large_stacks{.stack_bytes = std::size_t{1} << 30};
+            auto started = ::fixy::thread::run_joined(ctx, large_stacks, std::move(first), std::move(second),
+                                                      std::move(third), std::move(fourth));
+            Errno const error = std::move(started).match(
+                [](Values) noexcept -> Errno { ::foundation::core::fatal("each of the four threads started"); },
+                [](Refused refusal) noexcept -> Errno {
+                    auto [one, two, three, four] = std::move(refusal.parts);
+                    ::foundation::linear::end_unrun_body(std::move(one),
+                                                         ::foundation::linear::UnrunReason::refusal_test);
+                    ::foundation::linear::end_unrun_body(std::move(two),
+                                                         ::foundation::linear::UnrunReason::refusal_test);
+                    ::foundation::linear::end_unrun_body(std::move(three),
+                                                         ::foundation::linear::UnrunReason::refusal_test);
+                    ::foundation::linear::end_unrun_body(std::move(four),
+                                                         ::foundation::linear::UnrunReason::refusal_test);
+                    return refusal.error;
+                });
+            CRUCIBLE_FATAL_INVARIANT(error == Errno::eagain);
+            CRUCIBLE_FATAL_INVARIANT(runs.load_acquire() == 0);
+            ::foundation::core::fatal("the partial start gave each body back, and no body ran");
+        },
+        ::foundation::core::TextView{"the partial start gave each body back, and no body ran"});
+}
+
 }  // namespace
 
 int main() {
@@ -449,5 +534,6 @@ int main() {
     test_each_body_is_an_object_of_the_door();
     test_a_body_moves_a_linear_capture_out();
     test_a_refused_start_gives_a_linear_body_back();
+    test_a_partial_start_gives_each_body_back();
     return 0;
 }

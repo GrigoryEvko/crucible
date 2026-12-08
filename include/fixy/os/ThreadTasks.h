@@ -49,11 +49,13 @@
 //     part again, or ends it through end_unrun_body of foundation/Linear.h
 //     with a reason.  The error of each other call is the error number
 //     (start_error_t).  A start that fails after other threads of the call
-//     started ends the process.  A started
-//     task can wait for a task that did not start, so a join of the started
-//     threads could wait forever, and the door has no correct state to give
-//     back.  A join that fails ends the process too, because the door started
-//     and joins each thread one time.
+//     started gives the same error, and no task of the call runs then: each
+//     new thread waits at the start gate of its task before it runs the task.
+//     The door opens each gate when each thread of the call has started.
+//     When a start fails, the door closes the gate of each started thread,
+//     each such thread ends with no task, and the door joins it.  So a started
+//     task never waits for a task that did not start.  A join that fails ends
+//     the process, because the door started and joins each thread one time.
 //
 // Wait of the caller
 //     The door has no spin.  A start calls pthread_create, and a join calls
@@ -347,17 +349,30 @@ concept CtxStartsThreads =
 
 namespace detail {
 
+// The start gate of one task (the errors): the new thread runs its task only
+// after the door writes run, and it ends with no task when the door writes
+// cancel.  The door writes the gate with a release store, and the thread
+// reads it with an acquire load.
+enum class StartGate : std::uint32_t {
+    wait,
+    run,
+    cancel,
+};
+
 // One task.  The caller writes the frame and the function, and the door
-// writes the name and the handle.  The frame and the options of the name
-// live in the frame of the caller, which waits in the door until each
-// thread has joined.  The frame is the erased address of the frame object
-// (foundation/core/CallRef.h), and the function reads it back as the type
-// of that object.
+// writes the name, the start gate and the handle.  The frame and the options
+// of the name live in the frame of the caller, which waits in the door until
+// each thread has joined.  The frame is the erased address of the frame
+// object (foundation/core/CallRef.h), and the function reads it back as the
+// type of that object.
 struct thread_task {
     ::foundation::core::ErasedAddress frame{};
     void (*run)(::foundation::core::ErasedAddress frame) noexcept = nullptr;
     ThreadName const* name = nullptr;
     std::uint64_t handle = 0;
+    StartGate start_gate = StartGate::run;
+    // The four bytes after the gate, so the task holds no padding byte.
+    std::uint32_t pad = 0;
 };
 
 // Starts one thread for each task with the options, runs each task on its
@@ -638,7 +653,8 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
         run_thread_tasks(::foundation::core::detail::view_of_array_(tasks), options);
     for (::foundation::os::Errno const error : started.err()) {
-        // No thread ran, so each slot still holds its body (the errors).
+        // No thread ran its task, so each slot still holds its body (the
+        // errors).
         if constexpr (holds_linear_part_<Bodies...>) {
             return Joined{::foundation::core::err(
                 RefusedStart<Bodies...>{error, ::foundation::core::Record<Bodies...>{

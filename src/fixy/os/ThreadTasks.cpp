@@ -78,14 +78,56 @@ using TaskPosition = ::foundation::core::Id<TaskPositionTag, std::uint64_t>;
     return one;
 }
 
+// The state of the start gate of a task, which the door writes with a
+// release store (the errors of fixy/os/ThreadTasks.h).
+[[nodiscard]] StartGate read_start_gate(thread_task const& task) noexcept {
+    return __atomic_load_n(&task.start_gate, __ATOMIC_ACQUIRE);
+}
+
+void write_start_gate(thread_task& task, StartGate gate) noexcept {
+    __atomic_store_n(&task.start_gate, gate, __ATOMIC_RELEASE);
+}
+
+// The state of the start gate of a task once the door has opened or closed
+// it.  The thread spins with a pause between reads.  The door opens or
+// closes each gate when the last start of the call returns, and a start of a
+// thread takes some microseconds, so the wait is short.  No thread of the
+// door has a real-time policy, so a spin on the CPU of the door does not
+// stop the door.
+[[nodiscard]] StartGate wait_at_start_gate(thread_task const& task) noexcept {
+    StartGate gate = read_start_gate(task);
+    while (gate == StartGate::wait) {
+        CRUCIBLE_SPIN_PAUSE;
+        gate = read_start_gate(task);
+    }
+    return gate;
+}
+
+// Closes the start gate of each started task and joins its thread, after a
+// later start of the call failed.  Each such thread ends with no task.  A
+// join that fails ends the process.  Complexity: one store and one join for
+// each started task.
+void cancel_started_tasks(::foundation::core::View<thread_task> started) noexcept {
+    for (thread_task& task : started) {
+        write_start_gate(task, StartGate::cancel);
+    }
+    for (thread_task& task : started) {
+        join_thread_task(task.handle);
+        task.handle = 0;
+    }
+}
+
 // The function of each new thread.  The thread sets its alternate signal
-// stack, and it takes its name, so its task reads the name of the call.  The
-// stack object ends after the task, and it puts back the alternate stack
-// that the thread had before (the alternate stack of fixy/os/ThreadTasks.h).
+// stack, and it takes its name, so its task reads the name of the call.  It
+// runs its task when the door opens its start gate, and it ends with no task
+// when the door closes the gate.  The stack object ends after the task, and
+// it puts back the alternate stack that the thread had before (the
+// alternate stack of fixy/os/ThreadTasks.h).
 void* start_task(void* argument) noexcept {
     [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
         ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
     thread_task const& task = *static_cast<thread_task const*>(argument);
+    if (wait_at_start_gate(task) == StartGate::cancel) return nullptr;
     if (task.name != nullptr && task.name->is_named()) {
         name_calling_thread(*task.name);
     }
@@ -150,19 +192,20 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     std::size_t started = 0;
     for (thread_task& task : tasks) {
         task.name = &options.name;
+        task.start_gate = StartGate::wait;
         ::pthread_t handle{};
         int code = attributes.place_task(options, TaskPosition{started});
         if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
         if (code != 0) [[unlikely]] {
-            if (started == 0) return ::foundation::core::err(error_of(code));
-            ::foundation::core::fatal(
-                "start_thread_tasks: a thread did not start after other threads of the call started, with the code "
-                "{}.  A started task can wait for a task that did not start, so a join can wait forever, and the "
-                "process ends",
-                code);
+            cancel_started_tasks(
+                tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"));
+            return ::foundation::core::err(error_of(code));
         }
         task.handle = handle;
         ++started;
+    }
+    for (thread_task& task : tasks) {
+        write_start_gate(task, StartGate::run);
     }
     return ::foundation::core::Unit{};
 }
@@ -188,6 +231,8 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     StartAttributes attributes{options};
     if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
+    // One thread has no peer that can fail to start, so its gate is open.
+    task.start_gate = StartGate::run;
     ::pthread_t handle{};
     int code = attributes.place_task(options, TaskPosition{0});
     if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
