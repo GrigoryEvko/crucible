@@ -161,6 +161,10 @@ enum class SyscallId : std::uint16_t {
     // mints of fixy/os/Sched.h set.
     sched_setscheduler = 52,
     setpriority = 53,
+
+    // A descriptor of a process, which the probe of fixy/os/Process.h opens
+    // and closes at once.
+    pidfd_open = 54,
 };
 
 }  // namespace fixy::atom::syscall
@@ -171,7 +175,7 @@ namespace sc = ::fixy::atom::syscall;
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 54> syscall_family_table{{
+inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 55> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -185,6 +189,9 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 54> sys
     {sc::SyscallId::gettid, sc::SyscallFamily::ReadOnlyState},
     {sc::SyscallId::uname, sc::SyscallFamily::ReadOnlyState},
     {sc::SyscallId::sysinfo, sc::SyscallFamily::ReadOnlyState},
+    // The probe reads whether a process lives, so the call is a read of the
+    // state of the process.
+    {sc::SyscallId::pidfd_open, sc::SyscallFamily::ReadOnlyState},
 
     {sc::SyscallId::open, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::openat, sc::SyscallFamily::FileMutation},
@@ -333,6 +340,7 @@ inline constexpr sc::SyscallId syscall_nondet_calls[] = {
     sc::SyscallId::nanosleep,     sc::SyscallId::clock_nanosleep,
     sc::SyscallId::recvmsg,       sc::SyscallId::getpid,
     sc::SyscallId::gettid,        sc::SyscallId::sysinfo,
+    sc::SyscallId::pidfd_open,
 };
 
 // True when the call lifts Nondet.  Complexity: linear in the list.
@@ -489,7 +497,8 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::poll>, syscall::per<sc::SyscallId::epoll_wait>, syscall::per<sc::SyscallId::eventfd>,
     syscall::per<sc::SyscallId::nanosleep>, syscall::per<sc::SyscallId::clock_nanosleep>,
     syscall::per<sc::SyscallId::socketpair>, syscall::per<sc::SyscallId::mincore>,
-    syscall::per<sc::SyscallId::sched_setscheduler>, syscall::per<sc::SyscallId::setpriority>>;
+    syscall::per<sc::SyscallId::sched_setscheduler>, syscall::per<sc::SyscallId::setpriority>,
+    syscall::per<sc::SyscallId::pidfd_open>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.
