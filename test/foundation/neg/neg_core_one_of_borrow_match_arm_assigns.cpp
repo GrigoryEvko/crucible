@@ -1,6 +1,6 @@
 // An arm of the borrow match of a OneOf that assigns the OneOf ends the
-// alternative that the reference of the arm names.  The rule borrow-match of
-// the quarantine plugin refuses the assignment.
+// alternative that the reference of the arm names.  The arm gate admit_arm of
+// the match refuses an arm that reaches a writer of the OneOf.
 
 #include <foundation/core/OneOf.h>
 

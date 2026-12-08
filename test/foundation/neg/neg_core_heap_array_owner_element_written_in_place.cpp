@@ -2,8 +2,7 @@
 // that it reads, through a Ref of the array that the body captures.  The
 // replace gives the storage of the inner array back to the allocator while
 // the body holds a View of it.  A HeapArray lends a plain element in place to
-// no body, so the call of the door does not compile.  The rule borrow-match
-// refuses the same body: the type refuses it with no plugin.
+// no body, so the call of the door does not compile, with no plugin.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>

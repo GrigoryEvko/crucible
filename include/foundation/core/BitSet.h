@@ -119,6 +119,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
@@ -826,9 +827,10 @@ public:
     // and the door gives the result of body, which holds no borrow.  The walk
     // and its cursors do not copy and do not move, so no cursor outlives the
     // storage of the set.  An id is not a proven index: each door of the set
-    // compares an id with the count of the set.  The door states borrow_match{},
-    // so the rule borrow-match refuses a body that changes the set while the walk
-    // reads its storage.  Complexity of a full walk: O(extent() / 64 + size()).
+    // compares an id with the count of the set.  The door calls body through the
+    // arm door call_arm of foundation/core/DoorGates.h, so a body that reaches a
+    // writer of the set while the walk reads its storage does not compile.
+    // Complexity of a full walk: O(extent() / 64 + size()).
     template <class Body>
         requires std::is_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
               && HoldsNoBorrow<std::invoke_result_t<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>>
@@ -838,7 +840,7 @@ public:
         with_keys(Body&& body) const& noexcept(
             std::is_nothrow_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>) {
         BitKeys<BitId<Tag>, std::uint64_t> const ids{words_()};
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), ids);
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), ids);
     }
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).

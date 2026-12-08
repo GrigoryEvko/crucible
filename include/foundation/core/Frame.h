@@ -97,9 +97,9 @@
 //   other code reads.  A move into a frame would write that member two
 //   times, and a read of its state from a second thread would race with the
 //   move.  So the door of a sum writes no byte of the sum.  It works as the
-//   borrow match does: the rule borrow-match refuses an arm that assigns,
-//   moves or changes the sum, and an owning sum counts the lend (the lend
-//   count in Choice.h).  A sum gives one object, and no kernel reads two of
+//   borrow match does: the arm gate (call_arm of foundation/core/DoorGates.h)
+//   refuses an arm that reaches a writer of the sum, and an owning sum counts
+//   the lend (the lend count in Choice.h).  A sum gives one object, and no kernel reads two of
 //   them, so its frame needs no alias proof.
 //
 //   An owner gives a run, and a door of a kernel reads the brands of runs to

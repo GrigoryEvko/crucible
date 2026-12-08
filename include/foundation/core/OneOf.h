@@ -45,6 +45,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Ref.h>
@@ -324,9 +325,10 @@ public:
     // value as a const reference, and the OneOf keeps it.  The parameter of
     // each arm is the alternative at its position or a const reference to
     // it, so no conversion reads an alternative as another type, and arms in
-    // the wrong order do not compile.  The rule borrow-match of the plugin
-    // refuses an arm that assigns, moves or changes this OneOf, and an owning
-    // OneOf counts the lend (the lend count in Choice.h).  Each arm stores no
+    // the wrong order do not compile.  The arm gate (admit_arm of
+    // foundation/core/DoorGates.h) refuses an arm that reaches a writer of a
+    // OneOf of this type, and an owning OneOf counts the lend (the lend count
+    // in Choice.h).  Each arm stores no
     // borrow of its alternative outside the match (LentArmStoresNoBorrow of
     // Choice.h).
     template <class... Arms>
@@ -337,6 +339,7 @@ public:
              && (TakesPayloadByBorrow<Arms, Ts> && ...) && (LentArmStoresNoBorrow<Arms, Ts> && ...)
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Arms...[0], Ts...[0] const&>
         match(Arms&&... arms) const& noexcept((std::is_nothrow_invocable_v<Arms, Ts const&> && ...)) {
+        (::foundation::core::admit_arm(*this, arms), ...);
         using Result = std::invoke_result_t<Arms...[0], Ts...[0] const&>;
         [[maybe_unused]] auto const lend = slot_.lend_(detail::SumDoor::key());
         return this->template borrowed_from_<0, Result>(static_cast<Arms&&>(arms)...);
@@ -395,9 +398,9 @@ public:
     // gives the result of the arm.  The arm at each position takes the
     // alternative at that position, and each arm gives the same type.  The
     // OneOf keeps the alternative, and the door writes no byte of the OneOf.
-    // The rule borrow-match refuses an arm that assigns, moves or changes
-    // this OneOf, and an owning OneOf counts the lend (the lend count in
-    // Choice.h).  A linear alternative has no frame door, because an arm
+    // The arm gate (admit_arm of foundation/core/DoorGates.h) refuses an arm
+    // that reaches a writer of a OneOf of this type, and an owning OneOf
+    // counts the lend (the lend count in Choice.h).  A linear alternative has no frame door, because an arm
     // could move it out through the RefMut and leave the OneOf with it.  Each
     // explicit argument goes to the pack of the arms, so no caller names the
     // brand.  The gates come first (DroppableAlternatives and ArmsFrameGates
@@ -413,6 +416,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<
         Fresh, std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>>
         with_mut(Arms&&... arms) & noexcept {
+        (::foundation::core::admit_arm(*this, arms), ...);
         using Result = std::invoke_result_t<Arms...[0]&&, RefMut<Ts...[0], Fresh>>;
         [[maybe_unused]] auto const lend = slot_.lend_(detail::SumDoor::key());
         return this->template written_from_<0, Result, Fresh>(static_cast<Arms&&>(arms)...);

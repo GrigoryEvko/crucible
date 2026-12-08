@@ -393,7 +393,8 @@ public:
     [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(InitializedView const&,
                                                                                  Body&& body) const& noexcept {
         [[maybe_unused]] auto const lend = lends_.lend();
-        return static_cast<Body&&>(body)(columns_.view().column(::fixy::index<kAddressColumn>()));
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
+                                            columns_.view().column(::fixy::index<kAddressColumn>()));
     }
 
     template <class Body>

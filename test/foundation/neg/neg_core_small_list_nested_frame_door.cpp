@@ -1,8 +1,8 @@
 // The body of the frame door with_view of a SmallList opens the frame door
 // with_mut of the same list.  The move into the frame would end the elements
 // that the View of with_view reads, and the ViewMut of with_mut would write
-// them beside it.  The door carries the annotation borrow_match, and the rule
-// borrow-match refuses the move of the list in the body.
+// them beside it.  The door calls its body through the arm gate call_arm,
+// which refuses a body that reaches a writer of the list.
 
 #include <foundation/core/SmallList.h>
 #include <foundation/effects/Effect.h>

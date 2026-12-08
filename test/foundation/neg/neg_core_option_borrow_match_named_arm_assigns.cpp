@@ -1,8 +1,8 @@
 // An arm of the borrow match of an Option that the call gets by name, as a
 // local closure, and that assigns the Option.  The assignment ends the payload
-// that the reference of the arm names.  The rule borrow-match of the
-// quarantine plugin reads the initializer of the local, and refuses the
-// assignment.
+// that the reference of the arm names.  The arm gate call_arm of the match
+// reads the type of the closure, and refuses an arm that reaches a writer of
+// the Option.
 
 #include <foundation/core/Choice.h>
 

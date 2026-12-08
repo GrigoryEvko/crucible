@@ -126,9 +126,10 @@
 //
 // Element code in an append
 //   The make of append_with, and the move of an element that moves with code,
-//   run while the next slot has no element.  The rule borrow-match of the
-//   quarantine plugin refuses a make that changes the list, through the
-//   annotation of append_with and the parameter of make.  A function that
+//   run while the next slot has no element.  The arm gate of append_with
+//   (call_arm of foundation/core/DoorGates.h) refuses a make that reaches a
+//   writer of the list, and the rule borrow-match of the quarantine plugin
+//   refuses a make that writes a static list.  A function that
 //   this code calls can still reach the list.  So the list has no tail in that
 //   time.  An append, a move, a drain or the end of the list from such a
 //   function finds the null tail and ends the process, before it gives the
@@ -146,6 +147,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
@@ -1022,7 +1024,8 @@ public:
         requires MakesSegmentElement<T, Marker, Make>
     [[= ::foundation::linear::borrow_match{}]] void append_with(Marker /*allocation*/, Make&& make) & noexcept {
         Claim const claim = claim_slot_();
-        ::new(static_cast<void*>(claim.slot)) T(::foundation::linear::call_lent(make, std::size_t{this->state_.count}));
+        ::new(static_cast<void*>(claim.slot))
+            T(::foundation::core::call_arm(*this, make, std::size_t{this->state_.count}));
         settle_(this->state_, claim, 1);
     }
     template <class Marker, class Make>

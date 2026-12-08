@@ -94,8 +94,9 @@ public:
 template <class T>
 using Live = LiveList<T, ListWriter::Proof>;
 
-// The list that a call gives back by reference.  The rule borrow-match does
-// not read through it, so a test reaches a list in its own append.
+// The list that a call gives back by reference.  Neither the arm gate nor the
+// rule borrow-match reads through it, so a test reaches a list in its own
+// append.
 template <class List>
 [[nodiscard]] List& through(List& list) noexcept {
     return list;

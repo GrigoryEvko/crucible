@@ -1,7 +1,7 @@
 // A body of update of a FixedList writes the same list through its name.  The
 // write of the same element would be lost when the door puts its copy back.
-// The door carries the annotation borrow_match, so the rule borrow-match
-// refuses a call of a member of the list that is not const in the body.
+// The door states the arm gate admit_arm, so a body that reaches a writer of
+// the list does not compile.
 
 #include <foundation/core/List.h>
 

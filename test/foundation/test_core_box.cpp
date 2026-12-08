@@ -54,6 +54,18 @@ private:
     int label_ = 0;
 };
 
+// A CountedObject in a second type, for an argument of a frame of a Box of
+// CountedObject that the body ends.  The gate of the arguments refuses a
+// writer of a Box of the type of the frame, and a Box of this type is no such
+// writer.
+class SpareObject {
+public:
+    explicit SpareObject(int label) noexcept : counted_{label} {}
+
+private:
+    CountedObject counted_{0};
+};
+
 struct Pair {
     int first = 0;
     int second = 0;
@@ -387,20 +399,21 @@ void test_read_frame_of_a_second_box() {
 // The frame doors with arguments give each argument to the body as an
 // lvalue reference after the object.  The body writes one argument and moves
 // out of another, and the caller sees each change, because no argument moves
-// into the frame.
+// into the frame.  The Box that the body ends holds a SpareObject, because the
+// gate of the arguments refuses a writer of a Box of the type of the frame.
 void test_frame_with_arguments() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
     {
         Box<CountedObject> held = mint_box<CountedObject>(alloc, 5);
-        Box<CountedObject> spare = mint_box<CountedObject>(alloc, 6);
+        Box<SpareObject> spare = mint_box<SpareObject>(alloc, 6);
         int total = 0;
         CRUCIBLE_FATAL_INVARIANT(live_objects == 2);
         auto [label, back] = ::foundation::core::with_mut(
             std::move(held),
-            [](CountedObject& object, int& sum, Box<CountedObject>& other) noexcept {
+            [](CountedObject& object, int& sum, Box<SpareObject>& other) noexcept {
                 sum += object.label();
-                Box<CountedObject> const ended{std::move(other)};
+                Box<SpareObject> const ended{std::move(other)};
                 return object.label();
             },
             total, spare);

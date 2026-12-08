@@ -347,8 +347,8 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, View<T const>>
         with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, View<T const>>) {
         [[maybe_unused]] auto const lend = this->state_.lends.lend();
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
-                                               View<T const>{this->run_key_(), first_(), this->state_.count});
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
+                                            View<T const>{this->run_key_(), first_(), this->state_.count});
     }
 
     // A body that holds a linear value by value binds to the first overload,

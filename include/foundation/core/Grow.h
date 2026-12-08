@@ -66,11 +66,12 @@
 // Lend count
 //   A frame door lends the storage of its owner to a body.  A growth would
 //   move that storage, and a clear or the end of the owner would end what it
-//   holds.  Each door carries the annotation borrow_match, so the rule
-//   borrow-match of the quarantine plugin refuses an append, a clear, a move
-//   and each other call of a member that is not const of the owner in the
-//   body (utils/tools/quarantine/borrow.cpp).  A function that the body calls
-//   can still change the owner, so the state of the owner counts its lends in
+//   holds.  The door calls the body through the arm door call_arm of
+//   foundation/core/DoorGates.h, so a body that reaches a writer of the owner,
+//   such as a capture of it by reference, does not compile.  The rule
+//   borrow-match of the quarantine plugin refuses a write of an owner of
+//   static storage in the body (utils/tools/quarantine/borrow.cpp).  A
+//   function that the body calls can still change the owner, so the state of the owner counts its lends in
 //   a LendCount of one byte (foundation/core/LendCount.h).  An append, a
 //   clear, a move, a freeze and the end of the owner while the count is not
 //   zero end the process, in each build.  An append ends the process also
@@ -485,8 +486,8 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, TextView>
         with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, TextView>) {
         [[maybe_unused]] auto const lend = state_.lends.lend();
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
-                                               GrowTextDoor::text_(state_.first, state_.size));
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
+                                            GrowTextDoor::text_(state_.first, state_.size));
     }
 
     // A body that holds a linear value by value binds to the first overload,

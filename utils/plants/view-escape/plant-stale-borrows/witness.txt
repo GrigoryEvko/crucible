@@ -103,8 +103,6 @@
 # reference (400), and a member through operator-> of a Ref (406).  A callee lends a
 # member of the owner to its body, and the body runs a closure that reads a View of
 # the member in the lend, because a lend of an array lends its elements (422).
-# In the unit receiver the receiver of a borrow match
-# stands behind the operator-> of a Box, and the arm ends the Box (23).
 #
 # In the unit through a closure argument holds a borrow of an object through its
 # captures, and a different argument gives the object: a View that the closure
@@ -532,12 +530,6 @@ finding constructs view-escape stale-borrow src/constructs.cpp:27:12 | borrow of
 finding constructs view-escape stale-borrow src/constructs.cpp:37:12 | borrow of items in view after the end of the scope of target
 error constructs src/constructs.cpp:27 | this use reads a borrow of items in view after the end of the scope of target
 error constructs src/constructs.cpp:37 | this use reads a borrow of items in view after the end of the scope of target
-
-compile receiver src/receiver.cpp
-flag receiver -freflection
-exit receiver fail
-finding receiver view-escape stale-borrow src/receiver.cpp:23:37 | borrow of box in held after a call of a closure that captures box
-error receiver src/receiver.cpp:23 | this use reads a borrow of box in held after a call of a closure that captures box
 
 compile beside src/beside.cpp
 flag beside -freflection

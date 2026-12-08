@@ -21,6 +21,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
@@ -285,6 +286,7 @@ public:
     template <class Marker, class Make>
         requires ::foundation::core::MakesSegmentElement<T, Marker, Make>
     [[= ::foundation::linear::borrow_match{}]] void append_with(Marker allocation, Make&& make) & noexcept {
+        ::foundation::core::admit_arm(*this, make);
         ::foundation::linear::lend_kept(make);
         impl_.peek_mut(key_{}).append_with(allocation, static_cast<Make&&>(make));
     }

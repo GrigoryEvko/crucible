@@ -1,6 +1,6 @@
 // An arm of the borrow match of a Result that moves the Result ends the value
-// that the reference of the arm names.  The rule borrow-match of the
-// quarantine plugin refuses the move.
+// that the reference of the arm names.  The arm gate call_arm of the match
+// refuses an arm that reaches a writer of the Result.
 
 #include <foundation/core/Choice.h>
 

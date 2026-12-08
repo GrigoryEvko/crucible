@@ -1,7 +1,7 @@
 // An arm of the frame door of a Result opens a second frame of the same
 // Result.  The second RefMut would be a second writer of the value beside
-// the first one.  The rule borrow-match refuses each call of a member that is
-// not const of the receiver in an arm.
+// the first one.  The door calls each arm through the arm gate call_arm,
+// which refuses an arm that reaches a writer of the Result.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>

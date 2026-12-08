@@ -1,7 +1,7 @@
 // The body of the frame door with_view appends to its GrowText.  The append
-// can move the characters that the body borrows.  The door carries the
-// annotation borrow_match, and the rule borrow-match refuses a call of a
-// member of the text that is not const in the body.
+// can move the characters that the body borrows.  The door calls its body
+// through the arm gate call_arm, which refuses a body that reaches a writer
+// of the text.
 
 #include <foundation/core/Grow.h>
 #include <foundation/effects/Effect.h>

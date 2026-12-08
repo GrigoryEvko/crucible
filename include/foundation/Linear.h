@@ -53,10 +53,14 @@
 // binding calls such a function, and the rule binding-hook of the plugin
 // refuses each other call.  The annotation borrow_match marks the match of a
 // sum that gives each arm a reference into the payload, such as the match of
-// a const Option.  The rule borrow-match of the plugin refuses an arm that
-// assigns, moves or changes the sum that it reads.  The annotation sum marks
-// a sum class, and the annotations empties, fills, tests_full and tests_empty
-// mark the members that change or test the empty state of a sum.  The rule
+// a const Option.  Such a match calls each arm through the arm door call_arm
+// of foundation/core/DoorGates.h, which carries the annotation arm_door and
+// refuses an arm that reaches a writer of the sum.  The rule borrow-match of
+// the plugin refuses the routes that no type sees: a write of a static sum in
+// an arm, and a write of the range in the body of a range loop over a sum.
+// The annotation sum marks a sum class, and the annotations empties, fills,
+// tests_full and tests_empty mark the members that change or test the empty
+// state of a sum.  The rule
 // must-consume reads them, and it refuses a linear sum that ends with a
 // payload that no consumer took.
 //

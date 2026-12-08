@@ -3508,28 +3508,17 @@ foundation_neg_compile_test(neg_core_result_compare_value
 foundation_neg_compile_test(neg_core_one_of_compare_value
   "use of deleted function .bool foundation::core::operator==\\(const OneOf<Ts>&, const Other&\\) \\[with Other = int. Ts = \\{int, long int\\}\\]."
   "a OneOf compares only with a OneOf of its own alternatives")
-# The borrow match of each sum carries the annotation borrow_match, and the
-# rule borrow-match of the plugin refuses an arm that writes the sum.
-foundation_neg_compile_test(neg_core_option_borrow_match_arm_assigns
-  "neg_core_option_borrow_match_arm_assigns\\.cpp:11:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(assignment held\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
-foundation_neg_compile_test(neg_core_result_borrow_match_arm_moves
-  "neg_core_result_borrow_match_arm_moves\\.cpp:15:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move result\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
-foundation_neg_compile_test(neg_core_one_of_borrow_match_arm_assigns
-  "neg_core_one_of_borrow_match_arm_assigns\\.cpp:13:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(assignment held\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
-# An arm that the call gets by name, as a closure or as an object of a class,
-# and an arm that takes its payload by value, are arms of the rule too.
-foundation_neg_compile_test(neg_core_option_borrow_match_named_arm_assigns
-  "neg_core_option_borrow_match_named_arm_assigns\\.cpp:12:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(assignment held\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
-foundation_neg_compile_test(neg_core_option_borrow_match_object_arm_assigns
-  "neg_core_option_borrow_match_object_arm_assigns\\.cpp:13:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(assignment held\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
-foundation_neg_compile_test(neg_core_option_borrow_match_value_arm_assigns
-  "neg_core_option_borrow_match_value_arm_assigns\\.cpp:13:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(assignment held\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
+# The borrow match of each sum calls its arm through the arm gate call_arm, and
+# an arm that writes the sum through a capture meets its deleted twin.  An arm
+# that the call gets by name, as a closure or as an object of a class, and an
+# arm that takes its payload by value, meet the gate too.
+foreach(_sum_arm option_borrow_match_arm_assigns result_borrow_match_arm_moves one_of_borrow_match_arm_assigns
+    option_borrow_match_named_arm_assigns option_borrow_match_object_arm_assigns
+    option_borrow_match_value_arm_assigns)
+  foundation_neg_compile_test(neg_core_${_sum_arm}
+    "use of deleted function .constexpr void foundation::core::(call_arm|admit_arm)\\(const Receiver&"
+    "an arm of a borrow match reaches a writer of an object of the type of the sum")
+endforeach()
 # The loop door of an Option carries the annotation borrow_match too, so the
 # rule reads the body of a loop over a niche or a plain Option as an arm.
 foundation_neg_compile_test(neg_core_option_loop_body_assigns
@@ -4786,8 +4775,8 @@ foundation_neg_compile_test(neg_core_box_end_of_declared_type
   "static assertion failed: a Box ends its object only where the type of the object is complete"
   "define the destructor of the owner where the type is defined")
 # The frame door of a Box takes the Box into its frame: a named Box and a
-# result that holds a borrow do not compile, and the rule borrow-match refuses
-# a move of the Box in the body, such as the mint of a Hole of it.
+# result that holds a borrow do not compile, and the arm gate call_arm refuses
+# a body that reaches a writer of the Box, such as the mint of a Hole of it.
 foundation_neg_compile_test(neg_core_box_frame_named
   "neg_core_box_frame_named\\.cpp:12:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
   "with_mut takes the Box into its frame and gives it back")
@@ -4828,8 +4817,8 @@ foundation_neg_compile_test(neg_core_box_read_with_arguments_keeps_a_ref
   "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_frame_hole_of_lent
-  "neg_core_box_frame_hole_of_lent\\.cpp:18:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # The read frame of a Box lends a const reference in place: its result holds
 # no borrow, and the rule borrow-match refuses a body that consumes the Box or
 # gives its storage to a Hole while the reference lives.
@@ -4873,6 +4862,38 @@ foundation_neg_compile_test(neg_core_box_read_argument_closure
 foundation_neg_compile_test(neg_core_box_frame_linear_payload
   "neg_core_box_frame_linear_payload\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\) .with T = Hole<8, 8>"
   "a Box of a linear payload has no frame door")
+# The frame of a Box with arguments refuses an argument that is a writer of a
+# Box of the type of the frame: a Box that is not const, and a closure that
+# captures such a Box (GivesNoBoxWriter of foundation/core/Ref.h).
+foreach(_frame_argument box closure)
+  foundation_neg_compile_test(neg_core_box_frame_argument_${_frame_argument}
+    "neg_core_box_frame_argument_${_frame_argument}\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
+    "an argument of the frame of a Box is a writer of a Box of the type of the frame")
+endforeach()
+
+# A borrow match calls each arm that gets a reference into its receiver
+# through the arm door call_arm of foundation/core/DoorGates.h, and a frame
+# door states the same gate with admit_arm.  An arm that reaches a writer of an
+# object of the type of the receiver meets the deleted twin of the door: a
+# sum, an array, a list, a text and a Box.
+foreach(_arm_fixture
+    option_match_writes_its_option option_match_writes_an_alias option_match_given_arm
+    option_match_ref_by_copy option_match_captures_this result_is_ok_and_writes_its_result
+    one_of_match_writes_its_one_of fixed_array_update_writes_its_array
+    masked_array_with_masked_replaces_its_array small_list_with_view_writes_its_list
+    grow_text_with_view_writes_its_text segment_list_append_with_writes_its_list
+    live_list_append_with_writes_its_list box_frame_moves_a_second_box)
+  foundation_neg_compile_test(neg_core_arm_${_arm_fixture}
+    "use of deleted function .constexpr void foundation::core::(call_arm|admit_arm)\\(const Receiver&"
+    "an arm of a borrow match reaches a writer of an object of the type of the sum")
+endforeach()
+# The receiver stands behind the operator-> of a Box that the arm ends.  The
+# arm door refuses the arm, and the kind stale-borrow of the rule view-escape
+# refuses the read of the receiver after the call of the closure.
+foundation_neg_compile_test(neg_core_arm_heap_array_element_ends_its_box
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum"
+  "this use reads a borrow of box in held after a call of a closure that captures box")
 
 # A Hole holds the storage of one object with no object in it.  Its mint
 # from the allocation door takes the allocation tag and a shape of a power
@@ -5711,11 +5732,12 @@ foundation_neg_compile_test(neg_core_fixed_array_subscript
 foundation_neg_compile_test(neg_core_fixed_array_at_wider_index
   "no matching function for call to .foundation::core::FixedArray<int, 4>::at\\(foundation::core::Index<8>&\\) const."
   "In function .int read_past\\(const foundation::core::FixedArray<int, 4>&, foundation::core::Index<8>\\).")
-# The element door with no key carries the annotation borrow_match, so the
-# rule borrow-match refuses a second door of the same array in its body.
+# The element door with no key calls its body through the arm gate call_arm,
+# so a body that reaches a writer of the array, such as a second door of the
+# same array, meets its deleted twin.
 foundation_neg_compile_test(neg_core_fixed_array_nested_element_door
-  "this arm of a borrow match writes the sum that the match reads .mutating-call array."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # An array with no key opens no frame, also when the second frame comes
 # through a closure, a helper or a Ref that no rule reads.
 foreach(_second_frame nested_frame_door frame_in_nested_closure frame_in_closure_with_parameter
@@ -5760,8 +5782,8 @@ foundation_neg_compile_test(neg_core_fixed_array_update_stores_reference
   "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::update\\(this Owner&, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_fixed_array_nested_update
-  "this arm of a borrow match writes the sum that the match reads .mutating-call array."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::admit_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # build_fixed_array: the gates of each frame body, and a body that could write
 # the object that the array initializes.
 foundation_neg_compile_test(neg_core_build_fixed_array_gives_view_mut
@@ -6043,11 +6065,12 @@ foundation_neg_compile_test(neg_core_grow_text_append_without_allocation_marker
 foundation_neg_compile_test(neg_core_grow_text_copied
   "use of deleted function .foundation::core::GrowText::GrowText\\(const foundation::core::GrowText&\\)."
   "a copy of a GrowText allocates, and no allocation capability shows at a copy")
-# A growth ends each borrow of the text.  The rule borrow-match refuses an
-# append in the body of the frame door, and the text gives no view.
+# A growth ends each borrow of the text.  The arm gate call_arm refuses a body
+# of the frame door that reaches a writer of the text, and the text gives no
+# view.
 foundation_neg_compile_test(neg_core_grow_text_append_in_frame
-  "this arm of a borrow match writes the sum that the match reads .mutating-call text."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_grow_text_view_across_append
   "has no member named .view."
   "foundation::core::GrowText")
@@ -6074,7 +6097,8 @@ foundation_neg_compile_test(neg_core_segment_list_append_of_pinned_element
   "use of deleted function .void foundation::core::SegmentList<T>::append\\(Marker, const T&\\) &"
   "append moves the value into its slot, and this element does not move: build it in place with append_with")
 # append_with takes a make that gives the element type, holds no linear value
-# and does not change the list.  The rule borrow-match reads the body of make.
+# and does not change the list.  The arm gate call_arm refuses a make that
+# reaches a writer of the list.
 foundation_neg_compile_test(neg_core_segment_list_make_of_other_type
   "no matching function for call to .foundation::core::SegmentList<long int>::append_with\\(foundation::core::Alloc,"
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = int; _Up = long int\\]. evaluated to .false.")
@@ -6082,8 +6106,8 @@ foundation_neg_compile_test(neg_core_segment_list_make_with_linear_capture
   "use of deleted function .void foundation::core::SegmentList<T>::append_with\\(Marker, Make&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_segment_list_append_in_make
-  "this arm of a borrow match writes the sum that the match reads .mutating-call list."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # A read of a temporary list gives nothing, a function gives back no borrow of
 # a local list, and a function of a walk keeps no View of a segment.
 foundation_neg_compile_test(neg_core_segment_list_get_of_temporary
@@ -6162,11 +6186,11 @@ foundation_neg_compile_test(neg_core_live_list_second_writer
 foundation_neg_compile_test(neg_core_live_list_moved
   "use of deleted function .foundation::core::LiveList<T, Writer>::LiveList\\(const foundation::core::LiveList<T, Writer>&\\)"
   "a LiveList does not copy and does not move: a reader on another thread reads its directory")
-# A make holds no linear value and does not change the list.  The rule
-# borrow-match reads the body of make.
+# A make holds no linear value and does not change the list.  The arm gate
+# call_arm refuses a make that reaches a writer of the list.
 foundation_neg_compile_test(neg_core_live_list_append_in_make
-  "this arm of a borrow match writes the sum that the match reads .mutating-call list."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_live_list_make_with_linear_capture
   "use of deleted function .void foundation::core::LiveList<T, Writer>::append_with\\(const Writer&, Marker, Make&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
@@ -6398,8 +6422,8 @@ foundation_neg_compile_test(neg_core_small_list_no_inline_slot
   "no matching function for call to .mint_small_list<int, 0>"
   "required for the satisfaction of .SmallListInline<T, Inline>. \\[with T = int; Inline = 0\\]")
 foundation_neg_compile_test(neg_core_small_list_append_in_frame
-  "this arm of a borrow match writes the sum that the match reads .mutating-call list."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_small_list_ref_across_append
   "has no member named .get."
   "foundation::core::SmallList<int, 2>")
@@ -6410,15 +6434,15 @@ foundation_neg_compile_test(neg_core_small_list_frame_gives_view
   "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
   "the result of a frame door holds no borrow: the next append can move the elements of the list")
 # with_view lends only the View of the const elements, so no two Views of a
-# list write its elements: a body that writes takes with_mut.  The door carries
-# the annotation borrow_match, so the rule borrow-match refuses a frame of the
-# same list in its body, which moves the list.
+# list write its elements: a body that writes takes with_mut.  The door calls
+# its body through the arm gate call_arm, so a body that reaches a writer of
+# the list, such as a frame of the same list, meets its deleted twin.
 foundation_neg_compile_test(neg_core_small_list_view_writes
   "no matching function for call to .foundation::core::SmallList<int, 2>::with_view\\(main\\(\\)::<lambda\\(foundation::core::View<int>\\)>\\)."
   "no match for call to .\\(main\\(\\)::<lambda\\(foundation::core::View<int>\\)>\\) \\(foundation::core::View<const int")
 foundation_neg_compile_test(neg_core_small_list_nested_frame_door
-  "this arm of a borrow match writes the sum that the match reads .move list."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 
 # The frame doors of foundation/core/Frame.h write each owner of the Region
 # family and each sum of the Choice family.  The door of an owner gives the
@@ -6434,7 +6458,8 @@ crucible_property_test(test_core_frame_split_by)
 
 # A body holds one unique borrow of its frame: a ViewMut and a RefMut have no
 # copy, a frame door takes an owner only by move, and a second frame of one
-# sum in an arm is a write of the sum, which the rule borrow-match refuses.
+# sum in an arm reaches a writer of the sum, which the arm gate call_arm
+# refuses.
 foundation_neg_compile_test(neg_core_view_mut_copied
   "use of deleted function .foundation::core::ViewMut<T, Brand, Extent>::ViewMut\\(const foundation::core::ViewMut<T, Brand, Extent>&\\)"
   "a ViewMut is the one writer of its run: a copy would be a second writer")
@@ -6597,8 +6622,8 @@ foundation_neg_compile_test(neg_core_ref_mut_copied
   "use of deleted function .foundation::core::RefMut<T, Brand>::RefMut\\(const foundation::core::RefMut<T, Brand>&\\)"
   "a RefMut is the one writer of its object: a copy would be a second writer")
 foundation_neg_compile_test(neg_core_with_mut_sum_second_frame
-  "this arm of a borrow match writes the sum that the match reads .mutating-call result."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # No unique borrow leaves its frame: the result of a frame door holds no
 # borrow and names no brand of the frame, and no object of static storage
 # duration holds a value of the brand.
@@ -7502,8 +7527,8 @@ foundation_neg_compile_test(neg_core_fixed_list_update_gives_reference
   "no matching function for call to .foundation::core::FixedList<int, 2>::update\\("
   "HoldsNoBorrow")
 foundation_neg_compile_test(neg_core_fixed_list_nested_update
-  "this arm of a borrow match writes the sum that the match reads .mutating-call list."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::admit_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_fixed_list_drain_of_named_list
   "use of deleted function .void foundation::core::FixedList<T, N>::drain\\(Body&&\\) &"
   "drain gives each element away and ends the list: drain std::move\\(list\\)")
@@ -7540,11 +7565,12 @@ foundation_neg_compile_test(neg_core_heap_array_copied
 foundation_neg_compile_test(neg_core_heap_array_view_of_temporary
   "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::view\\(this const Owner&&\\) .with Owner = foundation::core::HeapArray<int, 4>."
   "a view of a temporary owner points into elements that the full expression ends: name the owner first")
-# The element door of a HeapArray carries the annotation borrow_match, so the
-# rule borrow-match refuses a second door of the same array in its arm.
+# The element door of a HeapArray calls its arm through the arm gate call_arm,
+# so an arm that reaches a writer of the array, such as a second door of the
+# same array, meets its deleted twin.
 foundation_neg_compile_test(neg_core_heap_array_nested_element_door
-  "this arm of a borrow match writes the sum that the match reads .mutating-call array."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # A HeapArray lends a plain element in place to no body, so a body that
 # replaces the array through a captured Ref of it, or that opens the door of
 # the array again and replaces the element, does not compile.
@@ -7927,11 +7953,12 @@ foundation_neg_compile_test(neg_core_masked_array_element_not_default_constructi
 foundation_neg_compile_test(neg_core_masked_array_two_mutable_views
   "conversion from .View<const int,\\[\\.\\.\\.\\]>. to non-scalar type .View<int,\\[\\.\\.\\.\\]>. requested"
   "neg_core_masked_array_two_mutable_views\\.cpp:12:")
-# The element door of a MaskedArray carries the annotation borrow_match, so
-# the rule borrow-match refuses a second door of the same array in its body.
+# The element door of a MaskedArray calls its body through the arm gate
+# call_arm, so a body that reaches a writer of the array, such as a second door
+# of the same array, meets its deleted twin.
 foundation_neg_compile_test(neg_core_masked_array_nested_element_door
-  "this arm of a borrow match writes the sum that the match reads .mutating-call array."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # A MaskedArray lends a plain element in place to no body, so a body that
 # opens the door of the table again and replaces the element does not
 # compile.

@@ -1,6 +1,6 @@
 // An arm of the borrow match of an Option that assigns the Option ends the
-// payload that the reference of the arm names.  The rule borrow-match of the
-// quarantine plugin refuses the assignment.
+// payload that the reference of the arm names.  The arm gate call_arm of the
+// match refuses an arm that reaches a writer of the Option.
 
 #include <foundation/core/Choice.h>
 

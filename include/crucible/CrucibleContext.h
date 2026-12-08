@@ -1293,6 +1293,7 @@ public:
     template <class Body>
         requires PoolColumnBody<Body>
     [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(Body&& body) const& noexcept {
+        ::foundation::core::admit_arm(*this, body);
         PoolAllocator const& pool = context_->pool_;
         auto pv = pool.initialized_view_();
         return pool.with_addresses(pv, static_cast<Body&&>(body));

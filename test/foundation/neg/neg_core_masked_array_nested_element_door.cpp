@@ -2,9 +2,9 @@
 // the same array again, for a key with the same low bits.  The two bodies
 // would hold two references to one element, and the inner door could replace
 // the storage that the outer body reads.  The element is an Atomic cell, so
-// the door that is not const lends it in place.  The door carries the
-// annotation borrow_match, so the rule borrow-match refuses a call of a
-// member of the array that is not const in the body.
+// the door that is not const lends it in place.  The door calls its body
+// through the arm gate call_arm, which refuses a body that reaches a writer
+// of the array.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>

@@ -144,9 +144,10 @@ template <class Set>
 concept LendsCursorOut =
     requires(Set const& set) { set.with_keys([](auto const & keys) noexcept { return keys.begin(); }); };
 static_assert(!LendsCursorOut<BitSet<64>> && !LendsCursorOut<HeapBitSet<SlotTag>>);
-// The door with_keys of a heap set that takes a body states borrow_match{}, so
-// the rule borrow-match refuses a body that changes the set while the walk reads
-// its heap block.  The check counts the specializations for a body that reads
+// The door with_keys of a heap set that takes a body states borrow_match{}, and
+// it calls the body through the arm gate call_arm, so a body that reaches a
+// writer of the set while the walk reads its heap block does not compile.  The
+// check counts the specializations for a body that reads
 // the keys: the door gives one with the mark, and the refusal of a temporary set
 // gives one with no mark.
 struct ReadsKeys {

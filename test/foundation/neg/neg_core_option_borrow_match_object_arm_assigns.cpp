@@ -1,8 +1,8 @@
 // An arm of the borrow match of an Option that is a named object of a class
 // with a call operator, and that assigns the Option through a field of the
 // object.  The assignment ends the payload that the reference of the arm
-// names.  The rule borrow-match of the quarantine plugin reads the braced
-// initializer of the object, and refuses the assignment.
+// names.  The arm gate call_arm of the match reads the fields of the class,
+// and refuses an arm that reaches a writer of the Option.
 
 #include <foundation/core/Choice.h>
 

@@ -1904,9 +1904,11 @@ namespace detail {
 struct NoPayload final {};
 
 // Lend count
-//     A borrow match gives an arm a reference into the payload.  The rule
-//     borrow-match refuses a write in the arm, and a call of the arm that ends
-//     an owner of the sum.  A write through a second reference escapes it.  The
+//     A borrow match gives an arm a reference into the payload.  The arm gate
+//     (call_arm of foundation/core/DoorGates.h) refuses an arm that reaches a
+//     writer of the sum, and the rule borrow-match refuses a write of a static
+//     sum in the arm.  A write from a function that the arm calls escapes
+//     them.  The
 //     owning storage counts the borrow matches that lend its payload in a
 //     LendCount of one byte (SumLends), in each build, also one without the
 //     plugin.  A write that ends the payload while the count is not zero ends
@@ -2480,7 +2482,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, T const&>) {
         if (!slot_.holds_()) return false;
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return ::foundation::linear::call_lent(holds, slot_.payload_());
+        return ::foundation::core::call_arm(*this, holds, slot_.payload_());
     }
 
     template <class Holds>
@@ -2504,7 +2506,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, T const&>) {
         if (!slot_.holds_()) return true;
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return ::foundation::linear::call_lent(holds, slot_.payload_());
+        return ::foundation::core::call_arm(*this, holds, slot_.payload_());
     }
 
     template <class Holds>
@@ -2569,10 +2571,10 @@ public:
 
     // The total match of a borrow: on_some gets the payload as a const
     // reference, and the Option keeps it.  The parameter of on_some is T or
-    // T const&, so no conversion reads the payload as another type.  The rule
-    // borrow-match of the plugin refuses an arm that assigns, moves or
-    // changes this Option, and an owning Option counts the lend (the lend
-    // count).  on_some stores no borrow of the payload outside the match
+    // T const&, so no conversion reads the payload as another type.  The arm
+    // gate (call_arm of foundation/core/DoorGates.h) refuses an arm that
+    // reaches a writer of an Option of this type, and an owning Option counts
+    // the lend (the lend count).  on_some stores no borrow of the payload outside the match
     // (LentArmStoresNoBorrow).
     template <class OnSome, class OnNone>
         requires std::is_invocable_v<OnSome, T const&> && std::is_invocable_v<OnNone>
@@ -2584,7 +2586,7 @@ public:
                                                                   && std::is_nothrow_invocable_v<OnNone>) {
         if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some), slot_.payload_());
+        return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some), slot_.payload_());
     }
 
     // An arm of the borrow match that takes another type binds to this
@@ -2633,9 +2635,10 @@ public:
     // The frame door of the payload (foundation/core/Frame.h): on_some gets
     // the RefMut of the payload in place, or on_none runs for an empty
     // Option, and the door gives the result of the arm.  The Option keeps
-    // the payload, and the door writes no byte of the Option.  The rule
-    // borrow-match refuses an arm that assigns, moves or changes this
-    // Option, and an owning Option counts the lend (the lend count), so no
+    // the payload, and the door writes no byte of the Option.  The arm gate
+    // (call_arm of foundation/core/DoorGates.h) refuses an arm that reaches a
+    // writer of an Option of this type, and an owning Option counts the lend
+    // (the lend count), so no
     // arm ends the payload while it holds the RefMut.  A write through the
     // RefMut bypasses the test of Option::some, so a niche payload takes the
     // door only when its niche states that no door of T builds the empty
@@ -2652,8 +2655,8 @@ public:
                       "payload, or match the Option and build a new one");
         if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some),
-                                               RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
+        return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some),
+                                            RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
     }
 
     // Arms that pass the gates and are no arms of the door bind to this
@@ -4019,7 +4022,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, T const&>) {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (!slot_.holds_()) return false;
-        return ::foundation::linear::call_lent(holds, slot_.value_());
+        return ::foundation::core::call_arm(*this, holds, slot_.value_());
     }
 
     template <class Holds>
@@ -4040,7 +4043,7 @@ public:
         noexcept(std::is_nothrow_invocable_v<Holds&, E const&>) {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (slot_.holds_()) return false;
-        return ::foundation::linear::call_lent(holds, slot_.error_());
+        return ::foundation::core::call_arm(*this, holds, slot_.error_());
     }
 
     template <class Holds>
@@ -4103,9 +4106,10 @@ public:
     // The total match of a borrow: on_ok gets the value and on_err gets the
     // error, each as a const reference, and the Result keeps them.  The
     // parameter of each arm is its part type or a const reference to it, so
-    // no conversion reads a part as another type.  The rule borrow-match of
-    // the plugin refuses an arm that assigns, moves or changes this Result,
-    // and an owning Result counts the lend (the lend count).  Each arm stores
+    // no conversion reads a part as another type.  The arm gate (call_arm of
+    // foundation/core/DoorGates.h) refuses an arm that reaches a writer of a
+    // Result of this type, and an owning Result counts the lend (the lend
+    // count).  Each arm stores
     // no borrow of its part outside the match (LentArmStoresNoBorrow).
     template <class OnOk, class OnErr>
         requires std::is_invocable_v<OnOk, T const&> && std::is_invocable_v<OnErr, E const&>
@@ -4117,8 +4121,8 @@ public:
         match(OnOk&& on_ok, OnErr&& on_err) const& noexcept(std::is_nothrow_invocable_v<OnOk, T const&>
                                                             && std::is_nothrow_invocable_v<OnErr, E const&>) {
         [[maybe_unused]] auto const lend = slot_.lend_();
-        if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnErr&&>(on_err), slot_.error_());
-        return ::foundation::linear::call_lent(static_cast<OnOk&&>(on_ok), slot_.value_());
+        if (!slot_.holds_()) return ::foundation::core::call_arm(*this, static_cast<OnErr&&>(on_err), slot_.error_());
+        return ::foundation::core::call_arm(*this, static_cast<OnOk&&>(on_ok), slot_.value_());
     }
 
     // An arm of the borrow match that takes another type binds to this
@@ -4167,10 +4171,10 @@ public:
     // The frame door of the value and the error (foundation/core/Frame.h):
     // on_ok gets the RefMut of the value in place, or on_err the RefMut of
     // the error, and the door gives the result of the arm.  The Result keeps
-    // its part, and the door writes no byte of the Result.  The rule
-    // borrow-match refuses an arm that assigns, moves or changes this
-    // Result, and an owning Result counts the lend (the lend count).  One
-    // branch.
+    // its part, and the door writes no byte of the Result.  The arm gate
+    // (call_arm of foundation/core/DoorGates.h) refuses an arm that reaches a
+    // writer of a Result of this type, and an owning Result counts the lend
+    // (the lend count).  One branch.
     template <class OnOk, class OnErr, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires NamesNoArgument<Refused...> && ResultFrameArms<T, E, OnOk, OnErr, Fresh>
     [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<Fresh,
@@ -4178,10 +4182,10 @@ public:
         with_mut(OnOk&& on_ok, OnErr&& on_err) & noexcept {
         [[maybe_unused]] auto const lend = slot_.lend_();
         if (!slot_.holds_())
-            return ::foundation::linear::call_lent(static_cast<OnErr&&>(on_err),
-                                                   RefMut<E, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.error_()});
-        return ::foundation::linear::call_lent(static_cast<OnOk&&>(on_ok),
-                                               RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.value_()});
+            return ::foundation::core::call_arm(*this, static_cast<OnErr&&>(on_err),
+                                                RefMut<E, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.error_()});
+        return ::foundation::core::call_arm(*this, static_cast<OnOk&&>(on_ok),
+                                            RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.value_()});
     }
 
     // Arms that pass the gates and are no arms of the door bind to this

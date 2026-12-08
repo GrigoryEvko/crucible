@@ -167,8 +167,8 @@ static_assert(!Appends<SegmentList<MovedPin>&, Alloc, MovedPin>);
 static_assert(!MovedSegmentElement<Fixed> && !MovedSegmentElement<Atomic<int>> && !MovedSegmentElement<MovedPin>);
 
 // append_with takes a make that gives a T for the position with no throw, and
-// no type that converts to T.  The rule borrow-match reads a make with a
-// parameter, so a make with none is refused.
+// no type that converts to T.  A make takes the position, so a make with no
+// parameter is refused.
 template <class List, class Marker, class Make>
 concept Builds =
     requires(List&& list, Marker marker, Make make) { static_cast<List&&>(list).append_with(marker, make); };

@@ -110,6 +110,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Report.h>
@@ -1252,9 +1253,9 @@ class Box;
 // no borrow, and the body stores no borrow outside the call (FrameGates of
 // foundation/core/DoorGates.h).  So no Ref of the object outlives the call,
 // and no claim after the call can end an object that a Ref still names.  The
-// door carries the annotation borrow_match, so the rule borrow-match refuses
-// a body that moves or writes the word that it borrows, such as a claim of
-// the word.
+// door calls the body through the arm door call_arm of
+// foundation/core/DoorGates.h, so a body that reaches a writer of the word
+// that it borrows, such as a claim of the word, does not compile.
 //
 // A table that keeps the cell of an object in a slot for a long time, such as
 // the table of handles of the vessel, reads the object through the hatch
@@ -1386,7 +1387,7 @@ public:
         if (object_ == nullptr) [[unlikely]] {
             fatal("a borrow of the empty box word: no Box gave an object to the word");
         }
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), *object_);
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), *object_);
     }
 
     // A borrow with no body would give a Ref out of the call, and a claim of
@@ -1756,13 +1757,14 @@ void claim_box(Word&& word, box_word_key<Authority> const& key) =
 //   gives its storage to a Hole while the body holds the reference, also in a
 //   function that the body calls.
 //
-//   The door carries the annotation borrow_match, so the rule borrow-match
-//   refuses a body that assigns or moves the name of the caller, such as a
-//   mint_hole of that name or a move of it into a closure.  The result of the
-//   body holds no borrow, so no reference to the object leaves the frame.  A
-//   Box with no object ends the process at the door.  In the Release code, a
-//   body that reads the object costs what operator-> costs, and a body that
-//   writes it adds one store of the pointer of the Box: the move back.
+//   The door calls the body through the arm door call_arm of
+//   foundation/core/DoorGates.h, so a body that reaches a writer of a Box of
+//   the type of the frame, such as the name of the caller, does not compile.
+//   The result of the body holds no borrow, so no reference to the object
+//   leaves the frame.  A Box with no object ends the process at the door.  In
+//   the Release code, a body that reads the object costs what operator->
+//   costs, and a body that writes it adds one store of the pointer of the
+//   Box: the move back.
 
 // A callable that takes the object of a Box of T as T& with no throw, and
 // that gives void or a value that holds no borrow and fits a Record, so the
@@ -1796,10 +1798,26 @@ concept BoxFrameCallableWith = std::is_nothrow_invocable_v<Body&&, T&, Args...>
                                 || (HoldsNoBorrow<std::invoke_result_t<Body&&, T&, Args...>>
                                     && RecordElement<std::remove_cv_t<std::invoke_result_t<Body&&, T&, Args...>>>));
 
+// An argument of a frame of a Box of T with arguments that gives the body no
+// writer of a Box of T and no erased object.  The body gets the argument by
+// reference.  So an argument that is not const is itself a place that the body
+// can write (HoldsNoWriterOf), and a const argument gives what it reaches alone
+// (ReachesNoWriterOf).  The read frame needs the gate, because its Box stays
+// with the caller.  The Box of the write frame moves into the frame before the
+// body runs, so no argument names it there.  The write frame states the same
+// gate, so each frame door of a Box has one type rule, as the arm gate has.
+template <class Arg, class T>
+concept GivesNoBoxWriter =
+    ReachesNoErasedObject<Arg>
+    && ((std::is_const_v<std::remove_reference_t<Arg>> && ReachesNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>)
+        || (!std::is_const_v<std::remove_reference_t<Arg>> && HoldsNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>));
+
 // The body of the frame door of a Box of T with arguments: the gates of
-// BoxFrameBody, with the arguments after the object.
+// BoxFrameBody, with the arguments after the object, and the gate of each
+// argument (GivesNoBoxWriter).
 template <class Body, class T, class... Args>
-concept BoxFrameBodyWith = BoxFrameCallableWith<Body, T, Args...> && FrameGates<Body>;
+concept BoxFrameBodyWith =
+    BoxFrameCallableWith<Body, T, Args...> && FrameGates<Body> && (GivesNoBoxWriter<Args, T> && ...);
 
 // The type that the frame door of a Box of T with arguments gives back.
 template <class Body, class T, class... Args>
@@ -1873,11 +1891,11 @@ template <BoxPayload T, class Body>
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
     Box<T> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
-        ::foundation::linear::call_lent(static_cast<Body&&>(body), object);
+        ::foundation::core::call_arm(held, static_cast<Body&&>(body), object);
         return held;
     } else {
-        return detail::frame_return_t<Given, Box<T>>{::foundation::linear::call_lent(static_cast<Body&&>(body), object),
-                                                     std::move(held)};
+        return detail::frame_return_t<Given, Box<T>>{
+            ::foundation::core::call_arm(held, static_cast<Body&&>(body), object), std::move(held)};
     }
 }
 
@@ -1947,14 +1965,24 @@ template <BoxPayload T, class Body, class... Args>
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
     Box<T> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
-        ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Args&&>(args)...);
+        ::foundation::core::call_arm(held, static_cast<Body&&>(body), object, static_cast<Args&&>(args)...);
         return held;
     } else {
         return detail::frame_return_t<Given, Box<T>>{
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Args&&>(args)...),
+            ::foundation::core::call_arm(held, static_cast<Body&&>(body), object, static_cast<Args&&>(args)...),
             std::move(held)};
     }
 }
+
+// An argument that is a writer of a Box of the type of the frame, or that
+// reaches an erased object, binds to this overload, so the refusal gives its
+// reason (GivesNoBoxWriter).
+template <BoxPayload T, class Body, class... Args>
+    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameCallableWith<Body, T, Args...>
+              && FrameGates<Body> && (!(GivesNoBoxWriter<Args, T> && ...))
+void with_mut(Box<T>&& box, Body&& body, Args&&... args) =
+    delete("an argument of the frame of a Box is a writer of a Box of the type of the frame, or it reaches an erased "
+           "object: give such an argument as const, or write that Box before or after the frame");
 
 template <BoxPayload T, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && std::is_nothrow_invocable_v<Body&&, T&, Args...>
@@ -2033,24 +2061,13 @@ concept BoxReadBody = BoxReadCallable<Body, T> && FrameGates<Body>;
 template <class Body, class T>
 concept ReachesNoBoxWriter = ReachesNoWriterOf<std::remove_cvref_t<Body>, Box<T>> && ReachesNoErasedObject<Body>;
 
-// An argument of the read frame of a Box of T with arguments that gives the
-// body no writer of a Box of T and no erased object.  The body gets the
-// argument by reference.  So an argument that is not const is itself a place
-// that the body can write (HoldsNoWriterOf), and a const argument gives what
-// it reaches alone (ReachesNoWriterOf).
-template <class Arg, class T>
-concept GivesNoBoxWriter =
-    ReachesNoErasedObject<Arg>
-    && ((std::is_const_v<std::remove_reference_t<Arg>> && ReachesNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>)
-        || (!std::is_const_v<std::remove_reference_t<Arg>> && HoldsNoWriterOf<std::remove_cvref_t<Arg>, Box<T>>));
-
 // The read frame of a Box (the read frame of a Box).  The result holds no
 // borrow, so the deduced type of a value is the result of the body.
 // Complexity: O(1), and the cost of the body.
 template <BoxPayload T, class Body>
     requires CompleteBoxPayload<T> && BoxReadBody<Body, T> && ReachesNoBoxWriter<Body, T>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body) noexcept {
-    return ::foundation::linear::call_lent(static_cast<Body&&>(body), *box);
+    return ::foundation::core::call_arm(box, static_cast<Body&&>(body), *box);
 }
 
 // A body that reaches a writer of a Box of T, or an erased object, binds to
@@ -2106,7 +2123,7 @@ template <BoxPayload T, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && BoxReadBodyWith<Body, T, Args...>
           && ReachesNoBoxWriterWith<Body, T, Args...>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body, Args&&... args) noexcept {
-    return ::foundation::linear::call_lent(static_cast<Body&&>(body), *box, static_cast<Args&&>(args)...);
+    return ::foundation::core::call_arm(box, static_cast<Body&&>(body), *box, static_cast<Args&&>(args)...);
 }
 
 template <BoxPayload T, class Body, class... Args>

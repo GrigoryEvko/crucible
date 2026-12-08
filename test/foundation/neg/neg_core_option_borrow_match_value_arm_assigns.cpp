@@ -1,8 +1,8 @@
 // An arm of the borrow match of an Option that takes its payload by value and
 // captures the Option by reference.  A parameter by value can hold a borrow
-// of the payload, such as a View that a conversion makes, so the rule
-// borrow-match of the quarantine plugin refuses the assignment of the Option
-// in such an arm too.
+// of the payload, such as a View that a conversion makes, so the arm gate
+// call_arm of the match refuses such an arm too when it reaches a writer of
+// the Option.
 
 #include <foundation/core/Choice.h>
 

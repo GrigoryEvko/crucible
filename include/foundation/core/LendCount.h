@@ -20,8 +20,10 @@
 //
 // A frame door lends what its owner holds to a body for the time of the call.
 // A borrow match of a sum of foundation/core/Choice.h lends its payload to an
-// arm in the same way.  The rule borrow-match refuses a change of the owner
-// that the body names.  A function that the body calls can still change the
+// arm in the same way.  The arm gate of the door (call_arm of
+// foundation/core/DoorGates.h) refuses a body that reaches a writer of the
+// owner, and the rule borrow-match refuses a write of a static owner in the
+// body.  A function that the body calls can still change the
 // owner, and so can a second name of it.  So a frame door opens a Lend around
 // its body.  A door of the owner that moves or ends what a frame door lends is
 // a change door: it calls refuse_while_lent first, and it ends the process

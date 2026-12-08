@@ -103,6 +103,7 @@
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SegmentList.h>
@@ -260,7 +261,7 @@ public:
                                                                 Make&& make) & noexcept {
         typename Segments::Claim const claim = segments_.claim(WriteKey{proof});
         ::new(static_cast<void*>(claim.slot))
-            T(::foundation::linear::call_lent(make, segments_.count(WriteKey{proof})));
+            T(::foundation::core::call_arm(*this, make, segments_.count(WriteKey{proof})));
         published_->store_release(proof, segments_.settle(WriteKey{proof}, claim));
     }
     template <class Marker, class Make>

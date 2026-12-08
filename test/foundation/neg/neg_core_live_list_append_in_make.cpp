@@ -1,7 +1,7 @@
 // The make of append_with appends to the LiveList that it builds an element
-// for.  The two appends would take one slot.  append_with carries the annotation
-// borrow_match, and the rule borrow-match refuses a call of a member of the
-// list that is not const in make.
+// for.  The two appends would take one slot.  append_with calls make through
+// the arm gate call_arm, which refuses a make that reaches a writer of the
+// list.
 
 #include <foundation/SoleWriterProof.h>
 #include <foundation/core/LiveList.h>

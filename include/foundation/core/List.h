@@ -134,6 +134,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Full.h>
 #include <foundation/core/Index.h>
@@ -837,6 +838,7 @@ public:
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(Index<N> index, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         require_element_(index);
         ElementUpdate frame{*this, index};

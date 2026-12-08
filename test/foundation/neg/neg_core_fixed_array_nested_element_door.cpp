@@ -1,8 +1,8 @@
 // A body of the element door with_element of a FixedArray calls the door of
 // the same array again, for the same element.  The door with no key gives an
-// element that two threads can write at the same time, and it carries the
-// annotation borrow_match.  So the rule borrow-match refuses a call of a member
-// of the array that is not const in the body.
+// element that two threads can write at the same time, and it calls its body
+// through the arm gate call_arm.  So a body that reaches a writer of the array
+// does not compile.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>

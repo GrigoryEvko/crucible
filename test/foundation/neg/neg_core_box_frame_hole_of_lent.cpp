@@ -1,8 +1,8 @@
 // The body of the frame door of a Box holds a reference to the object.  A
 // Hole of the Box would end that object and keep its storage, and a Box of a
 // second type in the Hole would then put a float where the reference reads
-// an int.  The door carries the annotation borrow_match, so the rule
-// borrow-match refuses the move of the Box in the body.
+// an int.  The door calls its body through the arm gate call_arm, which
+// refuses a body that reaches a writer of the Box.
 
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>

@@ -314,7 +314,7 @@ public:
     template <class Body>
         requires(!is_held_) && CyclicBody<Body, T const>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto with_slot(Index<N> slot, Body&& body) const& noexcept {
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), storage_.at(slot));
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), storage_.at(slot));
     }
 
     // Claims the slot of the next claim, and puts value in the place of its
@@ -343,6 +343,7 @@ public:
     template <class Body>
         requires(!is_held_) && ::foundation::core::UpdatableElement<T> && CyclicBody<Body, T>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto update(Index<N> slot, Body&& body) & noexcept {
+        ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         return storage_.update(slot, static_cast<Body&&>(body));
     }

@@ -1,8 +1,8 @@
 // The body of the read frame of a Box holds a const reference to the object.
 // A local closure captures the Box and assigns it a new Box, and the body
-// calls that closure and then reads the old object.  The rule borrow-match
-// does not read the captures of a closure that the body captures.  The gate of
-// the captures of the door walks into that closure and refuses the call.
+// calls that closure and then reads the old object.  The gate of the captures
+// of the door walks into that closure and refuses the call.  The rule
+// borrow-match reads no capture.
 
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>

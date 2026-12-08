@@ -1,8 +1,7 @@
 // The body of the frame door with_view appends to its SmallList.  The append
 // can move the elements that the View borrows, from the inline slots to the
-// heap, so the View would dangle.  The door carries the annotation
-// borrow_match, and the rule borrow-match refuses a call of a member of the
-// list that is not const in the body.
+// heap, so the View would dangle.  The door calls its body through the arm
+// gate call_arm, which refuses a body that reaches a writer of the list.
 
 #include <foundation/core/SmallList.h>
 #include <foundation/effects/Effect.h>

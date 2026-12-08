@@ -1,9 +1,7 @@
 // A body of update of a FixedArray writes the same array through its name.
 // The write of the same element would be lost when the door puts its copy
-// back.  The door carries the annotation borrow_match, so the rule
-// borrow-match refuses a call of a member of the array that is not const in
-// the body.  The test of the array shows the loss through a helper, which the
-// rule does not see.
+// back.  The door states the arm gate admit_arm, so a body that reaches a
+// writer of the array does not compile.
 
 #include <foundation/core/Array.h>
 

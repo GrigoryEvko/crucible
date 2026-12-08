@@ -216,10 +216,11 @@
 // the holder.  The result holds no borrow (HoldsNoBorrow of
 // foundation/core/Choice.h), so no reference to the element leaves the door,
 // and the door gives no View.  A const array gives T const&.  The element door
-// of an array carries the annotation borrow_match, so the rule borrow-match
-// refuses a call of a member of the same array that is not const in the body,
-// such as a second door that would give a second reference to the element.  A
-// body that writes the whole run takes a frame door.
+// of an array calls its body through the arm door call_arm of
+// foundation/core/DoorGates.h, so a body that reaches a writer of an array of
+// the same type, such as a second door that would give a second reference to
+// the element, does not compile.  A body that writes the whole run takes a
+// frame door.
 //
 // The door writes no state of the array.  So two threads can call it on one
 // shared array at the same time, and only an element that is safe for
@@ -1372,6 +1373,7 @@ public:
               && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(this Owner& self, Index<N> index, Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::core::admit_arm(self, body);
         ::foundation::linear::lend_kept(body);
         detail::UpdateFrame<T> frame{element_of_(self, index)};
         return frame.run(static_cast<Body&&>(body));
@@ -1463,7 +1465,7 @@ public:
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner& self, Index<N> index, Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), element_of_(self, index));
+        return ::foundation::core::call_arm(self, static_cast<Body&&>(body), element_of_(self, index));
     }
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
@@ -1484,7 +1486,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner const& self, Index<N> index,
                      Body&& body) noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), self.at(index));
+        return ::foundation::core::call_arm(self, static_cast<Body&&>(body), self.at(index));
     }
     template <class Body>
         requires LinearElementBody<Body, T const>
@@ -2451,10 +2453,10 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
               && std::same_as<std::invoke_result_t<OnSome, T&>, std::invoke_result_t<OnNone>>
               && HoldsNoBorrow<std::invoke_result_t<OnNone>> && ArmsHoldNoLinearValue<OnSome, OnNone>
               && ArmsStoreNoBorrowOutside<OnSome, OnNone>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<OnNone>
-        lend_slot_(std::size_t position, OnSome&& on_some,
-                   OnNone&& on_none) & noexcept(std::is_nothrow_invocable_v<OnSome, T&>
-                                                && std::is_nothrow_invocable_v<OnNone>) {
+    constexpr std::invoke_result_t<OnNone>
+    lend_slot_(std::size_t position, OnSome&& on_some,
+               OnNone&& on_none) & noexcept(std::is_nothrow_invocable_v<OnSome, T&>
+                                            && std::is_nothrow_invocable_v<OnNone>) {
         if (position >= this->state_.count) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
@@ -2645,7 +2647,7 @@ public:
         if (position >= this->state_.count) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
-        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some), this->state_.first[position]);
+        return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some), this->state_.first[position]);
     }
     template <class OnSome, class OnNone>
         requires(!::foundation::transfer::Synchronized<T>)
@@ -2667,8 +2669,8 @@ public:
         if (position >= this->state_.count) {
             return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         }
-        return ::foundation::linear::call_lent(static_cast<OnSome&&>(on_some),
-                                               static_cast<T const*>(this->state_.first)[position]);
+        return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some),
+                                            static_cast<T const*>(this->state_.first)[position]);
     }
     template <class OnSome, class OnNone>
         requires ::foundation::transfer::Synchronized<T> && std::is_invocable_v<OnSome, T&>
@@ -2767,6 +2769,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update(std::size_t position,
                                               Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         detail::HeapUpdateFrame<T, HeapArray, std::size_t> frame{*this, position, slot_of_update_(position)};
         return frame.run(static_cast<Body&&>(body));
@@ -3063,8 +3066,8 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
         requires std::is_invocable_v<Body, T&> && HoldsNoBorrow<std::invoke_result_t<Body, T&>> && FrameGates<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T&>
-        lend_masked_slot_(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+    constexpr std::invoke_result_t<Body, T&>
+    lend_masked_slot_(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_()[key & this->state_.mask]);
     }
 
@@ -3158,7 +3161,7 @@ public:
               && HoldsNoBorrow<std::invoke_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T&>
         with_masked(std::uint64_t key, Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), held_()[key & this->state_.mask]);
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), held_()[key & this->state_.mask]);
     }
     template <class Body>
         requires(!::foundation::transfer::Synchronized<T>)
@@ -3173,8 +3176,8 @@ public:
               && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, T const&>
         with_masked(std::uint64_t key, Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, T const&>) {
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
-                                               static_cast<T const*>(held_())[key & this->state_.mask]);
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
+                                            static_cast<T const*>(held_())[key & this->state_.mask]);
     }
     template <class Body>
         requires ::foundation::transfer::Synchronized<T> && LinearElementBody<Body, T>
@@ -3252,6 +3255,7 @@ public:
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update_masked(std::uint64_t key,
                                                      Body&& body) & noexcept(std::is_nothrow_invocable_v<Body, T&>) {
+        ::foundation::core::admit_arm(*this, body);
         ::foundation::linear::lend_kept(body);
         detail::HeapUpdateFrame<T, MaskedArray, std::uint64_t> frame{*this, key, slot_of_update_(key)};
         return frame.run(static_cast<Body&&>(body));

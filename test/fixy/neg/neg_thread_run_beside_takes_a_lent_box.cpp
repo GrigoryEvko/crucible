@@ -1,8 +1,8 @@
 // The body of the frame door of a Box holds a reference to the object.  A
 // move of the Box into the body of run_beside would give the object to a
 // second thread, which writes it while the reference of the frame reads it.
-// The frame door carries the annotation borrow_match, so the rule
-// borrow-match refuses the move of the Box in the body of the frame.
+// The frame door calls its body through the arm gate call_arm, which refuses a
+// body that reaches a writer of the Box, such as this capture by reference.
 
 #include <fixy/Core.h>
 #include <fixy/os/ThreadTasks.h>

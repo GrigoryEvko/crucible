@@ -1,6 +1,6 @@
 // The make of append_with appends to the log that it builds an element for.  The
-// two appends would take one slot.  The rule borrow-match refuses the append,
-// because it is a call of a member of the receiver that is not const.
+// two appends would take one slot.  append_with states the arm gate
+// admit_arm, which refuses a make that reaches a writer of the log.
 
 #include <fixy/Mutation.h>
 #include <foundation/effects/Effect.h>

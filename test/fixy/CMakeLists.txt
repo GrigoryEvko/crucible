@@ -361,8 +361,8 @@ fixy_neg_compile_test(neg_mutation_append_only_write_through_peek
   "assignment of read-only location .\\(& log\\.fixy::AppendOnly<int>::peek\\(\\)\\)->foundation::core::SegmentList<int>::get"
   "neg_mutation_append_only_write_through_peek\\.cpp:10:")
 fixy_neg_compile_test(neg_mutation_append_only_append_in_make
-  "this arm of a borrow match writes the sum that the match reads .mutating-call log."
-  "the payload that the arm borrows can end while the arm holds its reference")
+  "use of deleted function .constexpr void foundation::core::admit_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 fixy_neg_compile_test(neg_mutation_append_only_read_of_temporary
   "use of deleted function .void fixy::AppendOnly<T>::operator.* const &&"
   "an element of a temporary log dangles at the end of the full expression")
@@ -2573,6 +2573,13 @@ endforeach()
 fixy_neg_compile_test(neg_cyclic_buffer_body_gives_its_slot_out
   "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::with_claim\\(Body&&\\) &"
   "a later claim reuses each slot of a CyclicBuffer, so the result of a door holds no reference and no address")
+# A body of the update or the read of a ring of Unkeyed that reaches a writer
+# of the ring meets the deleted twin of the arm door call_arm.
+foreach(_cyclic_arm update_writes_its_ring read_writes_its_ring)
+  fixy_neg_compile_test(neg_cyclic_buffer_${_cyclic_arm}
+    "use of deleted function .constexpr void foundation::core::(call_arm|admit_arm)\\(const Receiver&"
+    "an arm of a borrow match reaches a writer of an object of the type of the sum")
+endforeach()
 fixy_neg_compile_test(neg_cyclic_buffer_body_keeps_its_slot
   "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
@@ -9042,10 +9049,11 @@ fixy_neg_compile_test(neg_thread_run_beside_owns_a_view_of_the_frame
   "static assertion failed: run_beside: the body captures .reads. \\(field [_a-z]+, type foundation::core::View<const int, 2>\\)"
   "its type is not SendableBeside")
 # A body of run_beside takes no Box whose object a frame door of the Box lends:
-# the rule borrow-match refuses the move of the Box in the body of the frame.
+# the arm gate call_arm of the frame refuses a body that reaches a writer of
+# the Box.
 fixy_neg_compile_test(neg_thread_run_beside_takes_a_lent_box
-  "neg_thread_run_beside_takes_a_lent_box\\.cpp:22:[0-9]+: error: this arm of a borrow match writes the sum that the match reads \\(move box\\)"
-  "an assignment, a move or a mutating call of the sum ends or changes the payload that the reference names")
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 # A body of run_joined captures no context, no object of one owner thread,
 # and no atomic cell of a reference to such an object.
 fixy_neg_compile_test(neg_thread_run_joined_captures_a_kernel_context
