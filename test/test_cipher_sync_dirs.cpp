@@ -134,11 +134,11 @@ int descriptor_of(std::uint64_t word) { return static_cast<int>(static_cast<std:
 
 // True when the call makes a new entry in a directory.  dir_word and
 // name_word name the descriptor and the path of the new entry.
-bool is_change_call(fp::SyscallStop const& stop, std::uint64_t& dir_word, std::uint64_t& name_word) {
-    const fp::SyscallNumber number = stop.number();
+bool is_change_call(fp::SyscallEntry const& entry, std::uint64_t& dir_word, std::uint64_t& name_word) {
+    const fp::SyscallNumber number = entry.number();
     if (number == fp::SyscallNumber{__NR_mkdirat}) {
-        dir_word = stop.argument(fp::SyscallArgument::first);
-        name_word = stop.argument(fp::SyscallArgument::second);
+        dir_word = entry.argument(fp::SyscallArgument::first);
+        name_word = entry.argument(fp::SyscallArgument::second);
         return true;
     }
     bool is_rename = number == fp::SyscallNumber{__NR_renameat2};
@@ -146,8 +146,8 @@ bool is_change_call(fp::SyscallStop const& stop, std::uint64_t& dir_word, std::u
     is_rename = is_rename || number == fp::SyscallNumber{__NR_renameat};
 #endif
     if (is_rename) {
-        dir_word = stop.argument(fp::SyscallArgument::third);
-        name_word = stop.argument(fp::SyscallArgument::fourth);
+        dir_word = entry.argument(fp::SyscallArgument::third);
+        name_word = entry.argument(fp::SyscallArgument::fourth);
         return true;
     }
     return false;
@@ -161,29 +161,34 @@ struct PendingEvent {
     char path[512] = {};
 };
 
-// Records the event of the stop: an entry of a change or of an fsync makes
-// the pending event, and the exit of a call that succeeds records it.
-void record_stop(fp::SyscallStop const& stop, PendingEvent& pending, TraceLog& log) {
-    if (stop.kind() == fp::SyscallStopKind::exit) {
-        if (pending.has_event && stop.result() == 0) push_event(log, pending.kind, pending.path);
-        pending.has_event = false;
-        return;
-    }
+// Makes the pending event of an entry stop: an entry of a change or of an
+// fsync.
+void record_entry(fp::SyscallStop const& stop, fp::SyscallEntry const& entry, PendingEvent& pending) {
     pending.has_event = false;
     std::uint64_t dir_word = 0;
     std::uint64_t name_word = 0;
-    if (is_change_call(stop, dir_word, name_word)) {
+    if (is_change_call(entry, dir_word, name_word)) {
         char base[512] = {};
         char name[512] = {};
         pending.has_event = read_child_descriptor_path(stop.child(), descriptor_of(dir_word), base, sizeof base)
                          && read_child_text(stop, name_word, name, sizeof name);
         if (pending.has_event) parent_of_entry(base, name, pending.path, sizeof pending.path);
         pending.kind = EventKind::change;
-    } else if (stop.number() == fp::SyscallNumber{__NR_fsync}) {
+    } else if (entry.number() == fp::SyscallNumber{__NR_fsync}) {
         pending.has_event = read_child_descriptor_path(
-            stop.child(), descriptor_of(stop.argument(fp::SyscallArgument::first)), pending.path, sizeof pending.path);
+            stop.child(), descriptor_of(entry.argument(fp::SyscallArgument::first)), pending.path, sizeof pending.path);
         pending.kind = EventKind::sync;
     }
+}
+
+// Records the event of the stop: an entry of a change or of an fsync makes
+// the pending event, and the exit of a call that succeeds records it.
+void record_stop(fp::SyscallStop const& stop, PendingEvent& pending, TraceLog& log) {
+    stop.match([&stop, &pending](fp::SyscallEntry const& entry) noexcept { record_entry(stop, entry, pending); },
+               [&pending, &log](fp::SyscallExit const& exit) noexcept {
+                   if (pending.has_event && exit.result() == 0) push_event(log, pending.kind, pending.path);
+                   pending.has_event = false;
+               });
 }
 
 // Runs body in a traced child, and records its changes and syncs in log.

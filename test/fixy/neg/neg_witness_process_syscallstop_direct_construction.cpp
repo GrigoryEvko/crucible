@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::process::SyscallStop{forge::rvalue<fixy::process::detail::PtraceKey>()};
+    [[maybe_unused]] auto forged = fixy::process::SyscallStop{forge::rvalue<fixy::process::detail::PtraceKey>(), forge::rvalue<std::int32_t>(), forge::lvalue<foundation::core::OneOf<fixy::process::SyscallEntry, fixy::process::SyscallExit> const>()};
     return 0;
 }

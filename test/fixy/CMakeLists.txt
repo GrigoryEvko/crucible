@@ -6791,6 +6791,15 @@ fixy_neg_compile_test(neg_exit_now_without_test_context
 fixy_neg_compile_test(neg_trace_within_visit_holds_a_linear_value
   "use of deleted function .void fixy::process::trace_within\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# A stop gives its entry and its exit only to their arms of its match, so a
+# read of the number at an exit and a read of the result at an entry do not
+# compile.
+fixy_neg_compile_test(neg_syscall_stop_exit_number
+  "neg_syscall_stop_exit_number\\.cpp:[0-9]+:[0-9]+: error: .const class fixy::process::SyscallExit. has no member named .number."
+  "SyscallExit")
+fixy_neg_compile_test(neg_syscall_stop_entry_result
+  "neg_syscall_stop_entry_result\\.cpp:[0-9]+:[0-9]+: error: .const class fixy::process::SyscallEntry. has no member named .result."
+  "SyscallEntry")
 # The traced child door mints the key of ptrace from its context, so a
 # context whose row does not admit the row of ptrace is refused.
 fixy_neg_compile_test(neg_traced_child_context_not_admitted

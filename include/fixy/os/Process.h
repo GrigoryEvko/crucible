@@ -142,11 +142,13 @@
 
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/OneOf.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
@@ -442,12 +444,6 @@ private:
     [[no_unique_address]] detail::PtraceKey key_;
 };
 
-// Which side of a system call a stop of a traced child is on.
-enum class SyscallStopKind : std::uint8_t {
-    entry,
-    exit,
-};
-
 // The number of a system call on the architecture of the build, as the
 // kernel gives it to a tracer.
 enum class SyscallNumber : std::uint64_t {
@@ -470,48 +466,72 @@ enum class SyscallArgument : std::uint8_t {
 // The count of the arguments of a system call.
 inline constexpr std::size_t kSyscallArguments = 6;
 
+// The entry side of a stop of a system call: the number and the argument
+// words of the call.  Only the child door makes one.
+class SyscallEntry {
+public:
+    [[nodiscard]] SyscallNumber number() const noexcept { return number_; }
+
+    // An argument word of the call.
+    [[nodiscard]] std::uint64_t argument(SyscallArgument which) const noexcept {
+        return *arguments_.get(static_cast<std::size_t>(which)).expect("each SyscallArgument names one of six words");
+    }
+
+private:
+    SyscallEntry(SyscallNumber number,
+                 ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> const& arguments) noexcept
+        : number_{number}, arguments_{arguments} {}
+
+    friend struct detail::ChildDoor;
+
+    SyscallNumber number_{};
+    ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> arguments_{};
+    // No byte route builds an entry, so each one holds the words of a stop.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The exit side of a stop of a system call: the word that the call gives
+// back, a value or -E for the error number E.  Only the child door makes one.
+class SyscallExit {
+public:
+    [[nodiscard]] std::int64_t result() const noexcept { return result_; }
+
+private:
+    explicit SyscallExit(std::int64_t result) noexcept : result_{result} {}
+
+    friend struct detail::ChildDoor;
+
+    std::int64_t result_ = 0;
+    // No byte route builds an exit, so each one holds the word of a stop.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
 // One stop of a traced child at the entry or at the exit of a system call,
-// which trace_within gives its visitor.  The entry has the number and the
-// arguments of the call, and the exit has the word that the call gives back.
-// Only trace_within makes a stop.  A stop is valid only in the call of the
-// visitor that gets it, while the child stays in the stop.
+// which trace_within gives its visitor.  The stop holds the entry or the
+// exit, and match gives the side that it holds, so only an entry has a number
+// and arguments, and only an exit has a result.  Only trace_within makes a
+// stop.  A stop is valid only in the call of the visitor that gets it, while
+// the child stays in the stop.
 class SyscallStop {
 public:
     // The copy is user-provided, so a stop is not trivially copyable, and no
     // copy of bytes builds one.
-    SyscallStop(SyscallStop const& other) noexcept
-        : child_{other.child_},
-          kind_{other.kind_},
-          number_{other.number_},
-          arguments_{other.arguments_},
-          result_{other.result_},
-          key_{other.key_} {}
+    SyscallStop(SyscallStop const& other) noexcept : child_{other.child_}, call_{other.call_}, key_{other.key_} {}
     SyscallStop& operator=(SyscallStop const&) = delete("a stop is the view of one stop of the child");
-
-    [[nodiscard]] SyscallStopKind kind() const noexcept { return kind_; }
 
     [[nodiscard]] ProcessId child() const noexcept {
         return static_cast<ProcessId>(static_cast<std::uint32_t>(child_));
     }
 
-    // The number of the call.  Only an entry has it.
-    [[nodiscard]] SyscallNumber number() const noexcept {
-        CRUCIBLE_PRE(kind_ == SyscallStopKind::entry);
-        return number_;
+    // Calls on_entry with the entry of the call, or on_exit with its exit,
+    // and gives the result of that arm.
+    template <class OnEntry, class OnExit>
+    constexpr auto match(OnEntry&& on_entry, OnExit&& on_exit) const& noexcept {
+        return call_.match(static_cast<OnEntry&&>(on_entry), static_cast<OnExit&&>(on_exit));
     }
-
-    // An argument word of the call.  Only an entry has them.
-    [[nodiscard]] std::uint64_t argument(SyscallArgument which) const noexcept {
-        CRUCIBLE_PRE(kind_ == SyscallStopKind::entry);
-        return *arguments_.get(static_cast<std::size_t>(which)).expect("each SyscallArgument names one of six words");
-    }
-
-    // The word that the call gives back: a value, or -E for the error number
-    // E.  Only an exit has it.
-    [[nodiscard]] std::int64_t result() const noexcept {
-        CRUCIBLE_PRE(kind_ == SyscallStopKind::exit);
-        return result_;
-    }
+    template <class OnEntry, class OnExit>
+    void match(OnEntry&& on_entry, OnExit&& on_exit) const&& =
+        delete("a stop is the view of one stop of the child: match the stop that the visitor gets");
 
     // Reads the text at address in the memory of the child, up to its zero,
     // into text, which it empties first.  A text longer than the capacity
@@ -525,15 +545,14 @@ public:
     read_text(ChildAddress address, ::foundation::core::FixedText<Capacity>& text) const noexcept;
 
 private:
-    explicit SyscallStop(detail::PtraceKey key) noexcept : key_{key} {}
+    SyscallStop(detail::PtraceKey key, std::int32_t child,
+                ::foundation::core::OneOf<SyscallEntry, SyscallExit> const& call) noexcept
+        : child_{child}, call_{call}, key_{key} {}
 
     friend struct detail::ChildDoor;
 
     std::int32_t child_ = 0;
-    SyscallStopKind kind_ = SyscallStopKind::entry;
-    SyscallNumber number_{};
-    ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> arguments_{};
-    std::int64_t result_ = 0;
+    ::foundation::core::OneOf<SyscallEntry, SyscallExit> call_;
     // The key of the run that made the stop, for the reads of read_text.
     [[no_unique_address]] detail::PtraceKey key_;
 };
@@ -581,20 +600,12 @@ struct ChildDoor {
     [[nodiscard]] static SyscallStop
     make_entry_stop(PtraceKey key, std::int32_t child, SyscallNumber number,
                     ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> const& arguments) noexcept {
-        SyscallStop stop{key};
-        stop.child_ = child;
-        stop.kind_ = SyscallStopKind::entry;
-        stop.number_ = number;
-        stop.arguments_ = arguments;
-        return stop;
+        return SyscallStop{key, child,
+                           ::foundation::core::OneOf<SyscallEntry, SyscallExit>{SyscallEntry{number, arguments}}};
     }
 
     [[nodiscard]] static SyscallStop make_exit_stop(PtraceKey key, std::int32_t child, std::int64_t result) noexcept {
-        SyscallStop stop{key};
-        stop.child_ = child;
-        stop.kind_ = SyscallStopKind::exit;
-        stop.result_ = result;
-        return stop;
+        return SyscallStop{key, child, ::foundation::core::OneOf<SyscallEntry, SyscallExit>{SyscallExit{result}}};
     }
 
     [[nodiscard]] static std::int32_t child_of(SyscallStop const& stop) noexcept { return stop.child_; }

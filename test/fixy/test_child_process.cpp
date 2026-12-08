@@ -406,12 +406,13 @@ void traced_child_stops_at_its_system_calls(::fixy::TestRunnerCtx const& test) {
     bool has_seen_the_id = false;
     fp::ChildReport const report =
         fp::trace_within(std::move(child), kLongLimit, [&](fp::SyscallStop const& stop) noexcept {
-            if (stop.kind() == fp::SyscallStopKind::entry) {
-                is_in_getpid = stop.number() == kGetpidNumber;
-            } else if (is_in_getpid) {
-                has_seen_the_id = has_seen_the_id || stop.result() == std::int64_t{id};
-                is_in_getpid = false;
-            }
+            stop.match([&is_in_getpid](
+                           fp::SyscallEntry const& entry) noexcept { is_in_getpid = entry.number() == kGetpidNumber; },
+                       [&is_in_getpid, &has_seen_the_id, id](fp::SyscallExit const& exit) noexcept {
+                           if (!is_in_getpid) return;
+                           has_seen_the_id = has_seen_the_id || exit.result() == std::int64_t{id};
+                           is_in_getpid = false;
+                       });
             CRUCIBLE_TEST_ASSERT(test, static_cast<std::uint32_t>(stop.child()) == id);
         }).expect("the test traces its child");
     CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(5));
@@ -439,16 +440,21 @@ struct PathReads {
     fp::ChildReport const report =
         fp::trace_within(std::move(started).expect("the host traces the child"), kLongLimit,
                          [&reads](fp::SyscallStop const& stop) noexcept {
-                             if (stop.kind() != fp::SyscallStopKind::entry || stop.number() != kOpenatNumber) return;
-                             ::fixy::FixedText<kPathCapacity> path{};
-                             fp::ChildAddress const address{stop.argument(fp::SyscallArgument::second)};
-                             ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const read =
-                                 stop.read_text(address, path);
-                             if (read.is_ok() && path.view() == kStatusPath.view()) ++reads.found;
-                             if (read.is_err()
-                                 && read.err().value_or(::foundation::os::Errno::eio) == ::foundation::os::Errno::eio) {
-                                 ++reads.refused;
-                             }
+                             stop.match(
+                                 [&reads, &stop](fp::SyscallEntry const& entry) noexcept {
+                                     if (entry.number() != kOpenatNumber) return;
+                                     ::fixy::FixedText<kPathCapacity> path{};
+                                     fp::ChildAddress const address{entry.argument(fp::SyscallArgument::second)};
+                                     ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const read =
+                                         stop.read_text(address, path);
+                                     if (read.is_ok() && path.view() == kStatusPath.view()) ++reads.found;
+                                     if (read.is_err()
+                                         && read.err().value_or(::foundation::os::Errno::eio)
+                                                == ::foundation::os::Errno::eio) {
+                                         ++reads.refused;
+                                     }
+                                 },
+                                 [](fp::SyscallExit const&) noexcept {});
                          })
             .expect("the test traces its child");
     CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
@@ -506,14 +512,16 @@ void traced_child_report_holds_each_write(::fixy::TestRunnerCtx const& test) {
     fp::ChildReport const report =
         fp::trace_within(std::move(started).expect("the host traces the child"), kShortLimit,
                          [&is_in_write, &written_at_exits](fp::SyscallStop const& stop) noexcept {
-                             if (stop.kind() == fp::SyscallStopKind::entry) {
-                                 is_in_write = stop.number() == kWriteNumber;
-                                 return;
-                             }
-                             if (is_in_write && stop.result() > 0) {
-                                 written_at_exits += static_cast<std::uint64_t>(stop.result());
-                             }
-                             is_in_write = false;
+                             stop.match(
+                                 [&is_in_write](fp::SyscallEntry const& entry) noexcept {
+                                     is_in_write = entry.number() == kWriteNumber;
+                                 },
+                                 [&is_in_write, &written_at_exits](fp::SyscallExit const& exit) noexcept {
+                                     if (is_in_write && exit.result() > 0) {
+                                         written_at_exits += static_cast<std::uint64_t>(exit.result());
+                                     }
+                                     is_in_write = false;
+                                 });
                          })
             .expect("the test traces its child");
     std::uint64_t const written = check_counted_report(test, report);

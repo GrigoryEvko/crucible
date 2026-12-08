@@ -13,6 +13,10 @@ namespace fixy::process::detail::process_invariants {
 static_assert(std::is_empty_v<PtraceKey>);
 static_assert(sizeof(TracedChild) == 2 * sizeof(std::int32_t));
 static_assert(sizeof(SyscallStop) == 72);
+// A stop holds the entry or the exit of its call, and only the arm of its
+// match reads either one.
+static_assert(!std::is_default_constructible_v<SyscallEntry> && !std::is_default_constructible_v<SyscallExit>);
+static_assert(!std::is_constructible_v<SyscallExit, std::int64_t>);
 static_assert(sizeof(TraceRun) == 32);
 
 // A TracedChild comes only from spawn_traced_child or from a move, so each one

@@ -1632,6 +1632,16 @@
       "constructor": "(?<!~)\\bForkedChild\\("
     },
     {
+      "name": "neg_witness_process_syscallentry_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSyscallEntry\\("
+    },
+    {
+      "name": "neg_witness_process_syscallexit_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSyscallExit\\("
+    },
+    {
       "name": "neg_witness_process_syscallstop_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSyscallStop\\("
@@ -3343,6 +3353,14 @@
     },
     {
       "type": "fixy::process::SyscallStop",
+      "header": "fixy/os/Process.h"
+    },
+    {
+      "type": "fixy::process::SyscallEntry",
+      "header": "fixy/os/Process.h"
+    },
+    {
+      "type": "fixy::process::SyscallExit",
       "header": "fixy/os/Process.h"
     },
     {
