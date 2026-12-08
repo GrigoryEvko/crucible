@@ -24,6 +24,7 @@ static_assert(offsetof(NetFlowKey, src_port) == 8);
 static_assert(offsetof(NetFlowKey, dst_port) == 10);
 static_assert(offsetof(NetFlowKey, proto) == 12);
 static_assert(offsetof(NetFlowKey, pad) == 13);
+static_assert(offsetof(NetFlowKey, pad_tail) == 14);
 static_assert(std::is_trivially_copyable_v<NetFlowKey>);
 static_assert(std::is_standard_layout_v<NetFlowKey>);
 static_assert(std::has_unique_object_representations_v<NetFlowKey>);

@@ -35,7 +35,8 @@ struct crucible_net_flow_key {
     __u16 src_port;
     __u16 dst_port;
     __u8 proto;
-    __u8 _pad[3];
+    __u8 _pad;
+    __u16 _pad_tail;
 };
 
 /* The commit word holds the ticket of the write (the ring ticket of

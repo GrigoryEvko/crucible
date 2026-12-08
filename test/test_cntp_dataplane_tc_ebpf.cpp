@@ -141,7 +141,7 @@ void test_flow_class_map() {
     // The pad bytes are part of the key, so a key with a pad byte that is
     // not zero is a different key.
     dataplane::NetFlowKey padded = kHttpsFlow;
-    padded.pad = ::fixy::FixedArray<std::uint8_t, 3>{std::uint8_t{0}, std::uint8_t{0}, std::uint8_t{1}};
+    padded.pad_tail = std::uint16_t{0x0100};
     CRUCIBLE_TEST_ASSERT(kTest, !(padded == kHttpsFlow));
     CRUCIBLE_TEST_ASSERT(kTest, map.lookup(padded).is_none());
 

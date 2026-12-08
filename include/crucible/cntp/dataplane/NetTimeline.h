@@ -40,20 +40,24 @@ enum class NetEventKind : std::uint8_t {
 }
 
 // struct crucible_net_flow_key: the key of the flow maps of the TC programs.
-// Its 16 bytes have no padding that the compiler adds, because pad names the
-// three last bytes.  The equality reads each byte, pad too, so two equal keys
-// have the same bytes and the same hash in a map image.
+// Its 16 bytes have no padding that the compiler adds, because pad and
+// pad_tail name the three last bytes.  The pad is two scalars and not an
+// array, so GCC keeps a copy of a key in two registers.  The equality reads
+// each byte, pad too, so two equal keys have the same bytes and the same hash
+// in a map image.
 struct NetFlowKey {
     std::uint32_t src_ip4 = 0;
     std::uint32_t dst_ip4 = 0;
     std::uint16_t src_port = 0;
     std::uint16_t dst_port = 0;
     std::uint8_t proto = 0;
-    ::fixy::FixedArray<std::uint8_t, 3> pad{};
+    std::uint8_t pad = 0;
+    std::uint16_t pad_tail = 0;
 
     [[nodiscard]] friend constexpr bool operator==(NetFlowKey const& left, NetFlowKey const& right) noexcept {
         return left.src_ip4 == right.src_ip4 && left.dst_ip4 == right.dst_ip4 && left.src_port == right.src_port
-            && left.dst_port == right.dst_port && left.proto == right.proto && left.pad == right.pad;
+            && left.dst_port == right.dst_port && left.proto == right.proto && left.pad == right.pad
+            && left.pad_tail == right.pad_tail;
     }
 };
 
