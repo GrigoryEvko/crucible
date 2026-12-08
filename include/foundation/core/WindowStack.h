@@ -72,6 +72,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -330,12 +331,15 @@ class [[nodiscard]] WindowLoan final {
 
     Ref<WindowStack<T, N>, StackBrand> stack_;
     std::size_t base_ = 0;
+    // The end of the window, which the end of the loan reads.  A build with
+    // the test oracles holds it, and each other build holds no byte of it.
+    [[no_unique_address]] OracleCell<std::size_t> end_;
 
     // The loan of the window of count elements at the top, which the door of
     // the stack found to fit: the top moves past the window.  The constructor
     // is private, so only the doors of the stack make a loan.
     constexpr WindowLoan(WindowStack<T, N>& stack, std::size_t count) noexcept
-        : stack_{WindowLoanRefDoor::lend_<StackBrand>(stack)}, base_{stack.top_} {
+        : stack_{WindowLoanRefDoor::lend_<StackBrand>(stack)}, base_{stack.top_}, end_{stack.top_ + count} {
         stack.top_ = base_ + count;
     }
 
@@ -372,8 +376,15 @@ class [[nodiscard]] WindowLoan final {
 public:
     // Gives the window back: the top goes back to the start of the window.
     // Each window that opened in the arm of the door ended before the arm
-    // returned, so the top is the end of the window of this loan.
-    constexpr ~WindowLoan() { stack_->top_ = base_; }
+    // returned, so the top is the end of the window of this loan.  The frame
+    // doors hold that order, and a build with the test oracles checks it as
+    // an oracle.
+    constexpr ~WindowLoan() {
+        static constexpr Site here{};
+        std::size_t const top = stack_->top_;
+        end_.require([top](std::size_t end) noexcept { return top == end; }, OracleKind::restated_write, here);
+        stack_->top_ = base_;
+    }
 
     WindowLoan(WindowLoan const&) = delete("a loan ends with its window door, and a copy would end it two times");
     WindowLoan& operator=(WindowLoan const&) = delete("a loan ends with its window door");
