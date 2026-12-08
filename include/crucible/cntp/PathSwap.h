@@ -270,17 +270,29 @@ private:
     // the class template, so only this instantiation names the lock.
     struct GateTag {};
 
-    // The fields that only a body inside the lock reaches.
-    struct Guarded {
-        // Empty until the first begin_swap.  Every transition that records
-        // an event comes after that call, because Draining is the only state
-        // that Stable leads to and only begin_swap enters it.
-        ::fixy::Option<PathSwapPlan> plan{};
+    // The swap that the last begin_swap started: its plan and the time by
+    // which it must end.  A transition takes a run, so no event of a swap
+    // can come before the plan of that swap.
+    struct SwapRun {
+        PathSwapPlan plan;
+        SwapNanoseconds deadline{0};
+    };
+
+    // The audit log: a ring of the events and the sequence number of the
+    // last event.
+    struct SwapLog {
         ::fixy::FixedArray<PathSwapEvent, MaxEvents> events{};
         EventIndex next_event = ::fixy::index<0>();
         std::size_t event_count = 0;
-        SwapNanoseconds deadline{0};
         std::uint64_t sequence = 0;
+    };
+
+    // The fields that only a body inside the lock reaches.
+    struct Guarded {
+        // Empty until the first begin_swap.  Stable is the state of the
+        // swapper while the run is empty, and only begin_swap leaves it.
+        ::fixy::Option<SwapRun> run{};
+        SwapLog log{};
     };
 
     // The lock serializes each transition and each read of the guarded
@@ -301,31 +313,30 @@ private:
         requires CtxFitsPathSwapMint<Ctx>
     friend constexpr PathSwapper<N> mint_path_swapper(Ctx const& ctx) noexcept;
 
-    // The caller holds the lock and gives the guarded fields, and begin_swap
-    // set the plan.  The ring gives each event the slot after the slot of
-    // the event before it.
-    static void append_event(Guarded& guarded, SwapFromState const& from, SwapToState const& to,
+    // The caller holds the lock and gives the log and the run of the swap.
+    // The ring gives each event the slot after the slot of the event before
+    // it.
+    static void append_event(SwapLog& log, SwapRun const& run, SwapFromState const& from, SwapToState const& to,
                              SwapNanoseconds at) noexcept {
-        ++guarded.sequence;
-        PathSwapEvent event{.from = from.value(), .to = to.value(), .at_ns = at.raw(), .sequence = guarded.sequence};
-        guarded.plan.match(
-            [&event](PathSwapPlan const& plan) noexcept {
-                event.flow_id = plan.flow_id().value().raw();
-                event.old_path = plan.old_path().value().raw();
-                event.new_path = plan.new_path().value().raw();
-            },
-            []() noexcept { ::fixy::fatal("an event of a swap comes after begin_swap, which sets the plan"); });
-        guarded.events.set(guarded.next_event, event);
-        guarded.next_event = guarded.next_event.next_cyclic();
-        if (guarded.event_count < MaxEvents) {
-            ++guarded.event_count;
+        ++log.sequence;
+        PathSwapEvent const event{.flow_id = run.plan.flow_id().value().raw(),
+                                  .old_path = run.plan.old_path().value().raw(),
+                                  .new_path = run.plan.new_path().value().raw(),
+                                  .from = from.value(),
+                                  .to = to.value(),
+                                  .at_ns = at.raw(),
+                                  .sequence = log.sequence};
+        log.events.set(log.next_event, event);
+        log.next_event = log.next_event.next_cyclic();
+        if (log.event_count < MaxEvents) {
+            ++log.event_count;
         }
     }
 
-    // The caller holds the lock and gives the guarded fields, so no other
-    // transition runs until the state is stored.  The event lands before the
-    // state, so a reader that sees a state and then takes the lock finds the
-    // event of that state.
+    // The caller holds the lock and gives the log and the run of the swap,
+    // so no other transition runs until the state is stored.  The event
+    // lands before the state, so a reader that sees a state and then takes
+    // the lock finds the event of that state.
     //
     // Returns false when next is not a valid successor of the current
     // state.  The public methods turn that into SwapError::InvalidTransition.
@@ -333,53 +344,69 @@ private:
     // A consumed-by-value typestate token would put this DAG in the type
     // system, but state() reads the state concurrently with transitions, and
     // a token consumed on transition cannot be shared with readers.
-    [[nodiscard]] bool transition_to(Guarded& guarded, SwapState next, SwapNanoseconds at) noexcept {
+    [[nodiscard]] bool transition_to(SwapLog& log, SwapRun const& run, SwapState next, SwapNanoseconds at) noexcept {
         SwapFromState const from{state_.load_acquire()};
         SwapToState const to{next};
         if (!is_valid_path_swap_transition(from, to)) {
             return false;
         }
-        append_event(guarded, from, to, at);
+        append_event(log, run, from, to, at);
         state_.store_release(next);
         return true;
     }
 
-    // The caller holds the lock and gives the guarded fields.
-    [[nodiscard]] bool expired(Guarded const& guarded, SwapNanoseconds now) const noexcept {
+    // The caller holds the lock and gives the run of the swap.
+    [[nodiscard]] bool expired(SwapRun const& run, SwapNanoseconds now) const noexcept {
         const SwapState cur = state_.load_acquire();
-        return cur != SwapState::Stable && cur != SwapState::Complete && cur != SwapState::Failed
-            && now > guarded.deadline;
+        return cur != SwapState::Stable && cur != SwapState::Complete && cur != SwapState::Failed && now > run.deadline;
     }
 
-    // The caller holds the lock and gives the guarded fields.  A live swap
-    // past its deadline fails, and the call that saw the deadline pass
-    // returns Timeout.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, SwapError> check_live(Guarded& guarded, SwapNanoseconds now) noexcept {
-        if (expired(guarded, now)) {
+    // The caller holds the lock and gives the log and the run of the swap.
+    // A live swap past its deadline fails, and the call that saw the deadline
+    // pass returns Timeout.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, SwapError> check_live(SwapLog& log, SwapRun const& run,
+                                                                     SwapNanoseconds now) noexcept {
+        if (expired(run, now)) {
             // Each live state leads to Failed, so the transition holds.
-            (void)transition_to(guarded, SwapState::Failed, now);
+            (void)transition_to(log, run, SwapState::Failed, now);
             return ::fixy::err(SwapError::Timeout);
         }
         return ::fixy::Unit{};
     }
 
-    // The caller holds the lock and gives the guarded fields.  Moves a live
-    // swap from `from` to `to`.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, SwapError> advance(Guarded& guarded, SwapFromState const& from,
-                                                                  SwapToState const& to, SwapNanoseconds now) noexcept {
-        CRUCIBLE_TRY(_, check_live(guarded, now));
-        if (state_.load_acquire() != from.value() || !transition_to(guarded, to.value(), now)) {
-            return ::fixy::err(SwapError::InvalidTransition);
-        }
-        return ::fixy::Unit{};
+    // The caller holds the lock and gives the guarded fields.  Gives the
+    // result of the body on the log and on a copy of the run of the swap.
+    // The body writes the log, so it gets a copy and not a borrow of the
+    // run.  With no run, the swapper is Stable, and each transition other
+    // than begin_swap is refused.
+    template <class Body>
+    [[nodiscard]] static ::fixy::Result<::fixy::Unit, SwapError> with_run(Guarded& guarded, Body&& body) noexcept {
+        ::fixy::Option<SwapRun> run =
+            guarded.run.match([](SwapRun const& held) noexcept { return ::fixy::some(held); },
+                              []() noexcept { return ::fixy::Option<SwapRun>{::fixy::none}; });
+        return std::move(run).match([&guarded, &body](SwapRun copy) noexcept { return body(guarded.log, copy); },
+                                    []() noexcept {
+                                        return ::fixy::Result<::fixy::Unit, SwapError>{
+                                            ::fixy::err(SwapError::InvalidTransition)};
+                                    });
     }
 
     // Takes the lock and moves a live swap from `from` to `to`.
     template <class Ctx>
     [[nodiscard]] ::fixy::Result<::fixy::Unit, SwapError> advance_locked(Ctx const& ctx, SwapFromState from,
                                                                          SwapToState to, SwapNanoseconds now) noexcept {
-        return guarded_.with(
-            ctx, [this, from, to, now](Guarded& guarded) noexcept { return advance(guarded, from, to, now); });
+        return guarded_.with(ctx, [this, from, to, now](Guarded& guarded) noexcept {
+            return with_run(
+                guarded,
+                [this, from, to, now](SwapLog& log,
+                                      SwapRun const& run) noexcept -> ::fixy::Result<::fixy::Unit, SwapError> {
+                    CRUCIBLE_TRY(_, check_live(log, run, now));
+                    if (state_.load_acquire() != from.value() || !transition_to(log, run, to.value(), now)) {
+                        return ::fixy::err(SwapError::InvalidTransition);
+                    }
+                    return ::fixy::Unit{};
+                });
+        });
     }
 
 public:
@@ -391,27 +418,31 @@ public:
     // comes from a copy of the plan itself.
     [[nodiscard]] ::fixy::Option<PathSwapPlan> plan(Ctx const& ctx) const noexcept {
         return guarded_.with(ctx, [](Guarded const& guarded) noexcept {
-            return guarded.plan.match([](PathSwapPlan const& plan) noexcept { return ::fixy::some(plan); },
-                                      []() noexcept { return ::fixy::Option<PathSwapPlan>{::fixy::none}; });
+            return guarded.run.match([](SwapRun const& run) noexcept { return ::fixy::some(run.plan); },
+                                     []() noexcept { return ::fixy::Option<PathSwapPlan>{::fixy::none}; });
+        });
+    }
+
+    // The deadline of the last swap, or no value before the first swap.
+    template <class Ctx>
+        requires CtxFitsPathSwapRead<Ctx>
+    [[nodiscard]] ::fixy::Option<SwapNanoseconds> deadline(Ctx const& ctx) const noexcept {
+        return guarded_.with(ctx, [](Guarded const& guarded) noexcept {
+            return guarded.run.match([](SwapRun const& run) noexcept { return ::fixy::some(run.deadline); },
+                                     []() noexcept { return ::fixy::Option<SwapNanoseconds>{::fixy::none}; });
         });
     }
 
     template <class Ctx>
         requires CtxFitsPathSwapRead<Ctx>
-    [[nodiscard]] SwapNanoseconds deadline(Ctx const& ctx) const noexcept {
-        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.deadline; });
-    }
-
-    template <class Ctx>
-        requires CtxFitsPathSwapRead<Ctx>
     [[nodiscard]] std::uint64_t sequence(Ctx const& ctx) const noexcept {
-        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.sequence; });
+        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.log.sequence; });
     }
 
     template <class Ctx>
         requires CtxFitsPathSwapRead<Ctx>
     [[nodiscard]] std::size_t event_count(Ctx const& ctx) const noexcept {
-        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.event_count; });
+        return guarded_.with(ctx, [](Guarded const& guarded) noexcept { return guarded.log.event_count; });
     }
 
     // The ring holds the event with sequence number s at index s - 1,
@@ -421,7 +452,7 @@ public:
     [[nodiscard]] PathSwapEvent event_at(Ctx const& ctx, std::size_t index) const noexcept {
         const EventIndex slot =
             EventIndex::check(index % MaxEvents).expect("a remainder of a division by MaxEvents is below MaxEvents");
-        return guarded_.with(ctx, [slot](Guarded const& guarded) noexcept { return guarded.events.at(slot); });
+        return guarded_.with(ctx, [slot](Guarded const& guarded) noexcept { return guarded.log.events.at(slot); });
     }
 
     template <class Ctx>
@@ -438,11 +469,12 @@ public:
                 CRUCIBLE_TRY(
                     deadline,
                     ::foundation::core::checked_add(now, raw.timeout().value()).ok_or(SwapError::DeadlineOverflow));
-                guarded.plan = ::fixy::some(raw);
-                guarded.deadline = deadline;
-                // Stable and Complete each lead to Draining, so the transition holds.
-                (void)transition_to(guarded, SwapState::Draining, now);
-                return ::fixy::Unit{};
+                guarded.run = ::fixy::some(SwapRun{.plan = raw, .deadline = deadline});
+                return with_run(guarded, [this, now](SwapLog& log, SwapRun const& run) noexcept {
+                    // Stable and Complete each lead to Draining, so the transition holds.
+                    (void)transition_to(log, run, SwapState::Draining, now);
+                    return ::fixy::Result<::fixy::Unit, SwapError>{::fixy::Unit{}};
+                });
             });
     }
 
@@ -504,15 +536,19 @@ public:
         requires CtxFitsPathSwapTransition<Ctx>
     [[nodiscard]] ::fixy::Result<::fixy::Unit, SwapError> complete_receiver(Ctx const& ctx,
                                                                             SwapNanoseconds now) noexcept {
-        return guarded_.with(ctx, [this, now](Guarded& guarded) noexcept -> ::fixy::Result<::fixy::Unit, SwapError> {
-            CRUCIBLE_TRY(_, check_live(guarded, now));
-            // No check of the current state comes first.  Complete is not a
-            // valid successor of Complete, so the second of two callers is
-            // refused.
-            if (!transition_to(guarded, SwapState::Complete, now)) {
-                return ::fixy::err(SwapError::InvalidTransition);
-            }
-            return ::fixy::Unit{};
+        return guarded_.with(ctx, [this, now](Guarded& guarded) noexcept {
+            return with_run(
+                guarded,
+                [this, now](SwapLog& log, SwapRun const& run) noexcept -> ::fixy::Result<::fixy::Unit, SwapError> {
+                    CRUCIBLE_TRY(_, check_live(log, run, now));
+                    // No check of the current state comes first.  Complete
+                    // is not a valid successor of Complete, so the second of
+                    // two callers is refused.
+                    if (!transition_to(log, run, SwapState::Complete, now)) {
+                        return ::fixy::err(SwapError::InvalidTransition);
+                    }
+                    return ::fixy::Unit{};
+                });
         });
     }
 };

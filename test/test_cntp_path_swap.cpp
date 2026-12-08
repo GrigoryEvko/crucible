@@ -147,11 +147,20 @@ void test_state_machine_and_session_resource_transition() {
     static_assert(std::is_same_v<decltype(swapper), cntp::PathSwapper<8>>);
     CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Stable);
     CRUCIBLE_TEST_ASSERT(kTest, swapper.plan(bg).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.deadline(bg).is_none());
+    // With no run, each transition other than begin_swap is refused, and the
+    // log stays empty.
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.receiver_accepts_bidir(bg, Nanos{50}).err()
+                                    == ::fixy::some(cntp::SwapError::InvalidTransition));
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.complete_receiver(bg, Nanos{50}).err()
+                                    == ::fixy::some(cntp::SwapError::InvalidTransition));
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.event_count(bg) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Stable);
 
     auto plan = make_plan();
     CRUCIBLE_TEST_ASSERT(kTest, swapper.begin_swap(bg, plan, Nanos{100}).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, swapper.state() == cntp::SwapState::Draining);
-    CRUCIBLE_TEST_ASSERT(kTest, swapper.deadline(bg) == Nanos{1100});
+    CRUCIBLE_TEST_ASSERT(kTest, swapper.deadline(bg) == ::fixy::some(Nanos{1100}));
     CRUCIBLE_TEST_ASSERT(kTest, swapper.plan(bg).is_some());
     CRUCIBLE_TEST_ASSERT(kTest, swapper.plan(bg).expect("the swap has a plan").old_path().value() == cntp::PathId{20});
 
