@@ -713,7 +713,11 @@ witness <fixy/os/SpinBudget.h> private | fixy::time::SpinDeadline | fixy::time::
 witness <fixy/os/Args.h> private | fixy::os::Args | fixy::os::Args{forge::rvalue<char const* const*>(), forge::rvalue<std::size_t>()}
 # The hold of a bare lock comes only from a door of a Gate or of a Locked,
 # after the door took the lock, so each hold gives back a lock that it took.
-witness <fixy/os/SpinLock.h> private | fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock> | fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>{forge::lvalue<fixy::spin::UnwitnessedBlockingLock>()}
+witness <fixy/os/SpinLock.h> private | fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock> | fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>{forge::lvalue<fixy::spin::UnwitnessedBlockingLock>(), forge::rvalue<fixy::spin::UnwitnessedBlockingLock::key_type>()}
+# The key of futex with no context comes only from the door of a blocking
+# Locked at the start or the end of its owner.  No object of its source
+# exists, and its one friend is Locked.
+witness <fixy/os/SpinLock.h> deleted | fixy::spin::detail::OwnerDoorFutexKey | fixy::spin::detail::OwnerDoorFutexKey{}
 # The key of the end of a lock comes only from end_lock of a SharedLocked, so
 # no write body takes what the data of a lock gives up at its end.
 witness <fixy/os/SharedLocked.h> private | fixy::SharedLockEndKey<forge::brand> | fixy::SharedLockEndKey<forge::brand>{}

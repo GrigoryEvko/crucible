@@ -26,6 +26,12 @@
 //
 //   A key holds no state.  It is a fact about a grant set, and not a
 //   resource, so a copy of it is permitted.  A copy of bytes makes no key.
+//
+//   One source makes a key with no grant set and no context:
+//   OwnerDoorFutexKey of fixy/os/SpinLock.h, a friend of GrantKey.  It makes
+//   only the key of futex, for the door of a blocking Locked at the start or
+//   the end of its owner, which has no context.  The owners row of
+//   StartOrEndOwner in utils/rule-table.txt seals that door and the key.
 
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
@@ -70,6 +76,10 @@ template <::fixy::atom::syscall::SyscallId S>
     requires PrimitiveCall<S>
 class GrantKey;
 
+namespace spin::detail {
+class OwnerDoorFutexKey;
+}  // namespace spin::detail
+
 // Makes the key of the call S from the grant set Grants.  A call that Grants
 // does not hold is a compile error: add the atom per<S> to the grant set of
 // the module, and do not make a second grant set for one call.
@@ -100,6 +110,9 @@ private:
     template <::fixy::atom::syscall::SyscallId Call, class Ctx>
         requires ContextAdmitsCall<Call, Ctx>
     friend constexpr auto mint_grant_key(Ctx const& ctx) noexcept -> GrantKey<Call>;
+    // The key of futex of the door of a blocking Locked with no context
+    // (with_at_owner_start_or_end of fixy/os/SpinLock.h).
+    friend class ::fixy::spin::detail::OwnerDoorFutexKey;
 
     // A copy of bytes builds no key, so each key comes from the mint
     // (foundation/ByteSeal.h).

@@ -196,7 +196,8 @@ FixedArray<AffinityMask, kStagesOfTwoRuns> stage_masks{};
 // the futex word of the gate and do not spin, because many threads that spin
 // on one word can starve the threads that still have to arrive.
 void pinned_stage(PinConsumer&&, PinProducer&&) noexcept {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>> waiter{eff::testing::bg()};
+    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>> waiter{
+        eff::testing::bg()};
     std::uint32_t const arrival = stage_arrivals.fetch_add_acq_rel(1);
     if (arrival + 1 == kStagesOfTwoRuns) {
         stage_gate.store_release(1);

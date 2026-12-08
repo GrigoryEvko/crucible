@@ -517,7 +517,8 @@ template <std::size_t Shards>
             static_cast<void>(stuck_shards.fetch_add_acq_rel(1));
             return;
         }
-        const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>> waiter{eff::testing::bg()};
+        const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>> waiter{
+            eff::testing::bg()};
         if (arrivals.fetch_add_acq_rel(1) + 1 == Shards) {
             gate.store_release(1);
             static_cast<void>(::fixy::futex::wake_all(waiter, gate).expect("the kernel wakes the shards"));

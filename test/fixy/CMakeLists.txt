@@ -9591,7 +9591,7 @@ fixy_neg_compile_test(neg_locked_start_or_end_door_of_another_class
   "with_at_owner_start_or_end")
 fixy_neg_compile_test(neg_locked_bare_lock_door_is_private
   "is private within this context"
-  "fixy::spin::UnwitnessedBlockingLock::lock\\(\\)")
+  "fixy::spin::UnwitnessedBlockingLock::try_lock\\(\\)")
 fixy_neg_compile_test(neg_shared_locked_read_body_gives_the_data_out
   "use of deleted function"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")

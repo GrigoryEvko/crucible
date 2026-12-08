@@ -33,8 +33,8 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>>;
 
 // The shape background work that may wait has: it owns Block.
-using BackgroundBlockCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+using BackgroundBlockCtx = eff::ExecCtx<
+    eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 struct GateTag {
     using permission_row = eff::Row<>;

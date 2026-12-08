@@ -33,7 +33,7 @@ constexpr std::uint64_t kNanosecondsPerSecond = 1000000000U;
 
 namespace detail {
 
-core::Result<WaitEnd, os::Errno> wait_on(FutexWord const& word, std::uint32_t expected,
+core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord const& word, std::uint32_t expected,
                                          core::Option<Deadline> deadline) noexcept {
     // A wait with no deadline gives the kernel the address zero.
     os::KernelTimespec time{};
@@ -43,8 +43,8 @@ core::Result<WaitEnd, os::Errno> wait_on(FutexWord const& word, std::uint32_t ex
         time.nanoseconds = static_cast<std::int64_t>(end.nanoseconds() % kNanosecondsPerSecond);
         time_address = os::Word{static_cast<void const*>(&time)};
     }
-    long const answer = os::raw_syscall(os::Syscall::futex, address_of(word), os::kFutexWaitBitsetPrivate, expected,
-                                        time_address, os::Word{}, os::kFutexBitsetMatchAny);
+    long const answer = os::raw_syscall(::fixy::granted_call(key), address_of(word), os::kFutexWaitBitsetPrivate,
+                                        expected, time_address, os::Word{}, os::kFutexBitsetMatchAny);
     return os::result_of(answer).match(
         [](std::uint64_t) noexcept -> core::Result<WaitEnd, os::Errno> { return WaitEnd::woken; },
         [](os::Errno error) noexcept -> core::Result<WaitEnd, os::Errno> {
@@ -59,8 +59,8 @@ core::Result<WaitEnd, os::Errno> wait_on(FutexWord const& word, std::uint32_t ex
         });
 }
 
-core::Result<std::uint32_t, os::Errno> wake_waiters(FutexWord const& word, std::uint32_t count) noexcept {
-    long const answer = os::raw_syscall(os::Syscall::futex, address_of(word), os::kFutexWakePrivate, count);
+core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, FutexWord const& word, std::uint32_t count) noexcept {
+    long const answer = os::raw_syscall(::fixy::granted_call(key), address_of(word), os::kFutexWakePrivate, count);
     return os::result_of(answer).map([](std::uint64_t woken) noexcept { return static_cast<std::uint32_t>(woken); });
 }
 

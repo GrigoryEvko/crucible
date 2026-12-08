@@ -27,8 +27,11 @@
 //     or sleep inside a section that another thread spins on.  A kernel wait
 //     puts the waiter to sleep until the holder releases, so a blocking
 //     gate requires a context that owns Effect::Block: waiting on the gate
-//     is a block.  Background work that needs mutual exclusion takes the
-//     blocking gate.
+//     is a block.  The row of that context also admits the row of the futex
+//     call, and the door mints the key of the call from it (fixy/os/Futex.h).
+//     The lock takes the key, and the hold keeps it for the release, which
+//     can wake a waiter.  Background work that needs mutual exclusion takes
+//     the blocking gate.
 //
 //  3. No release is public.  The door releases after the body, through a
 //     hold of the bare lock (LockHold) that only a gate door builds, and
@@ -96,6 +99,7 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/HotPathLattice.h>
 #include <foundation/algebra/lattices/WaitLattice.h>
@@ -173,6 +177,10 @@ class alignas(64) UnwitnessedSpinLock {
 public:
     static constexpr WaitStrategy wait_strategy = WaitStrategy::BoundedSpin;
 
+    // The key that a hold of the lock keeps for the release.  A spin lock
+    // makes no system call, so its key is Unit.
+    using key_type = ::foundation::core::Unit;
+
     constexpr UnwitnessedSpinLock() noexcept = default;
 
     UnwitnessedSpinLock(const UnwitnessedSpinLock&) =
@@ -201,7 +209,7 @@ private:
     // call and a spin gate is a hot-path gate.  A holder that loses its
     // core keeps its waiters spinning until it runs again.  Work that can
     // lose its core in the section takes the blocking lock.
-    void lock() noexcept {
+    void lock(key_type /*key*/) noexcept {
         while (is_held_.exchange_acq_rel(true)) {
             while (is_held_.load_acquire()) {
                 CRUCIBLE_SPIN_PAUSE;
@@ -211,7 +219,7 @@ private:
 
     [[nodiscard]] bool try_lock() noexcept { return !is_held_.exchange_acq_rel(true); }
 
-    void unlock() noexcept { is_held_.store_release(false); }
+    void unlock(key_type /*key*/) noexcept { is_held_.store_release(false); }
 
     ::foundation::core::Atomic<bool> is_held_{false};
 };
@@ -221,11 +229,16 @@ private:
 // Tricky": free, held with no waiter, and held with a waiter that the
 // release must wake.  An uncontended acquisition and release cost one
 // compare-exchange and one exchange, and no system call.  The sleep and
-// the wake go through the futex door of fixy/os/Futex.h.  Its gate is the
-// blocking gate below, which asks for a context that owns Block.
+// the wake go through the futex door of fixy/os/Futex.h, with the key of the
+// futex call that the gate door minted.  Its gate is the blocking gate below,
+// which asks for a context that owns Block and admits the futex call.
 class alignas(64) UnwitnessedBlockingLock {
 public:
     static constexpr WaitStrategy wait_strategy = WaitStrategy::AcquireWait;
+
+    // The key that a hold of the lock keeps for the release, which can wake a
+    // waiter.
+    using key_type = ::fixy::futex::FutexKey;
 
     constexpr UnwitnessedBlockingLock() noexcept = default;
 
@@ -246,19 +259,19 @@ private:
     template <class>
     friend class LockHold;
 
-    void lock() noexcept {
+    void lock(key_type key) noexcept {
         state_.cas_acq_rel(kFree, kHeld)
             .match([](::foundation::core::Unit) noexcept {},
-                   [this](::foundation::core::CasRefusal<std::uint32_t> refusal) noexcept {
-                       lock_contended_(refusal.observed);
+                   [this, key](::foundation::core::CasRefusal<std::uint32_t> refusal) noexcept {
+                       lock_contended_(key, refusal.observed);
                    });
     }
 
     [[nodiscard]] bool try_lock() noexcept { return state_.cas_acq_rel(kFree, kHeld).is_ok(); }
 
-    void unlock() noexcept {
+    void unlock(key_type key) noexcept {
         if (state_.exchange_acq_rel(kFree) == kContended) {
-            wake_one_waiter_();
+            wake_one_waiter_(key);
         }
     }
 
@@ -273,20 +286,20 @@ private:
     // Each end of a sleep reads the word again with the exchange, so the
     // way that the sleep ended does not matter.  The word is a cell of this
     // lock, so the kernel can refuse a sleep only for a broken process.
-    [[gnu::cold, gnu::noinline]] void lock_contended_(std::uint32_t observed) noexcept {
+    [[gnu::cold, gnu::noinline]] void lock_contended_(key_type key, std::uint32_t observed) noexcept {
         if (observed != kContended) {
             observed = state_.exchange_acq_rel(kContended);
         }
         while (observed != kFree) {
-            static_cast<void>(::fixy::futex::detail::wait_on(state_, kContended, ::foundation::core::none)
+            static_cast<void>(::fixy::futex::detail::wait_on(key, state_, kContended, ::foundation::core::none)
                                   .expect("the kernel refused the futex wait of a blocking lock on its own word"));
             observed = state_.exchange_acq_rel(kContended);
         }
     }
 
-    [[gnu::cold, gnu::noinline]] void wake_one_waiter_() noexcept {
-        static_cast<void>(::fixy::futex::detail::wake_waiters(state_, 1).expect(
-            "the kernel refused the futex wake of a blocking lock on its own word"));
+    [[gnu::cold, gnu::noinline]] void wake_one_waiter_(key_type key) noexcept {
+        static_cast<void>(::fixy::futex::detail::wake_waiters(key, state_, 1)
+                              .expect("the kernel refused the futex wake of a blocking lock on its own word"));
     }
 
     ::fixy::futex::FutexWord state_{kFree};
@@ -294,7 +307,9 @@ private:
 
 // The hold of a bare lock that a gate door took: its end gives the lock back
 // (design note 3).  Only a gate door builds one, after it took the lock, so
-// each acquisition has one release, by its holder.
+// each acquisition has one release, by its holder.  The hold keeps the key of
+// the door for the release.  The key is an empty class, so the hold is one
+// reference.
 template <class Lock>
 class [[nodiscard]] LockHold {
 public:
@@ -305,7 +320,7 @@ public:
                                   "lock back two times");
     LockHold& operator=(LockHold&&) = delete("a hold holds one lock for its life");
 
-    ~LockHold() noexcept { lock_.unlock(); }
+    ~LockHold() noexcept { lock_.unlock(key_); }
 
 private:
     template <typename, WaitStrategy, IsGateLevel auto>
@@ -313,11 +328,38 @@ private:
     template <::foundation::linear::HoldsNoLinearValue, typename, WaitStrategy, IsGateLevel auto>
     friend class Locked;
 
-    // The hold of a lock that the gate door took.
-    constexpr explicit LockHold(Lock& lock) noexcept : lock_{lock} {}
+    // The hold of a lock that the gate door took with the key.
+    constexpr LockHold(Lock& lock, typename Lock::key_type key) noexcept : lock_{lock}, key_{key} {}
 
     Lock& lock_;
+    [[no_unique_address]] typename Lock::key_type key_;
 };
+
+namespace detail {
+
+// The key of futex of the door of a blocking Locked that has no context
+// (with_at_owner_start_or_end).  Only Locked calls it.  GrantKey of
+// fixy/os/GrantKey.h names this class as a friend, and the class makes only
+// the key of futex.  No object of the class exists.
+class OwnerDoorFutexKey final : ::foundation::NoObject<OwnerDoorFutexKey> {
+    template <::foundation::linear::HoldsNoLinearValue, typename, WaitStrategy, IsGateLevel auto>
+    friend class ::fixy::spin::Locked;
+
+    [[nodiscard]] static constexpr ::fixy::futex::FutexKey make_() noexcept { return ::fixy::futex::FutexKey{}; }
+};
+
+// The key that a gate door takes its bare lock with: the key of futex from
+// the context for a blocking lock, and Unit for a spin lock.
+template <class Lock, typename Ctx>
+[[nodiscard]] constexpr typename Lock::key_type lock_key_(Ctx const& ctx) noexcept {
+    if constexpr (waits_in_kernel(Lock::wait_strategy)) {
+        return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
+    } else {
+        return ::foundation::core::Unit{};
+    }
+}
+
+}  // namespace detail
 
 namespace detail {
 
@@ -351,9 +393,11 @@ template <typename Ctx>
 concept CtxMayAcquireSpin = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Div>
                          && !eff::CtxOwnsAnyOf<Ctx, eff::Effect::IO, eff::Effect::Block>;
 
-// A context that may wait on a blocking gate: one that owns Block.
+// A context that may wait on a blocking gate: one that may use the futex door
+// (CtxMayUseFutex of fixy/os/Futex.h), so the door mints the key of the futex
+// call from it.
 template <typename Ctx>
-concept CtxMayBlock = eff::CtxOwnsCapability<Ctx, eff::Effect::Block>;
+concept CtxMayBlock = ::fixy::futex::CtxMayUseFutex<Ctx>;
 
 // The rule of design note 2, one clause for both strategies.
 // A strategy on either side of the kernel split picks its rule, so the
@@ -663,8 +707,9 @@ public:
               && GateBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
     constexpr auto with(Ctx const& ctx, perm::Permission<Tag, Brand>& /*proof*/, Body&& body) noexcept {
         LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
-        substrate_.lock();
-        LockHold<substrate_t> const hold{substrate_};
+        auto const key = detail::lock_key_<substrate_t>(ctx);
+        substrate_.lock(key);
+        LockHold<substrate_t> const hold{substrate_, key};
         return detail::call_gate_body_(held, static_cast<Body&&>(body));
     }
 
@@ -683,7 +728,7 @@ public:
         if (!substrate_.try_lock()) {
             return ::foundation::core::Option<Value>{::foundation::core::none};
         }
-        LockHold<substrate_t> const hold{substrate_};
+        LockHold<substrate_t> const hold{substrate_, detail::lock_key_<substrate_t>(ctx)};
         if constexpr (std::is_void_v<Given>) {
             detail::call_gate_body_(held, static_cast<Body&&>(body));
             return ::foundation::core::Option<Value>::some(::foundation::core::Unit{});
@@ -822,16 +867,18 @@ public:
         requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T, Body>>
     constexpr auto with(Ctx const& ctx, Body&& body) & noexcept {
         LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
-        substrate_.lock();
-        LockHold<substrate_t> const hold{substrate_};
+        auto const key = detail::lock_key_<substrate_t>(ctx);
+        substrate_.lock(key);
+        LockHold<substrate_t> const hold{substrate_, key};
         return detail::call_gate_body_(held, static_cast<Body&&>(body), data_);
     }
     template <typename Ctx, class Body>
         requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T const, Body>>
     constexpr auto with(Ctx const& ctx, Body&& body) const& noexcept {
         LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
-        substrate_.lock();
-        LockHold<substrate_t> const hold{substrate_};
+        auto const key = detail::lock_key_<substrate_t>(ctx);
+        substrate_.lock(key);
+        LockHold<substrate_t> const hold{substrate_, key};
         T const& data = data_;
         return detail::call_gate_body_(held, static_cast<Body&&>(body), data);
     }
@@ -844,7 +891,7 @@ public:
     [[nodiscard]] constexpr ::foundation::core::Option<gate_body_value_t<Body, args_t<Ctx, T, Body>>>
     try_with(Ctx const& ctx, Body&& body) & noexcept {
         LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
-        return try_lend_(substrate_, held, data_, static_cast<Body&&>(body));
+        return try_lend_(substrate_, detail::lock_key_<substrate_t>(ctx), held, data_, static_cast<Body&&>(body));
     }
     template <typename Ctx, class Body>
         requires CtxMayTake<Ctx, Strategy, Level> && GateBody<Body, args_t<Ctx, T const, Body>>
@@ -852,7 +899,7 @@ public:
     try_with(Ctx const& ctx, Body&& body) const& noexcept {
         LockedCtx<Ctx, Level> const held = eff::mint_held_context<Level>(ctx);
         T const& data = data_;
-        return try_lend_(substrate_, held, data, static_cast<Body&&>(body));
+        return try_lend_(substrate_, detail::lock_key_<substrate_t>(ctx), held, data, static_cast<Body&&>(body));
     }
 
     // A context that holds a gate of this level or of a deeper one binds to
@@ -924,35 +971,41 @@ private:
     // class with a door of its own is a line of the owners ledger, which the
     // gate refuses.  It is a line and not a compile error, so no fixture
     // carries it.  A call of this door also blocks with no Block row in the
-    // type of its caller.
+    // type of its caller.  For the same reason, no context gives the key of
+    // the futex call: the door takes it from OwnerDoorFutexKey, the one
+    // source of a key with no context, and the owners row seals it as it
+    // seals the door.
     template <class Body>
         requires(waits_in_kernel(Strategy)) && GateBody<Body, detail::BodyArgs<T&>>
     constexpr auto with_at_owner_start_or_end(Body&& body) & noexcept {
-        substrate_.lock();
-        LockHold<substrate_t> const hold{substrate_};
+        auto const key = detail::OwnerDoorFutexKey::make_();
+        substrate_.lock(key);
+        LockHold<substrate_t> const hold{substrate_, key};
         return static_cast<Body&&>(body)(data_);
     }
     template <class Body>
         requires(waits_in_kernel(Strategy)) && GateBody<Body, detail::BodyArgs<T const&>>
     constexpr auto with_at_owner_start_or_end(Body&& body) const& noexcept {
-        substrate_.lock();
-        LockHold<substrate_t> const hold{substrate_};
+        auto const key = detail::OwnerDoorFutexKey::make_();
+        substrate_.lock(key);
+        LockHold<substrate_t> const hold{substrate_, key};
         T const& data = data_;
         return static_cast<Body&&>(body)(data);
     }
 
-    // The try of try_with: the hold of the lock when the try takes it, and
-    // the value of body.
+    // The try of try_with: the hold of the lock with the key when the try
+    // takes it, and the value of body.
     template <class Held, class Data, class Body>
     [[nodiscard]] static constexpr ::foundation::core::Option<
         gate_body_value_t<Body, detail::gate_body_args_t<Body, Held, Data>>>
-    try_lend_(substrate_t& lock, Held const& held, Data& data, Body&& body) noexcept {
+    try_lend_(substrate_t& lock, typename substrate_t::key_type key, Held const& held, Data& data,
+              Body&& body) noexcept {
         using Given = gate_body_result_t<Body, detail::gate_body_args_t<Body, Held, Data>>;
         using Value = ::foundation::core::body_value_t<Given>;
         if (!lock.try_lock()) {
             return ::foundation::core::Option<Value>{::foundation::core::none};
         }
-        LockHold<substrate_t> const hold{lock};
+        LockHold<substrate_t> const hold{lock, key};
         if constexpr (std::is_void_v<Given>) {
             detail::call_gate_body_(held, static_cast<Body&&>(body), data);
             return ::foundation::core::Option<Value>::some(::foundation::core::Unit{});

@@ -36,17 +36,21 @@
 //
 // Gate
 //   A wait blocks the thread, and a wake serves the waiters of a blocking
-//   protocol.  Each operation takes a context that owns Effect::Block, so a
-//   foreground context touches no futex word.  The bare blocking lock of
-//   fixy/os/SpinLock.h calls the operations of the namespace detail, and its
-//   gate asks for the same context.
+//   protocol.  Each operation takes a context that owns Effect::Block and
+//   whose row admits the row of the futex call, Block and Nondet, so a
+//   foreground context touches no futex word.  The door mints the key of the
+//   call from that context (mint_grant_key of fixy/os/GrantKey.h), and the
+//   operations of the namespace detail take the key.  The bare blocking lock
+//   of fixy/os/SpinLock.h calls them with the key that its gate door minted.
 //
 // Sanitizers
 //   The door has one code path in each build.  In a build with
 //   ThreadSanitizer, the raw system call primitive tells the sanitizer of
 //   each futex call (the sanitizers of foundation/os/Syscall.h).
 
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/ClockSource.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -121,10 +125,15 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+// The key of each futex call (fixy/os/GrantKey.h).
+using FutexKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::futex>;
+
 // A context that may wait on a futex word or wake its waiters: one that owns
-// Effect::Block (the gate).
+// Effect::Block, and whose row admits the row of the futex call, so the door
+// mints the key from it (the gate).
 template <typename Ctx>
-concept CtxMayUseFutex = eff::CtxOwnsCapability<Ctx, eff::Effect::Block>;
+concept CtxMayUseFutex = eff::CtxOwnsCapability<Ctx, eff::Effect::Block>
+                      && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::futex, Ctx>;
 
 namespace detail {
 
@@ -132,13 +141,14 @@ namespace detail {
 // reads, INT_MAX.
 inline constexpr std::uint32_t kAllWaiters = 0x7FFFFFFFU;
 
-// The operations of the door with no gate.  The gate of the caller holds the
-// rule of the gate, as the gate of the blocking lock of fixy/os/SpinLock.h
-// does.
-[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexWord const& word, std::uint32_t expected,
+// The operations of the door with no gate.  The key of the call is the proof
+// of the gate of the caller, as the gate of the blocking lock of
+// fixy/os/SpinLock.h gives it.
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord const& word, std::uint32_t expected,
                                                        core::Option<Deadline> deadline) noexcept;
 
-[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_waiters(FutexWord const& word, std::uint32_t count) noexcept;
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, FutexWord const& word,
+                                                                  std::uint32_t count) noexcept;
 
 }  // namespace detail
 
@@ -146,23 +156,25 @@ inline constexpr std::uint32_t kAllWaiters = 0x7FFFFFFFU;
 // deadline (the wait).
 template <typename Ctx>
     requires CtxMayUseFutex<Ctx>
-[[nodiscard]] core::Result<WaitEnd, os::Errno> wait(Ctx const& /*ctx*/, FutexWord const& word, std::uint32_t expected,
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait(Ctx const& ctx, FutexWord const& word, std::uint32_t expected,
                                                     core::Option<Deadline> deadline = core::none) noexcept {
-    return detail::wait_on(word, expected, std::move(deadline));
+    return detail::wait_on(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), word, expected,
+                           std::move(deadline));
 }
 
 // Wakes at most one waiter of word, and gives the number that it woke.
 template <typename Ctx>
     requires CtxMayUseFutex<Ctx>
-[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_one(Ctx const& /*ctx*/, FutexWord const& word) noexcept {
-    return detail::wake_waiters(word, 1);
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_one(Ctx const& ctx, FutexWord const& word) noexcept {
+    return detail::wake_waiters(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), word, 1);
 }
 
 // Wakes each waiter of word, and gives the number that it woke.
 template <typename Ctx>
     requires CtxMayUseFutex<Ctx>
-[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_all(Ctx const& /*ctx*/, FutexWord const& word) noexcept {
-    return detail::wake_waiters(word, detail::kAllWaiters);
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_all(Ctx const& ctx, FutexWord const& word) noexcept {
+    return detail::wake_waiters(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), word,
+                                detail::kAllWaiters);
 }
 
 }  // namespace fixy::futex

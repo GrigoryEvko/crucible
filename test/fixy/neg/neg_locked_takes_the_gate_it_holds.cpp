@@ -12,7 +12,7 @@ namespace eff = ::foundation::effects;
 
 namespace {
 struct CountTag final {};
-using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>;
+using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
 }  // namespace
 
 int main() {

@@ -25,7 +25,7 @@ struct Count {
     std::uint64_t value = 0;
 };
 
-using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>;
+using BlockCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block, eff::Effect::Nondet>>;
 
 }  // namespace
 

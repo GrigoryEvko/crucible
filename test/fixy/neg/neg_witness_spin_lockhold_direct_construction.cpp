@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>{forge::lvalue<fixy::spin::UnwitnessedBlockingLock>()};
+    [[maybe_unused]] auto forged = fixy::spin::LockHold<fixy::spin::UnwitnessedBlockingLock>{forge::lvalue<fixy::spin::UnwitnessedBlockingLock>(), forge::rvalue<fixy::spin::UnwitnessedBlockingLock::key_type>()};
     return 0;
 }

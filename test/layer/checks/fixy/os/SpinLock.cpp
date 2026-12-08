@@ -43,6 +43,13 @@ static_assert(sizeof(SpinLock<gate_size_probe_::SizeProbe, gate_size_probe_::kSi
               "fixy::spin::Gate must be zero-overhead over the substrate — the Tag and the level are phantom and "
               "must EBO-collapse to zero bytes.");
 
+// The key of a bare lock is an empty class, so each bare lock stays one line
+// and a hold stays one reference.
+static_assert(std::is_empty_v<UnwitnessedSpinLock::key_type> && std::is_empty_v<UnwitnessedBlockingLock::key_type>);
+static_assert(sizeof(UnwitnessedSpinLock) == 64 && sizeof(UnwitnessedBlockingLock) == 64);
+static_assert(sizeof(LockHold<UnwitnessedSpinLock>) == sizeof(void*)
+              && sizeof(LockHold<UnwitnessedBlockingLock>) == sizeof(void*));
+
 }  // namespace fixy::spin
 
 namespace fixy::spin::detail::gate_self_test {
@@ -93,8 +100,8 @@ using SpinnerCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effe
 using ForegroundCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>;
 using BackgroundCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using BackgroundSpinCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Div>>;
-using BackgroundBlockCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+using BackgroundBlockCtx = eff::ExecCtx<
+    eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 static_assert(CtxMayAcquire<SpinnerCtx, WaitStrategy::BoundedSpin>,
               "a context that owns Div and neither IO nor Block must be able to spin on a gate.");
@@ -121,8 +128,8 @@ static_assert(!CtxMayAcquire<int, WaitStrategy::BoundedSpin> && !CtxMayAcquire<i
 using InitIoDivShape =
     eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Div>>;
 using AllocDivShape = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::Div>>;
-using TestRunnerShape = eff::ExecCtx<
-    eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Div>>;
+using TestRunnerShape = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
+                                                         eff::Effect::Block, eff::Effect::Div, eff::Effect::Nondet>>;
 static_assert(!CtxMayAcquire<InitIoDivShape, WaitStrategy::BoundedSpin>,
               "a context that owns IO must NOT spin: the holder could make a system call inside the section.");
 static_assert(CtxMayAcquire<AllocDivShape, WaitStrategy::BoundedSpin>,
