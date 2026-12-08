@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::fs::DurableLog{forge::rvalue<fixy::fs::FileOf<fixy::atom::fs::mode<fixy::fs::open_mode::WriteAppend>>>(), fixy::fs::detail::FileIdentity{}};
+    [[maybe_unused]] auto forged = fixy::fs::DurableLog{forge::rvalue<fixy::fs::FileOf<fixy::atom::fs::mode<fixy::fs::open_mode::WriteAppend>>>(), fixy::fs::FileIdentity{}};
     return 0;
 }

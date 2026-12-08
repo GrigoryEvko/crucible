@@ -2194,6 +2194,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::DurableFile, kDescriptor},
     {^^::fixy::fs::DurableFault, kPayload},
     {^^::fixy::fs::DurableLog, kDescriptor},
+    {^^::fixy::fs::FileIdentity, kPayload},
     {^^::fixy::numa::PageNodeCensus, kPayload},
     {^^::fixy::NumaNodeMask, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},

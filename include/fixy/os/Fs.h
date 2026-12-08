@@ -432,12 +432,16 @@ take_rename_fault_() noexcept;
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 link_beneath_(::foundation::os::OpenNumber descriptor, int directory, ::foundation::core::CText name) noexcept;
 
+}  // namespace detail
+
 // The identity of a file: the number of its device and the number of its
 // inode.  Each path and each descriptor of one file give the same identity.
 struct FileIdentity {
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
 };
+
+namespace detail {
 
 // The identity of the file of descriptor (fstat).
 [[nodiscard]] ::foundation::core::Result<FileIdentity, ::foundation::os::Errno>
@@ -2592,12 +2596,11 @@ private:
     // The file of the appends.
     using AppendFile = FileOf<::fixy::atom::fs::mode<open_mode::WriteAppend>>;
 
-    DurableLog(AppendFile&& file, detail::FileIdentity identity) noexcept
-        : file_{std::move(file)}, identity_{identity} {}
+    DurableLog(AppendFile&& file, FileIdentity identity) noexcept : file_{std::move(file)}, identity_{identity} {}
 
     AppendFile file_{};
     // The key of the file in the poison set of the process.
-    detail::FileIdentity identity_{};
+    FileIdentity identity_{};
 };
 
 namespace detail {
@@ -2807,7 +2810,7 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
         .match(
             [](Linear<FileOf<read_only>> opened) noexcept -> Checked {
                 FileOf<read_only> const file = std::move(opened).consume();
-                core::Result<detail::FileIdentity, Errno> identity =
+                core::Result<FileIdentity, Errno> identity =
                     ::fixy::os::detail::HandleDoor::number_of(file.ref())
                         .and_then([](::foundation::os::OpenNumber number) noexcept {
                             return detail::file_identity_(number);
@@ -2815,7 +2818,7 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
                 if (identity.is_err()) {
                     return core::err(DurableFault{DurableStep::open, identity.err().value_or(Errno::eio)});
                 }
-                if (detail::is_log_poisoned_(std::move(identity).value_or(detail::FileIdentity{}))) {
+                if (detail::is_log_poisoned_(std::move(identity).value_or(FileIdentity{}))) {
                     return core::err(DurableFault{DurableStep::poisoned, Errno::eio});
                 }
                 return core::Unit{};
