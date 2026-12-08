@@ -32,9 +32,14 @@ inline constexpr auto kWork = [](auto const& frame) noexcept { static_cast<void>
 int main() {
     eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};
-    auto parts = fixy::mint_split<2>(fixy::mint_owned_region<int>(
-        eff::testing::test().alloc, arena, 0uz, foundation::permissions::mint_permission_root<RegionWhole>()));
-    [[maybe_unused]] auto started = fixy::spawn::ParallelForRunner::run_workers_<2, kWork>(
-        ctx, parts.shards, std::size_t{2}, fixy::thread::ThreadOptions{});
+    auto whole =
+        fixy::split_in<2>(fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, 0uz,
+                                                       foundation::permissions::mint_permission_root<RegionWhole>()),
+                          [&ctx](auto shards) noexcept {
+                              [[maybe_unused]] auto started = fixy::spawn::ParallelForRunner::run_workers_<2, kWork>(
+                                  ctx, shards, std::size_t{2}, fixy::thread::ThreadOptions{});
+                              return shards;
+                          });
+    (void)whole;
     return 0;
 }

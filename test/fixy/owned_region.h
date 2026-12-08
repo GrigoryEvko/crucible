@@ -111,7 +111,7 @@ template <typename Region>
 
 // The split of one region of total elements into N shards, and its rebuild.
 // The function writes each element, checks the shards and the whole that
-// recombine gives, and gives back that whole.  Complexity: O(total).
+// split_in gives, and gives back that whole.  Complexity: O(total).
 template <std::size_t N, typename Region>
 [[nodiscard]] Region split_and_recombine_one_region(TestRunnerCtx const& test, std::size_t total,
                                                     Region region) noexcept {
@@ -123,29 +123,27 @@ template <std::size_t N, typename Region>
             element = position++;
     });
     ::foundation::core::View<std::uint32_t const> const all = ::fixy::mint_borrowed(seeded);
-    auto parts = ::fixy::mint_split<N>(std::move(seeded));
 
-    // Each shard starts where the one before it ends, holds the count or one
-    // element more than the count of every other shard, and holds the
-    // positions of its own range.  So no two shards hold one element, and
-    // each element is in a shard.
-    std::size_t next_start = 0;
-    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-        (
-            [&] {
-                auto& shard = parts.shards.at(::foundation::core::index<Is>());
-                CRUCIBLE_TEST_ASSERT(test, starts_at(all, shard, next_start));
-                CRUCIBLE_TEST_ASSERT(test, shard.size() == total / N || shard.size() == total / N + 1);
-                CRUCIBLE_TEST_ASSERT(test, holds_positions_from(shard, next_start));
-                next_start += shard.size();
-            }(),
-            ...);
-    }(std::make_index_sequence<N>{});
-    CRUCIBLE_TEST_ASSERT(test, next_start == total);
-
-    // recombine accepts every split, and the whole it gives back is the run
-    // that the split cut.
-    auto whole = Region::recombine(std::move(parts.witness), std::move(parts.shards));
+    // Each shard holds the count or one element more than the count of every
+    // other shard, and it holds the positions of its own range, which start
+    // where the range of the shard before it ends.  So no two shards hold one
+    // element, and each element is in a shard.  The door accepts every split,
+    // and the whole it gives back is the run that the split cut.
+    auto whole = ::fixy::split_in<N>(std::move(seeded), [&test, total](auto shards) noexcept {
+        std::size_t next_start = 0;
+        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+            (
+                [&] {
+                    auto& shard = shards.at(::foundation::core::index<Is>());
+                    CRUCIBLE_TEST_ASSERT(test, shard.size() == total / N || shard.size() == total / N + 1);
+                    CRUCIBLE_TEST_ASSERT(test, holds_positions_from(shard, next_start));
+                    next_start += shard.size();
+                }(),
+                ...);
+        }(std::make_index_sequence<N>{});
+        CRUCIBLE_TEST_ASSERT(test, next_start == total);
+        return shards;
+    });
     CRUCIBLE_TEST_ASSERT(test, starts_at(all, whole, 0));
     CRUCIBLE_TEST_ASSERT(test, whole.size() == total);
     CRUCIBLE_TEST_ASSERT(test, holds_positions_from(whole, 0));

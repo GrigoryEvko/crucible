@@ -9960,45 +9960,31 @@ fixy_neg_compile_test(neg_linear_view_names_held_brand
   "no matching function for call to .mint_linear_view<fixy::detail::sv_test_tag, fixy::detail::sv_test_carrier, HeldBrand>"
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = \\{fixy::detail::sv_test_carrier, ")
 
-# ── Disjointness: one split, one receipt, one rebuild ─────────────────
+# ── Disjointness: one split, one rebuild ──────────────────────────────
 #
-# A shard says which split cut it and the receipt says which split wrote
-# it, so a rebuild needs both to agree.  Each fixture below names one
-# thing that agreement refuses, and each was proven live by a mutant
-# that removes its mechanism and lets it compile.
+# The frame door split_in is the one door of a split and of its rebuild.  A
+# shard says which split cut it, so the rebuild takes only the shards of its
+# own split.  Each fixture below names one thing that the door refuses.
 
-# Shards alone are no longer a call.
-fixy_neg_compile_test(neg_disjoint_recombine_without_receipt
-  "no matching function for call to .fixy::OwnedRegion<int, \\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)> >::recombine\\("
-  "candidate expects 2 arguments, 1 provided")
-
-# The headline: two splits of two same-typed regions, and a Record that
-# takes one shard from each.  The shard's own type carries the name of
-# the split, so the mixed Record is not the one the receipt goes with.
-# The frame door split_in rebuilds the region only from the shards of its own
-# split, and a value beside the shards holds no borrow of one.
+# The headline: a body that gives back the shards of another split, also
+# of a second split at the same site of two regions of one type.  The
+# shard's own type carries the name of the split, so the Record is not the
+# one the rebuild takes.  A value beside the shards holds no borrow of one.
 fixy_neg_compile_test(neg_split_in_foreign_shards
+  "no matching function for call to .split_in<2>"
+  "template argument deduction/substitution failed")
+fixy_neg_compile_test(neg_split_in_shards_of_a_second_split_of_one_site
   "no matching function for call to .split_in<2>"
   "template argument deduction/substitution failed")
 fixy_neg_compile_test(neg_split_in_borrow_of_a_shard_leaves
   "no matching function for call to .split_in<2>"
   "template argument deduction/substitution failed")
-fixy_neg_compile_test(neg_disjoint_receipt_from_another_split
-  "no matching function for call to .fixy::OwnedRegion<int, \\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)> >::recombine\\("
-  "fixy::Disjoint<\\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)>, fixy::<lambda\\(\\)>, 2>"
-  "foundation::core::Record<fixy::OwnedRegion<T, foundation::permissions::Slice<Tag, Is, sizeof\\.\\.\\. \\(Is\\), SplitName>, Brand>\\.\\.\\.>&&")
 
-# One split authorizes one rebuild.
-fixy_neg_compile_test(neg_disjoint_receipt_copied
-  "use of deleted function"
-  "Disjoint\\(const fixy::Disjoint<Tag, Brand, SplitName, N>&\\)"
-  "a second receipt would let one split authorize two rebuilds")
-
-# The name of a split cannot be spelled, so a second receipt for one
-# split cannot be written.
-fixy_neg_compile_test(neg_disjoint_split_refuses_spelled_name
-  "static assertion failed: mint_split<N>\\(region\\) takes one template argument"
-  "Never = \\{\\{anonymous\\}::HeldName\\}")
+# The name of a split cannot be spelled, so a caller cannot give the shards
+# of one split to the rebuild of another split of the same name.
+fixy_neg_compile_test(neg_split_in_refuses_spelled_name
+  "no matching function for call to .split_in<2, \\{anonymous\\}::HeldName>"
+  "sizeof \\.\\.\\. \\(Never \\.\\.\\.\\) == 0 \\[with Never = \\{<unnamed>::HeldName\\}\\]. evaluated to .false.")
 
 # A shard names the count of its split.  One shard of a split of two does
 # not combine into the parent, and a split does not give one shard of two.

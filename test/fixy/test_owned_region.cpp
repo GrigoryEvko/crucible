@@ -18,7 +18,7 @@
 //   owned_region.h                the shared part
 //   this file                     the compile-time properties, adopt,
 //                                 the region scope door, the brand, the
-//                                 refusals of recombine, the doors that
+//                                 oracle of the rebuild, the doors that
 //                                 empty a region, the driver of every
 //                                 total and count, and main
 //   ..._split.cpp                 splits into shards and the rebuild of
@@ -63,7 +63,8 @@ namespace {
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 
-// The report of a recombine of shards that do not rebuild one region.
+// The report of the oracle of a rebuild from shards that do not tile one
+// region.
 constexpr ::fixy::TextView kRefusedRecombine{"foundation: fatal invariant failed: contiguous"};
 
 // The report of an adopt whose arena gives a run of a different count.
@@ -235,18 +236,15 @@ void test_brand_travels_through_split_and_recombine(TestRunnerCtx const& test) {
     static_assert(std::is_same_v<decltype(borrow), ::fixy::View<std::uint64_t const>>);
     CRUCIBLE_TEST_ASSERT(test, borrow.size() == 8);
 
-    auto parts = ::fixy::mint_split<2>(std::move(region));
-    auto& [s0, s1] = parts.shards;
-    static_assert(::foundation::brand::SameBrand<decltype(s0), Region>);
-    static_assert(::foundation::brand::SameBrand<decltype(s1), Region>);
-    CRUCIBLE_TEST_ASSERT(test, s0.size() == 4 && s1.size() == 4);
-
-    // The receipt names the region that was split, so its brand is the
-    // region's and its shard count is the split's.
-    static_assert(std::is_same_v<decltype(parts.witness)::brand_type, Brand>);
-    static_assert(decltype(parts.witness)::shard_count == 2);
-
-    auto whole = OwnedRegion<std::uint64_t, DataA, Brand>::recombine(std::move(parts.witness), std::move(parts.shards));
+    auto whole = ::fixy::split_in<2>(std::move(region), [&test](auto shards) noexcept {
+        auto const& s0 = shards.at(::foundation::core::index<0>());
+        auto const& s1 = shards.at(::foundation::core::index<1>());
+        static_assert(::foundation::brand::SameBrand<std::remove_cvref_t<decltype(s0)>, Region>);
+        static_assert(::foundation::brand::SameBrand<std::remove_cvref_t<decltype(s1)>, Region>);
+        CRUCIBLE_TEST_ASSERT(test, s0.size() == 4 && s1.size() == 4);
+        return shards;
+    });
+    static_assert(std::is_same_v<decltype(whole), OwnedRegion<std::uint64_t, DataA, Brand>>);
     static_assert(::foundation::brand::SameBrand<decltype(whole), Region>);
     CRUCIBLE_TEST_ASSERT(test, whole.size() == 8);
     CRUCIBLE_TEST_ASSERT(test, starts_at(borrow, whole, 0));
@@ -254,78 +252,35 @@ void test_brand_travels_through_split_and_recombine(TestRunnerCtx const& test) {
                   "a branded region does not erase");
 }
 
-// A split inside one function is one split site, so every call gives
-// shards and a receipt of one type.  A rebuild from shard 0 of one region
-// and shard 1 of another is well typed, and recombine aborts on it, because
-// shard 1 does not start where shard 0 ends.  A region on the erased brand
-// does not split at all: the split of its token refuses the erased identity
-// (neg_permission_split_of_a_singleton_root).  Each region takes a fresh run
-// of the arena.
-auto split_branded_in_two(Arena& arena) {
-    return ::fixy::mint_split<2>(::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, std::size_t{4},
-                                                                          mint_permission_root<DataA>()));
-}
-
-// The mixed Record takes shard 1 of the second region, so the second
-// region cannot recombine after it.  A third split at the same site shows
-// that its own shards still recombine.
-// The recombine of the mixed Record runs in a child through expect_dies of the
-// Check family.
-template <typename Split>
-void require_mixed_rebuild_aborts(TestRunnerCtx const& test, Split split) {
-    Arena arena;
-    auto parts_a = split(arena);
-    auto parts_b = split(arena);
-    static_assert(std::is_same_v<decltype(parts_a), decltype(parts_b)>, "one split site is one type");
-    using Whole = std::remove_cvref_t<decltype(parts_a.shards.at(::foundation::core::index<0>()))>::brand_type;
-    using Region = OwnedRegion<std::uint64_t, DataA, Whole>;
-    expect_dies(
-        test,
-        [&] noexcept {
-            auto mixed = ::foundation::core::Record{std::move(parts_a.shards.at(::foundation::core::index<0>())),
-                                                    std::move(parts_b.shards.at(::foundation::core::index<1>()))};
-            (void)Region::recombine(std::move(parts_a.witness), std::move(mixed));
-        },
-        kRefusedRecombine);
-    auto parts_c = split(arena);
-    ::foundation::core::View<std::uint64_t const> const first_shard =
-        ::fixy::mint_borrowed(parts_c.shards.at(::foundation::core::index<0>()));
-    auto whole = Region::recombine(std::move(parts_c.witness), std::move(parts_c.shards));
-    // Shard 0 of its own split lies at the start of the whole.
-    CRUCIBLE_TEST_ASSERT(test, ::foundation::core::offset_of(::fixy::mint_borrowed(whole), first_shard)
-                                       == ::foundation::core::Option<std::size_t>::some(0uz)
-                                   && whole.size() == 4);
-}
-
-// A shard moved out of the Record before the recombine is empty at a null
-// base, so it breaks the chain of shards and recombine aborts.  A shard
-// that kept its base and its count would write the bytes of the rebuilt
-// whole.  The use-after-move guard does not see this use, because it
-// moves a part of the Record and then the Record.
+// A body of split_in that moves a shard out of its Record leaves an empty
+// shard at a null base there, so the chain of the shards breaks.  In a build
+// with the test oracles the rebuild then ends the process.  In a Release
+// build no run-time check reads the chain: the rules use-after-move and
+// must-consume refuse such a body.  The body runs in a child through
+// expect_dies of the Check family.
 template <std::size_t KeptIndex>
-void require_recombine_aborts_without_shard(TestRunnerCtx const& test) {
-    Arena arena;
-    auto parts = split_branded_in_two(arena);
-    using Region = OwnedRegion<
-        std::uint64_t, DataA,
-        typename std::remove_cvref_t<decltype(parts.shards.at(::foundation::core::index<0>()))>::brand_type>;
-    expect_dies(
-        test,
-        [&] noexcept {
-            auto kept = std::move(parts.shards.at(::foundation::core::index<KeptIndex>()));
-            (void)Region::recombine(std::move(parts.witness), std::move(parts.shards));
-            auto written = ::fixy::with_mut(std::move(kept), [](auto run) noexcept {
-                auto element = run.get_mut(0).expect("the kept shard holds two elements");
-                *element = 7;
-            });
-            ::foundation::linear::drop(std::move(written).release());
-        },
-        kRefusedRecombine);
+void require_rebuild_aborts_without_shard(TestRunnerCtx const& test) {
+    if constexpr (::foundation::has_test_oracles) {
+        expect_dies(
+            test,
+            [] noexcept {
+                Arena arena;
+                auto region = ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, std::size_t{4},
+                                                                       mint_permission_root<DataA>());
+                auto whole = ::fixy::split_in<2>(std::move(region), [](auto shards) noexcept {
+                    auto kept = std::move(shards.at(::foundation::core::index<KeptIndex>()));
+                    ::foundation::linear::drop(std::move(kept).release());
+                    return shards;
+                });
+                ::foundation::linear::drop(std::move(whole).release());
+            },
+            kRefusedRecombine);
+    }
 }
 
 void test_recombine_refuses_a_shard_moved_out_of_the_record(TestRunnerCtx const& test) {
-    require_recombine_aborts_without_shard<0>(test);
-    require_recombine_aborts_without_shard<1>(test);
+    require_rebuild_aborts_without_shard<0>(test);
+    require_rebuild_aborts_without_shard<1>(test);
 }
 
 // One mint site is one brand, so two regions from this helper are one
@@ -334,8 +289,8 @@ auto branded_at_one_site(Arena& arena, std::size_t count) {
     return ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, count, mint_permission_root<DataA>());
 }
 
-// Each door that consumes a region leaves it empty: the move, the split,
-// the recombine and the release.  No consumed region keeps the bytes that
+// Each door that consumes a region leaves it empty: the move, the split of
+// split_in and the release.  No consumed region keeps the bytes that
 // its successor owns.  A region has no move assignment, because the
 // assignment would drop the token of the target.
 void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
@@ -348,12 +303,8 @@ void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, lies_outside(all, source));
     CRUCIBLE_TEST_ASSERT(test, starts_at(all, moved_into, 0) && moved_into.size() == 4);
 
-    auto parts = ::fixy::mint_split<2>(std::move(moved_into));
+    auto whole = ::fixy::split_in<2>(std::move(moved_into), [](auto shards) noexcept { return shards; });
     CRUCIBLE_TEST_ASSERT(test, lies_outside(all, moved_into));
-
-    auto whole = Branded::recombine(std::move(parts.witness), std::move(parts.shards));
-    CRUCIBLE_TEST_ASSERT(test, lies_outside(all, parts.shards.at(::foundation::core::index<0>())));
-    CRUCIBLE_TEST_ASSERT(test, lies_outside(all, parts.shards.at(::foundation::core::index<1>())));
     CRUCIBLE_TEST_ASSERT(test, starts_at(all, whole, 0) && whole.size() == 4);
 
     // The release door gives the token back, and the token adopts a fresh
@@ -363,10 +314,6 @@ void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
     auto readopted = Branded::adopt(test_alloc_token(), arena, 4, std::move(token));
     CRUCIBLE_FATAL_INVARIANT(::foundation::core::offset_of(all, ::fixy::mint_borrowed(readopted)).is_none()
                              && readopted.size() == 4);
-}
-
-void test_recombine_refuses_shards_of_two_regions_of_one_site(TestRunnerCtx const& test) {
-    require_mixed_rebuild_aborts(test, split_branded_in_two);
 }
 
 // A zero-length request is the one arm of adopt that asks the arena for
@@ -423,8 +370,6 @@ int main() {
     pass(test, "  test_split_in_rebuilds_the_region: PASSED\n");
     test_brand_travels_through_split_and_recombine(test);
     pass(test, "  test_brand_travels_through_split_and_recombine: PASSED\n");
-    test_recombine_refuses_shards_of_two_regions_of_one_site(test);
-    pass(test, "  test_recombine_refuses_shards_of_two_regions_of_one_site: PASSED\n");
     test_recombine_refuses_a_shard_moved_out_of_the_record(test);
     pass(test, "  test_recombine_refuses_a_shard_moved_out_of_the_record: PASSED\n");
     test_every_consuming_door_empties_the_region(test);

@@ -1,7 +1,7 @@
-// Shards alone are not authority to rebuild a whole.  A recombine that
-// took a Record and nothing else would let a caller who held the shards
-// assemble a Record and get a region back.  recombine also takes the
-// receipt, so the one-argument call is no call at all.
+// A caller who could spell the name of a split could give the shards of
+// one split to the rebuild of another split of the same name.  The name sits
+// after a pack that absorbs whatever a caller writes, so a second template
+// argument lands in the pack and the door refuses the call.
 
 #include <fixy/OwnedRegion.h>
 #include <foundation/effects/Effect.h>
@@ -16,15 +16,17 @@ namespace {
 struct Buffer {
     using permission_row = ::foundation::effects::Row<>;
 };
+
+// An empty class is a well formed brand, so nothing but the pack stops
+// this from becoming the name of the split.
+struct HeldName {};
 }  // namespace
 
 int main() {
     test_owned_region::UncheckedArena arena{};
     auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{4},
                                                  ::foundation::permissions::mint_permission_root<Buffer>());
-    using Region = decltype(region);
-    auto parts = ::fixy::mint_split<2>(std::move(region));
-    auto whole = Region::recombine(std::move(parts.shards));
+    auto whole = ::fixy::split_in<2, HeldName>(std::move(region), [](auto shards) noexcept { return shards; });
     (void)whole;
     return 0;
 }

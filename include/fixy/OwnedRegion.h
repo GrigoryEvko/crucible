@@ -12,23 +12,20 @@
 // a brand rests on.  A borrow of the elements is a View, which names no
 // brand: no arena gives a range a brand of its instance.
 //
-// mint_split partitions the index space, not the allocation.  Every
+// A split partitions the index space, not the allocation.  Every
 // sub-region points into the same buffer at a distinct chunk offset,
 // and the distinct Slice tags are what prove the chunks are disjoint.
-// The shards carry the parent's brand, and recombine demands it back.
+// The shards carry the parent's brand, and the rebuild demands it back.
 //
-// mint_split also writes a receipt, Disjoint below, and recombine
-// consumes it beside the shards.  Holding shards is therefore not by
-// itself authority to rebuild a whole: the split's own receipt is, it
-// is move-only, and its type names the tag, the brand, the arity and
-// the site of the split that wrote it.  Disjoint's own comment states
-// which half of use-after-consume that catches and which half no
-// template argument can catch.
+// The one door of a split is the frame door split_in below.  It splits the
+// region, gives its body the shards, and rebuilds the parent from the shards
+// that the body gives back, so no shard leaves the frame of the door.  The
+// split writes a receipt, Disjoint below, and the rebuild consumes it beside
+// the shards.
 //
 // The surrendered Permission is the one door: the constructor is
-// private, and each mint takes a token by rvalue.  A join
-// rebuilds the parent by surrendering the shards to `recombine`, which
-// combines their Slice permissions back into the parent's.  A rebuild
+// private, and each mint takes a token by rvalue.  The rebuild combines
+// the Slice permissions of the shards back into the parent's.  A rebuild
 // has to consume the thing it reissues.  A helper that takes no
 // argument proves nothing, and it can mint a Permission for any tag
 // from any translation unit.
@@ -65,14 +62,14 @@ namespace fixy {
 // foundation/permissions/Permission.h, beside the relation that reads them.
 // A shard has to say which split cut it.  Two splits are two names, so
 // their shards are two types, and a Record that takes one shard from each
-// does not satisfy recombine.  The receipt alone cannot say this: nothing
+// does not satisfy the rebuild.  The receipt alone cannot say this: nothing
 // in a Record of shards would contradict it.
 using ::foundation::permissions::Slice;
 using ::foundation::permissions::Unsplit;
 
 namespace detail {
 
-// The one door to a disjointness receipt.  Only mint_split holds it.
+// The one door to a disjointness receipt.  Only the private split holds it.
 struct split_mint_t {};
 
 // The door of the frame door of a split (split_in below) to the private split
@@ -96,42 +93,21 @@ struct SplitInDoor;
 }  // namespace detail
 
 // The receipt a split writes: these shards came from one split of one
-// region.  mint_split hands it back beside the shards, and recombine
-// consumes both, so holding the shards is not by itself authority to
-// rebuild the whole.  It carries no bytes: the proof is the type.
+// region.  The private split gives it beside the shards, and the rebuild
+// of split_in consumes both.  It carries no bytes: the proof is the type.
+// The receipt has no public constructor and no copy, and its type names
+// the tag, the brand of the region that was split, the arity and the name
+// of the split.
 //
-// What the receipt catches.
-//
-//   A rebuild from shards nobody split.  Without a receipt, a caller
-//   who held shards could assemble a Record and get a whole.  The
-//   receipt has no public constructor, so a Record alone does not reach
-//   recombine.
-//
-//   A copied receipt.  The type is move-only, and the copy is deleted
-//   with its reason.  A second move of one receipt compiles, because a
-//   moved-from receipt is still an object.  The rule use-after-move
-//   (utils/assay/guard/engines/tsast/use_after_move.py) refuses that second
-//   move.  The shards of the first recombine are then empty at a null
-//   base, so the whole that a second recombine rebuilds from them covers
-//   no byte.
-//
-//   A receipt from the wrong split.  The tag, the brand of the region
-//   that was split, the arity and the name of the split site are all
-//   in the type, so a receipt written at another site does not convert
-//   to the one recombine asks for.
-//
-// What the receipt cannot catch, and what catches it instead.  A brand
-// names a mint SITE, not a mint CALL: fact 2 of foundation/Brand.h,
-// measured rather than assumed.  So two regions minted by one statement
-// in a loop are one type, their shards are one type, and their receipts
-// are one type, and a Record that takes shard 0 from the first and shard
-// 1 from the second is well typed here.  Every region on the erased
-// brand is also one type.  A borrow checker refuses the mix because it
-// reasons about the flow of one program point to another, and a
-// template argument does not.  recombine therefore checks at run time
-// that each shard starts where the one before it ends, and a mix
-// aborts.  The rebuilt region never covers storage that no consumed
-// shard owned.
+// A brand names a mint SITE, not a mint CALL: fact 2 of foundation/Brand.h,
+// measured rather than assumed.  So two regions minted by one statement in
+// a loop are one type.  split_in names each split with the scope brand of
+// its call, so the shards of two splits are two types, also for two
+// regions of one site, and a body that gives back a shard of another split
+// does not compile.  The rule brand-escape keeps each shard in the frame of
+// its door.  So the rebuild needs no run-time check that each shard starts
+// where the one before it ends, and a build with the test oracles holds
+// that check as an oracle.
 // The claims the carriers in this header make that no lattice grades.
 // foundation/diag/RowHash.h folds each identity, so every carrier here
 // takes a cache slot of its own rather than the zero a bare payload has.
@@ -146,7 +122,7 @@ struct disjoint;
 template <typename T, typename Tag, typename Brand>
 class OwnedRegion;
 
-// A receipt is a linear value: recombine is its one door.
+// A receipt is a linear value: the rebuild of split_in is its one door.
 template <typename Tag, typename Brand, typename SplitName, std::size_t N>
 class [[nodiscard]][[= ::foundation::linear::linear{}]] Disjoint {
     static_assert(N > 0, "Disjoint: a split of zero shards proves nothing.");
@@ -172,7 +148,7 @@ private:
     // that did not happen.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    // The door.  mint_split holds the key; nothing else does.
+    // The door.  The private split holds the key, and nothing else does.
     [[nodiscard]] constexpr explicit Disjoint(detail::split_mint_t) noexcept {}
 
     template <typename U, typename UTag, typename UBrand>
@@ -189,9 +165,8 @@ struct [[nodiscard]] SplitParts {
     Shards shards;
 };
 
-// The return type of mint_split, spelled without an index pack so the
-// mint can be declared before the class it consumes and befriended by
-// it.
+// The parts of a split, spelled without an index pack so the split_in door
+// can name them before the class it consumes.
 template <typename T, typename Tag, typename Brand, typename SplitName, typename Seq>
 struct split_parts_for_;
 
@@ -204,22 +179,6 @@ struct split_parts_for_<T, Tag, Brand, SplitName, std::index_sequence<Is...>> {
 
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t N>
 using split_parts_t = typename split_parts_for_<T, Tag, Brand, SplitName, std::make_index_sequence<N>>::type;
-
-// The split: it consumes the whole and issues the shards beside the
-// receipt that recombines them.
-//
-// It is a free function rather than a member because the name of the
-// split is a lambda in a defaulted trailing template parameter, and
-// measured on this compiler such a default inside a member of a class
-// template yields one closure for the class rather than one per call
-// site.  A free function template gives each call site its own name,
-// which is the whole point of the name.  Everything else about the
-// shape follows the mint pattern: the pack before SplitName absorbs
-// whatever a caller writes, so the name cannot be spelled.
-template <std::size_t N, typename... Never, typename T, typename Tag, typename Brand,
-          typename SplitName = CRUCIBLE_FRESH_BRAND>
-    requires(N > 0 && std::is_object_v<T>)
-[[nodiscard]] split_parts_t<T, Tag, Brand, SplitName, N> mint_split(OwnedRegion<T, Tag, Brand>&& region) noexcept;
 
 // What adopt reads of an allocator is one member template:
 // alloc_array<T>(token, count) returning the View<T> of count elements.  The
@@ -298,8 +257,8 @@ struct RegionRunState {
 
 }  // namespace detail::owner
 
-// A region is linear (foundation/Linear.h).  Its doors are the split,
-// recombine, the shared door of fixy/SharedRegion.h and release().  The core
+// A region is linear (foundation/Linear.h).  Its doors are the frame door
+// split_in, the shared door of fixy/SharedRegion.h and release().  The core
 // of foundation/core/Owner.h holds its run, so each View of the region comes
 // through the key of an owner on the core.
 template <typename T, typename Tag, typename Brand>
@@ -359,10 +318,10 @@ public:
         delete("OwnedRegion owns a Permission — assignment would overwrite the linear token");
 
     // Each door that consumes a region takes its base and its count, so
-    // the consumed region is empty.  A shard that a caller moves out of a
-    // Record therefore covers no byte of the whole that recombine rebuilds,
-    // and recombine aborts on the Record.  The use-after-move guard sees a
-    // moved name, but not a moved part of a Record.
+    // the consumed region is empty.  A body of split_in that moves a shard
+    // out of its Record leaves an empty shard there.  The rules
+    // use-after-move and must-consume refuse the body, and a build with the
+    // test oracles ends the process at the rebuild.
     [[nodiscard]] constexpr OwnedRegion(OwnedRegion&&) noexcept = default;
     // An assignment would write over the Permission of the target, and the
     // move assignment of a Permission does nothing, so the token of the old
@@ -407,7 +366,7 @@ public:
     // door gives a View that writes the elements of a region: with_mut below,
     // and the runner of mint_parallel_for (fixy/concurrent/Spawn.h), which
     // lends each body the run of its shard.  Each mint of a region gives a
-    // checked base and count, and a split and a recombine keep the two inside
+    // checked base and count, and a split and its rebuild keep the two inside
     // that run, so the View takes the key of an owner on the core with no
     // check.
     [[nodiscard]] friend constexpr ::foundation::core::View<T>
@@ -423,50 +382,28 @@ public:
     friend constexpr ::foundation::core::View<U const>
     mint_borrowed(OwnedRegion<U, UTag, UBrand> const& region) noexcept;
 
-    // The split is mint_split, declared above.  It reaches the private
-    // partition through this friendship, so the only way to a shard is
-    // through a call that also writes the receipt.
-    template <std::size_t UN, typename... UNever, typename U, typename UTag, typename UBrand, typename USplitName>
-        requires(UN > 0 && std::is_object_v<U>)
-    friend split_parts_t<U, UTag, UBrand, USplitName, UN> mint_split(OwnedRegion<U, UTag, UBrand>&& region) noexcept;
-
-    // The inverse of split_into.  The receipt and every shard are
-    // surrendered here, and the shards' Slice permissions are combined
-    // back into the parent's.  mint_permission_combine_n checks that the
-    // shard tags are the full set of one split (SlicesOf) and that every shard
-    // carries this region's brand; the receipt adds what the shards
-    // cannot say, which is that one split produced them and that this
-    // rebuild is the only one that split authorizes.
-    //
-    // This is the only way to recover a parent permission after a split.
-    // There is deliberately no nullary rebuild.  One that took no
-    // argument would prove nothing, and it could mint a Permission for
-    // any tag from any translation unit.  The door ends the receipt and takes
-    // the permission out of each shard, so it carries the mark detach_door:
-    // the rule must-consume of the quarantine plugin reads the call as the
-    // end of each linear value that it takes.
-    template <typename SplitName, std::size_t... Is>
-    [[= ::foundation::linear::detach_door{}]] [[nodiscard]] static OwnedRegion
-        recombine(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
-                  ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
-                      shards) noexcept {
-        return rebuild_<true>(std::move(witness), std::move(shards));
-    }
-
 private:
     friend struct detail::SplitInDoor;
 
-    // The body of recombine.  IsChainChecked tells whether each build checks
-    // that each shard starts where the one before it ends.  The frame door
-    // split_in gives its body the shards of its own split, and no route moves
-    // a shard of another split into the Record that the body gives back, so
-    // that door holds the chain as an oracle of the test builds.
-    template <bool IsChainChecked, typename SplitName, std::size_t... Is>
+    // The inverse of the split, which only split_in reaches.  The receipt
+    // and every shard are surrendered here, and the Slice permissions of the
+    // shards are combined back into the parent's.
+    // mint_permission_combine_n checks that the shard tags are the full set
+    // of one split (SlicesOf) and that every shard carries the brand of this
+    // region.  The receipt adds that one split produced them.  The frame
+    // door split_in gives its body the shards of its own split, and no route
+    // moves a shard of another split into the Record that the body gives
+    // back, so the chain of the shards is an oracle of the test builds.  The
+    // door ends the receipt and takes the permission out of each shard, so
+    // it carries the mark detach_door: the rule must-consume of the
+    // quarantine plugin reads the call as the end of each linear value that
+    // it takes.
+    template <typename SplitName, std::size_t... Is>
     [[= ::foundation::linear::detach_door{}]] [[nodiscard]] static OwnedRegion
         rebuild_(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
                  ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
                      shards) noexcept {
-        static_assert(sizeof...(Is) > 0, "recombine() needs at least one shard.");
+        static_assert(sizeof...(Is) > 0, "a rebuild needs at least one shard.");
         // The receipt is spent by being taken by rvalue and named here.
         // It carries no bytes, so there is nothing else to consume.
         [[maybe_unused]] Disjoint<Tag, Brand, SplitName, sizeof...(Is)> spent{std::move(witness)};
@@ -476,13 +413,11 @@ private:
         std::array<T*, sizeof...(Is)> const bases{taken[Is].base...};
         std::array<std::size_t, sizeof...(Is)> const counts{taken[Is].count...};
         // Shard 0 starts at offset 0, so its base is the whole's base.
-        // Each shard must start where the one before it ends.  Two regions
-        // split at one site share a brand, so their shards and receipts are
-        // one type, and only their addresses tell them apart.  A shard that
-        // was moved out of the Record is empty at a null base, so it breaks
-        // the chain too.  With the check the rebuilt span is exactly the
-        // storage of the shards that were consumed.  Complexity: one
-        // comparison per shard.
+        // Each shard starts where the one before it ends.  A shard that was
+        // moved out of the Record is empty at a null base, so it breaks the
+        // chain.  The oracle holds the rebuilt span to exactly the storage
+        // of the shards that were consumed.  Complexity: one comparison per
+        // shard.
         T* const base = bases[0];
         T* next = base;
         bool contiguous = true;
@@ -492,7 +427,7 @@ private:
             next = bases[index] + counts[index];
             total += counts[index];
         }
-        if constexpr (IsChainChecked || ::foundation::has_test_oracles) {
+        if constexpr (::foundation::has_test_oracles) {
             CRUCIBLE_FATAL_INVARIANT(contiguous);
         }
         return OwnedRegion{base, total,
@@ -795,10 +730,8 @@ class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
 // each object of static storage duration that holds one: no shard leaves the
 // frame, and no shard of another split enters the Record that the body gives
 // back.  So the door needs no run-time check of the chain of the shards, and
-// the test builds hold it as an oracle.  The returning split mint_split and
-// recombine stay for a caller whose shards cross a frame, such as the bodies
-// of a fork, and recombine checks the chain there in each build.  Complexity:
-// O(N), and the cost of body.
+// the test builds hold it as an oracle.  split_in is the one door of a split
+// and of its rebuild.  Complexity: O(N), and the cost of body.
 
 // The Record of the shards of a split of N parts.
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t N>
@@ -868,8 +801,7 @@ private:
     template <typename T, typename Tag, typename Brand, typename Witness, typename Shards>
     [[= ::foundation::linear::detach_door{}]] [[nodiscard]] static OwnedRegion<T, Tag, Brand>
         rebuild_(Witness&& witness, Shards&& shards) noexcept {
-        return OwnedRegion<T, Tag, Brand>::template rebuild_<false>(static_cast<Witness&&>(witness),
-                                                                    static_cast<Shards&&>(shards));
+        return OwnedRegion<T, Tag, Brand>::rebuild_(static_cast<Witness&&>(witness), static_cast<Shards&&>(shards));
     }
 };
 
@@ -999,16 +931,6 @@ auto with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& 
         Value value = RegionScopeDoor::run(std::move(region), static_cast<Body&&>(body));
         return detail::region_scope_return_t<Body, T, Tag, Fresh, Run>{std::move(value), std::move(held)};
     }
-}
-
-template <std::size_t N, typename... Never, typename T, typename Tag, typename Brand, typename SplitName>
-    requires(N > 0 && std::is_object_v<T>)
-[[nodiscard]] split_parts_t<T, Tag, Brand, SplitName, N> mint_split(OwnedRegion<T, Tag, Brand>&& region) noexcept {
-    static_assert(sizeof...(Never) == 0,
-                  "mint_split<N>(region) takes one template argument. The name of the split follows it and is "
-                  "minted here, because a caller who could spell it could write a receipt for a split it did "
-                  "not perform.");
-    return std::move(region).template split_into_impl_<N, SplitName>(std::make_index_sequence<N>{});
 }
 
 template <typename T, typename Tag, typename Brand>

@@ -37,8 +37,8 @@
 //     in that run.  mint_branded_scope of foundation/core/Branded.h and the
 //     frame doors with_mut of foundation/core/Frame.h are scope mints.
 //
-//     A mint that gives a branded value out, such as to(), the root
-//     permission mint and mint_split, takes CRUCIBLE_FRESH_BRAND.  Two runs
+//     A mint that gives a branded value out, such as to() and the root
+//     permission mint, takes CRUCIBLE_FRESH_BRAND.  Two runs
 //     of its site can give two live values of one brand, as two turns of a
 //     loop that keep their tokens do.  Such a brand tells apart the values
 //     of two sites, and it proves no fact that changes from run to run.  A
@@ -81,9 +81,9 @@
 //     word for an id.  Two splits of two runs of one root site give children
 //     of one brand, and a combine takes a child of each split.  Each caller
 //     of a combine in the product pairs the children of its own split in one
-//     frame (the two fork doors), or compares the addresses of the shards of
-//     its split (recombine of fixy/OwnedRegion.h).  A new caller of a combine
-//     does one of the two.
+//     frame: the two fork doors, and the frame door split_in of
+//     fixy/OwnedRegion.h, whose split takes the scope brand of its call.  A
+//     new caller of a combine does the same.
 //
 // 3.  A brand refuses by identity and a deleted rvalue twin refuses by
 //     value category.  They are two mechanisms for two failures.  The

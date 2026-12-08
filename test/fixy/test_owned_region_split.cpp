@@ -1,6 +1,6 @@
 // Splits of an owned region into shards: the chunk arithmetic for an
 // exact, an uneven and a short region, and the rebuild of the whole
-// through recombine.
+// through the frame door split_in.
 
 #include "owned_region.h"
 
@@ -25,25 +25,31 @@ void test_split_into_chunk_math(TestRunnerCtx const& test) {
             element = position++;
     });
 
-    auto parts = ::fixy::mint_split<8>(std::move(seeded));
-    auto& [s0, s1, s2, s3, s4, s5, s6, s7] = parts.shards;
+    auto whole = ::fixy::split_in<8>(std::move(seeded), [&test](auto shards) noexcept {
+        auto const& s0 = shards.at(::foundation::core::index<0>());
+        auto const& s1 = shards.at(::foundation::core::index<1>());
+        auto const& s3 = shards.at(::foundation::core::index<3>());
+        auto const& s7 = shards.at(::foundation::core::index<7>());
 
-    // 1000 over 8 divides exactly, so every shard is the same size.
-    CRUCIBLE_TEST_ASSERT(test, s0.size() == 125);
-    CRUCIBLE_TEST_ASSERT(test, s1.size() == 125);
-    CRUCIBLE_TEST_ASSERT(test, s7.size() == 125);
+        // 1000 over 8 divides exactly, so every shard is the same size.
+        CRUCIBLE_TEST_ASSERT(test, s0.size() == 125);
+        CRUCIBLE_TEST_ASSERT(test, s1.size() == 125);
+        CRUCIBLE_TEST_ASSERT(test, s7.size() == 125);
 
-    // The shards are views into one buffer, not copies, which is what
-    // reading the seeded indices back at the right offsets shows.
-    CRUCIBLE_TEST_ASSERT(test, s0.cspan()[0] == 0);
-    CRUCIBLE_TEST_ASSERT(test, s0.cspan()[124] == 124);
-    CRUCIBLE_TEST_ASSERT(test, s1.cspan()[0] == 125);
-    CRUCIBLE_TEST_ASSERT(test, s7.cspan()[0] == 875);
-    CRUCIBLE_TEST_ASSERT(test, s7.cspan()[124] == 999);
+        // The shards are views into one buffer, not copies, which is what
+        // reading the seeded indices back at the right offsets shows.
+        CRUCIBLE_TEST_ASSERT(test, s0.cspan()[0] == 0);
+        CRUCIBLE_TEST_ASSERT(test, s0.cspan()[124] == 124);
+        CRUCIBLE_TEST_ASSERT(test, s1.cspan()[0] == 125);
+        CRUCIBLE_TEST_ASSERT(test, s7.cspan()[0] == 875);
+        CRUCIBLE_TEST_ASSERT(test, s7.cspan()[124] == 999);
 
-    // Each shard carries its own slice index in its tag.
-    static_assert(std::remove_cvref_t<decltype(s3)>::tag_type::index == 3);
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(s3)>::tag_type::parent_type, DataA>);
+        // Each shard carries its own slice index in its tag.
+        static_assert(std::remove_cvref_t<decltype(s3)>::tag_type::index == 3);
+        static_assert(std::is_same_v<typename std::remove_cvref_t<decltype(s3)>::tag_type::parent_type, DataA>);
+        return shards;
+    });
+    ::foundation::linear::drop(std::move(whole).release());
 }
 
 void test_split_uneven(TestRunnerCtx const& test) {
@@ -51,20 +57,32 @@ void test_split_uneven(TestRunnerCtx const& test) {
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena, 1001, std::move(perm));
-    ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(region);
+    // Each element holds its own position, so the elements of a shard tell
+    // the range that the split gave it.
+    auto seeded = ::fixy::with_mut(std::move(region), [](auto run) noexcept {
+        std::uint64_t position = 0;
+        for (std::uint64_t& element : run)
+            element = position++;
+    });
 
-    auto parts = ::fixy::mint_split<8>(std::move(region));
-    auto& [s0, s1, s2, s3, s4, s5, s6, s7] = parts.shards;
+    auto whole = ::fixy::split_in<8>(std::move(seeded), [&test](auto shards) noexcept {
+        auto const& s0 = shards.at(::foundation::core::index<0>());
+        auto const& s1 = shards.at(::foundation::core::index<1>());
+        auto const& s6 = shards.at(::foundation::core::index<6>());
+        auto const& s7 = shards.at(::foundation::core::index<7>());
 
-    // 1001 over 8 leaves a remainder of one, so the first shard takes one
-    // element more than the 125 that each other shard takes.
-    CRUCIBLE_TEST_ASSERT(test, s0.size() == 126);
-    CRUCIBLE_TEST_ASSERT(test, s1.size() == 125);
-    CRUCIBLE_TEST_ASSERT(test, s6.size() == 125);
-    CRUCIBLE_TEST_ASSERT(test, s7.size() == 125);
-    CRUCIBLE_TEST_ASSERT(test, starts_at(all, s0, 0));
-    CRUCIBLE_TEST_ASSERT(test, starts_at(all, s1, 126));
-    CRUCIBLE_TEST_ASSERT(test, starts_at(all, s7, 1001 - 125));
+        // 1001 over 8 leaves a remainder of one, so the first shard takes one
+        // element more than the 125 that each other shard takes.
+        CRUCIBLE_TEST_ASSERT(test, s0.size() == 126);
+        CRUCIBLE_TEST_ASSERT(test, s1.size() == 125);
+        CRUCIBLE_TEST_ASSERT(test, s6.size() == 125);
+        CRUCIBLE_TEST_ASSERT(test, s7.size() == 125);
+        CRUCIBLE_TEST_ASSERT(test, holds_positions_from(s0, 0));
+        CRUCIBLE_TEST_ASSERT(test, holds_positions_from(s1, 126));
+        CRUCIBLE_TEST_ASSERT(test, holds_positions_from(s7, 1001 - 125));
+        return shards;
+    });
+    ::foundation::linear::drop(std::move(whole).release());
 }
 
 void test_split_smaller_than_n(TestRunnerCtx const& test) {
@@ -72,23 +90,34 @@ void test_split_smaller_than_n(TestRunnerCtx const& test) {
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena, 5, std::move(perm));
-    ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(region);
+    auto seeded = ::fixy::with_mut(std::move(region), [](auto run) noexcept {
+        std::uint64_t position = 0;
+        for (std::uint64_t& element : run)
+            element = position++;
+    });
 
-    auto parts = ::fixy::mint_split<8>(std::move(region));
-    auto& [s0, s1, s2, s3, s4, s5, s6, s7] = parts.shards;
+    auto whole = ::fixy::split_in<8>(std::move(seeded), [&test](auto shards) noexcept {
+        auto const& s0 = shards.at(::foundation::core::index<0>());
+        auto const& s4 = shards.at(::foundation::core::index<4>());
+        auto const& s5 = shards.at(::foundation::core::index<5>());
+        auto const& s6 = shards.at(::foundation::core::index<6>());
+        auto const& s7 = shards.at(::foundation::core::index<7>());
 
-    // With fewer elements than shards, each of the first five shards takes
-    // one element.  The last three are empty, and each starts at the end
-    // of the region, not past it.
-    CRUCIBLE_TEST_ASSERT(test, s0.size() == 1);
-    CRUCIBLE_TEST_ASSERT(test, s4.size() == 1);
-    CRUCIBLE_TEST_ASSERT(test, s5.size() == 0);
-    CRUCIBLE_TEST_ASSERT(test, s6.size() == 0);
-    CRUCIBLE_TEST_ASSERT(test, s7.size() == 0);
-    CRUCIBLE_TEST_ASSERT(test, s5.empty());
-    CRUCIBLE_TEST_ASSERT(test, starts_at(all, s0, 0));
-    CRUCIBLE_TEST_ASSERT(test, starts_at(all, s5, 5));
-    CRUCIBLE_TEST_ASSERT(test, starts_at(all, s7, 5));
+        // With fewer elements than shards, each of the first five shards takes
+        // one element, and the last three are empty.  The check file of
+        // fixy/OwnedRegion.h proves that each empty shard starts at the end of
+        // the region, not past it.
+        CRUCIBLE_TEST_ASSERT(test, s0.size() == 1);
+        CRUCIBLE_TEST_ASSERT(test, s4.size() == 1);
+        CRUCIBLE_TEST_ASSERT(test, s5.size() == 0);
+        CRUCIBLE_TEST_ASSERT(test, s6.size() == 0);
+        CRUCIBLE_TEST_ASSERT(test, s7.size() == 0);
+        CRUCIBLE_TEST_ASSERT(test, s5.empty());
+        CRUCIBLE_TEST_ASSERT(test, holds_positions_from(s0, 0));
+        CRUCIBLE_TEST_ASSERT(test, holds_positions_from(s4, 4));
+        return shards;
+    });
+    ::foundation::linear::drop(std::move(whole).release());
 }
 
 // One shard of 800 elements in 8 shards: it holds the 100 positions of the
@@ -101,7 +130,7 @@ void check_slice_range(TestRunnerCtx const& test, Shard const& shard) {
 }
 
 // The join, spelled out once: every shard holds the positions of its own
-// range, and the shards are then surrendered to recombine, which folds their
+// range, and the body gives the shards back to split_in, which folds their
 // Slice permissions back into the parent's.  The scan of the shards shows
 // both that no two shards hold one element and that each element is in a
 // shard.
@@ -123,17 +152,15 @@ void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test) {
     ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(seeded);
     const std::size_t count = seeded.size();
 
-    auto parts = ::fixy::mint_split<8>(std::move(seeded));
-    [&test, &parts]<std::size_t... Is>(std::index_sequence<Is...>) {
-        (check_slice_range(test, parts.shards.at(::foundation::core::index<Is>())), ...);
-    }(std::make_index_sequence<8>{});
+    auto recombined = ::fixy::split_in<8>(std::move(seeded), [&test](auto shards) noexcept {
+        [&test, &shards]<std::size_t... Is>(std::index_sequence<Is...>) {
+            (check_slice_range(test, shards.at(::foundation::core::index<Is>())), ...);
+        }(std::make_index_sequence<8>{});
+        return shards;
+    });
 
-    // The receipt the split wrote is surrendered beside the shards, and
-    // it is what tells recombine that one split produced them.
-    auto recombined = Whole::recombine(std::move(parts.witness), std::move(parts.shards));
-
-    // recombine derives both from the shards rather than being told, so
-    // check it recovered the extent the split started from.
+    // The rebuild derives the base and the count from the shards rather than
+    // being told, so check it recovered the extent the split started from.
     CRUCIBLE_TEST_ASSERT(test, starts_at(all, recombined, 0));
     CRUCIBLE_TEST_ASSERT(test, recombined.size() == count);
     CRUCIBLE_TEST_ASSERT(test, recombined.size() == N);

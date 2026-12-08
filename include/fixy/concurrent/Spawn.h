@@ -30,9 +30,10 @@
 //     door of a body reaches the run of a shard beside its ViewMut.  The
 //     ViewMut of shard I carries the tag of shard I as its brand, so the
 //     ViewMuts of two shards name two brands, and their runs do not overlap.
-//     The shards are recombined, not rebuilt.  A rebuild has to consume the
-//     thing it reissues, so no helper mints a parent Permission from nothing.
-//     recombine consumes each shard to reissue the parent.
+//     The runner splits the region with the frame door split_in of
+//     fixy/OwnedRegion.h, and the door rebuilds the parent from the shards
+//     that its body gives back.  A rebuild has to consume the thing it
+//     reissues, so no helper mints a parent Permission from nothing.
 //
 //     A body keeps no run of a shard through a capture (rule 9 of
 //     foundation/Closure.h), so the caller holds no second writer after the
@@ -1147,7 +1148,8 @@ for_each_grain_range(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, ::fo
 // shard whose index is its own modulo `threads`.  Each shard then has
 // exactly one thread.  The door of fixy/os/ThreadTasks.h starts the threads
 // and joins every one before it returns, so every body has returned before
-// the member does and the Record of the shards is whole again for recombine.
+// the member does and the Record of the shards is whole again for the rebuild
+// of split_in.
 //
 // Starting threads is the work of the mint, so only the mint may reach it.
 // The members are private and static, the two mints are the only friends,
@@ -1425,23 +1427,36 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         check_body_<T, Body>();
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
-        auto parts = ::fixy::mint_split<N>(std::move(region));
-        using Shards = decltype(parts.shards);
         using Runs = std::remove_cvref_t<decltype(runs)>;
-        bool const have_workers_run =
-            run_on_workers_<Coupling, N, choose_shard_work_<Shards, Runs, Body>(std::make_index_sequence<N>{})>(
-                ctx, budget, shard_loop_<Shards, Runs, Body>{&parts.shards, &runs, &body}, options,
-                "mint_parallel_for: no worker of the shards started.  The shards wait on each other, so they cannot "
-                "run one after another on the calling thread");
-        if (!have_workers_run) {
-            run_inline_(parts.shards, runs, body, std::make_index_sequence<N>{});
+        // The assertions of check_elements_ and check_body_ are the one refusal
+        // of an element that two shards could share and of a body that keeps a
+        // borrow, so the split stays out of such a build.
+        if constexpr (!detail::is_shard_element_(^^T)
+                      || !::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for")
+                              .is_admitted()) {
+            return std::move(region);
+        } else {
+            // Design note 3: the frame door of the split gives the body the
+            // shards of its own split, and it rebuilds the parent from the
+            // shards that the body gives back.  The workers end before the body
+            // returns, so each shard is back in the Record of the body.  The
+            // body states its result, so the gate of the door reads no line of
+            // it, and a refusal of the body comes from its own assertion.
+            return ::fixy::split_in<N>(
+                std::move(region), [&ctx, budget, &runs, &body, &options](auto shards) noexcept -> decltype(shards) {
+                    using Shards = decltype(shards);
+                    bool const have_workers_run =
+                        run_on_workers_<Coupling, N,
+                                        choose_shard_work_<Shards, Runs, Body>(std::make_index_sequence<N>{})>(
+                            ctx, budget, shard_loop_<Shards, Runs, Body>{&shards, &runs, &body}, options,
+                            "mint_parallel_for: no worker of the shards started.  The shards wait on each other, so "
+                            "they cannot run one after another on the calling thread");
+                    if (!have_workers_run) {
+                        run_inline_(shards, runs, body, std::make_index_sequence<N>{});
+                    }
+                    return shards;
+                });
         }
-
-        // Design note 3: every shard is surrendered here, and their Slice
-        // permissions are what reissue the parent's.  The receipt the split
-        // wrote is surrendered with them, so this rebuild is the one that
-        // split authorized and there is no second one.
-        return ::fixy::OwnedRegion<T, Whole, Brand>::recombine(std::move(parts.witness), std::move(parts.shards));
     }
 
     // The rule of the cuts of the ranges of a loop over grains grains, with

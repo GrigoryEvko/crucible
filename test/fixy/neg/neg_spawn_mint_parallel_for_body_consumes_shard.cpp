@@ -1,7 +1,7 @@
 // A design note of fixy/concurrent/Spawn.h: the runner of mint_parallel_for
 // is the frame door of each shard.  A body gets the ViewMut of the elements
 // of its shard and the place of the shard, and no body names a region.
-// recombine consumes every shard to reissue the parent's Permission, so a
+// The rebuild of split_in consumes every shard to reissue the parent's Permission, so a
 // body that took the shard by rvalue and consumed it would leave the parent
 // to a helper that mints a Permission from nothing.
 //
@@ -30,7 +30,7 @@ using RegionBrand = ::foundation::brand::DefaultBrand;
 }  // namespace
 
 static_assert(fixy::spawn::CtxFitsParallelFor<2, BgCtx, int, RegionWhole, RegionBrand, ConsumingBody>,
-              "a body that consumes its shard must be refused: recombine needs every shard back to reissue "
+              "a body that consumes its shard must be refused: the rebuild needs every shard back to reissue "
               "the parent Permission, and no helper rebuilds the parent from nothing");
 
 int main() { return 0; }
