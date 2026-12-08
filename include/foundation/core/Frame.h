@@ -197,7 +197,8 @@
 // Erased object
 //   A pointer to void names no class.  An ErasedAddress and a CallRef of
 //   foundation/core/CallRef.h hold one, and they give the object behind it
-//   back with no cast: restore<T>() gives it as a typed object, and the call of
+//   back with no cast: detail::restore_erased_<T>() gives it as a typed
+//   object, and the call of
 //   a CallRef runs it.  The walk of the gate reads nothing behind such a
 //   pointer.  So a body that captures one can reach the owner of its frame, and
 //   so can a body whose door lends it one as the element of the owner.  A door

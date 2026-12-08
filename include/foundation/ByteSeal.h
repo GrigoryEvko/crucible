@@ -59,8 +59,9 @@ struct free_door final {};
 // address of an object, mint_erased_address of foundation/core/CallRef.h.
 // The quarantine plugin reads the conversion of each parameter of a marked
 // function to a pointer to void as no view of bytes (the byte views),
-// because the erased address keeps that pointer private and gives the
-// object back only as a reference to its own type.  The plugin reads the
+// because the erased address keeps that pointer private, and only a door of
+// detail gives the object back, as a reference to the type that its holder
+// erased.  The rule owners refuses each use of that door outside the base.  The plugin reads the
 // mark only on a declaration in a base file.
 struct erasure_door final {};
 

@@ -31,7 +31,7 @@ int main() {
     words.with_element(
         3,
         [hidden](std::uint32_t& slot) noexcept {
-            hidden.restore<decltype(reopen)>()();
+            ::foundation::core::detail::restore_erased_<decltype(reopen)>(hidden)();
             slot = 1;
         },
         [] noexcept {});

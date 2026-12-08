@@ -42,5 +42,5 @@ int main() {
     // The assignment ends the old storage of the run.  Then the kept address
     // names freed storage.
     run = fc::mint_heap_array(allocation(), fc::ElementCount{8}, 2);
-    return kept_holder.address.restore<int>();
+    return ::foundation::core::detail::restore_erased_<int>(kept_holder.address);
 }

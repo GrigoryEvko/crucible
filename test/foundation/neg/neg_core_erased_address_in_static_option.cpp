@@ -40,5 +40,5 @@ int main() {
     // names freed storage.
     run = fc::mint_heap_array(allocation(), fc::ElementCount{8}, 2);
     fc::Option<fc::ErasedAddress> taken = kept_option;
-    return std::move(taken).expect("the body kept an address").restore<int>();
+    return ::foundation::core::detail::restore_erased_<int>(std::move(taken).expect("the body kept an address"));
 }

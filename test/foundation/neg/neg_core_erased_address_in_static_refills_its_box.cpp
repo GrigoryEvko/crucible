@@ -30,7 +30,8 @@ struct Element {
     Element(Element const&) = delete("one element");
     Element& operator=(Element const&) = delete("one element");
     ~Element() {
-        if (is_armed) kept_box().restore<fc::Box<Element>>() = fc::mint_box<Element>(allocation(), false);
+        if (is_armed)
+            fc::detail::restore_erased_<fc::Box<Element>>(kept_box()) = fc::mint_box<Element>(allocation(), false);
     }
 };
 

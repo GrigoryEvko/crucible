@@ -42,7 +42,7 @@ int main() {
     int total = 0;
     static fc::ErasedAddress kept_table = fc::mint_erased_address(table);
     table.map.for_each_value([](int& value) noexcept {
-        kept_table.restore<Table>().refill();
+        ::foundation::core::detail::restore_erased_<Table>(kept_table).refill();
         value += 1;
     });
     table.map.for_each_value([&total](int const& value) noexcept { total += value; });

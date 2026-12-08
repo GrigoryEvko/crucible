@@ -24,7 +24,7 @@ int main() {
     auto reopen = [&words]() noexcept { words.with_element(core::index<0>(), [](int& again) noexcept { again = 2; }); };
     core::ErasedAddress const hidden = core::mint_erased_address(reopen);
     words.with_element(core::index<0>(), [hidden](int& element) noexcept {
-        hidden.restore<decltype(reopen)>()();
+        ::foundation::core::detail::restore_erased_<decltype(reopen)>(hidden)();
         element = 1;
     });
     return words.read(core::index<0>());

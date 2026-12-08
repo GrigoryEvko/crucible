@@ -38,7 +38,7 @@ int main() {
     ReachOf reach{holder};
     static fc::ErasedAddress kept_reach = fc::mint_erased_address(reach);
     holder.with_mut([](auto outer) noexcept {
-        ReachOf& reached = kept_reach.restore<ReachOf>();
+        ReachOf& reached = fc::detail::restore_erased_<ReachOf>(kept_reach);
         auto outer_part = fc::take_window<63>(std::move(outer), 0).expect("the window fits");
         reached.holder.with_mut([&outer_part](auto inner) noexcept {
             auto inner_part = fc::take_window<63>(std::move(inner), 1).expect("the window fits");

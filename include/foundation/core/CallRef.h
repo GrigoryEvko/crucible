@@ -137,21 +137,33 @@ template <class T>
     requires ErasableObject<T>
 [[= erasure_door{}]] [[nodiscard]] constexpr ErasedAddress mint_erased_address(T& object) noexcept;
 
+namespace detail {
+
+template <class T>
+    requires ErasableObject<T>
+[[nodiscard]] constexpr T& restore_erased_(ErasedAddress address) noexcept;
+
+}  // namespace detail
+
 // Erased address
 //   The address of an object whose type a holder erases: the callable of a
 //   CallRef, or the frame of a task of a thread.  The address is private.
-//   Only mint_erased_address builds one from an object, and only restore<T>()
-//   reads it back, as a reference to an object of the type T.  So the holder
-//   keeps no pointer to void that can write the object: a copy of bytes,
-//   read() and recv() take no erased address.  The quarantine plugin reads
-//   the conversion in the mint as no view of bytes (the mark erasure_door of
-//   foundation/ByteSeal.h), and it refuses each other view of the bytes of a
-//   type that holds the tag of a sum.
+//   Only mint_erased_address builds one from an object, and only
+//   detail::restore_erased_<T>(address) reads it back, as a reference to an
+//   object of the type T.  So the holder keeps no pointer to void that can
+//   write the object: a copy of bytes, read() and recv() take no erased
+//   address.  The quarantine plugin reads the conversion in the mint as no
+//   view of bytes (the mark erasure_door of foundation/ByteSeal.h), and it
+//   refuses each other view of the bytes of a type that holds the tag of a
+//   sum.
 //
-//   The holder calls restore<T>() only with the type that it erased, in the
-//   thunk of that type, as a cast back of a pointer to void does.  A different
-//   type, or a restore of the empty address that the default constructor
-//   gives, is undefined.  The seal refuses std::bit_cast and a lifetime start
+//   The read back names no type of its own, so it reads the address as any
+//   type that the caller names.  A holder of the base calls it only with the
+//   type that it erased, in the thunk of that type, as a cast back of a
+//   pointer to void does.  A different type, or a read back of the empty
+//   address that the default constructor gives, is undefined.  So the read
+//   back is a door of detail, and the rule owners refuses each use of it
+//   outside the base.  The seal refuses std::bit_cast and a lifetime start
 //   over bytes, so no address comes from bytes, and the ABI still passes the
 //   address in one register.
 //
@@ -178,17 +190,14 @@ class [[nodiscard]][[= ::foundation::transfer::refers{}]] ErasedAddress final {
         requires ErasableObject<T>
     friend constexpr ErasedAddress mint_erased_address(T& object) noexcept;
 
+    template <class T>
+        requires ErasableObject<T>
+    friend constexpr T& detail::restore_erased_(ErasedAddress address) noexcept;
+
 public:
     // The empty address, of a holder that holds no object, such as a CallRef
     // of a function.
     constexpr ErasedAddress() noexcept = default;
-
-    // The object at the address, as the type T that the holder erased.
-    template <class T>
-        requires ErasableObject<T>
-    [[nodiscard]] constexpr T& restore() const noexcept {
-        return *static_cast<T*>(address_);
-    }
 };
 
 // The erased address of an object that a name holds.
@@ -197,6 +206,19 @@ template <class T>
 [[= erasure_door{}]] [[nodiscard]] constexpr ErasedAddress mint_erased_address(T& object) noexcept {
     return ErasedAddress{static_cast<void*>(__builtin_addressof(object))};
 }
+
+namespace detail {
+
+// The object at the address, as the type T that the holder erased (the
+// erased address).  Only a holder of the base calls it, in the thunk of the
+// type that it erased.
+template <class T>
+    requires ErasableObject<T>
+[[nodiscard]] constexpr T& restore_erased_(ErasedAddress address) noexcept {
+    return *static_cast<T*>(address.address_);
+}
+
+}  // namespace detail
 
 template <class Signature>
 class CallRef;
@@ -274,9 +296,9 @@ private:
     template <class F>
     static constexpr R call_object_(ErasedAddress object, Args&&... args) noexcept {
         if constexpr (__is_same(R, void)) {
-            static_cast<void>(object.restore<F>()(static_cast<Args&&>(args)...));
+            static_cast<void>(detail::restore_erased_<F>(object)(static_cast<Args&&>(args)...));
         } else {
-            return object.restore<F>()(static_cast<Args&&>(args)...);
+            return detail::restore_erased_<F>(object)(static_cast<Args&&>(args)...);
         }
     }
 
@@ -292,9 +314,9 @@ private:
     template <auto Member, class T>
     static constexpr R call_member_(ErasedAddress object, Args&&... args) noexcept {
         if constexpr (__is_same(R, void)) {
-            static_cast<void>((object.restore<T>().*Member)(static_cast<Args&&>(args)...));
+            static_cast<void>((detail::restore_erased_<T>(object).*Member)(static_cast<Args&&>(args)...));
         } else {
-            return (object.restore<T>().*Member)(static_cast<Args&&>(args)...);
+            return (detail::restore_erased_<T>(object).*Member)(static_cast<Args&&>(args)...);
         }
     }
 

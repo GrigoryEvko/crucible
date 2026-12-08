@@ -585,10 +585,11 @@ template <typename Ctx, typename Body>
 [[= ::foundation::linear::moves_own_storage{}]] void
     run_joined_body_(::foundation::core::ErasedAddress frame) noexcept {
     using Value = joined_result_t_<Ctx, Body>;
-    joined_body_ const& joined = frame.restore<joined_body_>();
-    joined.value.restore<::foundation::core::Option<Value>>() =
+    joined_body_ const& joined = ::foundation::core::detail::restore_erased_<joined_body_>(frame);
+    ::foundation::core::detail::restore_erased_<::foundation::core::Option<Value>>(joined.value) =
         ::foundation::core::Option<Value>::some(call_joined_body_<Ctx, Body>(
-            std::move(joined.body.restore<FrameSlot<Body>>()).take(), *static_cast<Ctx const*>(joined.ctx)));
+            std::move(::foundation::core::detail::restore_erased_<FrameSlot<Body>>(joined.body)).take(),
+            *static_cast<Ctx const*>(joined.ctx)));
 }
 
 // Registers hook for the child of each fork (the fork hook).  The error is
@@ -874,7 +875,8 @@ struct beside_each_frame_ {
 
 template <typename Body>
 void run_beside_each_body_(::foundation::core::ErasedAddress frame) noexcept {
-    beside_each_frame_<Body> const& source = frame.restore<beside_each_frame_<Body>>();
+    beside_each_frame_<Body> const& source =
+        ::foundation::core::detail::restore_erased_<beside_each_frame_<Body>>(frame);
     ::foundation::linear::call_lent(*source.body, source.index);
 }
 

@@ -126,8 +126,8 @@ constexpr ::foundation::core::ErasedAddress static_count_address =
 
 // The const static address gives the static object back.
 void test_static_address_of_static_object() {
-    CRUCIBLE_FATAL_INVARIANT(static_count_address.restore<int>() == 11);
-    static_count_address.restore<int>() = 12;
+    CRUCIBLE_FATAL_INVARIANT(::foundation::core::detail::restore_erased_<int>(static_count_address) == 11);
+    ::foundation::core::detail::restore_erased_<int>(static_count_address) = 12;
     CRUCIBLE_FATAL_INVARIANT(static_count == 12);
 }
 

@@ -1341,7 +1341,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // place of the worker in its frame.
     template <typename Loop, auto Work>
     static void enter_worker_(::foundation::core::ErasedAddress frame) noexcept {
-        Work(frame.restore<worker_frame_<Loop>>());
+        Work(::foundation::core::detail::restore_erased_<worker_frame_<Loop>>(frame));
     }
 
     // Starts `threads` workers of a loop of Parts parts with the options, and

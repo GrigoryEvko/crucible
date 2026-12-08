@@ -12,5 +12,5 @@
 int main() {
     int const count = 3;
     ::foundation::core::ErasedAddress const address = ::foundation::core::mint_erased_address(count);
-    return address.restore<int>();
+    return ::foundation::core::detail::restore_erased_<int>(address);
 }

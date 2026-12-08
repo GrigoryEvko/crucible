@@ -28,7 +28,7 @@ int main() {
     auto reopen = [&table]() noexcept { table.replace(mint_storage()); };
     table.fill(core::mint_erased_address(reopen));
     table.with_masked(3, [](core::ErasedAddress& slot) noexcept {
-        slot.restore<decltype(reopen)>()();
+        ::foundation::core::detail::restore_erased_<decltype(reopen)>(slot)();
         slot = core::ErasedAddress{};
     });
     return static_cast<int>(table.size());

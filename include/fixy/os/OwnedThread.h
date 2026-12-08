@@ -213,7 +213,7 @@ public:
     // the once door calls it one time as an rvalue and ends it (the frame).
     // A body that moves storage: only the owned thread empties its frame.
     [[= ::foundation::linear::moves_own_storage{}]] static void run(::foundation::core::ErasedAddress frame) noexcept {
-        Body body{static_cast<Body&&>(frame.restore<owned_frame_>().body_)};
+        Body body{static_cast<Body&&>(::foundation::core::detail::restore_erased_<owned_frame_>(frame).body_)};
         static_cast<void>(::foundation::linear::call_once(static_cast<Body&&>(body)));
     }
 
@@ -228,7 +228,7 @@ public:
     // after a start that failed.  The frame comes back from the erased
     // address that its task holds, as in run.
     static void end(thread_task& task) noexcept {
-        owned_frame_& frame = task.frame.restore<owned_frame_>();
+        owned_frame_& frame = ::foundation::core::detail::restore_erased_<owned_frame_>(task.frame);
         owned_frame_* const storage = __builtin_addressof(frame);
         frame.~owned_frame_();
         ::foundation::core::detail::heap_release_(storage, ::foundation::alloc::Layout::of<owned_frame_>());

@@ -13,5 +13,5 @@
 int main() {
     unsigned char storage = 0;
     ::foundation::core::ErasedAddress const address = ::foundation::core::mint_erased_address(storage);
-    return static_cast<int>(address.restore<int>());
+    return static_cast<int>(::foundation::core::detail::restore_erased_<int>(address));
 }

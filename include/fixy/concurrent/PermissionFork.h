@@ -173,7 +173,7 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
         // that moves storage: only this thread empties the erased frame.
         [[= ::foundation::linear::moves_own_storage{}]] static void
             run(::foundation::core::ErasedAddress frame) noexcept {
-            child_frame_ const& source = frame.restore<child_frame_>();
+            child_frame_ const& source = ::foundation::core::detail::restore_erased_<child_frame_>(frame);
             Body moved_body = std::move(*source.body);
             Ctx const child_ctx = *source.ctx;
             *source.child = ::foundation::permissions::detail::lend_into_(child_ctx, std::move(*source.child),

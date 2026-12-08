@@ -23,7 +23,7 @@ namespace {
 
 [[nodiscard]] int read_first_seen(int& element) noexcept {
     static fc::ErasedAddress kept_first = fc::mint_erased_address(element);
-    return kept_first.restore<int>();
+    return ::foundation::core::detail::restore_erased_<int>(kept_first);
 }
 
 }  // namespace

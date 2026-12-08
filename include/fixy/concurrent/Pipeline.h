@@ -802,7 +802,7 @@ private:
     template <class Stage>
     [[= ::foundation::linear::moves_own_storage{}]] static void
         run_threaded_stage_(::foundation::core::ErasedAddress frame) noexcept {
-        stage_frame_<Stage> const& source = frame.restore<stage_frame_<Stage>>();
+        stage_frame_<Stage> const& source = ::foundation::core::detail::restore_erased_<stage_frame_<Stage>>(frame);
         Stage stage = std::move(*source.stage);
         pin_current_pipeline_thread_(stage.ctx(), source.cpu);
         std::move(stage).run();

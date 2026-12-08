@@ -4411,6 +4411,11 @@ foundation_neg_compile_test(neg_core_call_ref_of_temporary
 foundation_neg_compile_test(neg_core_call_ref_wrong_signature
   "no matching function for call to .foundation::core::CallRef<int\\(int\\) noexcept>::CallRef\\("
   "required for the satisfaction of .CallRefTarget<F, R, Args \\.\\.\\.>.")
+# An erased address has no member that reads it back as a type that the
+# caller names: only the door of detail of the holders of the base does.
+foundation_neg_compile_test(neg_core_erased_address_member_restore
+  ".const class foundation::core::ErasedAddress. has no member named .restore."
+  "error: .const class foundation::core::ErasedAddress. has no member named")
 # The mint of an erased address refuses an object of bytes and a const
 # object, so no erased address names bytes or writes a const object.
 foundation_neg_compile_test(neg_core_erased_address_of_bytes
