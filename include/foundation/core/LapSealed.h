@@ -113,9 +113,11 @@ class LapSealedFrameKeyDoor final : ::foundation::NoObject<LapSealedFrameKeyDoor
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
 };
 
-// The Ref that the door of the next lap gives its body.
+// The Ref that the door of the next lap gives its body.  It has the erased
+// identity, because the trust ladder of crucible/ValidatedOp.h takes the
+// Ref of a sealed entry of each source with one type.
 template <class T>
-using LapRef = Ref<Sealed<T> const>;
+using LapRef = Ref<Sealed<T> const, ::foundation::brand::DefaultBrand>;
 
 // A body of the door of the next lap: it takes the Ref of the lap and the
 // arguments, with no throw.
@@ -224,12 +226,14 @@ public:
         requires std::is_nothrow_default_constructible_v<T>
     = default;
 
-    // The door of the next lap.  Complexity: O(1), and the cost of build and
-    // of body.
+    // The door of the next lap.  It gives the result of body as a value.
+    // Complexity: O(1), and the cost of build and of body.
     template <class Build, class Body, class... Arguments>
         requires LapCall<key_brand, T, Build, Body, Arguments...>
-    constexpr decltype(auto) with_next_lap(Index<N> slot, Build&& build, Body&& body,
-                                           Arguments&... arguments) & noexcept {
+    constexpr auto with_next_lap(Index<N> slot, Build&& build, Body&& body, Arguments&... arguments) & noexcept {
+        // The build goes to the build constructor of a Sealed, which calls it
+        // through call_lent.
+        ::foundation::linear::lend_kept(build);
         Sealed<T> const& lap = start_lap_(slot, static_cast<Build&&>(build));
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), erase_brand(to(lap)), arguments...);
     }

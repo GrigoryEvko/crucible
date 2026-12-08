@@ -51,7 +51,7 @@ static_assert(!LapSlotCount<0> && LapSlotCount<1> && LapSlotCount<(1u << 16)>);
 
 // The door gives its body the Ref of a Sealed, and a result that holds no
 // borrow.
-static_assert(std::same_as<LapRef<int>, Ref<Sealed<int> const>>);
+static_assert(std::same_as<decltype(*std::declval<LapRef<int> const&>()), Sealed<int> const&>);
 static_assert(!HoldsNoBorrow<LapRef<int>>);
 
 // One lap in a constant evaluation: the door ends the first object of the
