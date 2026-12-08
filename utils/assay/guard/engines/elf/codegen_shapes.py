@@ -830,8 +830,8 @@ PROBES: tuple[Probe, ...] = (
         "generation of the slot, its compare with the key, and the load of the value, as the lookup of a raw "
         "generational table with an identity.  The generation of a key is odd and its index is below the used slots "
         "of its map, so neither form tests the low bit or compares the index.  In the default build the family side "
-        "has 15 instructions on its returning paths and the raw form has 14, and the instructions that only the "
-        "family side has hold two branches.  In a release-v3 build each side has 14",
+        "has 14 instructions on its returning paths and the raw form has 13, and the instructions that only the "
+        "family side has hold one branch.  In a release build each side has 13",
         branches=True,
     ),
     Probe(

@@ -800,8 +800,13 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         if (!(key.map_ == this->state_.identity)) {
             return false;
         }
-        std::uint32_t const index = detail::slot_index_of_(key.word_.raw());
-        return detail::slot_generation_of_(key.word_.raw()) == this->state_.generations[index];
+        // The generation of a key came from a Generation, so the compare takes
+        // the width of a Generation.  A compare in 64 bits makes GCC widen
+        // the slot generation through a vector register and spill the
+        // generation of the key to the stack.
+        std::uint64_t const word = key.word_.raw();
+        Generation const held = this->state_.generations[detail::slot_index_of_(word)];
+        return static_cast<Generation>(detail::slot_generation_of_(word)) == held;
     }
 
     // The value of a slot that holds_ or names_value_ admitted.  The map has

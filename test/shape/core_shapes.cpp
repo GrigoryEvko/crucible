@@ -2677,11 +2677,13 @@ struct RawSlotKey final {
 };
 
 [[gnu::used]] std::uint32_t slot_map_get_raw(RawSlots const& map, RawSlotKey key) noexcept {
-    if (key.identity != map.identity) {
+    if (key.identity != map.identity) [[unlikely]] {
         return 0;
     }
     std::uint32_t const index = static_cast<std::uint32_t>(key.word);
-    if ((key.word >> 32) != map.generations[index]) {
+    // A slot holds a 32-bit generation, so the lookup compares the high half
+    // of the key word in 32 bits, as the family does.
+    if (static_cast<std::uint32_t>(key.word >> 32) != map.generations[index]) {
         return 0;
     }
     return map.values[index];
