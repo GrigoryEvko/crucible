@@ -15,8 +15,9 @@ int main() {
     const ::fixy::HotFgCtx foreground = ::foundation::effects::testing::foreground();
     cog::CogIdentity identity{};
     identity.uuid = cog::Uuid{0x1ULL, 0x2ULL};
-    const auto forged = mimic::mint_cog_mimic<cog::CogKind::Gpu>(foreground, identity, cog::GpuTargetCaps{},
-                                                                 cog::OpcodeLatencyTable<cog::CogKind::Gpu>{});
+    const auto forged = mimic::mint_cog_mimic<cog::CogKind::Gpu>(
+        foreground, cog::KindedIdentity<cog::CogKind::Gpu>::check(identity).expect("the identity is a GPU"),
+        cog::GpuTargetCaps{}, cog::OpcodeLatencyTable<cog::CogKind::Gpu>{});
     (void)forged;
     return 0;
 }

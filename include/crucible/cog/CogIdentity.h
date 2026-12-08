@@ -295,4 +295,38 @@ struct CogIdentity {
     return h;
 }
 
+// An identity whose kind is K and whose identifier is not the zero
+// sentinel.  Its one door is check: the discovery fills an identity from the
+// hardware, so the door tests it one time, where a caller binds it to a
+// kind, and a door that takes a KindedIdentity<K> tests neither.  The
+// constructor is private.  The kinded identity borrows the identity, a Ref
+// of 8 bytes, so the identity must outlive it.
+template <CogKind K>
+    requires IsMimicSubstrate<K>
+class KindedIdentity final {
+public:
+    // The identity when its kind is K and its identifier is not zero, or no
+    // value.  The result is an Option<KindedIdentity<K>>.  The return type is
+    // deduced, so the Option is named only where this class is complete.
+    // O(1).
+    [[nodiscard]] static constexpr auto check(CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND) noexcept {
+        using Kinded = ::fixy::Option<KindedIdentity>;
+        if (identity.kind != K || !::foundation::decide::is_non_zero(identity.uuid)) return Kinded{::fixy::none};
+        return Kinded::some(KindedIdentity{::fixy::erase_brand(::fixy::to(identity))});
+    }
+
+    // A temporary identity would dangle at the end of the full expression,
+    // so this form is the better match for it, and it is deleted.
+    static void check(CogIdentity const&& identity) noexcept = delete(
+        "the kinded identity borrows its identity, so a temporary dangles at the end of the full "
+        "expression; bind the identity to a name first");
+
+    [[nodiscard]] constexpr CogIdentity const& identity() const noexcept { return *identity_; }
+
+private:
+    constexpr explicit KindedIdentity(::fixy::Ref<CogIdentity const> identity) noexcept : identity_{identity} {}
+
+    ::fixy::Ref<CogIdentity const> identity_;
+};
+
 }  // namespace crucible::cog

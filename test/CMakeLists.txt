@@ -1665,19 +1665,22 @@ crucible_neg_compile_test(neg_cog_mimic_mint_hot_fg_ctx
     "required for the satisfaction of .CtxFitsCogMimic<Ctx, K>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. K = crucible::cog::CogKind::Gpu\\]")
 crucible_neg_compile_test(neg_cog_mimic_aggregate_build
     "no matching function for call to .crucible::mimic::CogMimic<crucible::cog::CogKind::Gpu>::CogMimic\\(<brace-enclosed initializer list>\\)."
-    "no known conversion for argument 1 from .crucible::cog::CogIdentity\\*. to .const crucible::cog::CogIdentity&.")
+    "no known conversion for argument 1 from .crucible::cog::CogIdentity\\*. to .crucible::cog::KindedIdentity<crucible::cog::CogKind::Gpu>.")
 crucible_neg_compile_test(neg_cog_mimic_private_constructor
     "is private within this context"
-    ".constexpr crucible::mimic::CogMimic<K>::CogMimic\\(const crucible::cog::CogIdentity&, CalibratedCaps, OpcodeTable\\) \\[with crucible::cog::CogKind K = crucible::cog::CogKind::Gpu.")
+    ".constexpr crucible::mimic::CogMimic<K>::CogMimic\\(crucible::cog::KindedIdentity<K>, CalibratedCaps, OpcodeTable\\) \\[with crucible::cog::CogKind K = crucible::cog::CogKind::Gpu.")
 crucible_neg_compile_test(neg_cog_mimic_default_construct
     "use of deleted function .crucible::mimic::CogMimic<K>::CogMimic\\(\\) \\[with crucible::cog::CogKind K = crucible::cog::CogKind::Gpu\\]."
     "a CogMimic binds a calibrated identity. take one from mint_cog_mimic")
 crucible_neg_compile_test(neg_cog_mimic_bit_cast
     "the expression .is_trivially_copyable_v<_To> \\[with _To = crucible::mimic::CogMimic<crucible::cog::CogKind::Gpu>\\]. evaluated to .false."
     ".crucible::mimic::CogMimic<crucible::cog::CogKind::Gpu>. is not trivially copyable")
+crucible_neg_compile_test(neg_kinded_identity_private_constructor
+    ".constexpr crucible::cog::KindedIdentity<K>::KindedIdentity\\(foundation::core::Ref<const crucible::cog::CogIdentity>\\) \\[with crucible::cog::CogKind K = crucible::cog::CogKind::Gpu\\]. is private within this context"
+    "declared private here")
 crucible_neg_compile_test(neg_cog_mimic_temporary_identity
-    "use of deleted function .constexpr crucible::mimic::CogMimic<K> crucible::mimic::mint_cog_mimic\\(const Ctx&, const crucible::cog::CogIdentity&&,"
-    "the CogMimic borrows its identity, so a temporary dangles at the end of the full expression. bind the identity to a name first")
+    "use of deleted function .static void crucible::cog::KindedIdentity<K>::check\\(const crucible::cog::CogIdentity&&\\)"
+    "the kinded identity borrows its identity, so a temporary dangles at the end of the full expression. bind the identity to a name first")
 
 # ─── topology::TopologyGraph ──────────────────────────────────────────
 #

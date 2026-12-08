@@ -16,7 +16,8 @@ int main() {
     cog::CogIdentity identity{};
     identity.uuid = cog::Uuid{0x1ULL, 0x2ULL};
     const mimic::CogMimic<cog::CogKind::Gpu> forged{
-        identity, ::fixy::mint_tagged<::fixy::tags::source::Calibrated>(cog::GpuTargetCaps{}),
+        cog::KindedIdentity<cog::CogKind::Gpu>::check(identity).expect("the identity is a GPU"),
+        ::fixy::mint_tagged<::fixy::tags::source::Calibrated>(cog::GpuTargetCaps{}),
         cog::OpcodeLatencyTable<cog::CogKind::Gpu>{}};
     (void)forged;
     return 0;

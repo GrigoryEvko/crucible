@@ -130,22 +130,15 @@ concept CtxFitsCogMimic =
     && cog::IsMimicSubstrate<K> && cog::HasCaps<K> && cog::HasOpcodeTable<K> && detail::HasCogMimicProjection<K>;
 
 // The one door to a CogMimic.  Declared here so that the class can name it
-// as the friend of its only constructor.  Defined after the class.
+// as the friend of its only constructor.  Defined after the class.  The
+// identity is a KindedIdentity<K>, so its kind is K and its identifier is
+// not zero, and the door checks neither.  It borrows the identity, which
+// KindedIdentity::check refuses to take from a temporary.
 template <cog::CogKind K, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsCogMimic<Ctx, K>
-[[nodiscard]] constexpr CogMimic<K>
-mint_cog_mimic(Ctx const& ctx, cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND,
-               cog::caps_for_t<K> calibrated_caps, cog::OpcodeLatencyTable<K> opcodes) noexcept;
-
-// The CogMimic borrows its identity, so an identity that is a temporary
-// would dangle at the end of the full expression.  This form is the better
-// match for a temporary, and it is deleted.
-template <cog::CogKind K, ::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsCogMimic<Ctx, K>
-constexpr CogMimic<K> mint_cog_mimic(Ctx const& ctx, cog::CogIdentity const&& identity,
-                                     cog::caps_for_t<K> calibrated_caps, cog::OpcodeLatencyTable<K> opcodes) noexcept =
-    delete("the CogMimic borrows its identity, so a temporary dangles at the end of the full expression; "
-           "bind the identity to a name first");
+[[nodiscard]] constexpr CogMimic<K> mint_cog_mimic(Ctx const& ctx, cog::KindedIdentity<K> identity,
+                                                   cog::caps_for_t<K> calibrated_caps,
+                                                   cog::OpcodeLatencyTable<K> opcodes) noexcept;
 
 // An identity bound to the caps and the opcode table that calibration
 // measured for it.  The constructor is private and mint_cog_mimic is its
@@ -214,14 +207,14 @@ public:
     [[nodiscard]] constexpr bool is_uncalibrated() const noexcept { return opcode_latency_table_.empty(); }
 
 private:
-    constexpr CogMimic(cog::CogIdentity const& identity, CalibratedCaps calibrated_caps, OpcodeTable opcodes) noexcept
-        : identity_{::fixy::erase_brand(::fixy::to(identity))},
+    constexpr CogMimic(cog::KindedIdentity<K> identity, CalibratedCaps calibrated_caps, OpcodeTable opcodes) noexcept
+        : identity_{::fixy::erase_brand(::fixy::to(identity.identity()))},
           calibrated_caps_{std::move(calibrated_caps)},
           opcode_latency_table_{std::move(opcodes)} {}
 
     template <cog::CogKind Kind, ::foundation::effects::IsExecCtx Ctx>
         requires CtxFitsCogMimic<Ctx, Kind>
-    friend constexpr CogMimic<Kind> mint_cog_mimic(Ctx const& ctx, cog::CogIdentity const& identity,
+    friend constexpr CogMimic<Kind> mint_cog_mimic(Ctx const& ctx, cog::KindedIdentity<Kind> identity,
                                                    cog::caps_for_t<Kind> calibrated_caps,
                                                    cog::OpcodeLatencyTable<Kind> opcodes) noexcept;
 
@@ -230,16 +223,11 @@ private:
     OpcodeTable opcode_latency_table_;
 };
 
-// A P2900 pre() clause is silently skipped at consteval when its predicate
-// reads through a by-const-reference struct parameter. The macro form fires
-// at consteval and at runtime.
 template <cog::CogKind K, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsCogMimic<Ctx, K>
-[[nodiscard]] constexpr CogMimic<K> mint_cog_mimic(Ctx const& /* ctx */, cog::CogIdentity const& identity,
+[[nodiscard]] constexpr CogMimic<K> mint_cog_mimic(Ctx const& /* ctx */, cog::KindedIdentity<K> identity,
                                                    cog::caps_for_t<K> calibrated_caps,
                                                    cog::OpcodeLatencyTable<K> opcodes) noexcept {
-    CRUCIBLE_PRE(::foundation::decide::is_non_zero(identity.uuid));
-    CRUCIBLE_PRE(identity.kind == K);
     return CogMimic<K>{identity, ::fixy::mint_tagged<::fixy::tags::source::Calibrated>(std::move(calibrated_caps)),
                        std::move(opcodes)};
 }

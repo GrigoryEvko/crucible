@@ -52,11 +52,21 @@ constexpr cog::CogIdentity identity_of(std::uint64_t low, std::uint64_t firmware
     return identity;
 }
 
+// The kinded identity of an identity of a test, whose kind is Kind and whose
+// identifier is not zero.
+template <cog::CogKind Kind>
+constexpr cog::KindedIdentity<Kind> kinded(cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND) {
+    return cog::KindedIdentity<Kind>::check(identity).expect("the identity of a test has the kind of its mimic");
+}
+template <cog::CogKind Kind>
+cog::KindedIdentity<Kind> kinded(cog::CogIdentity const&& identity) =
+    delete("the kinded identity borrows its identity, so a temporary dangles at the end of the full expression");
+
 // The CogMimic of each helper borrows its identity, as mint_cog_mimic does, so
 // each helper refuses a temporary identity.
 template <cog::CogKind Kind>
 constexpr mimic::CogMimic<Kind> mint_with_default_caps(cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND) {
-    return mimic::mint_cog_mimic<Kind>(init_context(), identity, cog::caps_for_t<Kind>{},
+    return mimic::mint_cog_mimic<Kind>(init_context(), kinded<Kind>(identity), cog::caps_for_t<Kind>{},
                                        cog::OpcodeLatencyTable<Kind>{});
 }
 template <cog::CogKind Kind>
@@ -65,7 +75,7 @@ mimic::CogMimic<Kind> mint_with_default_caps(cog::CogIdentity const&& identity) 
 
 constexpr mimic::CogMimic<cog::CogKind::Gpu> mint_gpu(cog::CogIdentity const& identity CRUCIBLE_LIFETIMEBOUND,
                                                       cog::GpuTargetCaps caps) {
-    return mimic::mint_cog_mimic<cog::CogKind::Gpu>(init_context(), identity, caps,
+    return mimic::mint_cog_mimic<cog::CogKind::Gpu>(init_context(), kinded<cog::CogKind::Gpu>(identity), caps,
                                                     cog::OpcodeLatencyTable<cog::CogKind::Gpu>{});
 }
 mimic::CogMimic<cog::CogKind::Gpu> mint_gpu(cog::CogIdentity const&& identity, cog::GpuTargetCaps caps) =
@@ -91,8 +101,8 @@ static_assert(
         cog::CogIdentity const id = identity_of<cog::CogKind::NicPort>(2, 42);
         cog::NicPortTargetCaps caps{};
         caps.link_layer = ::fixy::mint_tagged<::fixy::tags::source::Vendor, cog::LinkLayer>(cog::LinkLayer::Roce);
-        auto const m = mimic::mint_cog_mimic<cog::CogKind::NicPort>(init_context(), id, caps,
-                                                                    cog::OpcodeLatencyTable<cog::CogKind::NicPort>{});
+        auto const m = mimic::mint_cog_mimic<cog::CogKind::NicPort>(
+            init_context(), kinded<cog::CogKind::NicPort>(id), caps, cog::OpcodeLatencyTable<cog::CogKind::NicPort>{});
         return &m.identity() == &id && m.calibrated_caps().value().link_layer.value() == cog::LinkLayer::Roce
             && m.opcode_latency_table().empty() && m.is_uncalibrated();
     }(),
@@ -232,6 +242,19 @@ static void test_cog_kernel_cache_key_firmware_rotation() {
     ::fixy::check::pass(kTest, "  test_cog_kernel_cache_key_firmware_rotation: PASSED\n");
 }
 
+// The door of a kinded identity gives no value for an identity of a
+// different kind or with the zero identifier, where mint_cog_mimic ended the
+// process before.
+static void test_kinded_identity_refuses_a_wrong_identity() {
+    cog::CogIdentity gpu = identity_of<cog::CogKind::Gpu>(0x10, 0x1);
+    CRUCIBLE_TEST_ASSERT(kTest, cog::KindedIdentity<cog::CogKind::Gpu>::check(gpu).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, cog::KindedIdentity<cog::CogKind::NicPort>::check(gpu).is_none());
+    cog::CogIdentity unknown = identity_of<cog::CogKind::Gpu>(0x10, 0x1);
+    unknown.uuid = cog::Uuid{0, 0};
+    CRUCIBLE_TEST_ASSERT(kTest, cog::KindedIdentity<cog::CogKind::Gpu>::check(unknown).is_none());
+    ::fixy::check::pass(kTest, "  test_kinded_identity_refuses_a_wrong_identity: PASSED\n");
+}
+
 static void test_mint_cog_mimic_round_trip() {
     cog::CogIdentity id{};
     id.uuid = cog::Uuid{0xCAFEBABEULL, 0xDEADBEEFULL};
@@ -243,7 +266,7 @@ static void test_mint_cog_mimic_round_trip() {
 
     cog::OpcodeLatencyTable<cog::CogKind::Gpu> tbl{};
 
-    auto m = mimic::mint_cog_mimic<cog::CogKind::Gpu>(init_context(), id, caps, tbl);
+    auto m = mimic::mint_cog_mimic<cog::CogKind::Gpu>(init_context(), kinded<cog::CogKind::Gpu>(id), caps, tbl);
 
     CRUCIBLE_TEST_ASSERT(kTest, &m.identity() == &id);
     CRUCIBLE_TEST_ASSERT(kTest, m.identity().kind == cog::CogKind::Gpu);
@@ -268,7 +291,8 @@ static void test_mint_cog_mimic_round_trip() {
     CRUCIBLE_TEST_ASSERT(kTest, per_cog_key != 0);
     CRUCIBLE_TEST_ASSERT(kTest, federation != 0);
 
-    auto m_bg = mimic::mint_cog_mimic<cog::CogKind::Gpu>(background_context(), id, caps, tbl);
+    auto m_bg =
+        mimic::mint_cog_mimic<cog::CogKind::Gpu>(background_context(), kinded<cog::CogKind::Gpu>(id), caps, tbl);
     CRUCIBLE_TEST_ASSERT(kTest, &m_bg.identity() == &id);
     volatile std::uint64_t bg_per_cog_key = m_bg.cog_kernel_cache_key();
     CRUCIBLE_TEST_ASSERT(kTest, bg_per_cog_key == per_cog_key);  // same identity → same key
@@ -293,7 +317,7 @@ static void test_mint_cpu_paths() {
     auto const ctx = init_context();
 
     auto cpu_core_mimic = mimic::mint_cog_mimic<cog::CogKind::CpuCore>(
-        ctx, cpu_id, cpu_caps, cog::OpcodeLatencyTable<cog::CogKind::CpuCore>{});
+        ctx, kinded<cog::CogKind::CpuCore>(cpu_id), cpu_caps, cog::OpcodeLatencyTable<cog::CogKind::CpuCore>{});
     CRUCIBLE_TEST_ASSERT(kTest, &cpu_core_mimic.identity() == &cpu_id);
     volatile std::uint64_t cpu_core_fed = cpu_core_mimic.target_caps_class_hash();
     CRUCIBLE_TEST_ASSERT(kTest, cpu_core_fed != 0);
@@ -308,7 +332,7 @@ static void test_mint_cpu_paths() {
         ::fixy::mint_tagged<::fixy::tags::source::Vendor, std::uint64_t>(std::uint64_t{384U} * 1024 * 1024);
 
     auto sock_mimic = mimic::mint_cog_mimic<cog::CogKind::CpuSocket>(
-        ctx, sock_id, sock_caps, cog::OpcodeLatencyTable<cog::CogKind::CpuSocket>{});
+        ctx, kinded<cog::CogKind::CpuSocket>(sock_id), sock_caps, cog::OpcodeLatencyTable<cog::CogKind::CpuSocket>{});
     CRUCIBLE_TEST_ASSERT(kTest, &sock_mimic.identity() == &sock_id);
     volatile std::uint64_t sock_fed = sock_mimic.target_caps_class_hash();
     CRUCIBLE_TEST_ASSERT(kTest, sock_fed != 0);
@@ -388,6 +412,7 @@ int main() {
     test_target_caps_class_hash_determinism();
     test_target_caps_class_hash_sm_version_discrimination();
     test_cog_kernel_cache_key_firmware_rotation();
+    test_kinded_identity_refuses_a_wrong_identity();
     test_mint_cog_mimic_round_trip();
     test_mint_cpu_paths();
     test_assignment_runtime();
