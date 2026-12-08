@@ -563,7 +563,11 @@ add_branch(::foundation::effects::Alloc a, ::foundation::effects::cap::Nondet no
 
     recompute_merkle(*branch);
 
-    CRUCIBLE_POST(branch, branch->num_arms() == 2u);
+    // The build of two arms and the store of arm_run above state the count,
+    // so the check is an oracle of the test builds.
+    static constexpr ::foundation::core::Site here{};
+    ::foundation::core::require_oracle([&branch] noexcept { return branch->num_arms() == 2u; },
+                                       ::foundation::core::OracleKind::restated_write, here);
     return branch;
 }
 

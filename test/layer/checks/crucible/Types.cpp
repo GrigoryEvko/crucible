@@ -2,6 +2,7 @@
 
 #include <crucible/Types.h>
 #include <foundation/Lifetime.h>
+#include <foundation/reflect/EnumName.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,17 @@ static_assert(element_size(storage_scalar_type<::fixy::f16>).raw() == sizeof(::f
 static_assert(element_size(storage_scalar_type<::fixy::bf16>).raw() == sizeof(::fixy::bf16));
 static_assert(element_size(storage_scalar_type<::fixy::fp8_e4m3>).raw() == sizeof(::fixy::fp8_e4m3));
 static_assert(element_size(storage_scalar_type<::fixy::fp8_e5m2>).raw() == sizeof(::fixy::fp8_e5m2));
+// Only the undefined type has an element of zero bytes.  The fact holds for
+// each enumerator, and each ScalarType of the product comes from an
+// enumerator, enum_from or decode, so element_size checks nothing at run time.
+[[nodiscard]] consteval bool has_each_defined_type_a_nonzero_size() noexcept {
+    bool holds = true;
+    ::foundation::reflect::for_each_enumerator_value<ScalarType>([&holds](ScalarType const type) noexcept {
+        if ((type == ScalarType::Undefined) != element_size(type).is_zero()) holds = false;
+    });
+    return holds;
+}
+static_assert(has_each_defined_type_a_nonzero_size());
 static_assert(static_cast<int>(ScalarType::Half) == 5 && static_cast<int>(ScalarType::BFloat16) == 15);
 static_assert(static_cast<int>(ScalarType::Float8_e5m2) == 23 && static_cast<int>(ScalarType::Float8_e4m3fn) == 24);
 

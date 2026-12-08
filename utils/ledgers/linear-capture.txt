@@ -5,5 +5,5 @@ rule linear-capture
 reason bench/ | the benches capture the endpoints of a channel by reference in the lambda of a measured loop
 reason test/ | the tests capture tokens, parts and handles by reference in a lambda that the test calls, and one attack test shows the capture
 bench/ | reference-capture | 1 | - | -
-test/fixy/ | reference-capture | 5 | - | -
+test/fixy/ | reference-capture | 2 | - | -
 test/foundation/ | reference-capture | 1 | - | -

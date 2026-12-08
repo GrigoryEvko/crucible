@@ -506,7 +506,7 @@ test/fixy/ | region | 8 | PROBE: two parameters get one unique view to read its 
 test/fixy/ | region | 1 | PROBE: two threads with no happens-before edge, and a close of the C library | -
 test/fixy/ | replace-pending:<limits> | 20 | - | -
 test/fixy/ | replace-pending:std::bit_cast | 12 | - | -
-test/fixy/ | std-entity | 1825 | - | -
+test/fixy/ | std-entity | 1820 | - | -
 test/fixy/ | std-object | 590 | - | -
 test/fixy/neg/ | c-array-object | 25 | - | -
 test/fixy/neg/ | c-library-call | 2 | - | -

@@ -2,6 +2,7 @@
 
 #include <foundation/algebra/lattices/AffinityLattice.h>
 
+#include <foundation/core/Array.h>
 #include <foundation/core/Number.h>
 
 namespace foundation::algebra::lattices {
@@ -61,6 +62,28 @@ static_assert(AffinityMask::range(60, 70).contains(70));
 static_assert(!AffinityMask::range(60, 70).contains(71));
 static_assert(AffinityMask::range(0, 191).popcount() == 192);
 static_assert(AffinityMask::range(0, 255).popcount() == 256);
+
+// The mask of range(first, last) holds last - first + 1 cores, from first to
+// last, for each pair of cores at the edges of a word and at the ends of the
+// mask.  The loop of range writes each core of the pair, so this fact holds
+// at compile time and range checks no count at run time.
+[[nodiscard]] consteval bool range_holds_its_cores_at_each_edge() noexcept {
+    constexpr ::foundation::core::FixedArray<std::uint16_t, 12> edges{0,   1,   62,  63,  64,   65,
+                                                                      127, 128, 511, 512, 1022, 1023};
+    for (std::uint16_t const first : edges) {
+        for (std::uint16_t const last : edges) {
+            if (first > last) continue;
+            AffinityMask const mask = AffinityMask::range(first, last);
+            if (mask.popcount() != last - first + 1) return false;
+            if (!mask.contains(first) || !mask.contains(last)) return false;
+            if (first > 0 && mask.contains(static_cast<std::uint16_t>((first - 1u) & 0xFFFFu))) return false;
+            if (last < AffinityMask::kMaxCore && mask.contains(static_cast<std::uint16_t>((last + 1u) & 0xFFFFu)))
+                return false;
+        }
+    }
+    return true;
+}
+static_assert(range_holds_its_cores_at_each_edge());
 
 static_assert(AffinityMask::single(0).popcount() == 1);
 static_assert(AffinityMask::single(127).popcount() == 1);

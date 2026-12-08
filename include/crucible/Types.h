@@ -4,7 +4,6 @@
 #include <fixy/Refined.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 
 #include <compare>
@@ -78,10 +77,11 @@ enum class ScalarType : int8_t {
     Undefined = -1,
 };
 
-// Only the undefined type has a size of zero. The postcondition carries that
-// to call sites where the type is known, so size arithmetic there needs no
-// guard against dividing by zero. A caller that accepts the undefined type
-// handles the zero itself.
+// Only the undefined type has a size of zero.  The check file of this header
+// proves it for each enumerator at compile time, and each ScalarType comes
+// from an enumerator, enum_from or decode, so size arithmetic where the type
+// is known needs no guard against dividing by zero.  A caller that accepts
+// the undefined type handles the zero itself.
 CRUCIBLE_CONST constexpr ElementBytes element_size(ScalarType const t) noexcept {
     ElementBytes const result = [t]() noexcept -> ElementBytes {
         switch (t) {
@@ -115,7 +115,6 @@ CRUCIBLE_CONST constexpr ElementBytes element_size(ScalarType const t) noexcept 
                 ::fixy::unreachable();
         }
     }();
-    CRUCIBLE_POST(result, t == ScalarType::Undefined || !result.is_zero());
     return result;
 }
 

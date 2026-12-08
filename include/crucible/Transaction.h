@@ -593,13 +593,20 @@ private:
         // that is what a rollback searches for.  It must also hold the newest
         // place in the order of displacements, because a rollback restores
         // the superseded transaction with the largest place.
+        // The write of active_ and the writes of the loop above state the two
+        // facts, so the check is an oracle of the test builds.
         uint64_t const displacements = displacements_.get();
-        CRUCIBLE_POST(displaced, is_slot_of_(active_, committed.slot_));
-        CRUCIBLE_POST(displaced, displaced.is_none_or([this, displacements](Committed previous) noexcept {
-            return read_slot_(previous.slot_, [displacements](Transaction const& tx) noexcept {
-                return tx.status == TxStatus::SUPERSEDED && tx.displacement_order.get() == displacements;
-            });
-        }));
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return is_slot_of_(active_, committed.slot_)
+                    && displaced.is_none_or([this, displacements](Committed previous) noexcept {
+                           return read_slot_(previous.slot_, [displacements](Transaction const& tx) noexcept {
+                               return tx.status == TxStatus::SUPERSEDED && tx.displacement_order.get() == displacements;
+                           });
+                       });
+            },
+            ::foundation::core::OracleKind::restated_write, here);
         return displaced;
     }
 

@@ -18,7 +18,6 @@
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/Lattice.h>
 #include <foundation/contracts/Decide.h>
-#include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Text.h>
 
@@ -77,7 +76,8 @@ struct AffinityMask {
         for (std::uint16_t c = first_core; c <= last_core; ++c) {
             m.words[c / 64] |= std::uint64_t{1} << (c % 64);
         }
-        CRUCIBLE_POST(m, m.popcount() == last_core - first_core + 1);
+        // The loop writes each core from first_core to last_core.  The check
+        // file proves the count at the edges of each word and of the mask.
         return m;
     }
 };
