@@ -56,8 +56,10 @@
 
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Os.h>
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/AtomPack.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
@@ -108,6 +110,20 @@ inline constexpr std::uint32_t ring_setup_coop_taskrun = 1U << 8;
 inline constexpr std::uint32_t ring_setup_single_issuer = 1U << 12;
 inline constexpr std::uint32_t ring_setup_defer_taskrun = 1U << 13;
 
+// The keys of the calls of the door file src/fixy/os/Io.cpp
+// (fixy/os/GrantKey.h).  A door takes them from its context.
+using SendfileKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sendfile>;
+using CopyRangeKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::copy_file_range>;
+using RingUnmapKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::munmap>;
+
+// The keys of the setup of a ring: the setup call, the three maps, and the
+// unmap of each map at the end of the ring.
+struct RingSetupKeys final {
+    [[no_unique_address]] ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::io_uring_setup> setup;
+    [[no_unique_address]] ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mmap> map;
+    [[no_unique_address]] RingUnmapKey unmap;
+};
+
 // The transfers of the door file src/fixy/os/Io.cpp.  Each one moves at most
 // length bytes, asks again after a short transfer or EINTR, and stops at the
 // end of the source.  It gives the count that it moved, or the first other
@@ -117,13 +133,13 @@ inline constexpr std::uint32_t ring_setup_defer_taskrun = 1U << 13;
 // For a destination whose write can_raise SIGPIPE, the signal is blocked for
 // the call.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-send_file_(DestinationNumberOf destination, SourceNumberOf source, SourceOffsetOf source_offset, std::size_t length,
-           ::fixy::os::detail::PipeSignal signal) noexcept;
+send_file_(SendfileKey key, DestinationNumberOf destination, SourceNumberOf source, SourceOffsetOf source_offset,
+           std::size_t length, ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // copy_file_range from source_offset of source to destination_offset of
 // destination.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-copy_file_range_(SourceNumberOf source, SourceOffsetOf source_offset, DestinationNumberOf destination,
+copy_file_range_(CopyRangeKey key, SourceNumberOf source, SourceOffsetOf source_offset, DestinationNumberOf destination,
                  DestinationOffsetOf destination_offset, std::size_t length) noexcept;
 
 }  // namespace detail
@@ -332,7 +348,10 @@ concept CtxFitsIoUringMint = ::fixy::atom_pack::CtxAdmitsAtomRow<Ctx, Atoms...>
                           && ::fixy::atom_pack::HasAtMostOneAtomOf<^^::fixy::atom::io::cq_entries, Atoms...>
                           && detail::cq_entries_is_pow2_or_default_v<Atoms...>
                           && !::fixy::atom_pack::RepeatsAnAtomOf<^^::fixy::atom::io::ring_flag, Atoms...>
-                          && detail::all_ring_flags_known_v<Atoms...>;
+                          && detail::all_ring_flags_known_v<Atoms...>
+                          && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::io_uring_setup, Ctx>
+                          && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mmap, Ctx>
+                          && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
 
 template <typename Ctx, typename... Atoms>
 concept CtxFitsZerocopyTransfer = ::fixy::atom_pack::CtxAdmitsAtomRow<Ctx, Atoms...>
@@ -343,11 +362,13 @@ concept CtxFitsZerocopyTransfer = ::fixy::atom_pack::CtxAdmitsAtomRow<Ctx, Atoms
 // take different offsets.
 template <typename Ctx, typename... Atoms>
 concept CtxFitsSendfileTransfer =
-    CtxFitsZerocopyTransfer<Ctx, Atoms...> && std::is_same_v<detail::zerocopy_of_t<Atoms...>, zerocopy::Sendfile>;
+    CtxFitsZerocopyTransfer<Ctx, Atoms...> && std::is_same_v<detail::zerocopy_of_t<Atoms...>, zerocopy::Sendfile>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::sendfile, Ctx>;
 
 template <typename Ctx, typename... Atoms>
 concept CtxFitsCopyRangeTransfer =
-    CtxFitsZerocopyTransfer<Ctx, Atoms...> && std::is_same_v<detail::zerocopy_of_t<Atoms...>, zerocopy::CopyFileRange>;
+    CtxFitsZerocopyTransfer<Ctx, Atoms...> && std::is_same_v<detail::zerocopy_of_t<Atoms...>, zerocopy::CopyFileRange>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::copy_file_range, Ctx>;
 
 class IoRingDoor;
 
@@ -405,13 +426,14 @@ struct[[= ::foundation::core::names_data_bytes{}]] RingParts {
 }  // namespace detail
 
 // The owner of the maps of one ring.  Its end unmaps each map that it holds,
-// in src/fixy/os/Io.cpp.  The setup of IoRingDoor puts each map into it at
-// once, so an error path of the setup unmaps no map by hand.  Its fields are
-// private, and its friends are the door and the ring, so no caller hands it an
-// address that its end unmaps.  The empty owner holds no map, so it is public:
-// it claims no map.
+// in src/fixy/os/Io.cpp, with the key of munmap that the setup took from the
+// context of the mint.  The setup of IoRingDoor puts each map into it at
+// once, so an error path of the setup unmaps no map by hand.  Its fields and
+// its constructor are private, and its friends are the door and the ring, so
+// no caller hands it an address that its end unmaps.
 class RingMaps final {
     detail::RingParts parts_{};
+    [[no_unique_address]] detail::RingUnmapKey unmap_key_;
 
     friend class IoRingDoor;
     friend class IoUringRing;
@@ -420,15 +442,16 @@ class RingMaps final {
     // completion ring only when it has a map of its own.
     void unmap_() noexcept;
 
-public:
-    // The empty owner holds no map.
-    RingMaps() noexcept = default;
+    // The owner of no map yet, with the key of its unmaps.
+    explicit RingMaps(detail::RingUnmapKey key) noexcept : unmap_key_{key} {}
 
+public:
     RingMaps(RingMaps const&) = delete("a map has one owner: a copy would unmap it two times");
     RingMaps& operator=(RingMaps const&) = delete("a map has one owner: a copy would unmap it two times");
 
     // A move takes the maps, and the source holds none.
-    RingMaps(RingMaps&& other) noexcept : parts_{::foundation::core::exchange(other.parts_, detail::RingParts{})} {}
+    RingMaps(RingMaps&& other) noexcept
+        : parts_{::foundation::core::exchange(other.parts_, detail::RingParts{})}, unmap_key_{other.unmap_key_} {}
 
     RingMaps& operator=(RingMaps&& other) noexcept {
         if (this != &other) {
@@ -454,21 +477,18 @@ public:
 //
 // No member gives an address of a map.  The borrow of the descriptor holds
 // only the right ring_enter, so no door of a file reads or writes the ring.
+// A ring holds the key of munmap of its maps, so no empty ring exists outside
+// a move.
 class [[nodiscard]] IoUringRing {
     // The handle first, so the maps end before the close.
     IoRingHandle ring_{};
-    RingMaps maps_{};
+    RingMaps maps_;
 
     IoUringRing(IoRingHandle&& ring, RingMaps&& maps) noexcept : ring_{std::move(ring)}, maps_{std::move(maps)} {}
 
     friend class IoRingDoor;
 
 public:
-    // Default construction is the empty ring: it owns nothing, closes
-    // nothing, and unmaps nothing.  It claims no kernel resource, so it
-    // is not a forgery.
-    IoUringRing() noexcept = default;
-
     IoUringRing(IoUringRing const&) = delete("a ring has one owner: a copy would close and unmap it two times");
     IoUringRing&
     operator=(IoUringRing const&) = delete("a ring has one owner: a copy would close and unmap it two times");
@@ -526,15 +546,21 @@ class IoRingDoor final : ::foundation::NoObject<IoRingDoor> {
     // not zero, and each field of a ring lies inside the ring.  A layout that
     // fails the check gives eproto.  On an error the parts that it made end,
     // and it gives the error.
+    // KEYS are the keys of the calls of the setup and of the end of the ring.
     [[nodiscard]] static ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
-    set_up_(std::uint32_t sq_entries, std::uint32_t cq_entries, std::uint32_t flags) noexcept;
+    set_up_(detail::RingSetupKeys keys, std::uint32_t sq_entries, std::uint32_t cq_entries,
+            std::uint32_t flags) noexcept;
 };
 
 template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsIoUringMint<Ctx, Atoms...>
 [[nodiscard]] ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
-mint_io_uring_ring(Ctx const&) noexcept {
-    return IoRingDoor::set_up_(detail::sq_entries_of_v<Atoms...>, detail::cq_entries_of_v<Atoms...>,
+mint_io_uring_ring(Ctx const& ctx) noexcept {
+    detail::RingSetupKeys const keys{.setup =
+                                         ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::io_uring_setup>(ctx),
+                                     .map = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mmap>(ctx),
+                                     .unmap = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munmap>(ctx)};
+    return IoRingDoor::set_up_(keys, detail::sq_entries_of_v<Atoms...>, detail::cq_entries_of_v<Atoms...>,
                                detail::fold_ring_flags<Atoms...>());
 }
 
@@ -564,13 +590,14 @@ template <typename... Atoms, ::fixy::os::RightSet SourceRights, class Destinatio
     requires CtxFitsSendfileTransfer<Ctx, Atoms...> && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
           && ::fixy::os::HoldsRights<DestinationRights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno>
-zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, SourceRights> source,
+zerocopy_transfer(Ctx const& ctx, ::fixy::os::HandleRef<::fixy::os::kind::File, SourceRights> source,
                   ::fixy::os::HandleRef<DestinationKind, DestinationRights> destination,
                   ::foundation::core::ByteCount length,
                   SourceOffsetOf source_offset = SourceOffsetOf{::fixy::fs::FileOffset{0}}) noexcept {
     CRUCIBLE_TRY(from, ::fixy::os::detail::HandleDoor::number_of(source));
     CRUCIBLE_TRY(to, ::fixy::os::detail::HandleDoor::number_of(destination));
-    return detail::send_file_(DestinationNumberOf{to}, SourceNumberOf{from}, source_offset, length.raw(),
+    return detail::send_file_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sendfile>(ctx),
+                              DestinationNumberOf{to}, SourceNumberOf{from}, source_offset, length.raw(),
                               ::fixy::os::detail::pipe_signal_of_(^^DestinationKind))
         .map([](std::size_t moved) noexcept { return ::foundation::core::ByteCount{moved}; });
 }
@@ -584,14 +611,15 @@ template <typename... Atoms, ::fixy::os::RightSet SourceRights, ::fixy::os::Righ
           && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
           && ::fixy::os::HoldsRights<DestinationRights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno>
-zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, SourceRights> source,
+zerocopy_transfer(Ctx const& ctx, ::fixy::os::HandleRef<::fixy::os::kind::File, SourceRights> source,
                   ::fixy::os::HandleRef<::fixy::os::kind::File, DestinationRights> destination,
                   ::foundation::core::ByteCount length,
                   SourceOffsetOf source_offset = SourceOffsetOf{::fixy::fs::FileOffset{0}},
                   DestinationOffsetOf destination_offset = DestinationOffsetOf{::fixy::fs::FileOffset{0}}) noexcept {
     CRUCIBLE_TRY(from, ::fixy::os::detail::HandleDoor::number_of(source));
     CRUCIBLE_TRY(to, ::fixy::os::detail::HandleDoor::number_of(destination));
-    return detail::copy_file_range_(SourceNumberOf{from}, source_offset, DestinationNumberOf{to}, destination_offset,
+    return detail::copy_file_range_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::copy_file_range>(ctx),
+                                    SourceNumberOf{from}, source_offset, DestinationNumberOf{to}, destination_offset,
                                     length.raw())
         .map([](std::size_t moved) noexcept { return ::foundation::core::ByteCount{moved}; });
 }

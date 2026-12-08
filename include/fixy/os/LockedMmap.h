@@ -179,7 +179,8 @@ public:
 // the system call, and the pool gives the row of the upgrade (PoolCtx).
 template <typename Ctx, typename Advice, typename Tag>
 concept CtxFitsReleaseAwareAdvise =
-    CtxAdmitsAdvise<Ctx> && DiscardsPages<Advice> && ::foundation::permissions::PoolCtx<Tag, Ctx>;
+    CtxAdmitsAdvise<Ctx> && DiscardsPages<Advice> && ::foundation::permissions::PoolCtx<Tag, Ctx>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>;
 
 // The gate of the memory policy of a region: the rows of mbind(2), and an
 // anonymous mapping, because the kernel keeps a policy for no other range
@@ -247,8 +248,10 @@ public:
     template <NumaPolicy Policy, ::foundation::effects::IsExecCtx Ctx>
         requires CtxFitsRegionPolicy<Ctx, Share>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    set_memory_policy(Ctx const& /*ctx*/, NumaNodeMask const& nodes) & noexcept {
-        return ::fixy::detail::set_range_policy_<Policy>(mapping_.data(), mapping_.size(), nodes);
+    set_memory_policy(Ctx const& ctx, NumaNodeMask const& nodes) & noexcept {
+        return ::fixy::detail::set_range_policy_<Policy>(
+            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx), mapping_.data(), mapping_.size(),
+            nodes);
     }
 
     template <typename T>
@@ -334,8 +337,9 @@ public:
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, mmap::ReleaseRefusal>
     advise_release_aware(Ctx const& ctx) noexcept {
         using Discarded = ::foundation::core::Result<::foundation::core::Unit, mmap::ReleaseRefusal>;
-        auto advised = this->with_write(ctx, [](region_type& region) noexcept {
-            return mmap::detail::advise_region_(region.mapping_.data(), region.mapping_.size(),
+        mmap::detail::AdviseKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::madvise>(ctx);
+        auto advised = this->with_write(ctx, [key](region_type& region) noexcept {
+            return mmap::detail::advise_region_(key, region.mapping_.data(), region.mapping_.size(),
                                                 mmap::advice_value_of(^^Advice));
         });
         return std::move(advised).match(
@@ -394,7 +398,9 @@ concept CtxFitsLockedAnonMint = CtxFitsAnonMmapMint<Ctx, Atoms...> && ::foundati
 
 template <typename Ctx, typename Marker, typename... Atoms>
 concept CtxFitsLockedForeignMint = CtxFitsMmapMint<Ctx, Atoms...> && !detail::pack_has_anonymous_v<Atoms...>
-                                && ::foundation::core::AllocationCapability<Marker>;
+                                && ::foundation::core::AllocationCapability<Marker>
+                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>
+                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
 
 template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand, class Kind, ::fixy::os::RightSet Rights>
@@ -444,7 +450,8 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
     [[nodiscard]] static ::foundation::core::Result<
         ::foundation::core::Box<Locked>,
         ForeignMapRefusal<Tag, typename Locked::prot_type, typename Locked::share_type, Brand>>
-    lock_foreign_(Marker allocation, ::foundation::permissions::Permission<Tag, Brand>&& exclusive,
+    lock_foreign_(detail::ForeignTestKeys keys, Marker allocation,
+                  ::foundation::permissions::Permission<Tag, Brand>&& exclusive,
                   ::foundation::core::Result<typename Locked::mapping_type, ::foundation::os::Errno> mapped,
                   ForeignDescriptor descriptor, ::fixy::fs::FileOffset offset) noexcept {
         using Mapping = typename Locked::mapping_type;
@@ -456,8 +463,8 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
         auto mapping = std::move(mapped).expect("a map with no error gives a mapping");
         constexpr int protection = prot_bits_of(^^typename Locked::prot_type);
         constexpr int flags = share_flags_of(^^typename Locked::share_type);
-        auto const tested =
-            detail::test_foreign_object_(mapping.size(), protection, flags, descriptor.abi_descriptor(), offset.raw());
+        auto const tested = detail::test_foreign_object_(keys, mapping.size(), protection, flags,
+                                                         descriptor.abi_descriptor(), offset.raw());
         for (detail::ForeignTestFault const fault : tested.err())
             return ::foundation::core::err(Refusal{
                 fault.fault, fault.error, Held::some(mint_linear<Mapping>(std::move(mapping))), std::move(exclusive)});
@@ -539,7 +546,10 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
     using Locked = locked_mmap_of_t<Tag, Brand, Atoms...>;
     auto mapped = detail::map_foreign_region_with_<typename Locked::mapping_type>(
         detail::region_modifiers_t<Atoms...>{}, ctx, exclusive, descriptor, length.raw(), offset);
-    return LockedMmapDoor::lock_foreign_<Locked>(allocation, std::move(exclusive), std::move(mapped), descriptor,
+    detail::ForeignTestKeys const keys{.map = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mmap>(ctx),
+                                       .advise = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::madvise>(ctx),
+                                       .unmap = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munmap>(ctx)};
+    return LockedMmapDoor::lock_foreign_<Locked>(keys, allocation, std::move(exclusive), std::move(mapped), descriptor,
                                                  offset);
 }
 

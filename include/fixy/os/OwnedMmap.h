@@ -82,12 +82,15 @@
 // deliberately not reproducible.  No replay path may observe it.
 
 #include <fixy/atoms/Os.h>
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/AtomPack.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Lifetime.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
@@ -220,6 +223,29 @@ struct ForeignTestFault final {
     ::foundation::os::Errno error{};
 };
 
+// The keys of the calls of the door file src/fixy/os/Mmap.cpp
+// (fixy/os/GrantKey.h).  A mint takes them from its context.
+using MapKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mmap>;
+using UnmapKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::munmap>;
+using ProtectKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mprotect>;
+using AdviseKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::madvise>;
+
+// The keys of the copy of a file: the map, the protection of the copy, and
+// the unmap of a copy that failed.
+struct FileCopyKeys final {
+    [[no_unique_address]] MapKey map;
+    [[no_unique_address]] ProtectKey protect;
+    [[no_unique_address]] UnmapKey unmap;
+};
+
+// The keys of the test of a foreign object: the second map, the advice, and
+// the unmap of that map.
+struct ForeignTestKeys final {
+    [[no_unique_address]] MapKey map;
+    [[no_unique_address]] AdviseKey advise;
+    [[no_unique_address]] UnmapKey unmap;
+};
+
 // The calls of the door file src/fixy/os/Mmap.cpp.  Each call gives the
 // error of the kernel in its Result.
 
@@ -228,32 +254,34 @@ struct ForeignTestFault final {
 // descriptor of -1.  The kernel picks the address, and the result is the
 // address of the map.
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
-map_region_(std::size_t length, int protection, int flags, int descriptor, std::int64_t offset) noexcept;
+map_region_(MapKey key, std::size_t length, int protection, int flags, int descriptor, std::int64_t offset) noexcept;
 
 // Maps as map_region_ does, from the sealed memory of descriptor.  It reads
 // the size of the memory first, and it gives enxio when the length bytes from
 // offset are not inside it.  The seal keeps the size from a decrease, so the
 // answer stays true for the life of the map (the end of a shared file).
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
-map_sealed_region_(std::size_t length, int protection, int flags, int descriptor, std::int64_t offset) noexcept;
+map_sealed_region_(MapKey key, std::size_t length, int protection, int flags, int descriptor,
+                   std::int64_t offset) noexcept;
 
 // Maps length bytes of memory with no file, as map_region_ does with the MAP_*
 // word flags, reads them from offset of the file of descriptor, and gives them
 // the PROT_* word protection.  A file that ends before the range gives enxio,
 // and each error unmaps the memory (the private map of a file).
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
-map_file_copy_(std::size_t length, int protection, int flags, int descriptor, std::int64_t offset) noexcept;
+map_file_copy_(FileCopyKeys keys, std::size_t length, int protection, int flags, int descriptor,
+               std::int64_t offset) noexcept;
 
 // Unmaps the length bytes at address, which a call of map_region_ gave.  The
 // kernel refuses an unmap only for an address or a length that no map
 // gave, so the door reports no error.
-void unmap_region_(void* address, std::size_t length) noexcept;
+void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept;
 
 // Gives the kernel the advice, a MADV_* word, for the length bytes at
 // address.  A null address, the address of a region that is not mapped, gives
 // EINVAL and makes no system call.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-advise_region_(void* address, std::size_t length, int advice) noexcept;
+advise_region_(AdviseKey key, void* address, std::size_t length, int advice) noexcept;
 
 // Tests that the pages of an object come back after a discard.  It maps the
 // object a second time, as map_region_ does, discards the pages of that map,
@@ -262,7 +290,8 @@ advise_region_(void* address, std::size_t length, int advice) noexcept;
 // signal and gives efault for a page that does not come back.  The test reads
 // no byte of the object, and it changes no page of another map.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ForeignTestFault>
-test_foreign_object_(std::size_t length, int protection, int flags, int descriptor, std::int64_t offset) noexcept;
+test_foreign_object_(ForeignTestKeys keys, std::size_t length, int protection, int flags, int descriptor,
+                     std::int64_t offset) noexcept;
 
 // The MAP_* bits of a modifier.  A licence adds no bit.
 template <typename Modifier>
@@ -313,12 +342,37 @@ struct MappingState {
     }
 
     // Unmaps the mapping.  The empty state unmaps nothing.
-    static constexpr void release(MappingState const& state) noexcept {
-        if (state.address != nullptr) {
-            ::fixy::mmap::detail::unmap_region_(state.address, state.length);
-        }
-    }
+    static constexpr void release(MappingState const& state) noexcept;
 };
+
+}  // namespace fixy::detail::owner
+
+namespace fixy::mmap::detail {
+
+// The one source of the key of munmap for the release of an OwnedMmap.  The
+// core of foundation/core/Owner.h asks for an owner state that is trivially
+// copyable and default constructible, and a key is neither, so the state
+// cannot keep the key of its map.  A state names a map only after a map door,
+// and each map door takes the key of mmap from its context.  GrantKey of
+// fixy/os/GrantKey.h names this class as a friend, and its one friend is
+// MappingState::release.  No object of the class exists.
+class MappingReleaseKey final : ::foundation::NoObject<MappingReleaseKey> {
+    friend constexpr void ::fixy::detail::owner::MappingState::release(
+        ::fixy::detail::owner::MappingState const& state) noexcept;
+
+    [[nodiscard]] static constexpr UnmapKey make_() noexcept { return UnmapKey{}; }
+};
+
+}  // namespace fixy::mmap::detail
+
+namespace fixy::detail::owner {
+
+constexpr void MappingState::release(MappingState const& state) noexcept {
+    if (state.address != nullptr) {
+        ::fixy::mmap::detail::unmap_region_(::fixy::mmap::detail::MappingReleaseKey::make_(), state.address,
+                                            state.length);
+    }
+}
 
 }  // namespace fixy::detail::owner
 
@@ -375,10 +429,13 @@ concept ExecIsLicensed = MappedProt<Prot>
 template <typename... Modifiers>
 concept ModifiersAreDistinct = !(::fixy::atom_pack::OccursMoreThanOnce<Modifiers, Modifiers...> || ...);
 
+// A map door mints the key of mmap from its context, so the row of the context
+// admits the row of mmap.
 template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
 concept CtxFitsRegionMint =
     MappedProt<Prot> && PrimaryShare<Share> && (RegionModifier<Modifiers> && ...) && ModifiersAreDistinct<Modifiers...>
-    && ExecIsLicensed<Prot, Modifiers...> && CtxAdmitsMapping<Ctx, Prot, Share, Modifiers...>;
+    && ExecIsLicensed<Prot, Modifiers...> && CtxAdmitsMapping<Ctx, Prot, Share, Modifiers...>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mmap, Ctx>;
 
 // The rights that a map of a file needs from the handle of the file: map,
 // and also read and write for a shared map that writes, because its stores
@@ -430,10 +487,12 @@ concept CtxFitsFileRegionMint =
 
 // The gate of the copy of a file through a handle with the rights Held (the
 // private map of a file): read-only anonymous memory, and the positioned reads
-// of the range.
+// of the range.  The copy also mints the keys of mprotect and of munmap.
 template <typename Ctx, typename Prot, typename Share, ::fixy::os::RightSet Held>
 concept CtxFitsFileCopyMint = CtxFitsAnonRegionMint<Ctx, Prot, Share> && std::is_same_v<Prot, prot::ReadOnly>
-                           && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek>;
+                           && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek>
+                           && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mprotect, Ctx>
+                           && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
 
 // A descriptor that a C library opened, such as the descriptor of the map of a
 // BPF object (the source of a map).  It holds the int of the C library and owns
@@ -959,16 +1018,24 @@ class [[nodiscard]] OwnedMmap final
     // was claimed over.
     explicit OwnedMmap(void* address, std::size_t length) noexcept : Core{State{address, length}} {}
 
+    // The key of mmap from the context of a map door, whose gate admits it.
+    template <class Ctx>
+    [[nodiscard]] static mmap::detail::MapKey map_key_(Ctx const& ctx) noexcept {
+        return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mmap>(ctx);
+    }
+
     // The map of the doors below.  It maps with the bits of Prot, Share and
     // the modifiers, and it builds a region only from an address the kernel
     // returned.  On failure it returns the error of the kernel and builds no
     // region.  The map reads the file of descriptor from the byte at offset,
     // and an anonymous map takes the descriptor -1 and the offset 0.  Door is
     // the call of the door file that maps: map_region_, map_sealed_region_ for
-    // sealed memory, or map_file_copy_ for a copy.  The body deduces the return
-    // type Result<OwnedMmap, Errno>, for the reason that the doors below give.
-    template <auto Door, typename... Modifiers>
-    [[nodiscard]] static auto map_(int descriptor, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
+    // sealed memory, or map_file_copy_ for a copy.  Keys are the keys of Door,
+    // which the mint took from its context.  The body deduces the return type
+    // Result<OwnedMmap, Errno>, for the reason that the doors below give.
+    template <auto Door, typename... Modifiers, class Keys>
+    [[nodiscard]] static auto map_(Keys keys, int descriptor, std::size_t length,
+                                   ::fixy::fs::FileOffset offset) noexcept {
         // The body deduces its return type, and CRUCIBLE_TRY returns the error
         // as a type of its own.  So the lambda, which names the return type,
         // reads the Result once.  A region holds the address of its map, so it
@@ -976,8 +1043,8 @@ class [[nodiscard]] OwnedMmap final
         using Mapped = ::foundation::core::Result<OwnedMmap, ::foundation::os::Errno>;
         constexpr int protection = mmap::prot_bits_of(^^Prot);
         constexpr int flags = (mmap::share_flags_of(^^Share) | ... | mmap::detail::modifier_flags<Modifiers>());
-        auto const map_region = [descriptor, length, offset]() noexcept -> Mapped {
-            CRUCIBLE_TRY(address, Door(length, protection, flags, descriptor, offset.raw()));
+        auto const map_region = [keys, descriptor, length, offset]() noexcept -> Mapped {
+            CRUCIBLE_TRY(address, Door(keys, length, protection, flags, descriptor, offset.raw()));
             return OwnedMmap{address, length};
         };
         return map_region();
@@ -1006,10 +1073,10 @@ public:
     // class in the declaration names a class that is not yet complete.
     template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx>
         requires mmap::CtxFitsAnonRegionMint<Ctx, Prot, Share, Modifiers...>
-    [[nodiscard]] static auto mint_region(Ctx const&,
+    [[nodiscard]] static auto mint_region(Ctx const& ctx,
                                           ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
                                           std::size_t length) noexcept {
-        return map_<&mmap::detail::map_region_, Modifiers...>(-1, length, ::fixy::fs::FileOffset{0});
+        return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), -1, length, ::fixy::fs::FileOffset{0});
     }
 
     // The map of the file of a handle from the byte at offset: a regular
@@ -1020,13 +1087,13 @@ public:
     template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx, class Kind, ::fixy::os::RightSet Rights>
         requires mmap::CtxFitsFileRegionMint<Ctx, Prot, Share, Kind, Rights, Modifiers...>
     [[nodiscard]] static auto
-    mint_region(Ctx const&, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
+    mint_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
                 ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
         int const descriptor = ::fixy::os::detail::HandleDoor::descriptor_of(file);
         if constexpr (std::same_as<Kind, ::fixy::os::kind::SealedMemory>) {
-            return map_<&mmap::detail::map_sealed_region_, Modifiers...>(descriptor, length, offset);
+            return map_<&mmap::detail::map_sealed_region_, Modifiers...>(map_key_(ctx), descriptor, length, offset);
         } else {
-            return map_<&mmap::detail::map_region_, Modifiers...>(descriptor, length, offset);
+            return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor, length, offset);
         }
     }
 
@@ -1038,11 +1105,15 @@ public:
     template <::foundation::effects::IsExecCtx Ctx, ::fixy::os::RightSet Rights>
         requires mmap::CtxFitsFileCopyMint<Ctx, Prot, Share, Rights>
     [[nodiscard]] static auto
-    mint_file_copy(Ctx const&, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
+    mint_file_copy(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
                    ::fixy::os::HandleRef<::fixy::os::kind::File, Rights> file, ::foundation::core::ByteCount length,
                    ::fixy::fs::FileOffset offset) noexcept {
-        return map_<&mmap::detail::map_file_copy_>(::fixy::os::detail::HandleDoor::descriptor_of(file), length.raw(),
-                                                   offset);
+        mmap::detail::FileCopyKeys const keys{
+            .map = map_key_(ctx),
+            .protect = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mprotect>(ctx),
+            .unmap = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munmap>(ctx)};
+        return map_<&mmap::detail::map_file_copy_>(keys, ::fixy::os::detail::HandleDoor::descriptor_of(file),
+                                                   length.raw(), offset);
     }
 
     // The map of a descriptor that a C library opened, such as the map of a
@@ -1052,13 +1123,14 @@ public:
     template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx>
         requires mmap::CtxFitsForeignRegionMap<Ctx, Prot, Share, Modifiers...>
     [[nodiscard]] static auto
-    map_foreign_region(Ctx const&, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
+    map_foreign_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
                        mmap::ForeignDescriptor descriptor, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
         using Mapped = ::foundation::core::Result<OwnedMmap, ::foundation::os::Errno>;
         if (!descriptor.is_open()) {
             return Mapped{::foundation::core::err(::foundation::os::Errno::ebadf)};
         }
-        return map_<&mmap::detail::map_region_, Modifiers...>(descriptor.abi_descriptor(), length, offset);
+        return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor.abi_descriptor(), length,
+                                                              offset);
     }
 
     OwnedMmap(const OwnedMmap&) = delete("mmap region is unique; copy would double-unmap on destruction");

@@ -113,9 +113,10 @@ static_assert(CtxFitsSendfileTransfer<IoBlockCtx, A_Sendfile> && !CtxFitsCopyRan
 
 // The handle owns a descriptor and three mappings, so it is move-only,
 // and the constructor that claims them is private with the mint as its
-// sole friend.  The default handle owns nothing, which is why it stays
-// public.
-static_assert(std::is_default_constructible_v<IoUringRing>);
+// sole friend.  A ring holds the key of munmap of its mint, so it has no
+// default.
+static_assert(!std::is_default_constructible_v<IoUringRing>);
+static_assert(!std::is_default_constructible_v<RingMaps>);
 static_assert(std::is_nothrow_move_constructible_v<IoUringRing>);
 static_assert(std::is_nothrow_move_assignable_v<IoUringRing>);
 static_assert(!std::is_copy_constructible_v<IoUringRing>);
@@ -125,8 +126,10 @@ static_assert(!std::is_constructible_v<IoUringRing, IoRingHandle&&, RingMaps&&>,
               "called io_uring_setup could hand it numbers and the destructor would close and unmap them.");
 
 // The owner of the maps is move-only, and no constructor of it takes parts,
-// so no caller gives it an address that its end unmaps.
-static_assert(std::is_nothrow_default_constructible_v<RingMaps> && std::is_nothrow_move_constructible_v<RingMaps>);
+// so no caller gives it an address that its end unmaps.  Its one other
+// constructor takes the key of munmap, and it is private.
+static_assert(std::is_nothrow_move_constructible_v<RingMaps>);
+static_assert(!std::is_constructible_v<RingMaps, RingUnmapKey>);
 static_assert(!std::is_copy_constructible_v<RingMaps> && !std::is_copy_assignable_v<RingMaps>);
 static_assert(!std::is_constructible_v<RingMaps, RingParts const&> && !std::is_constructible_v<RingMaps, RingParts&&>);
 

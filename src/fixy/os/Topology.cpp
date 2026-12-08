@@ -1,5 +1,8 @@
 #include <fixy/os/Topology.h>
 
+#include <fixy/atoms/Syscall.h>
+#include <fixy/os/GrantKey.h>
+#include <foundation/NoObject.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
@@ -209,6 +212,35 @@ std::vector<int> parse_int_list_(std::string_view s) noexcept {
     }
     return result;
 }
+
+// The count of the CPUs of the process at load time.  Its body is below.
+[[nodiscard]] static std::size_t probe_process_cpu_count_() noexcept;
+
+}  // namespace topology_detail
+
+namespace detail {
+
+// The one source of the keys of getpid and sched_getaffinity with no context.
+// The count of the CPUs of the process runs before main, in a constructor of
+// the library, and no context exists there.  GrantKey of fixy/os/GrantKey.h
+// names this class as a friend, and the class makes only these two keys.
+// Its one friend is the probe of the count, and the class is in this file
+// only, so no other code reaches the keys.  No object of the class exists.
+class LoadProbeKey final : ::foundation::NoObject<LoadProbeKey> {
+    friend std::size_t topology_detail::probe_process_cpu_count_() noexcept;
+
+    [[nodiscard]] static constexpr ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getpid> make_leader_() noexcept {
+        return ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getpid>{};
+    }
+    [[nodiscard]] static constexpr ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getaffinity>
+    make_affinity_() noexcept {
+        return ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getaffinity>{};
+    }
+};
+
+}  // namespace detail
+
+namespace topology_detail {
 
 namespace {
 
@@ -423,18 +455,23 @@ private:
     return cpus;
 }
 
+}  // namespace
+
 // The count of the CPUs in the affinity mask of the thread group leader, as
 // CPU_COUNT gives it after sched_getaffinity(2) (the CPUs of the process).
 // The id of the process is the thread id of its leader.  Zero when the call
 // fails, which the caller reads as "use the count of the online CPUs".  The
 // raw getpid takes no tag of Nondet: the id only names the process to
 // sched_getaffinity, and only the count of the CPUs of the mask leaves the
-// probe.
-[[nodiscard]] std::size_t probe_process_cpu_count_() noexcept {
-    long const leader = os_door::raw_syscall(os_door::Syscall::getpid);
+// probe.  The keys of the two calls come from LoadProbeKey, because the probe
+// runs before main with no context.  The function is a friend of LoadProbeKey,
+// so it is outside the unnamed namespace, with internal linkage.
+static std::size_t probe_process_cpu_count_() noexcept {
+    using ::fixy::topology::detail::LoadProbeKey;
+    long const leader = os_door::raw_syscall(::fixy::granted_call(LoadProbeKey::make_leader_()));
     std::uint64_t mask[kAffinityWords]{};
-    return os_door::result_of(os_door::raw_syscall(os_door::Syscall::sched_getaffinity, leader, sizeof mask,
-                                                   static_cast<void const*>(mask)))
+    return os_door::result_of(os_door::raw_syscall(::fixy::granted_call(LoadProbeKey::make_affinity_()), leader,
+                                                   sizeof mask, static_cast<void const*>(mask)))
         .match(
             [&mask](std::uint64_t) {
                 // Each step clears the lowest set bit, so the count of the
@@ -450,6 +487,8 @@ private:
             },
             [](os_door::Errno) { return std::size_t{0}; });
 }
+
+namespace {
 
 // The count of the CPUs of the process (the CPUs of the process).  The
 // constructor below writes it one time, before main, and no code writes it

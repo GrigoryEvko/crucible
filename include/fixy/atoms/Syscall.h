@@ -165,6 +165,19 @@ enum class SyscallId : std::uint16_t {
     // A descriptor of a process, which the probe of fixy/os/Process.h opens
     // and closes at once.
     pidfd_open = 54,
+
+    // The setup of a ring of io_uring and the two transfers inside the
+    // kernel of fixy/os/Io.h.
+    io_uring_setup = 55,
+    sendfile = 56,
+    copy_file_range = 57,
+
+    // The memory policy of a range and of a thread, and the census of the
+    // nodes of pages, of fixy/os/NumaPlacement.h.
+    mbind = 58,
+    move_pages = 59,
+    get_mempolicy = 60,
+    set_mempolicy = 61,
 };
 
 }  // namespace fixy::atom::syscall
@@ -175,7 +188,7 @@ namespace sc = ::fixy::atom::syscall;
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 55> syscall_family_table{{
+inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 62> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -202,6 +215,11 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 55> sys
     {sc::SyscallId::pwrite, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fsync, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fdatasync, sc::SyscallFamily::FileMutation},
+    // A ring of io_uring is a descriptor, and a transfer moves the bytes of a
+    // file, so the three calls are calls of the file surface.
+    {sc::SyscallId::io_uring_setup, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::sendfile, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::copy_file_range, sc::SyscallFamily::FileMutation},
 
     {sc::SyscallId::mmap, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::munmap, sc::SyscallFamily::MemoryMapping},
@@ -214,6 +232,12 @@ inline constexpr std::array<std::pair<sc::SyscallId, sc::SyscallFamily>, 55> sys
     {sc::SyscallId::munlock, sc::SyscallFamily::MemoryMapping},
     // The residency of a page is a read of an existing mapping.
     {sc::SyscallId::mincore, sc::SyscallFamily::MemoryMapping},
+    // A memory policy is an attribute of a mapping or of the pages that a
+    // thread touches, and the census reads the node of existing pages.
+    {sc::SyscallId::mbind, sc::SyscallFamily::MemoryMapping},
+    {sc::SyscallId::move_pages, sc::SyscallFamily::MemoryMapping},
+    {sc::SyscallId::get_mempolicy, sc::SyscallFamily::MemoryMapping},
+    {sc::SyscallId::set_mempolicy, sc::SyscallFamily::MemoryMapping},
 
     {sc::SyscallId::futex, sc::SyscallFamily::ThreadSync},
     {sc::SyscallId::sched_yield, sc::SyscallFamily::ThreadSync},
@@ -331,8 +355,10 @@ inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>
 // a read of a clock or of the core, a wait whose end depends on the
 // schedule, a receive from a peer, the id of the process or of the thread,
 // and the state of the host that sysinfo reads (the uptime, the load and the
-// free memory).  Each one lifts Nondet.  The other calls of a family give the
-// same result for the same inputs.
+// free memory).  The node of a page and the memory policy that a thread
+// takes from its parent process also change from host to host.  Each one
+// lifts Nondet.  The other calls of a family give the same result for the
+// same inputs.
 inline constexpr sc::SyscallId syscall_nondet_calls[] = {
     sc::SyscallId::clock_gettime, sc::SyscallId::gettimeofday,
     sc::SyscallId::getcpu_vdso,   sc::SyscallId::futex,
@@ -340,7 +366,8 @@ inline constexpr sc::SyscallId syscall_nondet_calls[] = {
     sc::SyscallId::nanosleep,     sc::SyscallId::clock_nanosleep,
     sc::SyscallId::recvmsg,       sc::SyscallId::getpid,
     sc::SyscallId::gettid,        sc::SyscallId::sysinfo,
-    sc::SyscallId::pidfd_open,
+    sc::SyscallId::pidfd_open,    sc::SyscallId::move_pages,
+    sc::SyscallId::get_mempolicy,
 };
 
 // True when the call lifts Nondet.  Complexity: linear in the list.
@@ -498,7 +525,10 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::nanosleep>, syscall::per<sc::SyscallId::clock_nanosleep>,
     syscall::per<sc::SyscallId::socketpair>, syscall::per<sc::SyscallId::mincore>,
     syscall::per<sc::SyscallId::sched_setscheduler>, syscall::per<sc::SyscallId::setpriority>,
-    syscall::per<sc::SyscallId::pidfd_open>>;
+    syscall::per<sc::SyscallId::pidfd_open>, syscall::per<sc::SyscallId::io_uring_setup>,
+    syscall::per<sc::SyscallId::sendfile>, syscall::per<sc::SyscallId::copy_file_range>,
+    syscall::per<sc::SyscallId::mbind>, syscall::per<sc::SyscallId::move_pages>,
+    syscall::per<sc::SyscallId::get_mempolicy>, syscall::per<sc::SyscallId::set_mempolicy>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

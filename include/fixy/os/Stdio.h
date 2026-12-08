@@ -36,7 +36,9 @@
 //   the bytes after the last line when the buffer fills, and one read for
 //   each part of the input that the kernel gives.
 
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
@@ -81,13 +83,22 @@ using LineAnswer = ::foundation::core::Result<::foundation::core::Option<::found
 
 namespace detail {
 
+// The key of the read of standard input (fixy/os/GrantKey.h).
+using StdinReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read>;
+
 // One read of standard input into the count bytes at first.  It gives the
 // count of the bytes that the kernel gave, zero at the end of the input, or
 // the error of the kernel.  A read that a signal interrupts runs again.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_standard_input_(char* first, std::size_t count) noexcept;
+read_standard_input_(StdinReadKey key, char* first, std::size_t count) noexcept;
 
 }  // namespace detail
+
+// The gate of a read of standard input: the file surface, and the row of the
+// read, whose key the door mints from the context.
+template <typename Ctx>
+concept CtxAdmitsStdinRead =
+    ::fixy::fs::CtxAdmitsFs<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::read, Ctx>;
 
 template <std::size_t Capacity>
     requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
@@ -182,11 +193,12 @@ public:
 
     // The next line of standard input, lent to body (see the lines).
     template <::foundation::effects::IsExecCtx Ctx, class Body>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx> && LineBody<Body> && ReachesNoLineReader<Body, Capacity>
-    [[nodiscard]] LineAnswer<Body> with_next_line(Ctx const&, Body&& body) & noexcept {
+        requires CtxAdmitsStdinRead<Ctx> && LineBody<Body> && ReachesNoLineReader<Body, Capacity>
+    [[nodiscard]] LineAnswer<Body> with_next_line(Ctx const& ctx, Body&& body) & noexcept {
+        detail::StdinReadKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx);
         return with_next_line_from_(
-            [](::foundation::core::View<char> room) noexcept {
-                return detail::read_standard_input_(first_of_(::foundation::core::detail::BaseLayerRead{}, room),
+            [key](::foundation::core::View<char> room) noexcept {
+                return detail::read_standard_input_(key, first_of_(::foundation::core::detail::BaseLayerRead{}, room),
                                                     room.size());
             },
             static_cast<Body&&>(body));
@@ -197,18 +209,18 @@ public:
     // value holds a borrow of the line bind to these overloads, so each
     // refusal gives its reason.
     template <::foundation::effects::IsExecCtx Ctx, class Body>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx> && LineBody<Body> && (!ReachesNoLineReader<Body, Capacity>)
+        requires CtxAdmitsStdinRead<Ctx> && LineBody<Body> && (!ReachesNoLineReader<Body, Capacity>)
     void with_next_line(Ctx const&, Body&& body) & = delete(
         "a body of a line reaches its reader, so code in the body could read the next line over the line that the "
         "body holds: capture only what the body reads, and read the next line after the call");
     template <::foundation::effects::IsExecCtx Ctx, class Body>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx> && ::foundation::core::LinearBody<Body>
+        requires CtxAdmitsStdinRead<Ctx> && ::foundation::core::LinearBody<Body>
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <::foundation::effects::IsExecCtx Ctx, class Body>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx> && ::foundation::core::StoringBody<Body>
+        requires CtxAdmitsStdinRead<Ctx> && ::foundation::core::StoringBody<Body>
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <::foundation::effects::IsExecCtx Ctx, class Body>
-        requires ::fixy::fs::CtxAdmitsFs<Ctx> && std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
+        requires CtxAdmitsStdinRead<Ctx> && std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
                   && ::foundation::core::FrameGates<Body>
                   && (!::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body &&, ::foundation::core::TextView>>)
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);

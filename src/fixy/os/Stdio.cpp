@@ -23,9 +23,11 @@ constexpr int kStandardInput = 0;
 
 }  // namespace
 
-core::Result<std::size_t, kernel::Errno> read_standard_input_(char* first, std::size_t count) noexcept {
+core::Result<std::size_t, kernel::Errno> read_standard_input_(StdinReadKey key, char* first,
+                                                              std::size_t count) noexcept {
+    constexpr kernel::Syscall call = ::fixy::granted_call(key);
     return kernel::result_of_restarted(
-               [first, count] { return kernel::raw_syscall(kernel::Syscall::read, kStandardInput, first, count); })
+               [first, count] { return kernel::raw_syscall(call, kStandardInput, first, count); })
         .map([](std::uint64_t bytes) noexcept { return static_cast<std::size_t>(bytes); });
 }
 

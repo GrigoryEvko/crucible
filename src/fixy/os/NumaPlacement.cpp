@@ -123,11 +123,12 @@ nodes_of_mask_words(unsigned long const (&words)[numa_mask_words]) noexcept {
 // get_mempolicy with no address and no flags gives the policy of the calling
 // thread.  The kernel writes at most the node count that it receives, less
 // one, into the mask, as mbind reads it.
-::foundation::core::Result<numa::ThreadMemoryPolicy, ::foundation::os::Errno> get_mempolicy_sys() noexcept {
+::foundation::core::Result<numa::ThreadMemoryPolicy, ::foundation::os::Errno>
+get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempolicy> key) noexcept {
     int word = -1;
     unsigned long mask[numa_mask_words]{};
     for (::foundation::os::Errno const error :
-         ::foundation::os::unit_of(::foundation::os::raw_syscall(::foundation::os::Syscall::get_mempolicy, &word,
+         ::foundation::os::unit_of(::foundation::os::raw_syscall(::fixy::granted_call(key), &word,
                                                                  static_cast<void*>(mask), numa_mask_bits + 1,
                                                                  static_cast<void const*>(nullptr), 0))
              .err()) {
@@ -148,7 +149,8 @@ nodes_of_mask_words(unsigned long const (&words)[numa_mask_words]) noexcept {
 // set_mempolicy reads the node count less one bits of the mask.  The policy
 // first_touch takes no mask, and the door passes none.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_mempolicy_sys(numa::ThreadMemoryPolicy const& policy) noexcept {
+set_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::set_mempolicy> key,
+                  numa::ThreadMemoryPolicy const& policy) noexcept {
     if (!numa::is_settable_thread_policy(policy)) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
@@ -156,7 +158,7 @@ set_mempolicy_sys(numa::ThreadMemoryPolicy const& policy) noexcept {
     fill_mask_words(policy.nodes, mask);
     bool const has_nodes = policy.kind != numa::ThreadPolicyKind::first_touch;
     return ::foundation::os::unit_of(
-        ::foundation::os::raw_syscall(::foundation::os::Syscall::set_mempolicy, thread_policy_word(policy.kind),
+        ::foundation::os::raw_syscall(::fixy::granted_call(key), thread_policy_word(policy.kind),
                                       has_nodes ? static_cast<void const*>(mask) : static_cast<void const*>(nullptr),
                                       has_nodes ? numa_mask_bits + 1 : std::size_t{0}));
 }
@@ -166,14 +168,15 @@ set_mempolicy_sys(numa::ThreadMemoryPolicy const& policy) noexcept {
 // walk of the slots of the mask is linear in the count of its words and its
 // nodes.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-mbind_sys(void* address, std::size_t length, NumaPolicy policy, NumaNodeMask const& nodes) noexcept {
+mbind_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* address, std::size_t length,
+          NumaPolicy policy, NumaNodeMask const& nodes) noexcept {
     if (nodes.is_empty()) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
     unsigned long mask[numa_mask_words]{};
     fill_mask_words(nodes, mask);
     return ::foundation::os::unit_of(::foundation::os::raw_syscall(
-        ::foundation::os::Syscall::mbind, address, length, policy_word(policy), static_cast<void const*>(mask),
+        ::fixy::granted_call(key), address, length, policy_word(policy), static_cast<void const*>(mask),
         numa_mask_bits + 1, ::foundation::os::kMemoryPolicyStrict | ::foundation::os::kMemoryPolicyMove));
 }
 
@@ -184,7 +187,8 @@ mbind_sys(void* address, std::size_t length, NumaPolicy policy, NumaNodeMask con
 // pointer to it is outside the object of the range.  The kernel reads the
 // addresses and the program does not dereference them.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-census_page_nodes_(void const* first, std::size_t bytes, numa::PageNodeCensus& census) noexcept {
+census_page_nodes_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::move_pages> key, void const* first,
+                   std::size_t bytes, numa::PageNodeCensus& census) noexcept {
     if (bytes == 0) {
         return ::foundation::core::Unit{};
     }
@@ -208,7 +212,7 @@ census_page_nodes_(void const* first, std::size_t bytes, numa::PageNodeCensus& c
             pages[index] = __builtin_bit_cast(void const*, first_page + ((done + index) * page_bytes));
         }
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const queried =
-            query_of(::foundation::os::raw_syscall(::foundation::os::Syscall::move_pages, kCallingProcess, count,
+            query_of(::foundation::os::raw_syscall(::fixy::granted_call(key), kCallingProcess, count,
                                                    static_cast<void const*>(pages), ::foundation::os::Word{},
                                                    static_cast<void const*>(statuses), kNoFlags));
         if (queried.is_err()) {

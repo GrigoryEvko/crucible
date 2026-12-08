@@ -174,9 +174,12 @@ namespace numa {
 // mbind(2) is a memory-policy call of the same kind as madvise(2).  It
 // moves pages, so it can park the caller, and the gate is the gate of
 // fixy::mmap::advise: the context must own IO and Block.
+// The door mints the key of mbind from the context, so the row of the context
+// admits the row of mbind.
 template <typename Ctx>
 concept CtxFitsNumaBind =
-    ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>;
+    ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mbind, Ctx>;
 
 // Declared here and defined below the class, because the class names it
 // as its sole friend, and a friend must already have been declared.
@@ -219,7 +222,8 @@ inline constexpr std::size_t numa_mask_word_bits = sizeof(unsigned long) * CHAR_
 // mint_numa_policy build the proof on the success of this helper, and
 // nothing else builds one.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-mbind_sys(void* address, std::size_t length, NumaPolicy policy, NumaNodeMask const& nodes) noexcept;
+mbind_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* address, std::size_t length,
+          NumaPolicy policy, NumaNodeMask const& nodes) noexcept;
 
 // Sets the policy Policy over nodes for the range, as mbind_sys does.  An
 // empty mask and a preferred policy over more than one node give einval, and
@@ -227,12 +231,13 @@ mbind_sys(void* address, std::size_t length, NumaPolicy policy, NumaNodeMask con
 // LockedMmap (fixy/os/LockedMmap.h) set a policy through this helper.
 template <NumaPolicy Policy>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_range_policy_(void* address, std::size_t length, NumaNodeMask const& nodes) noexcept {
+set_range_policy_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mbind> key, void* address, std::size_t length,
+                  NumaNodeMask const& nodes) noexcept {
     bool const is_one_node_policy = Policy == NumaPolicy::preferred;
     if (nodes.is_empty() || (is_one_node_policy && nodes.size() != 1)) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
-    return mbind_sys(address, length, Policy, nodes);
+    return mbind_sys(key, address, length, Policy, nodes);
 }
 
 }  // namespace detail
@@ -391,7 +396,7 @@ namespace numa {
 template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, ::foundation::os::Errno>
-mint_numa_placement(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
+mint_numa_placement(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                     NumaNodeId node) noexcept {
     // The region leaves the Linear first, so each exit below ends its
     // life exactly one time: a refusal unmaps it, and success moves it
@@ -403,7 +408,8 @@ mint_numa_placement(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, P
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const bound =
-        ::fixy::detail::mbind_sys(owned.data(), owned.size(), NumaPolicy::bind, nodes);
+        ::fixy::detail::mbind_sys(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx), owned.data(),
+                                  owned.size(), NumaPolicy::bind, nodes);
     for (::foundation::os::Errno const error : bound.err()) {
         return ::foundation::core::err(error);
     }
@@ -419,7 +425,7 @@ mint_numa_placement(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, P
 template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
-mint_numa_policy(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
+mint_numa_policy(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                  NumaNodeMask const& nodes) noexcept {
     // The region leaves the Linear first, as in mint_numa_placement.
     ::fixy::NumaBindableRegion<Tag, Prot, Brand> owned = std::move(region).consume();
@@ -427,7 +433,8 @@ mint_numa_policy(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const set =
-        ::fixy::detail::set_range_policy_<Policy>(owned.data(), owned.size(), nodes);
+        ::fixy::detail::set_range_policy_<Policy>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mbind>(ctx),
+                                                  owned.data(), owned.size(), nodes);
     for (::foundation::os::Errno const error : set.err()) {
         return ::foundation::core::err(error);
     }
@@ -474,7 +481,8 @@ namespace detail {
 // bytes that start at `first`, or gives the error of the query that the
 // kernel refused (the memory policy door).  census_page_nodes is its caller.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-census_page_nodes_(void const* first, std::size_t bytes, numa::PageNodeCensus& census) noexcept;
+census_page_nodes_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::move_pages> key, void const* first,
+                   std::size_t bytes, numa::PageNodeCensus& census) noexcept;
 
 }  // namespace detail
 
@@ -521,7 +529,8 @@ public:
     }
 
 private:
-    friend auto detail::census_page_nodes_(void const*, std::size_t, PageNodeCensus&) noexcept
+    friend auto detail::census_page_nodes_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::move_pages>, void const*,
+                                           std::size_t, PageNodeCensus&) noexcept
         -> ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
 
     // Counts one page with the status that move_pages gave it: the node
@@ -554,6 +563,12 @@ template <typename Ctx>
 concept CtxFitsNumaQuery =
     ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>;
 
+// The census of the nodes of pages mints the key of move_pages, so the row of
+// its context also admits the row of move_pages, which lifts Nondet.
+template <typename Ctx>
+concept CtxFitsNumaPageQuery =
+    CtxFitsNumaQuery<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::move_pages, Ctx>;
+
 // The node of each page that holds a byte of the range, as a census.  The
 // kernel refuses the query only for a reason of the machine, such as a
 // kernel with no NUMA support, and the error then holds its errno.
@@ -561,10 +576,11 @@ concept CtxFitsNumaQuery =
 // Not a mint: the census reads the kernel and synthesizes no authority.
 // Complexity: one query of the kernel for each 512 pages, O(pages).
 template <typename T, std::size_t Extent, ::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsNumaQuery<Ctx>
-[[nodiscard]] Result<PageNodeCensus, NumaQueryError> census_page_nodes(Ctx const&, View<T, Extent> range) noexcept {
+    requires CtxFitsNumaPageQuery<Ctx>
+[[nodiscard]] Result<PageNodeCensus, NumaQueryError> census_page_nodes(Ctx const& ctx, View<T, Extent> range) noexcept {
     PageNodeCensus census{};
     int const error = ::foundation::os::error_number_of(::fixy::detail::census_page_nodes_(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::move_pages>(ctx),
         first_of_(::foundation::core::detail::BaseLayerRead{}, range), range.size() * sizeof(T), census));
     if (error != 0) {
         return err(NumaQueryError{NumaQueryStep::PageQuery, error});
@@ -748,6 +764,17 @@ template <typename Ctx>
 concept CtxFitsThreadPolicy =
     ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>;
 
+// The gate of each door of the thread policy also admits the row of its own
+// call, whose key the door mints.  The read of a policy lifts Nondet, and the
+// write does not.
+template <typename Ctx>
+concept CtxFitsThreadPolicyRead =
+    CtxFitsThreadPolicy<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::get_mempolicy, Ctx>;
+
+template <typename Ctx>
+concept CtxFitsThreadPolicyWrite =
+    CtxFitsThreadPolicy<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::set_mempolicy, Ctx>;
+
 }  // namespace numa
 
 namespace detail {
@@ -756,12 +783,15 @@ namespace detail {
 // that thread_policy_kind_of does not name gives eopnotsupp, and a node past
 // the nodes that NumaNodeId names gives eoverflow.  The body is in
 // src/fixy/os/NumaPlacement.cpp.
-[[nodiscard]] Result<numa::ThreadMemoryPolicy, ::foundation::os::Errno> get_mempolicy_sys() noexcept;
+[[nodiscard]] Result<numa::ThreadMemoryPolicy, ::foundation::os::Errno>
+get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempolicy> key) noexcept;
 
 // Sets the memory policy of the calling thread with set_mempolicy.  A policy
 // that is_settable_thread_policy refuses gives einval and makes no system
 // call.  The body is in src/fixy/os/NumaPlacement.cpp.
-[[nodiscard]] Result<Unit, ::foundation::os::Errno> set_mempolicy_sys(numa::ThreadMemoryPolicy const& policy) noexcept;
+[[nodiscard]] Result<Unit, ::foundation::os::Errno>
+set_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::set_mempolicy> key,
+                  numa::ThreadMemoryPolicy const& policy) noexcept;
 
 }  // namespace detail
 
@@ -771,9 +801,10 @@ namespace numa {
 // more nodes than NumaNodeId names gives the error of the kernel, einval.
 // Not a mint: it reads the kernel and synthesizes no authority.
 template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsThreadPolicy<Ctx>
-[[nodiscard]] Result<ThreadMemoryPolicy, ::foundation::os::Errno> read_thread_memory_policy(Ctx const&) noexcept {
-    return ::fixy::detail::get_mempolicy_sys();
+    requires CtxFitsThreadPolicyRead<Ctx>
+[[nodiscard]] Result<ThreadMemoryPolicy, ::foundation::os::Errno> read_thread_memory_policy(Ctx const& ctx) noexcept {
+    return ::fixy::detail::get_mempolicy_sys(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::get_mempolicy>(ctx));
 }
 
 // Sets the memory policy of the calling thread to policy (the thread
@@ -782,10 +813,11 @@ template <::foundation::effects::IsExecCtx Ctx>
 // kernel, einval.  The policy holds for the pages that the thread touches
 // first after the call.
 template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsThreadPolicy<Ctx>
+    requires CtxFitsThreadPolicyWrite<Ctx>
 [[nodiscard]] Result<Unit, ::foundation::os::Errno>
-set_thread_memory_policy(Ctx const&, ThreadMemoryPolicy const& policy) noexcept {
-    return ::fixy::detail::set_mempolicy_sys(policy);
+set_thread_memory_policy(Ctx const& ctx, ThreadMemoryPolicy const& policy) noexcept {
+    return ::fixy::detail::set_mempolicy_sys(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::set_mempolicy>(ctx), policy);
 }
 
 }  // namespace numa

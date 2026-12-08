@@ -1352,6 +1352,11 @@
       "constructor": "(?<!~)\\bIoUringRing\\("
     },
     {
+      "name": "neg_witness_io_ringmaps_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRingMaps\\("
+    },
+    {
       "name": "neg_witness_keyedbytes_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bKeyedBytes\\("
@@ -1365,6 +1370,11 @@
       "name": "neg_witness_machine_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bMachine\\("
+    },
+    {
+      "name": "neg_witness_mmap_detail_mappingreleasekey_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bMappingReleaseKey\\("
     },
     {
       "name": "neg_witness_mmap_lockedmmapdoor_direct_construction",
@@ -3430,7 +3440,15 @@
       "header": "fixy/os/OwnedMmap.h"
     },
     {
+      "type": "fixy::mmap::detail::MappingReleaseKey",
+      "header": "fixy/os/OwnedMmap.h"
+    },
+    {
       "type": "fixy::io::IoUringRing",
+      "header": "fixy/os/Io.h"
+    },
+    {
+      "type": "fixy::io::RingMaps",
       "header": "fixy/os/Io.h"
     },
     {

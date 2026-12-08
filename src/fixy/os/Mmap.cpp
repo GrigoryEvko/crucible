@@ -38,8 +38,8 @@ using Copied = core::Result<core::Unit, os::Errno>;
 }
 
 // Gives the length bytes at address the PROT_* word protection.
-[[nodiscard]] Copied protect(void* address, std::size_t length, int protection) noexcept {
-    return os::result_of(os::raw_syscall(os::Syscall::mprotect, address, length, protection))
+[[nodiscard]] Copied protect(ProtectKey key, void* address, std::size_t length, int protection) noexcept {
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), address, length, protection))
         .map([](std::uint64_t) noexcept { return core::Unit{}; });
 }
 
@@ -50,16 +50,17 @@ using Tested = core::Result<core::Unit, ForeignTestFault>;
 constexpr int kNoAdvice = -1;
 
 // The advice of the test, with the fault of a refusal.
-[[nodiscard]] Tested advise(void* address, std::size_t length, int advice, ForeignMapFault fault) noexcept {
-    return advise_region_(address, length, advice).map_err([fault](os::Errno error) noexcept {
+[[nodiscard]] Tested advise(AdviseKey key, void* address, std::size_t length, int advice,
+                            ForeignMapFault fault) noexcept {
+    return advise_region_(key, address, length, advice).map_err([fault](os::Errno error) noexcept {
         return ForeignTestFault{fault, error};
     });
 }
 
 // Asks the kernel to load the page at address again.  A page that does not
 // come back gives the fault lost.
-[[nodiscard]] Tested load_page(void* address, ForeignMapFault lost) noexcept {
-    return advise_region_(address, 1, os::kAdvisePopulateRead).map_err([lost](os::Errno error) noexcept {
+[[nodiscard]] Tested load_page(AdviseKey key, void* address, ForeignMapFault lost) noexcept {
+    return advise_region_(key, address, 1, os::kAdvisePopulateRead).map_err([lost](os::Errno error) noexcept {
         return ForeignTestFault{error == os::Errno::efault ? lost : ForeignMapFault::no_load, error};
     });
 }
@@ -67,11 +68,11 @@ constexpr int kNoAdvice = -1;
 // The test of the map at address, which no other code reads (the test of a
 // foreign object of fixy/os/LockedMmap.h).  An advice for zero bytes judges
 // only its word.
-[[nodiscard]] Tested test_mapped_object(void* address, std::size_t length) noexcept {
-    if (advise_region_(address, 0, kNoAdvice).is_ok()) {
+[[nodiscard]] Tested test_mapped_object(AdviseKey key, void* address, std::size_t length) noexcept {
+    if (advise_region_(key, address, 0, kNoAdvice).is_ok()) {
         return core::err(ForeignTestFault{ForeignMapFault::no_populate_read, os::Errno::eopnotsupp});
     }
-    Tested const known = advise(address, 0, os::kAdvisePopulateRead, ForeignMapFault::no_populate_read);
+    Tested const known = advise(key, address, 0, os::kAdvisePopulateRead, ForeignMapFault::no_populate_read);
     if (known.is_err()) {
         return known;
     }
@@ -79,30 +80,30 @@ constexpr int kNoAdvice = -1;
     if (page_bytes == 0) {
         return core::err(ForeignTestFault{ForeignMapFault::no_load, os::Errno::einval});
     }
-    Tested const discarded = advise(address, length, os::kAdviseDontNeed, ForeignMapFault::no_discard);
+    Tested const discarded = advise(key, address, length, os::kAdviseDontNeed, ForeignMapFault::no_discard);
     if (discarded.is_err()) {
         return discarded;
     }
-    Tested const first = load_page(address, ForeignMapFault::first_page_lost);
+    Tested const first = load_page(key, address, ForeignMapFault::first_page_lost);
     // A map of no byte does not exist, so the length is above zero.
     std::size_t const last_start = (length - 1) - ((length - 1) % static_cast<std::size_t>(page_bytes));
     if (first.is_err() || last_start == 0) {
         return first;
     }
-    return load_page(static_cast<std::byte*>(address) + last_start, ForeignMapFault::last_page_lost);
+    return load_page(key, static_cast<std::byte*>(address) + last_start, ForeignMapFault::last_page_lost);
 }
 
 }  // namespace
 
-core::Result<void*, os::Errno> map_region_(std::size_t length, int protection, int flags, int descriptor,
+core::Result<void*, os::Errno> map_region_(MapKey key, std::size_t length, int protection, int flags, int descriptor,
                                            std::int64_t offset) noexcept {
-    CRUCIBLE_TRY(address, os::result_of(os::raw_syscall(os::Syscall::mmap, os::Word{}, length, protection, flags,
-                                                        descriptor, offset)));
+    CRUCIBLE_TRY(address, os::result_of(os::raw_syscall(::fixy::granted_call(key), os::Word{}, length, protection,
+                                                        flags, descriptor, offset)));
     return __builtin_bit_cast(void*, address);
 }
 
-core::Result<void*, os::Errno> map_sealed_region_(std::size_t length, int protection, int flags, int descriptor,
-                                                  std::int64_t offset) noexcept {
+core::Result<void*, os::Errno> map_sealed_region_(MapKey key, std::size_t length, int protection, int flags,
+                                                  int descriptor, std::int64_t offset) noexcept {
     CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
     CRUCIBLE_TRY(size, ::fixy::fs::detail::file_size_(number));
     // The compares take no sum, so no length overflows.
@@ -110,42 +111,45 @@ core::Result<void*, os::Errno> map_sealed_region_(std::size_t length, int protec
     if (!is_inside) {
         return core::err(os::Errno::enxio);
     }
-    return map_region_(length, protection, flags, descriptor, offset);
+    return map_region_(key, length, protection, flags, descriptor, offset);
 }
 
-core::Result<void*, os::Errno> map_file_copy_(std::size_t length, int protection, int flags, int descriptor,
-                                              std::int64_t offset) noexcept {
-    CRUCIBLE_TRY(address, map_region_(length, os::kProtectReadWrite, flags, -1, 0));
+core::Result<void*, os::Errno> map_file_copy_(FileCopyKeys keys, std::size_t length, int protection, int flags,
+                                              int descriptor, std::int64_t offset) noexcept {
+    CRUCIBLE_TRY(address, map_region_(keys.map, length, os::kProtectReadWrite, flags, -1, 0));
     Copied const copied = read_range(address, length, descriptor, offset).and_then([=](core::Unit) noexcept {
-        return protect(address, length, protection);
+        return protect(keys.protect, address, length, protection);
     });
     if (copied.is_err()) {
-        unmap_region_(address, length);
+        unmap_region_(keys.unmap, address, length);
         return core::err(copied.err().value_or(os::Errno::eio));
     }
     return address;
 }
 
-void unmap_region_(void* address, std::size_t length) noexcept {
-    static_cast<void>(os::raw_syscall(os::Syscall::munmap, address, length));
+void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept {
+    static_cast<void>(os::raw_syscall(::fixy::granted_call(key), address, length));
 }
 
-core::Result<core::Unit, os::Errno> advise_region_(void* address, std::size_t length, int advice) noexcept {
+core::Result<core::Unit, os::Errno> advise_region_(AdviseKey key, void* address, std::size_t length,
+                                                   int advice) noexcept {
     if (address == nullptr) {
         return core::err(os::Errno::einval);
     }
-    return os::result_of(os::raw_syscall(os::Syscall::madvise, address, length, advice))
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), address, length, advice))
         .map([](std::uint64_t) noexcept { return core::Unit{}; });
 }
 
-core::Result<core::Unit, ForeignTestFault> test_foreign_object_(std::size_t length, int protection, int flags,
-                                                                int descriptor, std::int64_t offset) noexcept {
-    CRUCIBLE_TRY(address,
-                 map_region_(length, protection, flags, descriptor, offset).map_err([](os::Errno error) noexcept {
-                     return ForeignTestFault{ForeignMapFault::test_map_refused, error};
-                 }));
-    Tested const tested = test_mapped_object(address, length);
-    unmap_region_(address, length);
+core::Result<core::Unit, ForeignTestFault> test_foreign_object_(ForeignTestKeys keys, std::size_t length,
+                                                                int protection, int flags, int descriptor,
+                                                                std::int64_t offset) noexcept {
+    CRUCIBLE_TRY(
+        address,
+        map_region_(keys.map, length, protection, flags, descriptor, offset).map_err([](os::Errno error) noexcept {
+            return ForeignTestFault{ForeignMapFault::test_map_refused, error};
+        }));
+    Tested const tested = test_mapped_object(keys.advise, address, length);
+    unmap_region_(keys.unmap, address, length);
     return tested;
 }
 

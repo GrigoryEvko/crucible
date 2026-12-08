@@ -46,15 +46,16 @@ constexpr int kRingFlags = os::kMapShared | os::kMapPopulate;
 
 // The address of a map of the part at OFFSET of the ring DESCRIPTOR, or the
 // error of the map.
-[[nodiscard]] core::Result<void*, os::Errno> map_part(int descriptor, std::size_t bytes,
+[[nodiscard]] core::Result<void*, os::Errno> map_part(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mmap> key,
+                                                      int descriptor, std::size_t bytes,
                                                       std::uint64_t offset) noexcept {
-    CRUCIBLE_TRY(address, os::result_of(os::raw_syscall(os::Syscall::mmap, os::Word{}, bytes, kRingProtection,
+    CRUCIBLE_TRY(address, os::result_of(os::raw_syscall(::fixy::granted_call(key), os::Word{}, bytes, kRingProtection,
                                                         kRingFlags, descriptor, offset)));
     return __builtin_bit_cast(void*, address);
 }
 
-void unmap_part(void* address, std::size_t bytes) noexcept {
-    static_cast<void>(os::raw_syscall(os::Syscall::munmap, address, bytes));
+void unmap_part(detail::RingUnmapKey key, void* address, std::size_t bytes) noexcept {
+    static_cast<void>(os::raw_syscall(::fixy::granted_call(key), address, bytes));
 }
 
 // True when a word of four bytes at OFFSET lies inside the first BYTES bytes.
@@ -93,7 +94,8 @@ template <typename MakeStep>
 
 }  // namespace
 
-core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(std::uint32_t sq_entries, std::uint32_t cq_entries,
+core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(detail::RingSetupKeys keys, std::uint32_t sq_entries,
+                                                                 std::uint32_t cq_entries,
                                                                  std::uint32_t flags) noexcept {
     ::io_uring_params params{};
     params.flags = flags;
@@ -104,7 +106,7 @@ core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(std::uint32_t s
     // The handle owns the descriptor from here on, so each error path below
     // closes it at the end of the handle.
     CRUCIBLE_TRY(ring, ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
-                           os::result_of(os::raw_syscall(os::Syscall::io_uring_setup, sq_entries,
+                           os::result_of(os::raw_syscall(::fixy::granted_call(keys.setup), sq_entries,
                                                          static_cast<void const*>(&params)))
                                .map([](std::uint64_t made) noexcept { return static_cast<int>(made); }),
                            [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> opened) noexcept {
@@ -134,23 +136,23 @@ core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(std::uint32_t s
 
     // Each map goes into the owner of the maps at once, so a failed map
     // returns, and the maps before it end with the owner.
-    RingMaps maps{};
+    RingMaps maps{keys.unmap};
     maps.parts_.sq_entries = params.sq_entries;
     maps.parts_.cq_entries = params.cq_entries;
     maps.parts_.cq_map = cq_map;
-    CRUCIBLE_TRY(sq_address, map_part(descriptor, sq_map_bytes, IORING_OFF_SQ_RING));
+    CRUCIBLE_TRY(sq_address, map_part(keys.map, descriptor, sq_map_bytes, IORING_OFF_SQ_RING));
     maps.parts_.sq_ring = sq_address;
     maps.parts_.sq_size = sq_map_bytes;
 
     maps.parts_.cq_size = cq_ring_bytes;
     if (cq_map == CompletionMap::own_map) {
-        CRUCIBLE_TRY(cq_address, map_part(descriptor, cq_ring_bytes, IORING_OFF_CQ_RING));
+        CRUCIBLE_TRY(cq_address, map_part(keys.map, descriptor, cq_ring_bytes, IORING_OFF_CQ_RING));
         maps.parts_.cq_ring = cq_address;
     } else {
         maps.parts_.cq_ring = sq_address;
     }
 
-    CRUCIBLE_TRY(sqes_address, map_part(descriptor, sqes_bytes, IORING_OFF_SQES));
+    CRUCIBLE_TRY(sqes_address, map_part(keys.map, descriptor, sqes_bytes, IORING_OFF_SQES));
     maps.parts_.sqes = sqes_address;
     maps.parts_.sqes_size = sqes_bytes;
 
@@ -159,26 +161,27 @@ core::Result<Linear<IoUringRing>, os::Errno> IoRingDoor::set_up_(std::uint32_t s
 
 void RingMaps::unmap_() noexcept {
     if (parts_.sqes != nullptr) {
-        unmap_part(parts_.sqes, parts_.sqes_size);
+        unmap_part(unmap_key_, parts_.sqes, parts_.sqes_size);
     }
     if (parts_.cq_map == CompletionMap::own_map && parts_.cq_ring != nullptr) {
-        unmap_part(parts_.cq_ring, parts_.cq_size);
+        unmap_part(unmap_key_, parts_.cq_ring, parts_.cq_size);
     }
     if (parts_.sq_ring != nullptr) {
-        unmap_part(parts_.sq_ring, parts_.sq_size);
+        unmap_part(unmap_key_, parts_.sq_ring, parts_.sq_size);
     }
 }
 
 namespace detail {
 
-core::Result<std::size_t, os::Errno> send_file_(DestinationNumberOf destination, SourceNumberOf source,
+core::Result<std::size_t, os::Errno> send_file_(SendfileKey key, DestinationNumberOf destination, SourceNumberOf source,
                                                 SourceOffsetOf source_offset, std::size_t length,
                                                 ::fixy::os::detail::PipeSignal signal) noexcept {
+    constexpr os::Syscall call = ::fixy::granted_call(key);
     int const to = destination.value().raw();
     int const from = source.value().raw();
     std::int64_t offset = source_offset.value().raw();
     auto const step = [&](std::size_t rest) -> Step {
-        return os::result_of(os::raw_syscall(os::Syscall::sendfile, to, from, static_cast<void const*>(&offset), rest));
+        return os::result_of(os::raw_syscall(call, to, from, static_cast<void const*>(&offset), rest));
     };
     if (signal == ::fixy::os::detail::PipeSignal::raises_none) {
         return transfer(length, step);
@@ -194,17 +197,18 @@ core::Result<std::size_t, os::Errno> send_file_(DestinationNumberOf destination,
     return moved;
 }
 
-core::Result<std::size_t, os::Errno> copy_file_range_(SourceNumberOf source, SourceOffsetOf source_offset,
-                                                      DestinationNumberOf destination,
+core::Result<std::size_t, os::Errno> copy_file_range_(CopyRangeKey key, SourceNumberOf source,
+                                                      SourceOffsetOf source_offset, DestinationNumberOf destination,
                                                       DestinationOffsetOf destination_offset,
                                                       std::size_t length) noexcept {
+    constexpr os::Syscall call = ::fixy::granted_call(key);
     int const from = source.value().raw();
     int const to = destination.value().raw();
     std::int64_t in_offset = source_offset.value().raw();
     std::int64_t out_offset = destination_offset.value().raw();
     return transfer(length, [&](std::size_t rest) -> Step {
-        return os::result_of(os::raw_syscall(os::Syscall::copy_file_range, from, static_cast<void const*>(&in_offset),
-                                             to, static_cast<void const*>(&out_offset), rest, 0));
+        return os::result_of(os::raw_syscall(call, from, static_cast<void const*>(&in_offset), to,
+                                             static_cast<void const*>(&out_offset), rest, 0));
     });
 }
 

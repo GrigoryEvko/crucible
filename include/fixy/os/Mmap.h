@@ -449,7 +449,8 @@ concept CtxAdmitsAdvise =
     ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>;
 
 template <typename Ctx, typename Advice>
-concept CtxFitsSafeAdvise = CtxAdmitsAdvise<Ctx> && KnownAdvice<Advice> && !DiscardsPages<Advice>;
+concept CtxFitsSafeAdvise = CtxAdmitsAdvise<Ctx> && KnownAdvice<Advice> && !DiscardsPages<Advice>
+                         && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>;
 
 // The mapping takes its tag and its brand from the exclusive permission
 // the caller presents.  The mint reads the permission and does not
@@ -523,8 +524,9 @@ template <typename Advice, typename Tag, typename Prot, typename Share, typename
           ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsSafeAdvise<Ctx, Advice>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-advise(Ctx const&, OwnedMmap<Tag, Prot, Share, Brand> const& region) noexcept {
-    return detail::advise_region_(region.data(), region.size(), advice_value_of(^^Advice));
+advise(Ctx const& ctx, OwnedMmap<Tag, Prot, Share, Brand> const& region) noexcept {
+    return detail::advise_region_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::madvise>(ctx), region.data(),
+                                  region.size(), advice_value_of(^^Advice));
 }
 
 }  // namespace fixy::mmap
