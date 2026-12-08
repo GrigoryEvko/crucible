@@ -292,25 +292,20 @@ public:
             ::fixy::sanitize_path(root_text);
         return root.match(
             [&](::fixy::Path<::fixy::tags::source::Sanitized> const& sanitized_root) -> Opened {
-                Cipher c{allocation};
-                CRUCIBLE_TRY(_, c.open_root_(file_ctx_(ctx), allocation, sanitized_root));
+                CRUCIBLE_TRY(directory, open_root_directory_(file_ctx_(ctx), sanitized_root));
+                Cipher c{allocation, sanitized_root, std::move(directory)};
+                CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
                 return c;
             },
             [](::fixy::PathTraversalError const&) -> Opened { return ::fixy::err(OpenError::path_refused); });
     }
 
-    // A closed store that holds the allocation capability of its caller.
-    // open builds one and then opens its root, and it gives the store only
-    // when the root opens.
-    explicit Cipher(::foundation::effects::Alloc allocation) noexcept : allocation_{allocation} {}
     Cipher(const Cipher&) = delete("Cipher holds mutable log state; move instead");
     Cipher& operator=(const Cipher&) = delete("Cipher holds mutable log state; move instead");
     Cipher(Cipher&&) = default;
     Cipher& operator=(Cipher&&) = delete(
         "Cipher holds a write-once root and an append-only log.  An assignment would drop both; move-construct "
         "a new Cipher instead");
-
-    [[nodiscard]] constexpr bool is_open() const noexcept { return root_.is_some(); }
 
     using OpenView = ::crucible::CipherOpenView;
 
@@ -330,16 +325,13 @@ public:
     template <typename Ctx>
         requires ::crucible::CtxFitsCipherPersistence<Ctx>
     [[nodiscard]] OpenView mint_open_view(Ctx const&) const noexcept {
-        // CRUCIBLE_PRE rather than a pre() clause: on this toolchain a pre()
-        // predicate that reads a member through `this` is silently skipped
-        // at consteval.  Every in-body precondition of the Cipher, here and
-        // in src/Cipher.cpp, has the same reason.
-        CRUCIBLE_PRE(is_open());
         return ::fixy::erase_brand(::fixy::mint_view<cipher_state::Open>(*this));
     }
 
-    [[nodiscard]] friend constexpr bool view_ok(Cipher const& c, std::type_identity<cipher_state::Open>) noexcept {
-        return c.is_open();
+    // Each Cipher is open: open gives a store only when its root opens, and
+    // the constructor that takes the root is private.
+    [[nodiscard]] friend constexpr bool view_ok(Cipher const&, std::type_identity<cipher_state::Open>) noexcept {
+        return true;
     }
 
     // Writes the region to its object file, flushes it, and returns its
@@ -577,17 +569,10 @@ public:
         return ::fixy::some(log_.back().step_id());
     }
 
-    // The text of the root, a member of the store, or no text for a store
-    // that is not open.  The deleted `const&&` twin refuses a read of the
-    // root of a temporary store, because the store releases that text at the
-    // end of the statement.
-    [[nodiscard]] ::fixy::Option<::fixy::TextView> root() const& {
-        return root_.match(
-            [](::fixy::Tagged<RootPath, ::fixy::tags::source::Durable> const& path) noexcept {
-                return ::fixy::Option<::fixy::TextView>::some(path.value().c_text().view());
-            },
-            []() noexcept { return ::fixy::Option<::fixy::TextView>{::fixy::none}; });
-    }
+    // The text of the root, a member of the store.  The deleted `const&&`
+    // twin refuses a read of the root of a temporary store, because the
+    // store releases that text at the end of the statement.
+    [[nodiscard]] ::fixy::TextView root() const& noexcept { return root_.value().c_text().view(); }
     auto root() const&& = delete("a temporary store releases its root at the end of the statement. Read the root "
                                  "of a store that has a name");
 
@@ -621,9 +606,10 @@ private:
     static constexpr size_t MAX_SESSION_EVENT_BATCH_EVENTS =
         MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES / sizeof(SessionEvent);
 
-    // The path of the root, or no path for a store that is not open.  Only
-    // open_root_ writes it, one time, after the root directory opened.
-    ::fixy::Option<::fixy::Tagged<RootPath, ::fixy::tags::source::Durable>> root_{::fixy::none};
+    // The path of the root.  The constructor sets it, after the root
+    // directory opened.  The bound of the root is the bound of the path, so
+    // the path of the root is a copy of the path.
+    ::fixy::Tagged<RootPath, ::fixy::tags::source::Durable> root_;
     // The directory handle of the Cipher root.  Every helper that touches
     // the on-disk tree opens relative to this handle with O_NOFOLLOW, which
     // buys three properties:
@@ -716,15 +702,25 @@ private:
 
     void remember_cached_bytes(ContentHash hash, ::fixy::View<const std::byte> bytes) const;
 
-    // Makes the root and its object directory, opens the root, and reads
-    // the log and HEAD.  The make starts at "/" for an absolute root, and
-    // at the current directory for a relative root, and it makes one name
-    // at a time.  So an absolute root does not read the current directory.
-    // A root that the make cannot make, or that does not open as a
-    // directory, gives its reason.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError>
-    open_root_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation,
-               ::fixy::Path<::fixy::tags::source::Sanitized> const& root);
+    // The store on a root directory that opened.  Only open calls it, so
+    // each Cipher has a root.
+    Cipher(::foundation::effects::Alloc allocation, ::fixy::Path<::fixy::tags::source::Sanitized> const& root,
+           ::fixy::fs::DirectoryHandle&& root_directory) noexcept
+        : root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(RootPath{root.value()})},
+          root_directory_{std::move(root_directory)},
+          allocation_{allocation} {}
+
+    // Makes the root and opens it.  The make starts at "/" for an absolute
+    // root, and at the current directory for a relative root, and it makes
+    // one name at a time.  So an absolute root does not read the current
+    // directory.  A root that the make cannot make, or that does not open as
+    // a directory, gives its reason.
+    [[nodiscard]] static ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>
+    open_root_directory_(FileCtx const& file_ctx, ::fixy::Path<::fixy::tags::source::Sanitized> const& root);
+
+    // Makes the object directory under the root, and reads the log and HEAD.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> read_root_state_(FileCtx const& file_ctx,
+                                                                           ::foundation::effects::Alloc allocation);
 
     // The log is a file, so it is data from outside the process, and this
     // load is its one check.  Malformed lines are skipped rather than fatal.

@@ -1322,23 +1322,20 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     }
 }
 
-::fixy::Result<::fixy::Unit, Cipher::OpenError>
-Cipher::open_root_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation,
-                   ::fixy::Path<::fixy::tags::source::Sanitized> const& root) {
+::fixy::Result<::fixy::fs::DirectoryHandle, Cipher::OpenError>
+Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::Path<::fixy::tags::source::Sanitized> const& root) {
     // The root opens with O_NOFOLLOW, so a root that is a link gives
     // not_a_directory: the durable-on-return contract needs a root directory
     // whose identity is stable for the life of this instance.
     using Opened = ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>;
-    Opened opened = with_file_ctx_(file_ctx, [&](auto const& ctx) -> Opened {
+    return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Opened {
         CRUCIBLE_TRY(_, make_root_directories_(ctx, root.value().c_text().view()));
         return ::fixy::fs::open_directory(ctx, root).map_err(open_error_of_);
     });
-    CRUCIBLE_TRY(root_dir, std::move(opened));
-    root_directory_ = std::move(root_dir);
-    // The bound of the root is the bound of the path, so the path of the
-    // root is a copy of the path.
-    root_ = ::fixy::Option<::fixy::Tagged<RootPath, ::fixy::tags::source::Durable>>::some(
-        ::fixy::mint_tagged<::fixy::tags::source::Durable>(RootPath{root.value()}));
+}
+
+::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::read_root_state_(FileCtx const& file_ctx,
+                                                                         ::foundation::effects::Alloc allocation) {
     // The open makes objects when it is missing and syncs the root, which
     // holds it.  A store opens objects again, so a failure here shows in
     // the first store.

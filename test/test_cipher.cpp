@@ -109,10 +109,9 @@ static ::fixy::HeapArray<crucible::Cipher::SessionEvent> session_batch(std::uint
                            });
 }
 
-// The root of an open store of the tests.  A store that is not open ends the
-// test.
+// The root of a store of the tests.
 [[nodiscard]] static ::fixy::TextView root_of(crucible::Cipher const& cipher CRUCIBLE_LIFETIMEBOUND) {
-    return cipher.root().expect("the store of the test is open");
+    return cipher.root();
 }
 void root_of(crucible::Cipher const&&) = delete("a temporary store releases its root at the end of the statement");
 
@@ -1080,20 +1079,12 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, region_of(loaded).content_hash == sender_hash);
     }
 
-    {
-        crucible::Cipher closed{::foundation::effects::testing::test().alloc};
-        CRUCIBLE_TEST_ASSERT(kTest, !closed.is_open() && "a constructed Cipher must be Closed");
-        // A store that is not open has no root to read.
-        CRUCIBLE_TEST_ASSERT(kTest, closed.root().is_none());
-        // These two queries are answerable without a root, so they stay
-        // callable in the closed state rather than becoming errors.
-        CRUCIBLE_TEST_ASSERT(kTest, closed.empty());
-        CRUCIBLE_TEST_ASSERT(kTest, !closed.head());
-    }
+    // No caller builds a store that is not open: the constructor that takes
+    // a root is private, and open gives a store only when its root opens.
+    static_assert(!std::is_constructible_v<crucible::Cipher, ::foundation::effects::Alloc>);
 
     {
         auto cipher = open_cipher(dir);
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.is_open());
         // Minting the view is itself the check.  Every call below takes
         // it as proof and repeats no check of its own.
         auto ov = cipher.mint_open_view(store_ctx());
@@ -1118,12 +1109,9 @@ int main() {
 
     {
         auto cipher = open_cipher(dir);
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.is_open());
         auto moved = std::move(cipher);
-        CRUCIBLE_TEST_ASSERT(kTest, moved.is_open() && "moved-to must be Open");
-        // Nothing is asserted about the source.  Its openness follows
-        // from the state of a moved-from string, which the standard
-        // leaves valid but unspecified.
+        auto const again = open_cipher(dir);
+        CRUCIBLE_TEST_ASSERT(kTest, root_of(moved) == root_of(again) && "the store that a move builds has the root");
     }
 
     // The log is parsed without exceptions, so a malformed line has to

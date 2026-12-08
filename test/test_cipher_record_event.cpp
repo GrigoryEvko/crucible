@@ -148,7 +148,7 @@ using LogOrders = ::fixy::FixedList<std::uint64_t, kLogLines>;
 
 // The directory of the root of cipher.
 [[nodiscard]] static ::fixy::fs::DirectoryHandle root_directory_of(Cipher const& cipher) {
-    ::fixy::TextView const root = cipher.root().expect("the store of the test is open");
+    ::fixy::TextView const root = cipher.root();
     return ::fixy::fs::open_directory(store_ctx(),
                                       ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
                                           .expect("the sanitizer passes the root of the test"))
@@ -853,7 +853,7 @@ static void test_failed_log_append_moves_no_head(::fixy::fs::TemporaryDirectory 
 // fails, so the open refuses the store with log_unreadable, and it does not
 // take an empty log and an older head from HEAD.
 static void test_log_that_does_not_read_refuses_the_open(::fixy::fs::TemporaryDirectory const& scratch) {
-    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, "log_directory/log").is_open());
+    static_cast<void>(open_store(scratch, "log_directory/log"));
     const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, "log_directory");
     CRUCIBLE_TEST_ASSERT(kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenError reason) noexcept {
         return reason == Cipher::OpenError::log_unreadable;

@@ -10,17 +10,17 @@
 #include <crucible/SchemaTable.h>
 #include <fixy/Ctx.h>
 
-int main() {
+// Only Cipher::open builds a store, so the probe takes one.  Overload
+// resolution refuses the call before the body of store could run.
+[[maybe_unused]] static void probe(crucible::Cipher& c) {
     const ::fixy::TestRunnerCtx store_ctx{::foundation::effects::testing::test()};
     crucible::SchemaTable st;
     st.seal(store_ctx);
     auto st_view = st.mint_sealed_view();
 
-    // The store is never opened.  Overload resolution refuses the call
-    // before the body of store could run.
-    crucible::Cipher c{::foundation::effects::testing::test().alloc};
     (void)c.store(
         store_ctx, st_view,
         ::crucible::cipher::content_addressed_payload<::crucible::RegionNode, ::crucible::DagArena>(::fixy::none));
-    return 0;
 }
+
+int main() { return 0; }

@@ -7,9 +7,10 @@
 #include <crucible/Cipher.h>
 #include <fixy/Ctx.h>
 
-int main() {
-    const ::crucible::Cipher cipher{::foundation::effects::testing::test().alloc};
+// Only Cipher::open builds a store, so the probe takes one.
+[[maybe_unused]] static void probe(::crucible::Cipher const& cipher) {
     auto view = cipher.mint_open_view(::fixy::ColdInitCtx{::foundation::effects::testing::init()});
     (void)view;
-    return 0;
 }
+
+int main() { return 0; }
