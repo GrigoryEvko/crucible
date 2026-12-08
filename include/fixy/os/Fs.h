@@ -2614,6 +2614,16 @@ inline void abandon(Ctx const&, DurableFile<State, Commit>&& file) noexcept {
 //   refusal.  check_durable_log_at tells a reader if the file at a name is
 //   poisoned.
 //
+//   A poisoned file stays in the set after its delete.  A new file can get
+//   the device and the inode of the deleted file, and the set then refuses
+//   the new file too.  So the set fails closed: it refuses a file that is
+//   sound, and it never admits a file that a failed sync left.
+//
+//   A store with three file contexts compiles each door of the durable file
+//   and the durable log one time for each context.  The context of a door
+//   only selects the fault of a test, so a later change can erase it to that
+//   one bit and compile two forms.
+//
 //   DurableLog is linear.  A door that gives a DurableFault closes the file,
 //   so no step runs again on its descriptor.  A context of the test source
 //   takes the sync fault of a test before each sync of a log.
