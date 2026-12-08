@@ -40,7 +40,7 @@ using ::foundation::core::Index;
 // std::terminate, and the rule artifact-symbols refuses that symbol in libfixy.
 // Each word of the table is an Atomic, so the runs of two threads claim and
 // give back CPUs through the element door at the same time.
-bool StageCpuClaims::try_claim(std::uint16_t cpu) noexcept {
+bool StageCpuClaims::try_claim_(std::uint16_t cpu) noexcept {
     CRUCIBLE_FATAL_INVARIANT(cpu <= AffinityMask::kMaxCore);
     std::uint64_t const bit = bit_of(cpu);
     return words_.with_element(word_position_of(cpu), [bit](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
@@ -48,14 +48,21 @@ bool StageCpuClaims::try_claim(std::uint16_t cpu) noexcept {
     });
 }
 
-void StageCpuClaims::give_back(std::uint16_t cpu) noexcept {
+// Only the end of a claim gives a CPU back, and a claim holds only the CPUs
+// that try_claim_ gave it.  So the bit is set, and the test builds hold that as
+// an oracle.
+void StageCpuClaims::give_back_(std::uint16_t cpu) noexcept {
     CRUCIBLE_FATAL_INVARIANT(cpu <= AffinityMask::kMaxCore);
     std::uint64_t const bit = bit_of(cpu);
     std::uint64_t const before =
         words_.with_element(word_position_of(cpu), [bit](::foundation::core::Atomic<std::uint64_t>& word) noexcept {
             return word.fetch_and_acq_rel(~bit);
         });
-    CRUCIBLE_FATAL_INVARIANT((before & bit) != 0);
+    if constexpr (::foundation::has_test_oracles) {
+        CRUCIBLE_FATAL_INVARIANT((before & bit) != 0);
+    } else {
+        static_cast<void>(before);
+    }
 }
 
 bool StageCpuClaims::is_claimed(std::uint16_t cpu) const noexcept {
@@ -78,7 +85,7 @@ void StageCpuOrder::claim_into(StageCpuClaims& claims, ::foundation::core::View<
         if (filled == cpus.size()) break;
         // A position of the mask is at most kMaxCore, a CPU id of 16 bits.
         auto const cpu = static_cast<std::uint16_t>(position.raw());
-        if (!claims.try_claim(cpu)) continue;
+        if (!claims.try_claim_(cpu)) continue;
         for (auto const& slot : cpus.get(filled)) {
             *slot = static_cast<int>(cpu);
         }
@@ -86,11 +93,14 @@ void StageCpuOrder::claim_into(StageCpuClaims& claims, ::foundation::core::View<
     }
 }
 
-void give_back_stage_cpus_(StageCpuClaims& claims, ::foundation::core::View<int> cpus) noexcept {
-    for (int& cpu : cpus) {
-        if (cpu >= 0) claims.give_back(static_cast<std::uint16_t>(cpu));
-        cpu = -1;
+void StageCpuGiveBack::give_back_each(StageCpuClaims& claims, ::foundation::core::View<int const> cpus) noexcept {
+    for (int const cpu : cpus) {
+        give_back_one(claims, cpu);
     }
+}
+
+void StageCpuGiveBack::give_back_one(StageCpuClaims& claims, int cpu) noexcept {
+    if (cpu >= 0) claims.give_back_(static_cast<std::uint16_t>(cpu));
 }
 
 }  // namespace detail

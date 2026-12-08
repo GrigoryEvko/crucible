@@ -85,11 +85,9 @@ template <std::size_t Stages>
 [[nodiscard]] int six_stages_take_the_next_cluster() noexcept {
     Topology const topology = planted_topology();
     cc::StageCpuClaims claims{};
-    FixedArray<int, 6> const plan =
-        ::fixy::build_fixed_array<int, 6>([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-            cc::claim_stage_cpus(claims, AffinityMask::range(0, 7), clusters, std::move(run));
-        });
-    return expect_plan("six stages on two clusters of four CPUs", plan.view(), FixedArray<int, 6>{0, 1, 2, 3, 4, 5});
+    cc::StageCpuClaim<6> const plan =
+        cc::claim_stage_cpus<6>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
+    return expect_plan("six stages on two clusters of four CPUs", plan.cpus(), FixedArray<int, 6>{0, 1, 2, 3, 4, 5});
 }
 
 // More stages than CPUs: each CPU takes one stage, and each other stage runs
@@ -97,11 +95,9 @@ template <std::size_t Stages>
 [[nodiscard]] int stages_past_the_mask_run_unpinned() noexcept {
     Topology const topology = planted_topology();
     cc::StageCpuClaims claims{};
-    FixedArray<int, 10> const plan =
-        ::fixy::build_fixed_array<int, 10>([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-            cc::claim_stage_cpus(claims, AffinityMask::range(0, 7), clusters, std::move(run));
-        });
-    return expect_plan("ten stages on eight CPUs", plan.view(), FixedArray<int, 10>{0, 1, 2, 3, 4, 5, 6, 7, -1, -1});
+    cc::StageCpuClaim<10> const plan =
+        cc::claim_stage_cpus<10>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
+    return expect_plan("ten stages on eight CPUs", plan.cpus(), FixedArray<int, 10>{0, 1, 2, 3, 4, 5, 6, 7, -1, -1});
 }
 
 // Two runs at the same time: the second run takes no CPU that the first run
@@ -109,34 +105,17 @@ template <std::size_t Stages>
 [[nodiscard]] int two_live_runs_share_no_cpu() noexcept {
     Topology const topology = planted_topology();
     cc::StageCpuClaims claims{};
-    auto first = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 3>);
-    auto second = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 3>);
-    first.with_mut([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-        cc::claim_stage_cpus(claims, AffinityMask::range(0, 7), clusters, std::move(run));
-    });
-    second.with_mut([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-        cc::claim_stage_cpus(claims, AffinityMask::range(0, 7), clusters, std::move(run));
-    });
-    int failures = first.with_view([&second](auto first_run) noexcept {
-        return second.with_view([first_run](auto second_run) noexcept {
-            return expect_disjoint("two runs of three stages at the same time", first_run, second_run);
-        });
-    });
-    failures += first.with_view(
-        [](auto run) noexcept { return expect_plan("the first run", run, FixedArray<int, 3>{0, 1, 2}); });
-    failures += second.with_view(
-        [](auto run) noexcept { return expect_plan("the second run", run, FixedArray<int, 3>{3, 4, 5}); });
+    cc::StageCpuClaim<3> first = cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
+    cc::StageCpuClaim<3> second = cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
+    int failures = expect_disjoint("two runs of three stages at the same time", first.cpus(), second.cpus());
+    failures += expect_plan("the first run", first.cpus(), FixedArray<int, 3>{0, 1, 2});
+    failures += expect_plan("the second run", second.cpus(), FixedArray<int, 3>{3, 4, 5});
 
-    first.with_mut([&claims](auto run) noexcept { cc::give_back_stage_cpus(claims, std::move(run)); });
-    auto third = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 3>);
-    third.with_mut([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-        cc::claim_stage_cpus(claims, AffinityMask::range(0, 7), clusters, std::move(run));
-    });
-    failures += third.with_view([](auto run) noexcept {
-        return expect_plan("a run after the first run gave its CPUs back", run, FixedArray<int, 3>{0, 1, 2});
-    });
-    second.with_mut([&claims](auto run) noexcept { cc::give_back_stage_cpus(claims, std::move(run)); });
-    third.with_mut([&claims](auto run) noexcept { cc::give_back_stage_cpus(claims, std::move(run)); });
+    cc::give_back_stage_cpus(std::move(first));
+    cc::StageCpuClaim<3> third = cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
+    failures += expect_plan("a run after the first run gave its CPUs back", third.cpus(), FixedArray<int, 3>{0, 1, 2});
+    cc::give_back_stage_cpus(std::move(second));
+    cc::give_back_stage_cpus(std::move(third));
     for (std::uint16_t cpu = 0; cpu < 8; ++cpu) {
         if (!claims.is_claimed(cpu)) continue;
         ::fixy::report(::fixy::Sink::Err, "CPU {} stays claimed after each run gave its CPUs back\n", cpu);
@@ -145,25 +124,38 @@ template <std::size_t Stages>
     return failures == 0 ? 0 : 1;
 }
 
+// One stage gives its CPU back alone, and the end of the claim gives back
+// each other CPU of the run.
+[[nodiscard]] int one_stage_gives_its_cpu_back() noexcept {
+    Topology const topology = planted_topology();
+    cc::StageCpuClaims claims{};
+    int failures = 0;
+    {
+        cc::StageCpuClaim<2> plan =
+            cc::claim_stage_cpus<2>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
+        plan.give_back(::foundation::core::index<0>());
+        failures +=
+            expect_plan("a run after its first stage gave its CPU back", plan.cpus(), FixedArray<int, 2>{-1, 1});
+        failures += claims.is_claimed(0) ? 1 : 0;
+        failures += claims.is_claimed(1) ? 0 : 1;
+    }
+    failures += claims.is_claimed(1) ? 1 : 0;
+    return failures == 0 ? 0 : 1;
+}
+
 // The cluster with the most CPUs of the mask comes first, and only CPUs of
 // the mask are candidates.  An empty mask pins no stage.
 [[nodiscard]] int the_mask_orders_the_clusters() noexcept {
     Topology const topology = planted_topology();
     cc::StageCpuClaims claims{};
-    auto plan = ::fixy::mint_keyed(::fixy::fixed_array_owner<int, 4>);
-    plan.with_mut([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-        cc::claim_stage_cpus(claims, mask_of(FixedArray<std::uint16_t, 4>{1, 4, 5, 6}), clusters, std::move(run));
-    });
-    int failures = plan.with_view([](auto run) noexcept {
-        return expect_plan("a mask with three CPUs of the second cluster", run, FixedArray<int, 4>{4, 5, 6, 1});
-    });
-    plan.with_mut([&claims](auto run) noexcept { cc::give_back_stage_cpus(claims, std::move(run)); });
+    cc::StageCpuClaim<4> plan =
+        cc::claim_stage_cpus<4>(claims, mask_of(FixedArray<std::uint16_t, 4>{1, 4, 5, 6}), topology.cache_clusters());
+    int failures =
+        expect_plan("a mask with three CPUs of the second cluster", plan.cpus(), FixedArray<int, 4>{4, 5, 6, 1});
+    cc::give_back_stage_cpus(std::move(plan));
 
-    FixedArray<int, 2> const empty_plan =
-        ::fixy::build_fixed_array<int, 2>([&claims, clusters = topology.cache_clusters()](auto run) noexcept {
-            cc::claim_stage_cpus(claims, AffinityMask{}, clusters, std::move(run));
-        });
-    failures += expect_plan("an empty mask", empty_plan.view(), FixedArray<int, 2>{-1, -1});
+    cc::StageCpuClaim<2> const empty_plan = cc::claim_stage_cpus<2>(claims, AffinityMask{}, topology.cache_clusters());
+    failures += expect_plan("an empty mask", empty_plan.cpus(), FixedArray<int, 2>{-1, -1});
     return failures == 0 ? 0 : 1;
 }
 
@@ -312,6 +304,7 @@ int main() {
     failures += six_stages_take_the_next_cluster();
     failures += stages_past_the_mask_run_unpinned();
     failures += two_live_runs_share_no_cpu();
+    failures += one_stage_gives_its_cpu_back();
     failures += the_mask_orders_the_clusters();
     failures += two_threaded_runs_share_no_pinned_cpu();
     failures += unpinnable_stages_hold_no_claim();

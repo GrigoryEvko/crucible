@@ -2066,6 +2066,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::StageCpuClaims,
      "the table of the CPUs that the pinned stages of the live pipeline runs hold: an object of libfixy, and never a "
      "value in a signature"},
+    {^^::fixy::concurrent::StageCpuClaim,
+     "the owner of the CPUs of the stages of one pipeline run: a local of the run, which its end gives back, and "
+     "never a value in a signature"},
     {^^::fixy::concurrent::StagePack, kGraphShape},
     {^^::fixy::concurrent::EdgePack, kGraphShape},
     {^^::fixy::concurrent::StageEdge, kGraphShape},

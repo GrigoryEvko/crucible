@@ -681,13 +681,14 @@ void pin_current_pipeline_thread_(Ctx const& ctx, int cpu) noexcept {
 
 // A stage whose context cannot pin its thread gives its claim back before
 // its thread starts, so a run of pinned stages can take that CPU.
-template <class Stage>
-void give_back_unpinnable_stage_cpu_(int& cpu) noexcept {
+template <class Stage, std::size_t Count>
+void give_back_unpinnable_stage_cpu_(StageCpuClaim<Count>& claim,
+                                     std::type_identity_t<::foundation::core::Index<Count>> stage) noexcept {
     if constexpr (!::fixy::sched::CtxFitsRuntimeAffinity<typename Stage::ctx_type>) {
-        if (cpu >= 0) process_stage_cpu_claims()->give_back(static_cast<std::uint16_t>(cpu));
-        cpu = -1;
+        claim.give_back(stage);
     } else {
-        (void)cpu;
+        (void)claim;
+        (void)stage;
     }
 }
 
@@ -819,24 +820,19 @@ private:
     template <class Ctx, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_threaded_(Ctx const& ctx, std::index_sequence<Is...>) && noexcept {
-        auto affinity_cpus = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, sizeof...(Is)>);
-        affinity_cpus.with_mut([&ctx](auto cpus) noexcept {
-            claim_stage_cpus(*process_stage_cpu_claims(), caller_affinity_(ctx),
-                             ::fixy::topology::Topology::instance().cache_clusters(), std::move(cpus));
-        });
-        (affinity_cpus.with_element(::foundation::core::index<Is>(),
-                                    [](int& cpu) noexcept { give_back_unpinnable_stage_cpu_<Stages>(cpu); }),
-         ...);
+        StageCpuClaim<sizeof...(Is)> affinity_cpus =
+            claim_stage_cpus<sizeof...(Is)>(*process_stage_cpu_claims(), caller_affinity_(ctx),
+                                            ::fixy::topology::Topology::instance().cache_clusters());
+        (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);
         ::foundation::core::Record<stage_frame_<Stages>...> frames{stage_frame_<Stages>{
-            &stages_.at(::foundation::core::index<Is>()), affinity_cpus.read(::foundation::core::index<Is>())}...};
+            &stages_.at(::foundation::core::index<Is>()), affinity_cpus.cpu_of(::foundation::core::index<Is>())}...};
         ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
             ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
             &run_threaded_stage_<Stages>}...};
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
             ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
                                                      ::fixy::thread::ThreadOptions{});
-        affinity_cpus.with_mut(
-            [](auto cpus) noexcept { give_back_stage_cpus(*process_stage_cpu_claims(), std::move(cpus)); });
+        give_back_stage_cpus(std::move(affinity_cpus));
         return started;
     }
 

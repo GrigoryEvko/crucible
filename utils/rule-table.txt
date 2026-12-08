@@ -735,6 +735,10 @@ witness <foundation/core/Domain.h> private | foundation::core::PairProof<unsigne
 # The entry of a waiter in an event count comes only from prepare_wait, which
 # enters the waiter in the count before it gives the entry.
 witness <fixy/concurrent/EventCount.h> private | fixy::concurrent::EventWait | fixy::concurrent::EventWait{forge::lvalue<fixy::concurrent::EventCount>(), std::uint32_t{0}}
+# The claim of the CPUs of a run comes only from claim_stage_cpus, which claims
+# each CPU of the claim in its table, so no claim gives back a CPU that it did
+# not claim.
+witness <fixy/concurrent/StageCpus.h> private | fixy::concurrent::StageCpuClaim<1> | fixy::concurrent::StageCpuClaim<1>{forge::lvalue<fixy::concurrent::StageCpuClaims>(), forge::lvalue<foundation::core::FixedArray<int, 1> const>()}
 # A proof of the one writer of a counter comes only from the owner of the
 # counter, the one friend of the proof.
 witness <foundation/SoleWriterProof.h> private | foundation::SoleWriterProof<forge::brand, forge::brand> | foundation::SoleWriterProof<forge::brand, forge::brand>{}

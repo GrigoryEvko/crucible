@@ -6418,6 +6418,14 @@ foreach(_cpu RANGE 4 7)
 endforeach()
 fixy_test(test_stage_cpus)
 target_compile_definitions(test_stage_cpus PRIVATE STAGE_CPUS_SYSFS_ROOT="${_stage_cpus_root}")
+# A claim of the CPUs of a run is the one owner of its CPUs: it has no copy,
+# and no code outside a claim gives a CPU back to the table.
+fixy_neg_compile_test(neg_stage_cpu_claim_copy
+  "use of deleted function"
+  "a claim is the one owner of its CPUs, and a copy would give them back two times")
+fixy_neg_compile_test(neg_stage_cpus_give_back_outside_a_claim
+  "is private within this context"
+  "give_back_\\(uint16_t\\)")
 
 # The nine refusals of mint_stage and of the stage it returns.  Every
 # second regex is a string the compiler emits and the fixture source

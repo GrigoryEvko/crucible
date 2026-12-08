@@ -16,12 +16,14 @@
 //     candidate.
 //
 // Claims
-//     Each stage claims its CPU in a table of claimed CPUs, and the run gives
-//     each claim back after its join.  A stage takes the first candidate that
-//     no live stage holds.  So two stages never share a pinned CPU, in one run
-//     or in two runs at the same time.  A stage with no free candidate gets no
-//     CPU: it runs unpinned and keeps the mask of the caller, and the
-//     scheduler places it.
+//     Each stage claims its CPU in a table of claimed CPUs.  The claims of one
+//     run are a StageCpuClaim, the one owner of those CPUs, and its end gives
+//     each CPU back.  The run ends it after its join.  No other code gives a
+//     CPU back, so no run gives back a CPU that it did not claim, or a CPU two
+//     times.  A stage takes the first candidate that no live stage holds.  So
+//     two stages never share a pinned CPU, in one run or in two runs at the
+//     same time.  A stage with no free candidate gets no CPU: it runs unpinned
+//     and keeps the mask of the caller, and the scheduler places it.
 //
 //     A claim is an acquire-release fetch-or on the word of its CPU, and a
 //     give-back is an acquire-release fetch-and.  A claim that takes a CPU
@@ -49,27 +51,37 @@
 
 namespace fixy::concurrent {
 
+namespace detail {
+
+class StageCpuOrder;
+struct StageCpuGiveBack;
+
+}  // namespace detail
+
 // The CPUs that the pinned stages of the live runs hold: one bit for each CPU
-// id of an AffinityMask.  The run that claims a bit is the one writer that
-// gives it back.
+// id of an AffinityMask.  The claim of a run (StageCpuClaim) is the one writer
+// that gives its bits back.
 class StageCpuClaims : ::foundation::Pinned<StageCpuClaims> {
 public:
     static constexpr std::size_t word_count = ::foundation::algebra::lattices::AffinityMask::kWords;
 
     constexpr StageCpuClaims() noexcept = default;
 
-    // Claims the CPU for one stage.  True when no stage held it.
-    [[nodiscard]] bool try_claim(std::uint16_t cpu) noexcept;
-
-    // Gives back a CPU that try_claim gave.  A CPU that no stage holds ends
-    // the process, because the run gave it back two times.
-    void give_back(std::uint16_t cpu) noexcept;
-
     // True when a stage holds the CPU.  A snapshot for a test, because a
     // different run can claim or give back the CPU after the read.
     [[nodiscard]] bool is_claimed(std::uint16_t cpu) const noexcept;
 
 private:
+    // Claims the CPU for one stage.  True when no stage held it.
+    [[nodiscard]] bool try_claim_(std::uint16_t cpu) noexcept;
+
+    // Gives back a CPU that try_claim_ gave.  Only the end of a claim calls
+    // it, so the test builds hold that a stage held the CPU as an oracle.
+    void give_back_(std::uint16_t cpu) noexcept;
+
+    friend class detail::StageCpuOrder;
+    friend struct detail::StageCpuGiveBack;
+
     ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint64_t>, word_count> words_{};
 };
 
@@ -158,18 +170,89 @@ private:
 
 }  // namespace detail
 
-// Writes the CPU of each stage of one run into cpus, in the order of the
-// stages, or -1 for a stage with no free candidate (the order of the
-// candidates, the claims).  cpus is the ViewMut of the frame of the CPUs, and
-// the door takes it by value, as fill does.  allowed is the mask of the
-// caller, and an empty mask gives -1 to each stage.  clusters lists the cache
-// clusters, each one a list of CPU ids, as Topology::cache_clusters() gives
-// them.  Complexity: O(K * E + B) for K clusters, E CPU entries in all
-// clusters and B = AffinityMask::kBits, one time for each run, next to the
-// start of one thread for each stage.
-template <class Clusters, class Brand, std::size_t Extent>
-void claim_stage_cpus(StageCpuClaims& claims, ::foundation::algebra::lattices::AffinityMask const& allowed,
-                      Clusters const& clusters, ::foundation::core::ViewMut<int, Brand, Extent> cpus) noexcept {
+namespace detail {
+
+// The give-backs of the CPUs of a claim.  They are no templates, so each claim
+// shares one copy of them in src/fixy/concurrent/StageCpus.cpp.
+struct StageCpuGiveBack {
+    // Gives back each CPU of cpus that is not -1.  Complexity: O(cpus.size()).
+    static void give_back_each(StageCpuClaims& claims, ::foundation::core::View<int const> cpus) noexcept;
+    // Gives back the CPU when it is not -1.
+    static void give_back_one(StageCpuClaims& claims, int cpu) noexcept;
+};
+
+}  // namespace detail
+
+template <std::size_t Count>
+class StageCpuClaim;
+
+template <std::size_t Count, class Clusters>
+[[nodiscard]] StageCpuClaim<Count> claim_stage_cpus(StageCpuClaims& claims,
+                                                    ::foundation::algebra::lattices::AffinityMask const& allowed,
+                                                    Clusters const& clusters) noexcept;
+
+// The CPUs that one run of Count stages claimed in a table (the claims): the
+// CPU id of each stage, in the order of the stages, or -1 for a stage with no
+// CPU.  The claim is the one owner of those CPUs.  Its end gives each CPU back
+// to its table, and a moved claim gives back nothing.  Only claim_stage_cpus
+// builds a claim, so no code gives back a CPU that it did not claim.
+template <std::size_t Count>
+class [[nodiscard]] StageCpuClaim final {
+public:
+    StageCpuClaim(StageCpuClaim&& other) noexcept : table_{other.table_}, cpus_{other.cpus_} { other.table_ = nullptr; }
+    StageCpuClaim(StageCpuClaim const&) = delete("a claim is the one owner of its CPUs, and a copy would give "
+                                                 "them back two times");
+    StageCpuClaim& operator=(StageCpuClaim const&) = delete("a claim is the one owner of its CPUs");
+    StageCpuClaim& operator=(StageCpuClaim&&) = delete("an assignment would end the CPUs of the target: end it with "
+                                                       "give_back_stage_cpus first");
+    ~StageCpuClaim() {
+        if (table_ != nullptr) detail::StageCpuGiveBack::give_back_each(*table_, cpus_.view());
+    }
+
+    // The CPU of the stage, or -1 for a stage with no CPU.
+    [[nodiscard]] int cpu_of(::foundation::core::Index<Count> stage) const noexcept { return cpus_.at(stage); }
+
+    // The CPU of each stage, in the order of the stages.
+    [[nodiscard]] ::foundation::core::View<int const, Count> cpus(this StageCpuClaim const& self
+                                                                  CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return self.cpus_.view();
+    }
+    void cpus(this StageCpuClaim const&& self) =
+        delete("a view of a temporary claim points into CPUs that the full expression gives back: name the claim");
+
+    // Gives back the CPU of one stage now, such as the CPU of a stage that
+    // cannot run pinned.  The stage then has no CPU, and the end of the claim
+    // gives back each other CPU.
+    void give_back(::foundation::core::Index<Count> stage) noexcept {
+        detail::StageCpuGiveBack::give_back_one(*table_, cpus_.at(stage));
+        cpus_.set(stage, -1);
+    }
+
+private:
+    StageCpuClaim(StageCpuClaims& table, ::foundation::core::FixedArray<int, Count> const& cpus) noexcept
+        : table_{&table}, cpus_{cpus} {}
+
+    template <std::size_t FriendCount, class Clusters>
+    friend StageCpuClaim<FriendCount> claim_stage_cpus(StageCpuClaims& claims,
+                                                       ::foundation::algebra::lattices::AffinityMask const& allowed,
+                                                       Clusters const& clusters) noexcept;
+
+    // The table of the CPUs, or null after a move.
+    StageCpuClaims* table_ = nullptr;
+    ::foundation::core::FixedArray<int, Count> cpus_{};
+};
+
+// Claims the CPU of each stage of one run, in the order of the stages, or -1
+// for a stage with no free candidate (the order of the candidates, the
+// claims).  allowed is the mask of the caller, and an empty mask gives -1 to
+// each stage.  clusters lists the cache clusters, each one a list of CPU ids,
+// as Topology::cache_clusters() gives them.  Complexity: O(K * E + B) for K
+// clusters, E CPU entries in all clusters and B = AffinityMask::kBits, one
+// time for each run, next to the start of one thread for each stage.
+template <std::size_t Count, class Clusters>
+[[nodiscard]] StageCpuClaim<Count> claim_stage_cpus(StageCpuClaims& claims,
+                                                    ::foundation::algebra::lattices::AffinityMask const& allowed,
+                                                    Clusters const& clusters) noexcept {
     detail::StageCpuOrder order{allowed};
 
     // Each pass puts the cluster with the most open CPUs into the order.  A
@@ -199,23 +282,16 @@ void claim_stage_cpus(StageCpuClaims& claims, ::foundation::algebra::lattices::A
         }
     }
     order.add_rest_of_mask();
-    order.claim_into(claims, ::foundation::core::detail::run_of_(cpus));
+    ::foundation::core::FixedArray<int, Count> const cpus = ::foundation::core::build_fixed_array<int, Count>(
+        [&order, &claims](auto run) noexcept { order.claim_into(claims, ::foundation::core::detail::run_of_(run)); });
+    return StageCpuClaim<Count>{claims, cpus};
 }
 
-namespace detail {
-
-// The body of give_back_stage_cpus.  It is no template, so each frame of the
-// CPUs shares one copy of it in src/fixy/concurrent/StageCpus.cpp.
-void give_back_stage_cpus_(StageCpuClaims& claims, ::foundation::core::View<int> cpus) noexcept;
-
-}  // namespace detail
-
-// Gives back each CPU of cpus that is not -1, and writes -1 over it.  cpus is
-// the ViewMut of the frame of the CPUs, and the door takes it by value.
-// Complexity: O(cpus.size()).
-template <class Brand, std::size_t Extent>
-void give_back_stage_cpus(StageCpuClaims& claims, ::foundation::core::ViewMut<int, Brand, Extent> cpus) noexcept {
-    detail::give_back_stage_cpus_(claims, ::foundation::core::detail::run_of_(cpus));
+// Ends the claim now, so each of its CPUs goes back to its table.
+// Complexity: O(Count).
+template <std::size_t Count>
+void give_back_stage_cpus(StageCpuClaim<Count>&& claim) noexcept {
+    StageCpuClaim<Count> const ended{static_cast<StageCpuClaim<Count>&&>(claim)};
 }
 
 }  // namespace fixy::concurrent
