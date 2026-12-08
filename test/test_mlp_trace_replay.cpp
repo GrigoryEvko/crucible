@@ -35,7 +35,7 @@ void activate_compiled_mode(Vigil& vigil) {
     for (uint32_t i = 0; i < AK; i++) {
         auto pkt = build_op(3, i);
         auto r = crucible::test::dispatch_synthetic(vigil, pkt.entry, pkt.metas, pkt.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
     ::fixy::report(::fixy::Sink::Out, "   Aligned after {} ops. CrucibleContext: COMPILED\n", AK);
@@ -45,7 +45,7 @@ void activate_compiled_mode(Vigil& vigil) {
     for (uint32_t i = AK; i < NUM_OPS; i++) {
         auto pkt = build_op(3, i);
         auto r = crucible::test::dispatch_synthetic(vigil, pkt.entry, pkt.metas, pkt.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
     ::fixy::report(::fixy::Sink::Out, "   Partial iteration completed (ops {}-{} COMPILED)\n", AK, NUM_OPS - 1);
 }
@@ -58,10 +58,10 @@ void run_compiled_iterations(Vigil& vigil) {
             auto pkt = build_op(iter, i);
             auto result = crucible::test::dispatch_synthetic(vigil, pkt.entry, pkt.metas, pkt.n_metas);
 
-            CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
 
-            ::fixy::TextView const status_str = (result.status == ReplayStatus::MATCH) ? ::fixy::TextView{"MATCH"}
-                                              : (result.status == ReplayStatus::COMPLETE)
+            ::fixy::TextView const status_str = (result.status() == ReplayStatus::MATCH) ? ::fixy::TextView{"MATCH"}
+                                              : (result.status() == ReplayStatus::COMPLETE)
                                                   ? ::fixy::TextView{"COMPLETE"}
                                                   : ::fixy::TextView{"DIVERGED"};
 
@@ -120,7 +120,7 @@ void verify_data_flow(Vigil& vigil) {
 
     auto p0 = build_op(7, 0);
     auto r0 = crucible::test::dispatch_synthetic(vigil, p0.entry, p0.metas, p0.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r0.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, r0.is_compiled());
     std::memset(
         crucible::test::host_ptr(vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
                                      .expect("the replayed op has an output")),
@@ -128,7 +128,7 @@ void verify_data_flow(Vigil& vigil) {
 
     auto p1 = build_op(7, 1);
     auto r1 = crucible::test::dispatch_synthetic(vigil, p1.entry, p1.metas, p1.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r1.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, r1.is_compiled());
     auto* in_data = crucible::test::host_ptr<uint8_t>(
         vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{0})
             .expect("the replayed op has an input"));

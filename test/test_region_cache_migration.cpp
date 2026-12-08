@@ -45,7 +45,7 @@ void test_cache_data_migration() {
     }
     auto dB3 = make_op(SHAPE_B, 1, 4, 3);
     auto r_div = crucible::test::dispatch_synthetic(vigil, dB3.entry, dB3.metas, dB3.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r_div.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(kTest, r_div.is_record());
 
     for (uint32_t iter = 10; iter < 16; iter++)
         feed_record(vigil, SHAPE_B, 1, iter);
@@ -59,7 +59,7 @@ void test_cache_data_migration() {
     for (uint32_t i = 0; i < 3; i++) {
         auto d = make_op(SHAPE_B, 1, 18, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         // A prefix output holds 1024 floats, which is 4096 bytes.
         std::memset(crucible::test::host_ptr(
                         vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
@@ -69,11 +69,10 @@ void test_cache_data_migration() {
 
     auto dA3 = make_op(SHAPE_A, 0, 18, 3);
     auto r_switch = crucible::test::dispatch_synthetic(vigil, dA3.entry, dA3.metas, dA3.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r_switch.action == DispatchResult::Action::COMPILED
-                                    && "Expected cache switch from B to A at pos 3");
+    CRUCIBLE_TEST_ASSERT(kTest, r_switch.is_compiled() && "Expected cache switch from B to A at pos 3");
     // The switch replays the prefix and then matches op 3 of A, so the
     // result names op 3.
-    CRUCIBLE_FATAL_INVARIANT(r_switch.compiled_op_index() == OpIndex{3});
+    CRUCIBLE_FATAL_INVARIANT(crucible::test::compiled_op_index_of(r_switch) == OpIndex{3});
 
     // Op 3's input is op 2's output, so it must still carry the pattern
     // written for i equal to two.
@@ -87,8 +86,8 @@ void test_cache_data_migration() {
     for (uint32_t i = 4; i < NUM_OPS; i++) {
         auto d = make_op(SHAPE_A, 0, 18, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
-        CRUCIBLE_FATAL_INVARIANT(r.compiled_op_index() == OpIndex{i});
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
+        CRUCIBLE_FATAL_INVARIANT(crucible::test::compiled_op_index_of(r) == OpIndex{i});
     }
 
     ::fixy::check::pass(kTest, "  test_cache_data_migration: PASSED\n");

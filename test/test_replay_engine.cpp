@@ -53,6 +53,12 @@ using crucible::AddressRefusal;
 using crucible::InputPosition;
 using crucible::OutputPosition;
 
+// The position of the op of a step that matched.  A DIVERGED step ends the
+// test.
+[[nodiscard]] static OpIndex matched_index_of(ReplayStep step) {
+    return step.matched().expect("the step matched an op").op_index().value();
+}
+
 // Of the entry fields a caller fills in, only schema_hash, shape_hash, the
 // two counts and the two arrays of slot ids reach the replay engine.  The
 // rest are left at their defaults on purpose.  One frame on the arena makes
@@ -164,7 +170,7 @@ static void test_linear_match() {
     for (uint32_t i = 0; i < 2; i++) {
         const ReplayStep step = engine.advance(SchemaHash{100 + i}, ShapeHash{200 + i}, av);
         CRUCIBLE_TEST_ASSERT(kTest, step.status() == ReplayStatus::MATCH);
-        CRUCIBLE_TEST_ASSERT(kTest, step.matched_op_index().value() == OpIndex{i});
+        CRUCIBLE_TEST_ASSERT(kTest, matched_index_of(step) == OpIndex{i});
         CRUCIBLE_TEST_ASSERT(kTest, engine.ops_matched() == i + 1);
         CRUCIBLE_TEST_ASSERT(kTest, engine.matched_op_index().value() == OpIndex{i});
 
@@ -176,7 +182,7 @@ static void test_linear_match() {
     {
         const ReplayStep step = engine.advance(SchemaHash{102}, ShapeHash{202}, av);
         CRUCIBLE_TEST_ASSERT(kTest, step.status() == ReplayStatus::COMPLETE);
-        CRUCIBLE_TEST_ASSERT(kTest, step.matched_op_index().value() == OpIndex{2});
+        CRUCIBLE_TEST_ASSERT(kTest, matched_index_of(step) == OpIndex{2});
         // The advance that completes the region takes the cursor back to the
         // first op, and the matched op stays the last op.
         CRUCIBLE_TEST_ASSERT(kTest, engine.ops_matched() == 0);
@@ -515,7 +521,7 @@ static void test_matched_index_follows_the_cursor() {
         for (uint32_t i = 0; i < 3; i++) {
             const ReplayStep step = engine.advance(SchemaHash{700 + i}, ShapeHash{800 + i}, av);
             CRUCIBLE_FATAL_INVARIANT(step.status() == (i < 2 ? ReplayStatus::MATCH : ReplayStatus::COMPLETE));
-            CRUCIBLE_FATAL_INVARIANT(step.matched_op_index().value() == OpIndex{i});
+            CRUCIBLE_FATAL_INVARIANT(matched_index_of(step) == OpIndex{i});
             require_matched(engine, i);
         }
         engine.reset(av);
@@ -574,9 +580,9 @@ static void test_rewind_in_the_middle_drops_the_matched_op(::fixy::TestRunnerCtx
     ::fixy::check::pass(kTest, "  test_rewind_in_the_middle_drops_the_matched_op: PASSED\n");
 }
 
-// A DIVERGED step matched no op, so a read of its matched position ends the
-// process in each build.  The status of the step stays readable.
-static void test_diverged_step_has_no_matched_position(::fixy::TestRunnerCtx const& test) {
+// A DIVERGED step matched no op, so it gives no matched step and no matched
+// position.  The status of the step stays readable.
+static void test_diverged_step_has_no_matched_position() {
     auto source = ::foundation::effects::testing::test();
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> region =
@@ -599,9 +605,7 @@ static void test_diverged_step_has_no_matched_position(::fixy::TestRunnerCtx con
     auto av = engine.mint_active_view(kVigilForeground);
     const ReplayStep diverged = engine.advance(SchemaHash{999}, ShapeHash{910}, av);
     CRUCIBLE_FATAL_INVARIANT(diverged.status() == ReplayStatus::DIVERGED);
-    ::fixy::check::expect_dies(
-        test, [diverged] noexcept { static_cast<void>(diverged.matched_op_index()); },
-        ::fixy::TextView{"contract violation: status != ReplayStatus::DIVERGED"});
+    CRUCIBLE_TEST_ASSERT(kTest, diverged.matched().is_none());
 
     ::fixy::check::pass(kTest, "  test_diverged_step_has_no_matched_position: PASSED\n");
 }
@@ -889,7 +893,7 @@ int main() {
     test_matched_index_after_reset();
     test_matched_index_follows_the_cursor();
     test_rewind_in_the_middle_drops_the_matched_op(test);
-    test_diverged_step_has_no_matched_position(test);
+    test_diverged_step_has_no_matched_position();
     test_advance_after_the_end_guards_the_first_op();
     test_slot_id_past_the_table_aborts_init(test);
     test_integration_with_pool();

@@ -42,8 +42,8 @@ void test_dispatch_pure_divergence_and_recovery() {
         for (uint32_t i = 0; i < 3; ++i) {
             auto d = make_op(4, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
-            CRUCIBLE_TEST_ASSERT(kTest, r.status == ReplayStatus::MATCH);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
+            CRUCIBLE_TEST_ASSERT(kTest, r.status() == ReplayStatus::MATCH);
         }
 
         // The shape still matches, so only the schema trips the guard.
@@ -57,14 +57,14 @@ void test_dispatch_pure_divergence_and_recovery() {
         bad_metas.set(::fixy::index<1>(), make_meta(fake_ptr(4, 3)));
 
         auto rdiv = crucible::test::dispatch_pure_synthetic(vigil, fg, bad_entry, bad_metas, 2);
-        CRUCIBLE_TEST_ASSERT(kTest, rdiv.action == DispatchResult::Action::RECORD);
-        CRUCIBLE_TEST_ASSERT(kTest, rdiv.status == ReplayStatus::DIVERGED);
+        CRUCIBLE_TEST_ASSERT(kTest, rdiv.is_record());
+        CRUCIBLE_TEST_ASSERT(kTest, rdiv.status() == ReplayStatus::DIVERGED);
         CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 1);
         CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 
         auto d = make_op(4, 4);
         auto r2 = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r2.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, r2.is_record());
     }
 
     // Divergence and recovery end to end.
@@ -85,8 +85,8 @@ void test_dispatch_pure_divergence_and_recovery() {
 
         const VigilFgCtx fg = vigil.mint_producer_context();
         auto rdiv = crucible::test::dispatch_pure_synthetic(vigil, fg, bad, bad_meta, 1);
-        CRUCIBLE_TEST_ASSERT(kTest, rdiv.action == DispatchResult::Action::RECORD);
-        CRUCIBLE_TEST_ASSERT(kTest, rdiv.status == ReplayStatus::DIVERGED);
+        CRUCIBLE_TEST_ASSERT(kTest, rdiv.is_record());
+        CRUCIBLE_TEST_ASSERT(kTest, rdiv.status() == ReplayStatus::DIVERGED);
         CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 
         // Six clean iterations, for the same reason the non-wrapper
@@ -103,20 +103,20 @@ void test_dispatch_pure_divergence_and_recovery() {
         for (uint32_t i = 0; i < K; ++i) {
             auto d = make_op(17, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_record());
         }
         CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
 
         for (uint32_t i = K; i < NUM_OPS; ++i) {
             auto d = make_op(17, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
 
         for (uint32_t i = 0; i < NUM_OPS; ++i) {
             auto d = make_op(18, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
     }
 
@@ -135,8 +135,8 @@ void test_dispatch_pure_divergence_and_recovery() {
             for (uint32_t i = 0; i < NUM_OPS; ++i) {
                 auto d = make_op(iter, i);
                 auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-                CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
-                CRUCIBLE_TEST_ASSERT(kTest, r.status == ReplayStatus::MATCH || r.status == ReplayStatus::COMPLETE);
+                CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
+                CRUCIBLE_TEST_ASSERT(kTest, r.status() == ReplayStatus::MATCH || r.status() == ReplayStatus::COMPLETE);
             }
         }
     }

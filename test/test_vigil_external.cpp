@@ -130,19 +130,17 @@ void publish_and_align(crucible::Vigil& vigil, ::fixy::View<std::byte> memory, u
     using crucible::DispatchResult;
     for (uint32_t iter = 0; iter < 2; ++iter) {
         for (uint32_t op = 0; op < NUM_OPS; ++op)
-            CRUCIBLE_TEST_ASSERT(kTest,
-                                 dispatch(vigil, memory, iter, op, op1_first).action == DispatchResult::Action::RECORD);
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op, op1_first).is_record());
     }
     for (uint32_t op = 0; op < K; ++op)
-        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 2, op, op1_first).action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 2, op, op1_first).is_record());
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
     for (uint32_t op = 0; op < K; ++op)
-        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 3, op, op1_first).action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 3, op, op1_first).is_record());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
     for (uint32_t op = K; op < NUM_OPS; ++op)
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             dispatch(vigil, memory, 3, op, op1_first).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 3, op, op1_first).is_compiled());
 }
 
 }  // namespace
@@ -159,13 +157,13 @@ void test_external_follows_the_live_op() {
 
     // Each later iteration reads a new batch, and the slot follows it.
     for (uint32_t iter = 4; iter < 7; ++iter) {
-        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, 0).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, 0).is_compiled());
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.resolve_slot_address(fg, crucible::InputPosition{0}).expect("op 0 has an input")
                                      == batch_address(memory, iter)
                                  && "the external slot holds the address of the batch of the live op");
         for (uint32_t op = 1; op < NUM_OPS; ++op)
-            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op).action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op).is_compiled());
     }
 
     ::fixy::check::pass(kTest, "  test_external_follows_the_live_op: PASSED\n");
@@ -186,20 +184,17 @@ void test_views_of_an_external_bind_its_storage() {
     publish_and_align(vigil, memory, kViewFirst);
 
     for (uint32_t iter = 4; iter < 7; ++iter) {
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             dispatch(vigil, memory, iter, 0, kViewFirst).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, 0, kViewFirst).is_compiled());
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.resolve_slot_address(fg, crucible::InputPosition{0}).expect("op 0 has an input")
                                  == batch_address(memory, iter));
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             dispatch(vigil, memory, iter, 1, kViewFirst).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, 1, kViewFirst).is_compiled());
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.resolve_slot_address(fg, crucible::InputPosition{0}).expect("op 1 has an input")
                                      == batch_address(memory, iter)
                                  && "the view binds the slot to the first byte of its storage");
         for (uint32_t op = 2; op < NUM_OPS; ++op)
-            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op, kViewFirst).action
-                                            == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op, kViewFirst).is_compiled());
     }
 
     ::fixy::check::pass(kTest, "  test_views_of_an_external_bind_its_storage: PASSED\n");
@@ -220,22 +215,19 @@ void test_internal_slot_of_a_nest_keeps_its_pool_bytes() {
     publish_and_align(vigil, memory, kNestResult);
 
     for (uint32_t iter = 4; iter < 7; ++iter) {
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             dispatch(vigil, memory, iter, 0, kNestResult).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, 0, kNestResult).is_compiled());
         const ::fixy::Option<::fixy::RunAddress> planned =
             vigil.resolve_slot_address(fg, crucible::InputPosition{0}).expect("op 0 has an input");
         CRUCIBLE_TEST_ASSERT(kTest, planned.is_some() && "the pool holds the bytes of R");
         CRUCIBLE_TEST_ASSERT(kTest, !(planned == ::fixy::mint_run_address(memory, activation_offset(iter, 1)))
                                         && "no bind gives the internal slot of R the address of the live R");
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             dispatch(vigil, memory, iter, 1, kNestResult).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, 1, kNestResult).is_compiled());
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.resolve_slot_address(fg, crucible::InputPosition{0}).expect("op 1 has an input")
                                      == batch_address(memory, iter)
                                  && "the batch is still an external slot");
         for (uint32_t op = 2; op < NUM_OPS; ++op)
-            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op, kNestResult).action
-                                            == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, iter, op, kNestResult).is_compiled());
     }
 
     ::fixy::check::pass(kTest, "  test_internal_slot_of_a_nest_keeps_its_pool_bytes: PASSED\n");
@@ -291,8 +283,8 @@ void test_register_external_checks_the_plan() {
 
     // The replay binds the batch of the live op again.
     for (uint32_t op = 0; op < NUM_OPS; ++op)
-        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 4, op).action == DispatchResult::Action::COMPILED);
-    CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 5, 0).action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 4, op).is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, dispatch(vigil, memory, 5, 0).is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.resolve_slot_address(fg, crucible::InputPosition{0}).expect("op 0 has an input")
                                     == batch_address(memory, 5));
 

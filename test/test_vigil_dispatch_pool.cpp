@@ -42,8 +42,8 @@ void test_dispatch_data_flow() {
 
     auto d0 = make_op(4, 0);
     auto r0 = crucible::test::dispatch_synthetic(vigil, d0.entry, d0.metas, d0.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r0.action == DispatchResult::Action::COMPILED);
-    CRUCIBLE_TEST_ASSERT(kTest, r0.status == ReplayStatus::MATCH);
+    CRUCIBLE_TEST_ASSERT(kTest, r0.is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, r0.status() == ReplayStatus::MATCH);
     std::memset(
         crucible::test::host_ptr(vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
                                      .expect("the replayed op has an output")),
@@ -52,8 +52,8 @@ void test_dispatch_data_flow() {
     for (uint32_t i = 1; i < NUM_OPS - 1; i++) {
         auto d = make_op(4, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
-        CRUCIBLE_TEST_ASSERT(kTest, r.status == ReplayStatus::MATCH);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
+        CRUCIBLE_TEST_ASSERT(kTest, r.status() == ReplayStatus::MATCH);
 
         auto* in_data = crucible::test::host_ptr<uint8_t>(
             vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{0})
@@ -70,8 +70,8 @@ void test_dispatch_data_flow() {
 
     auto d7 = make_op(4, NUM_OPS - 1);
     auto r7 = crucible::test::dispatch_synthetic(vigil, d7.entry, d7.metas, d7.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r7.action == DispatchResult::Action::COMPILED);
-    CRUCIBLE_TEST_ASSERT(kTest, r7.status == ReplayStatus::COMPLETE);
+    CRUCIBLE_TEST_ASSERT(kTest, r7.is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, r7.status() == ReplayStatus::COMPLETE);
 
     auto* in_last = crucible::test::host_ptr<uint8_t>(
         vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{0})
@@ -103,7 +103,7 @@ void test_dispatch_pool_bounds() {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(4, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
 
         auto* p = crucible::test::host_ptr<uint8_t>(
             vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})

@@ -102,8 +102,8 @@ void align_and_activate(Vigil& vigil, uint32_t iter) {
                              !vigil.is_compiled() && "the mode must not report a replay before the context activates");
         auto d = make_op(iter, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD && "alignment ops should return RECORD");
-        CRUCIBLE_FATAL_INVARIANT(!r.op_index.is_valid());
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_record() && "alignment ops should return RECORD");
+        CRUCIBLE_FATAL_INVARIANT(r.compiled().is_none());
     }
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.context().is_compiled() && "CrucibleContext should be compiled after K alignment ops");
@@ -112,8 +112,8 @@ void align_and_activate(Vigil& vigil, uint32_t iter) {
     for (uint32_t i = K; i < NUM_OPS; i++) {
         auto d = make_op(iter, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
-        CRUCIBLE_FATAL_INVARIANT(r.compiled_op_index() == OpIndex{i});
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
+        CRUCIBLE_FATAL_INVARIANT(crucible::test::compiled_op_index_of(r) == OpIndex{i});
     }
 }
 
@@ -137,22 +137,14 @@ static_assert(!can_dispatch_pure_with<::fixy::BgDrainCtx>);
 static_assert(!can_dispatch_pure_with<::fixy::InitLoadCtx>);
 static_assert(!can_dispatch_pure_with<::fixy::TestRunnerCtx>);
 
-// The accessors of the COMPILED arm are constexpr.  A valid read runs in the
-// constant context in which neg_dispatch_result_compiled_status_on_record and
-// neg_dispatch_result_compiled_op_index_on_record fail, so each of those
-// fixtures fails on its precondition and not on the context.
-constexpr ReplayStatus compiled_status_witness = [] {
-    DispatchResult result = DispatchResult::compiled(ReplayStatus::COMPLETE, OpIndex{7});
-    return result.compiled_status();
-}();
-static_assert(compiled_status_witness == ReplayStatus::COMPLETE);
-
-constexpr OpIndex compiled_op_index_witness = [] {
-    DispatchResult result = DispatchResult::compiled(ReplayStatus::MATCH, OpIndex{7});
-    return result.compiled_op_index();
-}();
-static_assert(compiled_op_index_witness == OpIndex{7});
+// The doors of a result are constexpr.  A recorded result gives no compiled
+// step, so it gives no position of an op.  The result fits one register.
 static_assert(DispatchResult::record().is_record() && !DispatchResult::record().is_compiled());
+static_assert(DispatchResult::record().compiled().is_none());
+static_assert(DispatchResult::record_divergence().status() == ReplayStatus::DIVERGED);
+static_assert(DispatchResult::record_divergence().compiled().is_none());
+static_assert(DispatchResult::record_into_region().enters_region() && !DispatchResult::record().enters_region());
+static_assert(sizeof(DispatchResult) == 8);
 
 }  // namespace test_vigil_dispatch
 

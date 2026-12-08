@@ -42,14 +42,14 @@ void test_dispatch_basic() {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(4, i);
         auto result = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
         // Each compiled result names its op, and the COMPLETE of the last op
         // names the last op, although the reset put the cursor on the first.
-        CRUCIBLE_FATAL_INVARIANT(result.compiled_op_index() == OpIndex{i});
+        CRUCIBLE_FATAL_INVARIANT(crucible::test::compiled_op_index_of(result) == OpIndex{i});
 
-        if (result.status == ReplayStatus::MATCH)
+        if (result.status() == ReplayStatus::MATCH)
             match_count++;
-        else if (result.status == ReplayStatus::COMPLETE)
+        else if (result.status() == ReplayStatus::COMPLETE)
             complete_count++;
     }
 
@@ -65,7 +65,7 @@ void test_dispatch_basic() {
     bad.num_outputs = 1;
     const ::fixy::FixedArray<TensorMeta, 1> bad_meta{make_meta(fake_ptr(5, 0))};
     const DispatchResult recorded = crucible::test::dispatch_synthetic(vigil, bad, bad_meta, 1);
-    CRUCIBLE_FATAL_INVARIANT(recorded.is_record() && !recorded.op_index.is_valid());
+    CRUCIBLE_FATAL_INVARIANT(recorded.is_record() && recorded.compiled().is_none());
 
     ::fixy::check::pass(kTest, "  test_dispatch_basic: PASSED\n");
 }
@@ -83,8 +83,8 @@ void test_dispatch_divergence() {
     for (uint32_t i = 0; i < 3; i++) {
         auto d = make_op(4, i);
         auto result = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
-        CRUCIBLE_TEST_ASSERT(kTest, result.status == ReplayStatus::MATCH);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
+        CRUCIBLE_TEST_ASSERT(kTest, result.status() == ReplayStatus::MATCH);
     }
 
     // The shape still matches at this position, so only the schema can
@@ -99,13 +99,13 @@ void test_dispatch_divergence() {
     bad_metas.set(::fixy::index<1>(), make_meta(fake_ptr(4, 3)));
 
     auto result = crucible::test::dispatch_synthetic(vigil, bad_entry, bad_metas, 2);
-    CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD);
-    CRUCIBLE_TEST_ASSERT(kTest, result.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
+    CRUCIBLE_TEST_ASSERT(kTest, result.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 1);
 
     auto d = make_op(4, 4);
     auto result2 = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result2.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(kTest, result2.is_record());
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 
     ::fixy::check::pass(kTest, "  test_dispatch_divergence: PASSED\n");
@@ -130,8 +130,8 @@ void test_dispatch_recovery() {
     const ::fixy::FixedArray<TensorMeta, 1> bad_meta{make_meta(fake_ptr(99, 0))};
 
     auto r_div = crucible::test::dispatch_synthetic(vigil, bad, bad_meta, 1);
-    CRUCIBLE_TEST_ASSERT(kTest, r_div.action == DispatchResult::Action::RECORD);
-    CRUCIBLE_TEST_ASSERT(kTest, r_div.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, r_div.is_record());
+    CRUCIBLE_TEST_ASSERT(kTest, r_div.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 
     // The ring still holds the alignment and divergence noise, so a
@@ -150,7 +150,7 @@ void test_dispatch_recovery() {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(18, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
 
     ::fixy::check::pass(kTest, "  test_dispatch_recovery: PASSED\n");
@@ -167,7 +167,7 @@ void diverge_at(Vigil& vigil, SchemaHash schema_hash) {
     bad.num_outputs = 1;
     const ::fixy::FixedArray<TensorMeta, 1> bad_meta{make_meta(fake_ptr(99, 0))};
     const DispatchResult result = crucible::test::dispatch_synthetic(vigil, bad, bad_meta, 1);
-    CRUCIBLE_TEST_ASSERT(kTest, result.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, result.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 }
 
@@ -215,7 +215,7 @@ void test_dispatch_recovery_after_a_divergence_at_another_op() {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(28, i);
         const DispatchResult result = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 2);
 

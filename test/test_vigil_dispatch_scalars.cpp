@@ -156,7 +156,7 @@ void test_dispatch_binds_each_data_scalar() {
     for (uint32_t i = 0; i < kStepOp; i++)
         CRUCIBLE_FATAL_INVARIANT(dispatch_scalar_op(vigil, changed, OpIndex{i}, wide).is_compiled());
     const DispatchResult diverged = dispatch_scalar_op(vigil, changed, OpIndex{kStepOp}, wide);
-    CRUCIBLE_FATAL_INVARIANT(diverged.is_record() && diverged.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_FATAL_INVARIANT(diverged.is_record() && diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_FATAL_INVARIANT(vigil.diverged_count() == 1);
 
     ::fixy::check::pass(kTest, "  test_dispatch_binds_each_data_scalar: PASSED\n");

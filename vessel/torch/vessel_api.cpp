@@ -71,14 +71,15 @@ static_assert(sizeof(CrucibleBoundScalar) == 16);
 // action is RECORD or COMPILED, never REFUSED.
 [[nodiscard]] static CrucibleDispatchResult encode_dispatch_result(const crucible::DispatchResult& result) noexcept {
     CrucibleDispatchResult encoded{};
-    if (result.is_compiled()) {
-        encoded.action = CRUCIBLE_ACTION_COMPILED;
-        encoded.status = static_cast<uint8_t>(result.compiled_status());
-        encoded.op_index = result.compiled_op_index().raw();
-    } else {
-        encoded.action = CRUCIBLE_ACTION_RECORD;
-    }
-    encoded.enters_region = result.enters_region ? uint8_t{1} : uint8_t{0};
+    encoded.action = CRUCIBLE_ACTION_RECORD;
+    result.match(
+        [&encoded](crucible::MatchedStep step) noexcept {
+            encoded.action = CRUCIBLE_ACTION_COMPILED;
+            encoded.status = static_cast<uint8_t>(step.status());
+            encoded.op_index = step.op_index().value().raw();
+        },
+        [] noexcept {});
+    encoded.enters_region = result.enters_region() ? uint8_t{1} : uint8_t{0};
     return encoded;
 }
 

@@ -100,7 +100,7 @@ void align_and_activate(Vigil& vigil, const ShapeHash* shapes, uint32_t variant,
     for (uint32_t i = 0; i < K; i++) {
         auto d = make_op(shapes, variant, iter, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD && "alignment ops should return RECORD");
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_record() && "alignment ops should return RECORD");
     }
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.context().is_compiled() && "CrucibleContext should be compiled after K alignment ops");
@@ -108,7 +108,7 @@ void align_and_activate(Vigil& vigil, const ShapeHash* shapes, uint32_t variant,
     for (uint32_t i = K; i < NUM_OPS; i++) {
         auto d = make_op(shapes, variant, iter, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
 }
 

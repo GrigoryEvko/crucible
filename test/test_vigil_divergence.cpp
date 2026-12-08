@@ -93,13 +93,13 @@ void test_divergence_drops_the_unobserved_region() {
     for (uint32_t i = 0; i < K; i++) {
         auto recorded = op_at(3, i);
         auto result = crucible::test::dispatch_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD && "alignment ops return RECORD");
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record() && "alignment ops return RECORD");
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled() && "the context must be compiled after K alignment ops");
     for (uint32_t i = K; i < NUM_OPS; i++) {
         auto recorded = op_at(3, i);
         auto result = crucible::test::dispatch_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
     }
 
     const uint64_t step_after_first = vigil.current_step();
@@ -125,9 +125,8 @@ void test_divergence_drops_the_unobserved_region() {
     foreign_op.entry.schema_hash = FOREIGN_SCHEMA;
     auto result_diverged =
         crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.action == DispatchResult::Action::RECORD
-                                    && "a divergence falls back to recording");
-    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.is_record() && "a divergence falls back to recording");
+    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() > diverged_before);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled() && "the context must be deactivated by the divergence");
 
@@ -139,7 +138,7 @@ void test_divergence_drops_the_unobserved_region() {
     auto after_divergence = op_at(7, 0);
     auto result_after = crucible::test::dispatch_synthetic(vigil, after_divergence.entry, after_divergence.metas,
                                                            after_divergence.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result_after.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(kTest, result_after.is_record());
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.ring_total_produced() == produced_before + 1
                              && "the first op after a divergence must be recorded, not aligned against the region the "
@@ -186,7 +185,7 @@ void test_divergence_drops_the_regions_of_the_backlog() {
     foreign_op.entry.schema_hash = FOREIGN_SCHEMA;
     auto result_diverged =
         crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 
     CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
@@ -196,7 +195,7 @@ void test_divergence_drops_the_regions_of_the_backlog() {
     auto after_divergence = op_at(5 + BACKLOG_ITERATIONS, 0);
     auto result_after = crucible::test::dispatch_synthetic(vigil, after_divergence.entry, after_divergence.metas,
                                                            after_divergence.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result_after.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(kTest, result_after.is_record());
     CRUCIBLE_TEST_ASSERT(
         kTest, vigil.ring_total_produced() == produced_before + 1
                    && "the first op after a divergence must be recorded, not aligned against a region of ops recorded "
@@ -239,7 +238,7 @@ void test_divergence_drops_a_half_finished_alignment() {
     for (uint32_t i = 0; i < 2; i++) {
         auto recorded = op_at(8, i);
         auto result = crucible::test::dispatch_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled() && "two ops are short of the K that activates");
 
@@ -252,7 +251,7 @@ void test_divergence_drops_a_half_finished_alignment() {
     foreign_op.entry.schema_hash = FOREIGN_SCHEMA;
     auto result_diverged =
         crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, result_diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
 
     // The claim.  This op continues the abandoned walk if the walk is still
@@ -261,7 +260,7 @@ void test_divergence_drops_a_half_finished_alignment() {
     auto after_divergence = op_at(9, 2);
     auto result_after = crucible::test::dispatch_synthetic(vigil, after_divergence.entry, after_divergence.metas,
                                                            after_divergence.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, result_after.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(kTest, result_after.is_record());
     CRUCIBLE_TEST_ASSERT(kTest,
                          vigil.ring_total_produced() == produced_before + 1
                              && "the first op after a divergence must be recorded, not fed to an alignment walk the "
@@ -329,7 +328,7 @@ void test_rollback_drops_the_region_in_the_slot() {
     for (uint32_t i = 0; i < K; i++) {
         auto recorded = op_at(3, i);
         auto result = crucible::test::dispatch_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled()
                                     && "the foreground replays the region that the rollback rolled back");
@@ -354,7 +353,7 @@ void test_rollback_closes_an_open_alignment() {
     for (uint32_t i = 0; i < 2; i++) {
         auto recorded = op_at(3, i);
         auto result = crucible::test::dispatch_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest,
                          !vigil.has_pending_region() && "the first dispatch takes the region and opens the walk");
@@ -366,7 +365,7 @@ void test_rollback_closes_an_open_alignment() {
     for (uint32_t i = 2; i < K; i++) {
         auto recorded = op_at(3, i);
         auto result = crucible::test::dispatch_synthetic(vigil, recorded.entry, recorded.metas, recorded.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest,
                          !vigil.context().is_compiled() && "the walk that the rollback abandoned activated its region");
@@ -437,7 +436,7 @@ void test_region_store_stays_bounded() {
         foreign_op.entry.schema_hash = FOREIGN_SCHEMA;
         auto diverged =
             crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, diverged.status == crucible::ReplayStatus::DIVERGED);
+        CRUCIBLE_TEST_ASSERT(kTest, diverged.status() == crucible::ReplayStatus::DIVERGED);
         base += 8;
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
@@ -493,7 +492,7 @@ void diverge(crucible::Vigil& vigil, uint32_t iter) {
     divrig::OpData foreign_op = divrig::op_at(iter, 0);
     foreign_op.entry.schema_hash = divrig::FOREIGN_SCHEMA;
     auto diverged = crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, diverged.status == crucible::ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, diverged.status() == crucible::ReplayStatus::DIVERGED);
 }
 
 // Runs three cycles of new bodies after a divergence at the iteration base - 1.
@@ -640,7 +639,7 @@ void test_divergence_leaves_no_stale_active_region() {
     OpData foreign_op = op_at(7, 0);
     foreign_op.entry.schema_hash = FOREIGN_SCHEMA;
     auto diverged = crucible::test::dispatch_synthetic(vigil, foreign_op.entry, foreign_op.metas, foreign_op.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, diverged.status == crucible::ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, diverged.status() == crucible::ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, newest_hash(vigil) == replayed_hash
                                     && "the active region names the region of ops recorded before the divergence");
 

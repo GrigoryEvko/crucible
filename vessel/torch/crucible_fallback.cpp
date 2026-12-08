@@ -942,7 +942,7 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
                     vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
                 // The read of the eager word at a region entry, as in
                 // append_trace_entry of record_kernel.h.
-                if (result.enters_region) [[unlikely]]
+                if (result.enters_region()) [[unlikely]]
                     crucible::vessel::observe_eager_numerics(vigil, fg);
             },
             [] noexcept {});

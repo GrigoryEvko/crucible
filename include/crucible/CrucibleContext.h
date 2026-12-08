@@ -37,53 +37,85 @@ namespace ctx_mode {
 struct Compiled {};
 }  // namespace ctx_mode
 
-// A discriminated pair. The action is the discriminant and the other two
-// fields are the compiled arm's payload. On the recording arm they carry
-// nothing. The accessors below are what make reading the payload from the
-// wrong arm fail rather than return a meaningless value.
-struct DispatchResult {
-    enum class Action : uint8_t {
-        RECORD,
-        COMPILED,
-    };
+// What the Vigil did with one op: it recorded the op, or it replayed the op of
+// a region.  The fields are private, and the doors below read them.  The
+// position of the op exists only on the compiled arm, which compiled() gives
+// as a MatchedStep, so no read of the recording arm gives a position.  The
+// result is eight bytes, so it comes back in one register.
+class DispatchResult final {
+public:
+    [[nodiscard, gnu::pure]] constexpr bool is_record() const noexcept { return action_ == Action::record; }
+    [[nodiscard, gnu::pure]] constexpr bool is_compiled() const noexcept { return action_ == Action::compiled; }
 
-    Action action = Action::RECORD;
-    ReplayStatus status = ReplayStatus::MATCH;
+    // The status of the guard of the op.  A recorded op is MATCH, or DIVERGED
+    // when its op left the region that the Vigil replayed.  A compiled op is
+    // MATCH, or COMPLETE for the last op of the region.
+    [[nodiscard, gnu::pure]] constexpr ReplayStatus status() const noexcept { return status_; }
+
     // True when the next op starts an iteration of a region: this op
     // completed the region, or its dispatch activated a region.  The front
     // end then reads its eager numerics again and gives them to the Vigil
     // (Vigil::observe_eager_numerics), once for each iteration.
-    bool enters_region = false;
-    uint8_t pad = 0;
+    [[nodiscard, gnu::pure]] constexpr bool enters_region() const noexcept { return enters_region_; }
+
+    // The step of the replayed op, or no value for a recorded op.
+    [[nodiscard, gnu::pure]] constexpr ::fixy::Option<MatchedStep> compiled() const noexcept {
+        if (action_ == Action::record) return ::fixy::none;
+        return ::fixy::Option<MatchedStep>::some(MatchedStep{status_, op_index_});
+    }
+
+    // The result of on_compiled for the step of a replayed op, or of
+    // on_recorded for a recorded op.  A reader on the hot path uses this door,
+    // so the step goes to its arm in registers and no Option goes through
+    // memory.  The two arms give the same type.
+    template <class OnCompiled, class OnRecorded>
+        requires std::is_invocable_v<OnCompiled&&, MatchedStep> && std::is_invocable_v<OnRecorded&&>
+              && std::same_as<std::invoke_result_t<OnCompiled&&, MatchedStep>, std::invoke_result_t<OnRecorded&&>>
+    [[gnu::always_inline]] constexpr std::invoke_result_t<OnRecorded&&> match(OnCompiled&& on_compiled,
+                                                                              OnRecorded&& on_recorded) const {
+        if (action_ == Action::record) return static_cast<OnRecorded&&>(on_recorded)();
+        return static_cast<OnCompiled&&>(on_compiled)(MatchedStep{status_, op_index_});
+    }
+
+    // An op that the Vigil recorded.
+    [[nodiscard]] static constexpr DispatchResult record() noexcept {
+        return DispatchResult{Action::record, ReplayStatus::MATCH, false, OpIndex{}};
+    }
+
+    // An op that the Vigil recorded, after which the next op replays the
+    // first op of a region that the dispatch activated.
+    [[nodiscard]] static constexpr DispatchResult record_into_region() noexcept {
+        return DispatchResult{Action::record, ReplayStatus::MATCH, true, OpIndex{}};
+    }
+
+    // An op that left the region that the Vigil replayed.  The Vigil does not
+    // record it.
+    [[nodiscard]] static constexpr DispatchResult record_divergence() noexcept {
+        return DispatchResult{Action::record, ReplayStatus::DIVERGED, false, OpIndex{}};
+    }
+
+    // An op that the replay matched.  A COMPLETE step enters the next
+    // iteration of the region.
+    [[nodiscard]] static constexpr DispatchResult compiled(MatchedStep step) noexcept {
+        return DispatchResult{Action::compiled, step.status(), step.completes_region(), step.op_index().value()};
+    }
+
+private:
+    enum class Action : uint8_t {
+        record,
+        compiled,
+    };
+
+    constexpr DispatchResult(Action action, ReplayStatus status, bool enters_region, OpIndex op_index) noexcept
+        : action_{action}, status_{status}, enters_region_{enters_region}, op_index_{op_index} {}
+
+    Action action_ = Action::record;
+    ReplayStatus status_ = ReplayStatus::MATCH;
+    bool enters_region_ = false;
+    uint8_t pad_ = 0;
     // On the compiled arm, the position of the matched op in the region that
     // the Vigil replays.  After a COMPLETE, it is the last op of the region.
-    OpIndex op_index;
-
-    [[nodiscard, gnu::pure]] constexpr bool is_record() const noexcept { return action == Action::RECORD; }
-    [[nodiscard, gnu::pure]] constexpr bool is_compiled() const noexcept { return action == Action::COMPILED; }
-
-    // A contract predicate that reads a member through `this` is skipped when
-    // the compiler folds the body at compile time, so every such check in this
-    // file runs from the body rather than a clause.  The two accessors are
-    // constexpr, so a constant evaluation reaches the check, and a read from
-    // the recording arm fails there.
-    [[nodiscard, gnu::pure]] constexpr ReplayStatus compiled_status() const noexcept {
-        CRUCIBLE_PRE(action == Action::COMPILED);
-        return status;
-    }
-    [[nodiscard, gnu::pure]] constexpr OpIndex compiled_op_index() const noexcept {
-        CRUCIBLE_PRE(action == Action::COMPILED);
-        return op_index;
-    }
-
-    [[nodiscard]] static constexpr DispatchResult record() noexcept { return DispatchResult{}; }
-    [[nodiscard]] static constexpr DispatchResult compiled(ReplayStatus s, OpIndex idx) noexcept {
-        return DispatchResult{.action = Action::COMPILED,
-                              .status = s,
-                              .enters_region = s == ReplayStatus::COMPLETE,
-                              .pad = 0,
-                              .op_index = idx};
-    }
+    OpIndex op_index_{};
 };
 
 // The answer of input_view: the bytes of the input as a View of T, no View
@@ -455,13 +487,14 @@ public:
         // where the old one diverged.
         auto av = engine_.active_view_();
         for (uint32_t i = 0; i < div_pos; i++) {
-            const ReplayStatus s = engine_.advance(alt->op_at(i).schema_hash, alt->op_at(i).shape_hash, av).status();
             // The engine was just pointed at alt, and these are alt's own
-            // hashes read back in order, so anything but a match means that
+            // hashes read back in order, so a step with no match means that
             // the cursor of the engine is out of step.  The data is not bad.
-            // The check stays in each build, and it runs once for each op of
-            // the shared prefix, at the switch of a region only.
-            CRUCIBLE_FATAL_INVARIANT(s == ReplayStatus::MATCH || s == ReplayStatus::COMPLETE);
+            // The expect ends the process in each build, and it runs once for
+            // each op of the shared prefix, at the switch of a region only.
+            static_cast<void>(engine_.advance(alt->op_at(i).schema_hash, alt->op_at(i).shape_hash, av)
+                                  .matched()
+                                  .expect("the own hashes of a region match its ops at the switch of the region"));
         }
 
         // Leaving the region on the old region while the engine has moved to

@@ -328,9 +328,11 @@ public:
                 CompiledScope & scope) noexcept { return replay_op_(scope, schema_hash, shape_hash, op, bound); });
         return std::move(replayed).match(
             [this, &fg, &op] [[gnu::always_inline]] (ReplayStep step) -> DispatchResult {
-                if (step.status() == ReplayStatus::DIVERGED) [[unlikely]]
-                    return handle_divergence_(fg, op);
-                return compiled_result_(step);
+                return step.match([] [[gnu::always_inline]] (
+                                      MatchedStep matched) noexcept { return DispatchResult::compiled(matched); },
+                                  [this, &fg, &op] [[gnu::always_inline]] () -> DispatchResult {
+                                      return handle_divergence_(fg, op);
+                                  });
             },
             [this, &fg, &op, scope_hash, callsite_hash, depth] [[gnu::always_inline]] () -> DispatchResult {
                 // The acquire load pairs with the release store on the
@@ -343,10 +345,7 @@ public:
                     return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
 
                 (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
-                return {.action = DispatchResult::Action::RECORD,
-                        .status = ReplayStatus::MATCH,
-                        .pad = {},
-                        .op_index = OpIndex{}};
+                return DispatchResult::record();
             });
     }
 
@@ -1072,9 +1071,16 @@ private:
                                                                ShapeHash shape_hash, const ValidatedOp& op,
                                                                BoundScalars& bound) {
         const ReplayStep step = scope.advance(schema_hash, shape_hash);
-        if (step.status() == ReplayStatus::DIVERGED) [[unlikely]]
-            return step;
-        const uint32_t matched = step.matched_op_index().value().raw();
+        step.match([&scope, &op, &bound] [[gnu::always_inline]] (
+                       MatchedStep matched) noexcept { bind_matched_op_(scope, matched, op, bound); },
+                   [] [[gnu::always_inline]] () noexcept {});
+        return step;
+    }
+
+    // The binds of replay_op_ for the op of a step that matched.
+    CRUCIBLE_INLINE static void bind_matched_op_(CompiledScope& scope, MatchedStep matched_step, const ValidatedOp& op,
+                                                 BoundScalars& bound) {
+        const uint32_t matched = matched_step.op_index().value().raw();
         // A new iteration starts the cursors again.  The COMPLETE below does
         // that too, but the switch of a region advances the engine with no
         // bind, so a rewind can pass this function by.
@@ -1104,20 +1110,10 @@ private:
                == SlotStep::Next) {
             ++bound.next;
         }
-        if (step.status() == ReplayStatus::COMPLETE) {
+        if (matched_step.completes_region()) {
             scope.rewind_external_reads();
             bound.next = 0;
         }
-        return step;
-    }
-
-    // The result of an op that the replay matched: the status of its guard
-    // and the position of the op in the region, from the step of the advance
-    // (ReplayStep).  A COMPLETE gives the last op of the region.  The two
-    // COMPILED results of dispatch_op and of the switch after a divergence
-    // come from this one door.
-    [[nodiscard]] CRUCIBLE_INLINE static DispatchResult compiled_result_(ReplayStep step) noexcept {
-        return DispatchResult::compiled(step.status(), step.matched_op_index().value());
     }
 
     // The cold dispatch paths below are noinline so the hot path needs no
@@ -1191,7 +1187,8 @@ private:
                                             return replay_op_(scope, schema_hash, shape_hash, live, bound);
                                         })
                                         .expect("a switch of region leaves the context compiled");
-            if (step.status() != ReplayStatus::DIVERGED) return compiled_result_(step);
+            for (const MatchedStep matched : step.matched())
+                return DispatchResult::compiled(matched);
             // Diverging twice in a row falls through to the reset below.
         }
 
@@ -1212,10 +1209,7 @@ private:
         }
         // The divergent op is deliberately not recorded: it would poison the
         // background thread's iteration detector.
-        return {.action = DispatchResult::Action::RECORD,
-                .status = ReplayStatus::DIVERGED,
-                .pad = {},
-                .op_index = OpIndex{}};
+        return DispatchResult::record_divergence();
     }
 
     // Takes the validated op rather than the Entry behind it.  An Entry
@@ -1238,22 +1232,16 @@ private:
 
         // An alignment that completes activates the region, and the next op
         // is the first op that replays: the front end reads its eager word.
-        bool enters_region = false;
         if (pending_activation_.is_held()) {
             // Nothing is recorded during alignment, because it would create
             // false iteration boundaries in the background detector.  The
             // bound of try_align_ ends an alignment that finds no match.
             try_align_(fg, entry.schema_hash, entry.shape_hash);
-            enters_region = replay_.context().is_compiled();
-        } else {
-            (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
+            if (replay_.context().is_compiled()) return DispatchResult::record_into_region();
+            return DispatchResult::record();
         }
-
-        return {.action = DispatchResult::Action::RECORD,
-                .status = ReplayStatus::MATCH,
-                .enters_region = enters_region,
-                .pad = 0,
-                .op_index = OpIndex{}};
+        (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
+        return DispatchResult::record();
     }
 
     // The body of observe_eager_numerics for a changed word.  The region in
@@ -1425,16 +1413,17 @@ private:
                 replay_
                     .with_compiled([&region, aligned](CompiledScope& scope) noexcept {
                         for (uint32_t i = 0; i < aligned; i++) {
-                            const ReplayStatus status =
-                                scope.advance(region.op_at(i).schema_hash, region.op_at(i).shape_hash).status();
                             // The hashes fed in here are the region's own, and
                             // alignment already compared each one against the
-                            // same entry, so a mismatch means that the cursor of
-                            // the engine is out of step.  The data is not bad.
-                            // The check stays in each build, and it runs once
-                            // for each aligned op, at the activation of a region
-                            // only.
-                            CRUCIBLE_FATAL_INVARIANT(status == ReplayStatus::MATCH || status == ReplayStatus::COMPLETE);
+                            // same entry, so a step with no match means that the
+                            // cursor of the engine is out of step.  The data is
+                            // not bad.  The expect ends the process in each
+                            // build, and it runs once for each aligned op, at
+                            // the activation of a region only.
+                            static_cast<void>(
+                                scope.advance(region.op_at(i).schema_hash, region.op_at(i).shape_hash)
+                                    .matched()
+                                    .expect("the own hashes of a region match its ops at the activation"));
                         }
                     })
                     .expect("an activation that gave true leaves the context compiled"));

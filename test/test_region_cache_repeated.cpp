@@ -72,18 +72,17 @@ void test_cache_repeated_switching() {
         for (uint32_t i = 0; i < 3; i++) {
             auto d = make_op(active_shapes, variant, iter, i);
             auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
 
         auto d3 = make_op(active_shapes, variant, iter, 3);
         auto r3 = crucible::test::dispatch_synthetic(vigil, d3.entry, d3.metas, d3.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r3.action == DispatchResult::Action::COMPILED
-                                        && "Cache switch failed during repeated alternation");
+        CRUCIBLE_TEST_ASSERT(kTest, r3.is_compiled() && "Cache switch failed during repeated alternation");
 
         for (uint32_t i = 4; i < NUM_OPS; i++) {
             auto d = make_op(active_shapes, variant, iter, i);
             auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
     }
 

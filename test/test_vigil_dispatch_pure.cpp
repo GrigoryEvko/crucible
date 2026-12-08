@@ -35,13 +35,13 @@ void test_dispatch_pure_matches_dispatch_op() {
         auto d0 = make_op(0, 0);
         auto r0 = crucible::test::dispatch_pure_synthetic(vigil, vigil.mint_producer_context(), d0.entry, d0.metas,
                                                           d0.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r0.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, r0.is_record());
 
         const VigilFgCtx fg = vigil.mint_producer_context();
         for (uint32_t i = 1; i < 5; ++i) {
             auto d = make_op(0, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_record());
         }
     }
 
@@ -50,14 +50,11 @@ void test_dispatch_pure_matches_dispatch_op() {
         Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
         for (uint32_t i = 0; i < NUM_OPS; ++i) {
             auto d = make_op(0, i);
-            DispatchResult r;
-            if (i % 2 == 0) {
-                r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-            } else {
-                r = crucible::test::dispatch_pure_synthetic(vigil, vigil.mint_producer_context(), d.entry, d.metas,
-                                                            d.n_metas);
-            }
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD);
+            const DispatchResult r = i % 2 == 0
+                                       ? crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas)
+                                       : crucible::test::dispatch_pure_synthetic(vigil, vigil.mint_producer_context(),
+                                                                                 d.entry, d.metas, d.n_metas);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_record());
         }
     }
 
@@ -72,8 +69,7 @@ void test_dispatch_pure_matches_dispatch_op() {
         for (uint32_t i = 0; i < K; ++i) {
             auto d = make_op(3, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD
-                                            && "alignment via _pure should still RECORD");
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_record() && "alignment via _pure should still RECORD");
         }
         CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled()
                                         && "CrucibleContext should be compiled after K _pure aligns");
@@ -81,13 +77,13 @@ void test_dispatch_pure_matches_dispatch_op() {
         for (uint32_t i = K; i < NUM_OPS; ++i) {
             auto d = make_op(3, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
 
         for (uint32_t i = 0; i < NUM_OPS; ++i) {
             auto d = make_op(4, i);
             auto r = crucible::test::dispatch_pure_synthetic(vigil, fg, d.entry, d.metas, d.n_metas);
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
     }
 

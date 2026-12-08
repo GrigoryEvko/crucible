@@ -67,10 +67,10 @@ void test_second_producer_is_rejected(::fixy::TestRunnerCtx const& test) {
     Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
     auto d = make_op(0, 0);
     auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-    CRUCIBLE_TEST_ASSERT(test, r.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(test, r.is_record());
     auto again = make_op(0, 1);
     auto r2 = crucible::test::dispatch_synthetic(vigil, again.entry, again.metas, again.n_metas);
-    CRUCIBLE_TEST_ASSERT(test, r2.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(test, r2.is_record());
 
     ::fixy::check::pass(test, "  test_second_producer_is_rejected: PASSED\n");
 }
@@ -241,15 +241,15 @@ void test_released_claim_lets_another_thread_claim(::fixy::TestRunnerCtx const& 
     auto op = make_op(0, 0);
     static_cast<void>(crucible::test::dispatch_synthetic(vigil, op.entry, op.metas, op.n_metas));
     vigil.release_producer_claim();
-    DispatchResult::Action action = DispatchResult::Action::COMPILED;
+    bool is_recorded = false;
     ::fixy::Atomic<std::uint64_t> vigil_address{::crucible::test::address_of_thread_bound(vigil)};
-    run_on_another_thread([&vigil_address, &action] noexcept {
+    run_on_another_thread([&vigil_address, &is_recorded] noexcept {
         Vigil& carried = ::crucible::test::thread_bound_at<Vigil>(vigil_address.load_acquire());
         auto next = make_op(0, 1);
-        action = crucible::test::dispatch_synthetic(carried, next.entry, next.metas, next.n_metas).action;
+        is_recorded = crucible::test::dispatch_synthetic(carried, next.entry, next.metas, next.n_metas).is_record();
         carried.release_producer_claim();
     });
-    CRUCIBLE_TEST_ASSERT(test, action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(test, is_recorded);
 
     ::fixy::check::pass(test, "  test_released_claim_lets_another_thread_claim: PASSED\n");
 }
@@ -297,7 +297,7 @@ void test_try_claim_refuses_a_wrong_thread(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, is_vigil_refused && "the claim of the Vigil refuses another thread");
     auto op = make_op(0, 0);
     const DispatchResult recorded = crucible::test::dispatch_synthetic(vigil, op.entry, op.metas, op.n_metas);
-    CRUCIBLE_TEST_ASSERT(test, recorded.action == DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(test, recorded.is_record());
 
     ::fixy::check::pass(test, "  test_try_claim_refuses_a_wrong_thread: PASSED\n");
 }

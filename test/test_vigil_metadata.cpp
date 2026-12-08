@@ -216,18 +216,18 @@ void test_region_keeps_its_metadata_after_the_log_wraps() {
     for (uint32_t op = 0; op < K; ++op) {
         const divrig::OpData aligned = op_with_parameter(3, op);
         const auto result = crucible::test::dispatch_synthetic(vigil, aligned.entry, aligned.metas, aligned.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD && "alignment ops return RECORD");
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record() && "alignment ops return RECORD");
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
     for (uint32_t op = K; op < NUM_OPS; ++op) {
         const divrig::OpData replayed = op_with_parameter(3, op);
         const auto result = crucible::test::dispatch_synthetic(vigil, replayed.entry, replayed.metas, replayed.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
     }
     const divrig::OpData next_head = op_with_parameter(4, 0);
     const auto head_result =
         crucible::test::dispatch_synthetic(vigil, next_head.entry, next_head.metas, next_head.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, head_result.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, head_result.is_compiled());
     CRUCIBLE_TEST_ASSERT(
         kTest,
         crucible::test::host_ptr(

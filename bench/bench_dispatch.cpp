@@ -271,14 +271,14 @@ void wait_region_published(Vigil& vigil) {
     for (uint32_t i = 0; i < K; i++) {
         auto d = make_op(iter, i, source);
         const auto r = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-        unexpected_results += static_cast<uint32_t>(r.action != DispatchResult::Action::RECORD);
+        unexpected_results += static_cast<uint32_t>(r.is_compiled());
     }
     unexpected_results += static_cast<uint32_t>(!vigil.context().is_compiled());
 
     for (uint32_t i = K; i < NUM_OPS; i++) {
         auto d = make_op(iter, i, source);
         const auto r = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-        unexpected_results += static_cast<uint32_t>(r.action != DispatchResult::Action::COMPILED);
+        unexpected_results += static_cast<uint32_t>(r.is_record());
     }
     return unexpected_results;
 }
@@ -797,7 +797,7 @@ int main() {
                                   [](CompiledWithOutput& row) noexcept {
                                       const OpData& d = row.compiled.cycle.at(row.slot);
                                       auto r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                                      if (r.action == DispatchResult::Action::COMPILED)
+                                      if (r.is_compiled())
                                           bench::do_not_optimize(row.compiled.vigil.resolve_slot_address(
                                               row.fg, crucible::OutputPosition{0}));
                                       bench::do_not_optimize(r);
@@ -850,7 +850,10 @@ int main() {
             [](CompiledAtSlot& row) noexcept {
                 const OpData& d = row.compiled.cycle.at(row.slot);
                 const DispatchResult r = row.compiled.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                row.slot = OpSlot::check((r.op_index.raw() + 1) % NUM_OPS).expect("the remainder is below NUM_OPS");
+                const uint32_t matched =
+                    r.match([](MatchedStep step) noexcept { return step.op_index().value().raw(); },
+                            [] noexcept { return uint32_t{0}; });
+                row.slot = OpSlot::check((matched + 1) % NUM_OPS).expect("the remainder is below NUM_OPS");
             });
         CRUCIBLE_BENCH_CHECK(home->state.compiled.unexpected_results == 0);
         return bench::run("dispatch_op [COMPILED, chained position]", *home);
@@ -910,7 +913,7 @@ int main() {
             for (uint32_t i = 0; i < 3; i++) {
                 auto d = make_op(10, i);
                 const auto rr = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                unexpected_results += static_cast<uint32_t>(rr.action != DispatchResult::Action::COMPILED);
+                unexpected_results += static_cast<uint32_t>(rr.is_record());
             }
             const TraceRing::SealedEntry bad{::fixy::build_sealed, []() noexcept {
                                                  TraceRing::Entry built{};
@@ -928,8 +931,8 @@ int main() {
             const SealedRecords<2> bad_metas{std::move(bad_list)};
             auto rr = vigil.dispatch_op(certify_synthetic_op(bad, bad_metas));
             bench::do_not_optimize(rr);
-            unexpected_results += static_cast<uint32_t>(rr.action != DispatchResult::Action::RECORD);
-            unexpected_results += static_cast<uint32_t>(rr.status != ReplayStatus::DIVERGED);
+            unexpected_results += static_cast<uint32_t>(rr.is_compiled());
+            unexpected_results += static_cast<uint32_t>(rr.status() != ReplayStatus::DIVERGED);
         });
         CRUCIBLE_BENCH_CHECK(unexpected_results == 0);
         return report;

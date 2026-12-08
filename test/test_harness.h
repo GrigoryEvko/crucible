@@ -122,6 +122,12 @@ decltype(auto) with_synthetic_op(const TraceRing::Entry& entry, ::fixy::FixedArr
     return static_cast<Body&&>(body)(certify_synthetic_op(sealed, records));
 }
 
+// The position of the op of a dispatch that replayed it.  A recorded result
+// ends the test.
+[[nodiscard]] inline OpIndex compiled_op_index_of(DispatchResult const& result) {
+    return result.compiled().expect("the dispatch replayed the op").op_index().value();
+}
+
 // Gives an op of a test to dispatch_op and to dispatch_op_pure.
 //
 // Vigil::dispatch_op is always inlined, so each call site copies the whole

@@ -43,18 +43,18 @@ void test_cache_switch_mid_iter() {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(SHAPE_A, 0, 4, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
 
     for (uint32_t i = 0; i < 3; i++) {
         auto d = make_op(SHAPE_A, 0, 5, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
     auto dB3 = make_op(SHAPE_B, 1, 5, 3);
     auto r_div = crucible::test::dispatch_synthetic(vigil, dB3.entry, dB3.metas, dB3.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r_div.action == DispatchResult::Action::RECORD);
-    CRUCIBLE_TEST_ASSERT(kTest, r_div.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, r_div.is_record());
+    CRUCIBLE_TEST_ASSERT(kTest, r_div.status() == ReplayStatus::DIVERGED);
 
     for (uint32_t iter = 10; iter < 16; iter++)
         feed_record(vigil, SHAPE_B, 1, iter);
@@ -68,7 +68,7 @@ void test_cache_switch_mid_iter() {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(SHAPE_B, 1, 18, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
 
     // Ops 0 to 2 are the shared prefix, so the switch back to A can only
@@ -76,19 +76,18 @@ void test_cache_switch_mid_iter() {
     for (uint32_t i = 0; i < 3; i++) {
         auto d = make_op(SHAPE_A, 0, 19, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
 
     auto dA3 = make_op(SHAPE_A, 0, 19, 3);
     auto r_switch = crucible::test::dispatch_synthetic(vigil, dA3.entry, dA3.metas, dA3.n_metas);
 
-    CRUCIBLE_TEST_ASSERT(kTest, r_switch.action == DispatchResult::Action::COMPILED
-                                    && "Expected instant cache switch to variant A");
+    CRUCIBLE_TEST_ASSERT(kTest, r_switch.is_compiled() && "Expected instant cache switch to variant A");
 
     for (uint32_t i = 4; i < NUM_OPS; i++) {
         auto d = make_op(SHAPE_A, 0, 19, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
 
     ::fixy::check::pass(kTest, "  test_cache_switch_mid_iter: PASSED\n");
@@ -113,8 +112,8 @@ void test_cache_miss_fallback() {
     const ::fixy::FixedArray<TensorMeta, 1> bad_meta{make_meta(fake_ptr(99, 99, 0), 512)};
 
     auto r = crucible::test::dispatch_synthetic(vigil, bad, bad_meta, 1);
-    CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::RECORD);
-    CRUCIBLE_TEST_ASSERT(kTest, r.status == ReplayStatus::DIVERGED);
+    CRUCIBLE_TEST_ASSERT(kTest, r.is_record());
+    CRUCIBLE_TEST_ASSERT(kTest, r.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == 1);
 
@@ -172,7 +171,7 @@ void test_refused_pool_at_an_alignment_records(::fixy::TestRunnerCtx const& test
             for (uint32_t i = 0; i < K; i++) {
                 CRUCIBLE_TEST_ASSERT(kTest, vigil.context().storage_refusals() == 0);
                 const DispatchResult aligned = dispatch_one(vigil, {.stream = Stream::Wide, .iter = 3, .op = i});
-                CRUCIBLE_TEST_ASSERT(kTest, aligned.action == DispatchResult::Action::RECORD && !aligned.enters_region);
+                CRUCIBLE_TEST_ASSERT(kTest, aligned.is_record() && !aligned.enters_region());
             }
             CRUCIBLE_TEST_ASSERT(kTest, records(vigil) && vigil.context().storage_refusals() == 1);
             CRUCIBLE_TEST_ASSERT(kTest, vigil.region_cache().size() == 0);
@@ -185,7 +184,7 @@ void test_refused_pool_at_an_alignment_records(::fixy::TestRunnerCtx const& test
             for (uint32_t i = K; i < NUM_OPS + K; i++) {
                 const DispatchResult recorded =
                     dispatch_one(vigil, {.stream = Stream::Wide, .iter = 3 + i / NUM_OPS, .op = i % NUM_OPS});
-                CRUCIBLE_TEST_ASSERT(kTest, recorded.action == DispatchResult::Action::RECORD && records(vigil));
+                CRUCIBLE_TEST_ASSERT(kTest, recorded.is_record() && records(vigil));
                 CRUCIBLE_TEST_ASSERT(kTest, vigil.context().storage_refusals() == 1);
             }
         });
@@ -215,7 +214,7 @@ void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test) {
             for (uint32_t i = 0; i < bound; i++) {
                 const DispatchResult walked =
                     dispatch_one(vigil, {.stream = Stream::A, .iter = 3 + i / NUM_OPS, .op = i % NUM_OPS});
-                CRUCIBLE_TEST_ASSERT(kTest, walked.action == DispatchResult::Action::RECORD);
+                CRUCIBLE_TEST_ASSERT(kTest, walked.is_record());
             }
             CRUCIBLE_TEST_ASSERT(kTest, records(vigil) && vigil.context().storage_refusals() == 0);
             CRUCIBLE_TEST_ASSERT(kTest, vigil.region_cache().size() == 1);
@@ -231,11 +230,10 @@ void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test) {
             // diverges.  The cache holds the wide region for that op.
             for (uint32_t i = 0; i < 3; i++) {
                 const DispatchResult replayed = dispatch_one(vigil, {.stream = Stream::A, .iter = 18, .op = i});
-                CRUCIBLE_TEST_ASSERT(kTest, replayed.action == DispatchResult::Action::COMPILED);
+                CRUCIBLE_TEST_ASSERT(kTest, replayed.is_compiled());
             }
             const DispatchResult diverged = dispatch_one(vigil, {.stream = Stream::Wide, .iter = 18, .op = 3});
-            CRUCIBLE_TEST_ASSERT(kTest, diverged.action == DispatchResult::Action::RECORD
-                                            && diverged.status == ReplayStatus::DIVERGED);
+            CRUCIBLE_TEST_ASSERT(kTest, diverged.is_record() && diverged.status() == ReplayStatus::DIVERGED);
             CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_recording() && vigil.context().storage_refusals() == 1);
             CRUCIBLE_TEST_ASSERT(kTest,
                                  !vigil.is_compiled() && "the mode cell must follow the context after a refusal");
@@ -244,7 +242,7 @@ void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test) {
             // The next ops record, and none of them asks for a pool.
             for (uint32_t i = 4; i < NUM_OPS; i++) {
                 const DispatchResult recorded = dispatch_one(vigil, {.stream = Stream::Wide, .iter = 18, .op = i});
-                CRUCIBLE_TEST_ASSERT(kTest, recorded.action == DispatchResult::Action::RECORD);
+                CRUCIBLE_TEST_ASSERT(kTest, recorded.is_record());
             }
             CRUCIBLE_TEST_ASSERT(kTest, records(vigil) && vigil.context().storage_refusals() == 1);
         });

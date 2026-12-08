@@ -126,27 +126,74 @@ private:
     ::fixy::Ref<const TraceEntry> entry_;
 };
 
+class ReplayStep;
+
+// The step of an advance that matched an op: MATCH, or COMPLETE for the last
+// op of the region, and the position of the op in the region.  Only a
+// ReplayStep that matched gives one, so it has no DIVERGED state, and a read
+// of its position tests nothing.
+class MatchedStep final {
+public:
+    [[nodiscard]] constexpr ReplayStatus status() const noexcept { return status_; }
+
+    // True when the op is the last op of the region, so the next op starts
+    // the next iteration.
+    [[nodiscard]] constexpr bool completes_region() const noexcept { return status_ == ReplayStatus::COMPLETE; }
+
+    // The position of the matched op in the region.  A COMPLETE matched the
+    // last op of the region.
+    [[nodiscard]] constexpr ::fixy::Tagged<OpIndex, op_role::Matched> op_index() const noexcept {
+        return ::fixy::mint_tagged<op_role::Matched>(matched_);
+    }
+
+private:
+    // The step of an advance, and the compiled arm of the result of a
+    // dispatch (crucible/CrucibleContext.h), which keeps the two fields.
+    friend class ReplayStep;
+    friend class DispatchResult;
+
+    constexpr MatchedStep(ReplayStatus status, OpIndex matched) noexcept : status_{status}, matched_{matched} {}
+
+    // The pad is two named members and no array, so the step stays in
+    // registers.
+    ReplayStatus status_ = ReplayStatus::MATCH;
+    uint8_t pad_byte_ = 0;
+    uint16_t pad_word_ = 0;
+    OpIndex matched_{};
+};
+
 // The result of one advance: the status of the guard and the position of
 // the op that it matched.  A MATCH or a COMPLETE matched the op at the
 // cursor that the advance read, so the advance gives that position from the
 // cursor in its registers, and no reader loads the cursor that it stored.  A
-// DIVERGED step matched no op, so it has no matched position.  Only the
-// engine makes a step.  The step is eight bytes, so it comes back in one
-// register.  It holds no borrow of the region, so a body of the compiled
-// scope gives it back (Vigil::dispatch_op), and the proof of its op comes
-// from the engine (ReplayEngine::matched_op).
+// DIVERGED step matched no op, so it gives no MatchedStep.  Only the engine
+// makes a step.  The step is eight bytes, so it comes back in one register.
+// It holds no borrow of the region, so a body of the compiled scope gives it
+// back (Vigil::dispatch_op), and the proof of its op comes from the engine
+// (ReplayEngine::matched_op).
 class ReplayStep {
 public:
     [[nodiscard]] constexpr ReplayStatus status() const noexcept { return status_; }
 
-    // The position of the matched op in the region.  A COMPLETE matched the
-    // last op of the region.  A read of a DIVERGED step ends the process in
-    // each build.  The member is read into a local, so no contract reads a
-    // member through this.
-    [[nodiscard]] constexpr ::fixy::Tagged<OpIndex, op_role::Matched> matched_op_index() const noexcept {
-        const ReplayStatus status = status_;
-        CRUCIBLE_PRE(status != ReplayStatus::DIVERGED);
-        return ::fixy::mint_tagged<op_role::Matched>(matched_);
+    // The step of the matched op, or no value for a DIVERGED step.
+    [[nodiscard]] constexpr ::fixy::Option<MatchedStep> matched() const noexcept {
+        if (status_ == ReplayStatus::DIVERGED) [[unlikely]]
+            return ::fixy::none;
+        return ::fixy::Option<MatchedStep>::some(MatchedStep{status_, matched_});
+    }
+
+    // The result of on_matched for the step of the matched op, or of
+    // on_diverged for a DIVERGED step.  The hot path reads a step with this
+    // door: the matched step goes to its arm in registers, and no Option goes
+    // through memory.  The two arms give the same type.
+    template <class OnMatched, class OnDiverged>
+        requires std::is_invocable_v<OnMatched&&, MatchedStep> && std::is_invocable_v<OnDiverged&&>
+              && std::same_as<std::invoke_result_t<OnMatched&&, MatchedStep>, std::invoke_result_t<OnDiverged&&>>
+    [[gnu::always_inline]] constexpr std::invoke_result_t<OnDiverged&&> match(OnMatched&& on_matched,
+                                                                              OnDiverged&& on_diverged) const {
+        if (status_ == ReplayStatus::DIVERGED) [[unlikely]]
+            return static_cast<OnDiverged&&>(on_diverged)();
+        return static_cast<OnMatched&&>(on_matched)(MatchedStep{status_, matched_});
     }
 
 private:
@@ -154,8 +201,11 @@ private:
 
     constexpr ReplayStep(ReplayStatus status, OpIndex matched) noexcept : status_{status}, matched_{matched} {}
 
+    // The pad is two named members and no array, so the compiler keeps the
+    // step in registers through the match of a dispatch.
     ReplayStatus status_ = ReplayStatus::DIVERGED;
-    ::fixy::FixedArray<uint8_t, 3> pad_{};
+    uint8_t pad_byte_ = 0;
+    uint16_t pad_word_ = 0;
     OpIndex matched_{};
 };
 

@@ -96,8 +96,7 @@ void test_alignment_continues_inside_the_matched_ops() {
     (void)dispatch_bordered(vigil, 3, 0);
     for (uint32_t i = 0; i < BORDER_RUN; i++) {
         const DispatchResult result = dispatch_bordered(vigil, 3, i);
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             result.action == DispatchResult::Action::RECORD && "an alignment op returns RECORD");
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record() && "an alignment op returns RECORD");
         CRUCIBLE_TEST_ASSERT(kTest, !vigil.is_compiled() && "no replay before the head of the region is complete");
     }
     (void)dispatch_bordered(vigil, 3, BORDER_RUN);
@@ -106,7 +105,7 @@ void test_alignment_continues_inside_the_matched_ops() {
 
     for (uint32_t i = BORDER_RUN + 1; i < NUM_OPS; i++) {
         const DispatchResult result = dispatch_bordered(vigil, 3, i);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_compiled());
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.compiled_iterations() == 1);
 
@@ -128,8 +127,7 @@ void test_alignment_ends_after_its_bound() {
     const uint32_t bound = Vigil::alignment_bound(NUM_OPS);
     for (uint32_t i = 0; i < bound; i++) {
         const DispatchResult result = dispatch_foreign(vigil, 3);
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             result.action == DispatchResult::Action::RECORD && "an alignment op returns RECORD");
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record() && "an alignment op returns RECORD");
         CRUCIBLE_TEST_ASSERT(kTest,
                              vigil.ring_total_produced() == produced && "an op of the alignment goes to no ring");
     }
@@ -158,8 +156,7 @@ void test_alignment_bound_returns_to_replay() {
     uint32_t index = 0;
     for (; index < first_detection; index++) {
         const DispatchResult result = dispatch_new_trace(vigil, index);
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == DispatchResult::Action::RECORD
-                                        && "no replay before a region of the new trace");
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record() && "no replay before a region of the new trace");
     }
     flush_and_wait_region_published(kTest, vigil);
 

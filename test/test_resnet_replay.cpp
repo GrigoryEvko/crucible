@@ -37,14 +37,14 @@ void align_and_complete_iteration(Vigil& vigil, const std::vector<OpDef>& ops) {
     for (uint32_t i = 0; i < AK; i++) {
         auto ap = build_pkt(ops[i], 3);
         auto ar = crucible::test::dispatch_synthetic(vigil, ap.entry, ap.metas, ap.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, ar.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, ar.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
     // The rest of the same iteration runs compiled.
     for (size_t i = AK; i < ops.size(); i++) {
         auto ap = build_pkt(ops[i], 3);
         auto ar = crucible::test::dispatch_synthetic(vigil, ap.entry, ap.metas, ap.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, ar.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, ar.is_compiled());
     }
     std::printf("  aligned (%u ops) + partial iteration compiled\n", AK);
 }
@@ -61,7 +61,7 @@ void run_compiled_iterations(Vigil& vigil, const std::vector<OpDef>& ops) {
             auto r = crucible::test::with_synthetic_op(
                 p.entry, p.metas, p.n_metas,
                 [&vigil](crucible::ValidatedOp const& op) { return vigil.dispatch_op(op); });
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
     }
 
@@ -83,7 +83,7 @@ void verify_data_flow(Vigil& vigil, const std::vector<OpDef>& ops) {
     // planned to coincide.
     auto p0 = build_pkt(ops[0], 9999);
     auto r0 = crucible::test::dispatch_synthetic(vigil, p0.entry, p0.metas, p0.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r0.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, r0.is_compiled());
     std::memset(
         crucible::test::host_ptr(vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
                                      .expect("the replayed op has an output")),
@@ -91,7 +91,7 @@ void verify_data_flow(Vigil& vigil, const std::vector<OpDef>& ops) {
 
     auto p1 = build_pkt(ops[1], 9999);
     auto r1 = crucible::test::dispatch_synthetic(vigil, p1.entry, p1.metas, p1.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r1.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, r1.is_compiled());
 
     auto* d = crucible::test::host_ptr<uint8_t>(
         vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{0})

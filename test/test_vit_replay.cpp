@@ -33,14 +33,14 @@ void align_and_complete_iteration(Vigil& vigil) {
     for (uint32_t i = 0; i < AK; i++) {
         auto ap = build_op(i, 3);
         auto ar = crucible::test::dispatch_synthetic(vigil, ap.entry, ap.metas, ap.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, ar.action == DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, ar.is_record());
     }
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
     // Complete partial iteration.
     for (uint32_t i = AK; i < NUM_OPS; i++) {
         auto ap = build_op(i, 3);
         auto ar = crucible::test::dispatch_synthetic(vigil, ap.entry, ap.metas, ap.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, ar.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, ar.is_compiled());
     }
     ::fixy::report(::fixy::Sink::Out, "\n   CrucibleContext: COMPILED (aligned after {} ops)\n\n", AK);
 }
@@ -59,7 +59,7 @@ double run_compiled_iterations(Vigil& vigil) {
             auto r = crucible::test::with_synthetic_op(
                 p.entry, p.metas, p.n_metas,
                 [&vigil](crucible::ValidatedOp const& op) { return vigil.dispatch_op(op); });
-            CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+            CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
         }
     }
 
@@ -81,13 +81,13 @@ void verify_attention_data_flow(Vigil& vigil) {
     for (uint32_t i = 0; i < 7; i++) {
         auto p = build_op(i, 9999);
         auto r = crucible::test::dispatch_synthetic(vigil, p.entry, p.metas, p.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.action == DispatchResult::Action::COMPILED);
+        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
     }
     // A recognizable byte pattern goes into the attention output.  If the
     // next op reads the same buffer back, the two slots are one.
     auto p7 = build_op(7, 9999);
     auto r7 = crucible::test::dispatch_synthetic(vigil, p7.entry, p7.metas, p7.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r7.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, r7.is_compiled());
     std::memset(
         crucible::test::host_ptr(vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
                                      .expect("the replayed op has an output")),
@@ -95,7 +95,7 @@ void verify_attention_data_flow(Vigil& vigil) {
 
     auto p8 = build_op(8, 9999);
     auto r8 = crucible::test::dispatch_synthetic(vigil, p8.entry, p8.metas, p8.n_metas);
-    CRUCIBLE_TEST_ASSERT(kTest, r8.action == DispatchResult::Action::COMPILED);
+    CRUCIBLE_TEST_ASSERT(kTest, r8.is_compiled());
 
     auto* in_data = crucible::test::host_ptr<uint8_t>(
         vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{0})

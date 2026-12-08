@@ -317,7 +317,7 @@ static void test_eager_word_change_is_a_divergence() {
         auto aligned = divrig::op_at(3, i);
         const crucible::DispatchResult result =
             crucible::test::dispatch_synthetic(vigil, aligned.entry, aligned.metas, aligned.n_metas);
-        if (result.enters_region) {
+        if (result.enters_region()) {
             ++entries;
             CRUCIBLE_TEST_ASSERT(kTest, (i + 1 == divrig::K || i + 1 == divrig::NUM_OPS)
                                             && "only the activation and the completion of the region report an entry");

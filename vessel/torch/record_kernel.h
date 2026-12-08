@@ -1417,7 +1417,7 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
                 vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
             // A region entry comes once for each iteration of a region, so
             // the read of the eager word is a cold call.
-            if (result.enters_region) [[unlikely]]
+            if (result.enters_region()) [[unlikely]]
                 observe_eager_numerics(vigil, fg);
         });
 }

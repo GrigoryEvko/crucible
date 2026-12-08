@@ -29,6 +29,13 @@ static_assert(!std::is_default_constructible_v<ReplayStep>);
 static_assert(!std::is_constructible_v<ReplayStep, ReplayStatus, OpIndex>);
 static_assert(::foundation::core::HoldsNoBorrow<ReplayStep>);
 
+// The step of a matched op has the same eight bytes and the same doors: only
+// a step that matched and the result of a dispatch make one.
+static_assert(sizeof(MatchedStep) == 8 && std::is_trivially_copyable_v<MatchedStep>);
+static_assert(!std::is_default_constructible_v<MatchedStep>);
+static_assert(!std::is_constructible_v<MatchedStep, ReplayStatus, OpIndex>);
+static_assert(::foundation::core::HoldsNoBorrow<MatchedStep>);
+
 // The proof of a matched op: only the engine makes one.  It is a borrow of
 // the region, so no body of a compiled scope gives it back.  Its copy is
 // trivial, so its Option is a plain Option that a loop reads.

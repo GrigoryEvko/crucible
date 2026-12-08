@@ -50,7 +50,7 @@ void dispatch_with_depth(crucible::Vigil& vigil, uint32_t iter, uint32_t op_idx)
     const divrig::OpData made = divrig::op_at(iter, op_idx);
     const crucible::DispatchResult result = crucible::test::dispatch_synthetic(
         vigil, made.entry, made.metas, made.n_metas, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth_of(op_idx));
-    CRUCIBLE_TEST_ASSERT(kTest, result.action == crucible::DispatchResult::Action::RECORD);
+    CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
 }
 
 }  // namespace
@@ -100,7 +100,7 @@ void test_region_keeps_the_depth_past_a_growth_of_the_held_ops() {
         const crucible::DispatchResult result =
             vigil.dispatch_op(crucible::test::certify_synthetic_op(sealed), crucible::ScopeHash{},
                               crucible::CallsiteHash{}, crucible::OpDepth{static_cast<uint16_t>(op % kDepths)});
-        CRUCIBLE_TEST_ASSERT(kTest, result.action == crucible::DispatchResult::Action::RECORD);
+        CRUCIBLE_TEST_ASSERT(kTest, result.is_record());
     };
     for (uint32_t iter = 0; iter < 2; ++iter) {
         for (uint32_t op = 0; op < kLongPeriod; ++op)
