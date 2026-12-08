@@ -45,7 +45,8 @@
 // The arm door call_arm is the one door through which a borrow match calls an
 // arm that gets a reference into its receiver.  Its gate refuses an arm that
 // reaches a writer of an object of the class of the receiver, with the reason
-// CRUCIBLE_ARM_WRITER_REFUSAL.
+// CRUCIBLE_ARM_WRITER_REFUSAL.  admit_arm states the same gate with no call,
+// at the start of a frame door that calls its arm through a frame.
 
 #include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
@@ -198,5 +199,17 @@ template <class Receiver, class Arm, class... Arguments>
     requires(!ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>)
 constexpr void call_arm(Receiver const& receiver, Arm&& arm,
                         Arguments&&... arguments) = delete(CRUCIBLE_ARM_WRITER_REFUSAL);
+
+// The gate of call_arm with no call.  A frame door calls its arm through a
+// frame, such as the update frame of an array, so it states the gate at its
+// start.  The function reads no byte of the receiver or of the arm.
+template <class Receiver, class Arm>
+    requires ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>
+[[= ::foundation::linear::arm_door{}]]
+    CRUCIBLE_INLINE constexpr void admit_arm(Receiver const& /*receiver*/, Arm const& /*arm*/) noexcept {}
+
+template <class Receiver, class Arm>
+    requires(!ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>)
+constexpr void admit_arm(Receiver const& receiver, Arm const& arm) = delete(CRUCIBLE_ARM_WRITER_REFUSAL);
 
 }  // namespace foundation::core
