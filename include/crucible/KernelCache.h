@@ -15,6 +15,7 @@
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -245,8 +246,12 @@ public:
     // allocation and O(capacity) slot constructions.
     explicit KernelCache(::foundation::effects::Alloc alloc, uint32_t capacity = 4096) noexcept
         : table_{::fixy::mint_masked_array<KernelCacheSlot, 64>(alloc, ::fixy::ElementCount{capacity})} {
-        CRUCIBLE_POST(0, table_.size() == capacity);
-        CRUCIBLE_POST(0, size_.load_acquire() == 0);
+        // The initializers state the table and the count, so the check is an
+        // oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept { return table_.size() == capacity && size_.load_acquire() == 0; },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     KernelCache(const KernelCache&) = delete("lock-free hash map with atomic state cannot be copied");

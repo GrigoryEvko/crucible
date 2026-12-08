@@ -8,7 +8,7 @@
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Post.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/reflect/Mix.h>
 
@@ -274,7 +274,11 @@ struct IterationDetector {
         refuted_count_ = 0;
         refuted_next_ = 0;
         refuted_ = decltype(refuted_){};
-        CRUCIBLE_POST(0, refuted_count_ == 0u);
+        // The writes above state it, so the check is an oracle of the test
+        // builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return refuted_count_ == 0u; },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
 
     // Starts again from an empty history after the foreground diverged from
@@ -586,12 +590,15 @@ private:
                 slot = TableSlot{};
         });
         table_used_ = 0;
-        CRUCIBLE_POST(0, signature_len.get() == 0u);
-        CRUCIBLE_POST(0, ops_since_boundary.get() == 0u);
-        CRUCIBLE_POST(0, boundaries_detected.get() == 0u);
-        CRUCIBLE_POST(0, !confirmed);
-        CRUCIBLE_POST(0, last_completed_len == 0u);
-        CRUCIBLE_POST(0, table_used_ == 0u);
+        // The writes above state each counter, so the check is an oracle of
+        // the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return signature_len.get() == 0u && ops_since_boundary.get() == 0u && boundaries_detected.get() == 0u
+                    && !confirmed && last_completed_len == 0u && table_used_ == 0u;
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // The slot of the accepted period in the ring of refuted periods.  A

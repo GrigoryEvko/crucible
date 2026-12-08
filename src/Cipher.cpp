@@ -9,6 +9,7 @@
 #include <crucible/cipher/CipherTierPromotion.h>
 #include <crucible/cipher/FederationProtocol.h>
 #include <fixy/os/Fs.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/os/PathText.h>
 #include <foundation/reflect/Mix.h>
 
@@ -1223,9 +1224,12 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             .is_ok();
     });
 
-    CRUCIBLE_POST(0, head_ == content_hash);
-    CRUCIBLE_POST(0, !log_.empty());
-    CRUCIBLE_POST(0, log_.back().step_id().raw() == step_id);
+    // The append of the event and the store of the head above state them, so
+    // the check is an oracle of the test builds.
+    static constexpr ::foundation::core::Site here{};
+    ::foundation::core::require_oracle(
+        [&] noexcept { return head_ == content_hash && !log_.empty() && log_.back().step_id().raw() == step_id; },
+        ::foundation::core::OracleKind::restated_write, here);
     if (!is_head_written) {
         return ::fixy::err(CommitError::head_write);
     }

@@ -6,8 +6,8 @@
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <foundation/contracts/Decide.h>
-#include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Effect.h>
 
 namespace crucible {
@@ -35,16 +35,21 @@ struct Edge {
 
     // The port fields stay plain bytes so the struct keeps its layout lock.
     // These setters carry the bound instead, so an assembly path that writes
-    // a port through them cannot store an out-of-range index.
+    // a port through them cannot store an out-of-range index.  The store
+    // states the port, so the check of it is an oracle of the test builds.
     void set_src_port(uint8_t p) noexcept {
         CRUCIBLE_PRE(::foundation::decide::in_range<uint8_t>(p, 0, kMaxPort));
         src_port = p;
-        CRUCIBLE_POST(0, src_port == p);
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return src_port == p; },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
     void set_dst_port(uint8_t p) noexcept {
         CRUCIBLE_PRE(::foundation::decide::in_range<uint8_t>(p, 0, kMaxPort));
         dst_port = p;
-        CRUCIBLE_POST(0, dst_port == p);
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return dst_port == p; },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
 };
 

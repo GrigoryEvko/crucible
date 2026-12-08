@@ -15,7 +15,6 @@
 #include <foundation/algebra/lattices/MonotoneLattice.h>
 #include <foundation/algebra/lattices/SeqPrefixLattice.h>
 #include <foundation/contracts/Decide.h>
-#include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
@@ -23,6 +22,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Number.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/reflect/Instance.h>
@@ -852,7 +852,11 @@ public:
     set(T v) & noexcept(std::is_nothrow_move_constructible_v<T>) {
         CRUCIBLE_PRE(!value_.has_value());
         value_.emplace(std::move(v));
-        CRUCIBLE_POST(0, value_.has_value());
+        // The emplace above states it, so the check is an oracle of the test
+        // builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return value_.has_value(); },
+                                           ::foundation::core::OracleKind::restated_write, here);
         return ::foundation::core::WriteOnceRefDoor::lend_<Fresh>(*std::as_const(value_));
     }
     template <class... Rest>
@@ -947,7 +951,6 @@ public:
     constexpr ::foundation::core::Ref<T, Brand> set(::foundation::core::Ref<T, Brand> object) & noexcept {
         CRUCIBLE_PRE(ptr_ == nullptr);
         ptr_ = __builtin_addressof(*object);
-        CRUCIBLE_POST(0, ptr_ != nullptr);
         return object;
     }
     template <class... Rest>

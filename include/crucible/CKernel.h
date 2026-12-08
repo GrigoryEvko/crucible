@@ -15,6 +15,7 @@
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -105,7 +106,11 @@ public:
         requires CtxMaySpinForSeal<Ctx>
     void seal(Ctx const& ctx) const noexcept {
         seal_.seal(ctx);
-        CRUCIBLE_POST(0, seal_.is_sealed());
+        // The seal above states it, so the check is an oracle of the test
+        // builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return seal_.is_sealed(); },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
 
     // Not constexpr: the phase is an atomic, and no constant evaluation can
@@ -199,8 +204,11 @@ public:
     void clear(TableReopen<CKernelTable>&& reopen) noexcept {
         entries_.clear();
         seal_.reopen(reopen);
-        CRUCIBLE_POST(0, count() == 0u);
-        CRUCIBLE_POST(0, !is_sealed());
+        // The clear and the reopen above state it, so the check is an oracle
+        // of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return count() == 0u && !is_sealed(); },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
 
 private:

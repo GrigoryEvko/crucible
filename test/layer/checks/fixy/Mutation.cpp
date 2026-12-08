@@ -170,6 +170,18 @@ static_assert(!Bumps<AtomicMonotonic<uint32_t, void, ByLowBit>>);
 }  // namespace detail::mutation_checks
 
 static_assert(sizeof(WriteOnceNonNull<int*>) == sizeof(int*));
+
+// The set of a slot writes the object, so the slot holds it after the set.
+// The check keeps that fact, and the set holds no postcondition of its own
+// write.
+[[nodiscard]] consteval bool write_once_non_null_set_holds_the_object() {
+    int target = 5;
+    WriteOnceNonNull<int*> slot = mint_write_once_non_null<int*>();
+    static_cast<void>(slot.set(::foundation::core::to(target)));
+    return slot.has_value();
+}
+static_assert(write_once_non_null_set_holds_the_object());
+
 // The pointee of a slot is an object type, so the mint refuses a void pointee.
 static_assert(!SlotPointer<void*>);
 

@@ -22,6 +22,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Identity.h>
+#include <foundation/core/Oracle.h>
 
 #include <concepts>
 #include <cstddef>
@@ -515,10 +516,18 @@ private:
         regions_.build_at(slot, no_region_);
         CRUCIBLE_POST(slot, !is_slot_of_(active_, slot));
         CRUCIBLE_POST(slot, !is_slot_of_(target, slot));
-        bool const is_fresh = read_slot_(slot, [step_id, stamp](Transaction const& tx) noexcept {
-            return tx.status == TxStatus::RECORDING && tx.step_id.get() == step_id && tx.event_order.get() == stamp;
-        });
-        CRUCIBLE_POST(slot, is_fresh && regions_.at(slot).is_none());
+        // The fresh claim and the build of the region above state the slot,
+        // so the check is an oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                bool const is_fresh = read_slot_(slot, [step_id, stamp](Transaction const& tx) noexcept {
+                    return tx.status == TxStatus::RECORDING && tx.step_id.get() == step_id
+                        && tx.event_order.get() == stamp;
+                });
+                return is_fresh && regions_.at(slot).is_none();
+            },
+            ::foundation::core::OracleKind::restated_write, here);
         return slot;
     }
 
@@ -533,16 +542,24 @@ private:
             tx.merkle_root = merkle_root;
             tx.status = TxStatus::COMMITTED;
             tx.event_order.advance(stamp);
-            // Dropping any one of these assignments leaves the field at the
-            // value the slot was reset to, which reads as an uncommitted
-            // transaction.
-            CRUCIBLE_POST(true, tx.content_hash == content_hash);
-            CRUCIBLE_POST(true, tx.merkle_root == merkle_root);
         });
         regions_.build_at(committed.slot_, region_key_, region);
-        CRUCIBLE_POST(true, regions_.at(committed.slot_).is_some_and([region](RegionKey held) noexcept {
-            return held == region;
-        }));
+        // The writes above state the two hashes and the region.  A dropped
+        // assignment leaves the field at the value of the reset slot, which
+        // reads as an uncommitted transaction.  The check is an oracle of the
+        // test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                bool const is_written =
+                    read_slot_(committed.slot_, [content_hash, merkle_root](Transaction const& tx) noexcept {
+                        return tx.content_hash == content_hash && tx.merkle_root == merkle_root;
+                    });
+                return is_written && regions_.at(committed.slot_).is_some_and([region](RegionKey held) noexcept {
+                    return held == region;
+                });
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // The activation of activate.  The compare of the claim is a run-time

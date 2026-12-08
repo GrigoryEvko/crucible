@@ -31,6 +31,15 @@ static_assert(AffinityMask::single(128).words[2] == std::uint64_t{1});
 static_assert(AffinityMask::single(192).words[3] == std::uint64_t{1});
 static_assert(AffinityMask::single(255).words[3] == (std::uint64_t{1} << 63));
 
+// The factory writes one bit, so the mask holds one core, that core.  The
+// checks keep the fact at each word edge, and the factory holds no
+// postcondition of its own write.
+static_assert(AffinityMask::single(0).popcount() == 1 && AffinityMask::single(0).contains(0));
+static_assert(AffinityMask::single(63).popcount() == 1 && AffinityMask::single(63).contains(63));
+static_assert(AffinityMask::single(64).popcount() == 1 && AffinityMask::single(64).contains(64));
+static_assert(AffinityMask::single(AffinityMask::kMaxCore).popcount() == 1
+              && AffinityMask::single(AffinityMask::kMaxCore).contains(AffinityMask::kMaxCore));
+
 static_assert(AffinityMask::single(0).contains(0));
 static_assert(!AffinityMask::single(0).contains(1));
 static_assert(AffinityMask::single(127).contains(127));

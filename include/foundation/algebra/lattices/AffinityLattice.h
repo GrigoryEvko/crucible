@@ -51,7 +51,6 @@ struct AffinityMask {
         CRUCIBLE_FATAL_INVARIANT(::foundation::decide::in_range<std::uint16_t>(core, 0, kMaxCore));
         AffinityMask m{};
         m.words[core / 64] = std::uint64_t{1} << (core % 64);
-        CRUCIBLE_POST(m, m.popcount() == 1 && m.contains(core));
         return m;
     }
 

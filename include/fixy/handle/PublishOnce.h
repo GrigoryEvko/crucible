@@ -10,9 +10,9 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
-#include <foundation/contracts/Post.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
@@ -149,8 +149,11 @@ public:
         // Re-reading the slot here is not a race.  The exchange
         // succeeded, and any further publish from any thread fails its
         // exchange and ends the process above this line, so no writer
-        // remains.  The read is of this thread's own store.
-        CRUCIBLE_POST(0, slot_.load_acquire() == ptr);
+        // remains.  The read is of this thread's own store, so the check is an
+        // oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return slot_.load_acquire() == ptr; },
+                                           ::foundation::core::OracleKind::restated_write, here);
     }
 
     [[nodiscard]] CRUCIBLE_INLINE T* observe() const noexcept { return slot_.load_acquire(); }
