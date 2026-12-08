@@ -886,6 +886,61 @@ template <typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy
 class handle_core;
 }  // namespace detail
 
+// ── The gate of each step ────────────────────────────────────────────
+//
+// Each step has a member door on SessionHandle and a static door on
+// HandleFactory, and the member forwards to the factory.  The two doors
+// state the gate of the step by one name below, so their gates cannot
+// drift apart.  A factory door adds only what the member has no form of,
+// such as a stop test.
+
+// A send of a value through a transport of the caller: a step that is not
+// keyed, a payload that is no bare token, and a write of the payload.
+template <typename T, typename R, typename Resource, typename Transport>
+concept SendsValueThrough = (!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> != SlotForm::Token)
+                         && (!ChannelPole<Resource>) && WriteTransport<Transport, Resource, T>;
+
+// A send of a plain value over a pole of a channel, through the write of
+// its pole table, in the context Ctx of the step.
+template <typename T, typename R, typename Resource, typename Ctx>
+concept SendsValueToPole =
+    (!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Plain) && PoleWritesIn<Resource, Ctx, T>;
+
+// A send of a bare token through a transport of the caller: a write of the
+// marker that the step builds from the slots.
+template <typename T, typename R, typename Resource, typename Transport>
+concept SendsTokenThrough = (!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Token)
+                         && (!ChannelPole<Resource>) && WriteTransport<Transport, Resource, T>;
+
+// A send of the label word of a keyed message through a write of a word.
+template <typename T, typename R, typename Resource, typename Transport>
+concept SendsLabelWordThrough =
+    is_keyed_step_v<Send<T, R>> && (!ChannelPole<Resource>) && WriteTransport<Transport, Resource, std::size_t>;
+
+// A receive of a value: through a read of the caller, or over a pole of a
+// channel through the read of its pole table in the context of the step.
+template <typename T, typename R, typename Resource, typename Source>
+concept ReceivesValueFrom = (!is_keyed_step_v<Recv<T, R>>)
+                         && ((!ChannelPole<Resource> && ReadTransport<std::remove_cvref_t<Source>, Resource, T>)
+                             || PoleReadsIn<Resource, std::remove_cvref_t<Source>, T>);
+
+// A receive of the label word of a keyed message through a read of a word.
+template <typename T, typename R, typename Resource, typename Transport>
+concept ReceivesLabelWordThrough =
+    is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>;
+
+// A select that writes the label word of the choice, or a local choice
+// over a pole of a channel that writes no word.
+template <typename Choice, typename Resource, typename LoopCtx, typename Transport>
+concept SelectsThrough =
+    WriteTransport<Transport, Resource, std::size_t> && WritesTheLabel<Transport, Resource, Choice, LoopCtx>
+    && (!ChannelPole<Resource> || std::is_same_v<Transport, no_label_t>);
+
+// A branch that reads the label word of the choice.  A pole of a channel
+// moves no label word, so it has no branch.
+template <typename Resource, typename Transport>
+concept BranchesThrough = (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>;
+
 // The result of a send with a stop test (HandleFactory::send): the
 // successor, and the value when the stop test reported before the
 // transport took it.
@@ -1439,9 +1494,8 @@ public:
     // disjunction admits.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop = detail::no_stop>
-        requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> != SlotForm::Token) && (!ChannelPole<Resource>)
-             && WriteTransport<Transport, Resource, T> && ::foundation::core::FrameGates<Stop>
-             && (std::is_same_v<Stop, detail::no_stop> || (CallableTryWrite<Transport, Resource, T> && StepStop<Stop>))
+        requires SendsValueThrough<T, R, Resource, Transport> && ::foundation::core::FrameGates<Stop>
+              && (std::is_same_v<Stop, detail::no_stop> || (CallableTryWrite<Transport, Resource, T> && StepStop<Stop>))
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, detail::sent_value_t<T> value,
          Transport transport, Stop stop = Stop{}) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
@@ -1457,7 +1511,7 @@ public:
     // context for the step only.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Ctx>
-        requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Plain) && PoleWritesIn<Resource, Ctx, T>
+        requires SendsValueToPole<T, R, Resource, Ctx>
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, Ctx const& ctx,
          detail::sent_value_t<T> value) noexcept(std::is_nothrow_move_constructible_v<Resource>
@@ -1482,8 +1536,7 @@ public:
     // a pole of a channel refuses the send of a token.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport>
-        requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Token) && (!ChannelPole<Resource>)
-             && WriteTransport<Transport, Resource, T>
+        requires SendsTokenThrough<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
          Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
@@ -1521,8 +1574,7 @@ public:
     // send.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport>
-        requires is_keyed_step_v<Send<T, R>> && (!ChannelPole<Resource>)
-              && WriteTransport<Transport, Resource, std::size_t>
+        requires SendsLabelWordThrough<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
          Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
@@ -1567,9 +1619,7 @@ public:
     // of each receive of a value has one source.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Source>
-        requires(!is_keyed_step_v<Recv<T, R>>)
-             && ((!ChannelPole<Resource> && ReadTransport<std::remove_cvref_t<Source>, Resource, T>)
-                 || PoleReadsIn<Resource, std::remove_cvref_t<Source>, T>)
+        requires ReceivesValueFrom<T, R, Resource, Source>
     [[nodiscard]] static constexpr auto
     recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
          Source&& source) noexcept(std::is_nothrow_move_constructible_v<Resource>
@@ -1684,8 +1734,7 @@ public:
     // receive.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport>
-        requires is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>)
-              && ReadTransport<Transport, Resource, std::size_t>
+        requires ReceivesLabelWordThrough<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
                                              Transport transport) {
         static_assert(detail::handle_admits_recv_v<PS, T>,
@@ -1786,9 +1835,7 @@ public:
     // channel takes only no_label, and the choice puts no word on the wire.
     template <std::size_t I, typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
               typename PS, typename Transport>
-        requires WriteTransport<Transport, Resource, std::size_t>
-              && WritesTheLabel<Transport, Resource, Select<Branches...>, LoopCtx>
-              && (!ChannelPole<Resource> || std::is_same_v<Transport, no_label_t>)
+        requires SelectsThrough<Select<Branches...>, Resource, LoopCtx, Transport>
     [[nodiscard]] static constexpr auto
     select(SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
            Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
@@ -1852,7 +1899,7 @@ public:
     // a pole refuses a branch.
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires(!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
+        requires BranchesThrough<Resource, Transport>
     static constexpr auto branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                  Transport transport, Handler handler) {
         return branch_<false>(std::move(handle), std::move(transport), std::move(handler));
@@ -1870,7 +1917,7 @@ public:
     // handler first, as std::integral_constant<std::size_t, I>.
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires(!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
+        requires BranchesThrough<Resource, Transport>
     static constexpr auto branch_indexed(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                          Transport transport, Handler handler) {
         return branch_<true>(std::move(handle), std::move(transport), std::move(handler));
@@ -2322,8 +2369,7 @@ public:
     // marker, and the Transport gets the marker that the step builds.  A
     // pole of a channel takes no Transport: its table names the write.
     template <typename Transport>
-        requires(!is_keyed) && (slot_form != SlotForm::Token) && (!ChannelPole<Resource>)
-             && WriteTransport<Transport, Resource, T>
+        requires SendsValueThrough<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto send(detail::sent_value_t<T> value, Transport transport) && noexcept(
         detail::write_is_nothrow<Transport, Resource, T>()
         && std::is_nothrow_move_constructible_v<Resource> && std::is_nothrow_move_constructible_v<T>) {
@@ -2362,7 +2408,7 @@ public:
     // table of its channel (fixy/session/Admission.h), in the context of the
     // step.  The write takes a reference to the context for the step only.
     template <typename Ctx>
-        requires(!is_keyed) && (slot_form == SlotForm::Plain) && PoleWritesIn<Resource, Ctx, T>
+        requires SendsValueToPole<T, R, Resource, Ctx>
     [[nodiscard]] constexpr auto send(Ctx const& ctx,
                                       T value) && noexcept(std::is_nothrow_move_constructible_v<Resource>
                                                            && std::is_nothrow_move_constructible_v<T>) {
@@ -2389,8 +2435,7 @@ public:
     // handle, so the caller gives no value.  No pole table moves a token, so
     // a pole of a channel refuses the send of a token.
     template <typename Transport>
-        requires(!is_keyed) && (slot_form == SlotForm::Token) && (!ChannelPole<Resource>)
-             && WriteTransport<Transport, Resource, T>
+        requires SendsTokenThrough<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto
     send(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, T>()
                                           && std::is_nothrow_move_constructible_v<Resource>) {
@@ -2432,7 +2477,7 @@ public:
     // value step, or past the message when its payload is void.  No pole
     // table moves a label word, so a pole of a channel refuses a keyed send.
     template <typename Transport>
-        requires is_keyed && (!ChannelPole<Resource>) && WriteTransport<Transport, Resource, std::size_t>
+        requires SendsLabelWordThrough<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto
     send(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
                                           && std::is_nothrow_move_constructible_v<Resource>) {
@@ -2500,9 +2545,7 @@ public:
     // takes a reference to the context for the step only.  One member holds
     // the two forms, so the Record of each receive of a value has one source.
     template <typename Source>
-        requires(!is_keyed)
-             && ((!ChannelPole<Resource> && ReadTransport<std::remove_cvref_t<Source>, Resource, T>)
-                 || PoleReadsIn<Resource, std::remove_cvref_t<Source>, T>)
+        requires ReceivesValueFrom<T, R, Resource, Source>
     [[nodiscard]] constexpr auto recv(Source&& source) && noexcept(
         std::is_nothrow_move_constructible_v<Resource> && std::is_nothrow_move_constructible_v<T>
         && (ChannelPole<Resource>
@@ -2548,7 +2591,7 @@ public:
     // that names no branch of an Offer does.  No pole table moves a label
     // word, so a pole of a channel refuses a keyed receive.
     template <typename Transport>
-        requires is_keyed && (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
+        requires ReceivesLabelWordThrough<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return HandleFactory::recv(std::move(*this), std::move(transport));
@@ -2622,9 +2665,7 @@ public:
     // moves a label word, so a select over a pole of a channel takes only
     // no_label.
     template <std::size_t I, typename Transport>
-        requires WriteTransport<Transport, Resource, std::size_t>
-              && WritesTheLabel<Transport, Resource, Select<Branches...>, LoopCtx>
-              && (!ChannelPole<Resource> || std::is_same_v<Transport, no_label_t>)
+        requires SelectsThrough<Select<Branches...>, Resource, LoopCtx, Transport>
     [[nodiscard]] constexpr auto
     select(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
                                             && std::is_nothrow_move_constructible_v<Resource>) {
@@ -2748,7 +2789,7 @@ public:
     // A select over a pole of a channel puts no label on the wire, so a
     // pole refuses a branch.
     template <typename Transport, typename Handler>
-        requires(!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
+        requires BranchesThrough<Resource, Transport>
     constexpr auto branch(Transport transport, Handler handler) && {
         return HandleFactory::branch(std::move(*this), std::move(transport), std::move(handler));
     }
@@ -2758,7 +2799,7 @@ public:
     // branches can enter at the same handle type, and the index tells them
     // apart.
     template <typename Transport, typename Handler>
-        requires(!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
+        requires BranchesThrough<Resource, Transport>
     constexpr auto branch_indexed(Transport transport, Handler handler) && {
         return HandleFactory::branch_indexed(std::move(*this), std::move(transport), std::move(handler));
     }
