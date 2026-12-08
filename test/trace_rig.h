@@ -302,6 +302,15 @@ public:
             });
     }
 
+    // The append that builds its entry in its slot
+    // (TraceRing::with_reserved_entry): body keeps the slot or drops it.
+    template <class Build, class Body>
+    [[nodiscard]] TraceRing::ReservedEnd with_reserved_entry(Build const& build, Body const& body) noexcept {
+        return local_.with_producer([&build, &body](TraceRing::Producer& end) noexcept {
+            return TraceRing::with_reserved_entry(end, build, body);
+        });
+    }
+
     template <class Ctx>
     [[nodiscard]] bool try_append_pure(Ctx const& ctx, TraceRing::Entry const& entry,
                                        MetaIndex meta_start = MetaIndex::none(), ScopeHash scope_hash = {},

@@ -632,9 +632,203 @@ void pure_edge_cases() {
     });
 }
 
+// The parallel values of the slot of an op of position seq.
+[[nodiscard]] crucible::TraceRing::SlotColumns columns_of(uint32_t seq) noexcept {
+    return crucible::TraceRing::SlotColumns{.meta_start = MetaIndex{seq},
+                                            .scope_hash = ScopeHash{0xA0000000ull | seq},
+                                            .callsite_hash = CallsiteHash{0xB0000000ull | seq},
+                                            .depth = crucible::OpDepth{static_cast<uint16_t>(seq & 0xFFFFu)}};
+}
+
+// The schema hash of each entry that a body drops.  No kept entry has it.
+constexpr SchemaHash kDroppedSchema{0xD0D0D0D0D0D0D0D0ull};
+
+// An append that builds its entry in its slot: a kept slot reaches the
+// consumer with its four parallel values, a dropped slot leaves the head where
+// it was, and a full ring refuses the append before the build runs.
+void reserved_entry_cases() {
+    using crucible::TraceRing;
+    ::fixy::Box<crucible::test::OpenRing> boxed = mint_ring();
+    boxed = ::fixy::with_mut(std::move(boxed), [](crucible::test::OpenRing& ring) noexcept {
+        // A kept slot: the body reads the entry in its slot, and the drain
+        // gives the entry and the four values of the body.
+        uint64_t seen = 0;
+        TraceRing::ReservedEnd const kept = ring.with_reserved_entry(
+            [] noexcept {
+                TraceRing::Entry built{};
+                built.schema_hash = SchemaHash{0x51};
+                built.shape_hash = ShapeHash{0x52};
+                return built;
+            },
+            [&seen](::foundation::core::LapRef<TraceRing::Entry> lap) noexcept {
+                seen = (*lap)->schema_hash.raw();
+                return ::fixy::Option<TraceRing::SlotColumns>::some(columns_of(5));
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, kept == TraceRing::ReservedEnd::committed && seen == 0x51);
+        CRUCIBLE_TEST_ASSERT(kTest, ring.total_produced() == 1);
+
+        // A dropped slot leaves the head where it was, so the next kept slot
+        // builds over it.
+        TraceRing::ReservedEnd const dropped = ring.with_reserved_entry(
+            [] noexcept {
+                TraceRing::Entry built{};
+                built.schema_hash = kDroppedSchema;
+                return built;
+            },
+            [](::foundation::core::LapRef<TraceRing::Entry>) noexcept -> ::fixy::Option<TraceRing::SlotColumns> {
+                return ::fixy::none;
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, dropped == TraceRing::ReservedEnd::dropped && ring.total_produced() == 1);
+        TraceRing::ReservedEnd const second = ring.with_reserved_entry(
+            [] noexcept {
+                TraceRing::Entry built{};
+                built.schema_hash = SchemaHash{0x61};
+                return built;
+            },
+            [](::foundation::core::LapRef<TraceRing::Entry>) noexcept {
+                return ::fixy::Option<TraceRing::SlotColumns>::some(columns_of(6));
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, second == TraceRing::ReservedEnd::committed && ring.total_produced() == 2);
+
+        auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<TraceRing::Entry, 4>);
+        auto metas = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, 4>);
+        auto scopes = ::fixy::mint_keyed(::fixy::fixed_array_owner<ScopeHash, 4>);
+        auto callsites = ::fixy::mint_keyed(::fixy::fixed_array_owner<CallsiteHash, 4>);
+        auto depths = ::fixy::mint_keyed(::fixy::fixed_array_owner<crucible::OpDepth, 4>);
+        uint32_t const got = out.with_mut([&](auto out_run) noexcept {
+            return metas.with_mut([&](auto meta_run) noexcept {
+                return scopes.with_mut([&](auto scope_run) noexcept {
+                    return callsites.with_mut([&](auto callsite_run) noexcept {
+                        return depths.with_mut([&](auto depth_run) noexcept {
+                            return ring.drain(std::move(out_run), std::move(meta_run), std::move(scope_run),
+                                              std::move(callsite_run), std::move(depth_run));
+                        });
+                    });
+                });
+            });
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, got == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, out.read(index<0>()).schema_hash == SchemaHash{0x51}
+                                        && out.read(index<0>()).shape_hash == ShapeHash{0x52}
+                                        && out.read(index<1>()).schema_hash == SchemaHash{0x61});
+        CRUCIBLE_TEST_ASSERT(kTest, metas.read(index<0>()) == MetaIndex{5} && metas.read(index<1>()) == MetaIndex{6});
+        CRUCIBLE_TEST_ASSERT(kTest, scopes.read(index<1>()) == ScopeHash{0xA0000006ull}
+                                        && callsites.read(index<1>()) == CallsiteHash{0xB0000006ull}
+                                        && depths.read(index<1>()) == crucible::OpDepth{6});
+
+        // A full ring refuses the append before the build writes a byte.
+        for (uint32_t i = 0; i < TraceRing::CAPACITY; ++i) {
+            TraceRing::Entry entry{};
+            entry.schema_hash = SchemaHash{i + 1};
+            CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(entry));
+        }
+        uint32_t builds = 0;
+        TraceRing::ReservedEnd const full = ring.with_reserved_entry(
+            [&builds] noexcept {
+                ++builds;
+                return TraceRing::Entry{};
+            },
+            [](::foundation::core::LapRef<TraceRing::Entry>) noexcept {
+                return ::fixy::Option<TraceRing::SlotColumns>::some(columns_of(0));
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, full == TraceRing::ReservedEnd::full && builds == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, ring.total_produced() == 2 + TraceRing::CAPACITY);
+        ::fixy::check::pass(kTest, "test_trace_ring: kept, dropped and full appends in a slot OK\n");
+    });
+}
+
+// The producer drops many reserved slots while the consumer drains.  The
+// drain reads only the slots below the published head, so it never sees a
+// dropped entry, and each kept entry reaches it in order with its four
+// values.  ThreadSanitizer runs the same binary: the build writes only a slot
+// that the consumer released, so no write of a lap races a read of the drain.
+void concurrent_dropped_reservations_case() {
+    using crucible::TraceRing;
+    ::fixy::Box<crucible::test::OpenRing> boxed = mint_ring();
+    boxed = ::fixy::with_mut(std::move(boxed), [](crucible::test::OpenRing& ring) noexcept {
+        constexpr uint32_t N = 100000;
+        constexpr uint32_t kDropsPerKept = 3;
+
+        ::fixy::Atomic<bool> producer_done{false};
+
+        auto producer = [&] noexcept {
+            for (uint32_t i = 0; i < N; /* advance only on a kept slot */) {
+                for (uint32_t drop = 0; drop < kDropsPerKept; ++drop) {
+                    TraceRing::ReservedEnd const end = ring.with_reserved_entry(
+                        [] noexcept {
+                            TraceRing::Entry built{};
+                            built.schema_hash = kDroppedSchema;
+                            built.shape_hash = ShapeHash{~uint64_t{0}};
+                            return built;
+                        },
+                        [](::foundation::core::LapRef<TraceRing::Entry>) noexcept
+                            -> ::fixy::Option<TraceRing::SlotColumns> { return ::fixy::none; });
+                    CRUCIBLE_TEST_ASSERT(kTest, end != TraceRing::ReservedEnd::committed);
+                }
+                TraceRing::ReservedEnd const end = ring.with_reserved_entry(
+                    [i] noexcept {
+                        TraceRing::Entry built{};
+                        built.schema_hash = SchemaHash{i + 1};
+                        built.shape_hash = ShapeHash{~uint64_t{i} + 1};
+                        return built;
+                    },
+                    [i](::foundation::core::LapRef<TraceRing::Entry>) noexcept {
+                        return ::fixy::Option<TraceRing::SlotColumns>::some(columns_of(i));
+                    });
+                if (end == TraceRing::ReservedEnd::committed) [[likely]] {
+                    ++i;
+                } else {
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+            }
+            producer_done.store_release(true);
+        };
+
+        auto consumer = [&] noexcept {
+            constexpr uint32_t DRAIN_CAP = 4096;
+            auto batch_out = ::fixy::mint_keyed(::fixy::fixed_array_owner<TraceRing::Entry, DRAIN_CAP>);
+            auto batch_meta = ::fixy::mint_keyed(::fixy::fixed_array_owner<MetaIndex, DRAIN_CAP>);
+            uint32_t next = 0;
+            while (next < N) {
+                uint32_t const got = batch_out.with_mut([&](auto out_run) noexcept {
+                    return batch_meta.with_mut(
+                        [&](auto meta_run) noexcept { return ring.drain(std::move(out_run), std::move(meta_run)); });
+                });
+                if (got == 0) {
+                    if (producer_done.load_acquire() && ring.size().peek() == 0) break;
+                    CRUCIBLE_SPIN_PAUSE;
+                    continue;
+                }
+                for (uint32_t k = 0; k < got; ++k) {
+                    uint32_t const seq = next + k;
+                    TraceRing::Entry const entry =
+                        batch_out.read(k).expect("a test reads an element below the count of its array");
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash != kDroppedSchema);
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == SchemaHash{seq + 1});
+                    CRUCIBLE_TEST_ASSERT(kTest, entry.shape_hash == ShapeHash{~uint64_t{seq} + 1});
+                    CRUCIBLE_TEST_ASSERT(
+                        kTest, batch_meta.read(k).expect("a test reads an element below the count of its array")
+                                   == MetaIndex{seq});
+                }
+                next += got;
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, next == N);
+        };
+
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        ::fixy::thread::run_joined_raw_probe(bg, kTest, "the producer and the consumer share the ring on purpose",
+                                             ::fixy::thread::ThreadOptions{}, std::move(producer), std::move(consumer))
+            .expect("the thread door starts the producer and the consumer");
+        CRUCIBLE_TEST_ASSERT(kTest, ring.total_produced() == N);
+        ::fixy::check::pass(kTest, "test_trace_ring: dropped reservations beside a drain OK\n");
+    });
+}
+
 }  // namespace
 
 int main() {
+    reserved_entry_cases();
+    concurrent_dropped_reservations_case();
     single_thread_cases();
     concurrent_raw_case();
     pure_facade_cases();

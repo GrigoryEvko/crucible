@@ -69,6 +69,7 @@
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/LapSealed.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
@@ -522,8 +523,10 @@ private:
         ::fixy::mint_atomic_monotonic<uint64_t, tail_writer>(0);
 
     // The five parallel arrays of the slots.  The producer end writes a slot,
-    // and the consumer end copies it out after the publish of the head.
-    alignas(64)::fixy::FixedArray<Entry, CAPACITY> entries_{};
+    // and the consumer end copies it out after the publish of the head.  The
+    // entries are laps (foundation/core/LapSealed.h): each append ends the
+    // sealed entry of its slot and builds the next one in the same storage.
+    alignas(64)::foundation::core::LapSealed<Entry, CAPACITY> entries_{};
     ::fixy::FixedArray<MetaIndex, CAPACITY> meta_starts_{};
     ::fixy::FixedArray<ScopeHash, CAPACITY> scope_hashes_{};
     ::fixy::FixedArray<CallsiteHash, CAPACITY> callsite_hashes_{};
@@ -600,6 +603,63 @@ public:
                     ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         return try_append(producer, std::move(entry), meta_start, scope_hash, callsite_hash, depth);
+    }
+
+    // The four parallel values of one slot: the index of the records of the
+    // op in the log, the scope hash, the callsite hash and the depth.  The two
+    // pad members name the six bytes after the depth.
+    struct SlotColumns {
+        MetaIndex meta_start = MetaIndex::none();
+        ScopeHash scope_hash{};
+        CallsiteHash callsite_hash{};
+        OpDepth depth{};
+        uint16_t pad_half = 0;
+        uint32_t pad_word = 0;
+    };
+
+    // The end of an append that builds its entry in its slot
+    // (with_reserved_entry): the ring was full, the body kept the slot, or the
+    // body dropped it.
+    enum class ReservedEnd : uint8_t {
+        full,
+        committed,
+        dropped,
+    };
+
+    // Appends one entry that build gives, in the storage of its slot, with no
+    // copy of the entry.  The door reserves the slot at the head first, so a
+    // full ring gives ReservedEnd::full before the build writes a byte, and
+    // the build writes only a slot that the consumer released.  The door then
+    // starts the next lap of the slot (foundation/core/LapSealed.h): the build
+    // gives the entry as a prvalue, so the entry starts in the slot.  body gets
+    // the Ref of the sealed entry and the arguments.  It gives the four
+    // parallel values to keep the slot, or none to drop it.  A kept slot
+    // commits: the door writes the parallel slots and publishes the head.  A
+    // dropped slot leaves the head where it was, so the consumer never reads
+    // that slot, and the next append builds over it.
+    //
+    // No code of the build, of the body or of an argument reaches the ring,
+    // because each one would reach the holder of the entries.  So no code
+    // appends to the ring while the body runs.  O(1), and the cost of build
+    // and of body.
+    template <class Build, class Body, class... Arguments>
+        requires std::same_as<::foundation::core::lap_result_t<Body, Entry, Arguments...>, ::fixy::Option<SlotColumns>>
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE static ReservedEnd
+    with_reserved_entry(Producer& producer, Build&& build, Body&& body, Arguments&... arguments) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        return try_reserve_(producer).match(
+            [&](Reservation reserved) noexcept {
+                TraceRing& ring = *producer.owner_;
+                ::fixy::Option<SlotColumns> kept = ring.entries_.with_next_lap(
+                    mask_slot_(reserved.head_), static_cast<Build&&>(build), static_cast<Body&&>(body), arguments...);
+                return std::move(kept).match(
+                    [&](SlotColumns columns) noexcept {
+                        commit_columns_(producer, std::move(reserved), columns);
+                        return ReservedEnd::committed;
+                    },
+                    [] noexcept { return ReservedEnd::dropped; });
+            },
+            [] noexcept { return ReservedEnd::full; });
     }
 
     // Drains at most out.size() entries into out.  The parallel outputs are
@@ -747,8 +807,9 @@ private:
         return ::fixy::Option<Reservation>::some(Reservation{h});
     }
 
-    // Writes the entry into the reserved slot, and moves the head past it.
-    // The consumer then sees the entry.  Each argument has no default, so a
+    // Writes a copy of the entry into the reserved slot, through the next lap
+    // of the slot, and moves the head past it.  The consumer then sees the
+    // entry.  Each argument has no default, so a
     // door cannot drop a field of the slot.  The release of the publish
     // carries the five slot writes to the consumer.  The producer end is the
     // proof of the one writer, so the publish loads nothing from the head
@@ -760,7 +821,22 @@ private:
                                                      CallsiteHash callsite_hash, OpDepth depth) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *producer.owner_;
-        ring.fill_slot_(reserved, e, meta_start, scope_hash, callsite_hash, depth);
+        ring.entries_.with_next_lap(
+            mask_slot_(reserved.head_), [&e]() noexcept { return e; },
+            [](::foundation::core::LapRef<Entry>) noexcept {});
+        commit_columns_(
+            producer, std::move(reserved),
+            SlotColumns{
+                .meta_start = meta_start, .scope_hash = scope_hash, .callsite_hash = callsite_hash, .depth = depth});
+    }
+
+    // Writes the four parallel slots of a reserved slot whose entry the lap
+    // wrote, and moves the head past it.  The release of the publish carries
+    // the five slot writes to the consumer, as for commit_.
+    [[gnu::hot]] CRUCIBLE_INLINE static void commit_columns_(Producer& producer, Reservation reserved,
+                                                             SlotColumns columns) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        TraceRing& ring = *producer.owner_;
+        ring.fill_columns_(reserved, columns);
         ring.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), producer.state_.own_head,
                                                     ::fixy::WideStep<1>::one());
     }
@@ -787,13 +863,11 @@ private:
         }
     }
 
-    // The ring array of the elements T: the entries, the meta starts, the
-    // scope hashes, the callsite hashes or the depths.
+    // The ring array of the parallel elements T: the meta starts, the scope
+    // hashes, the callsite hashes or the depths.
     template <class T>
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::FixedArray<T, CAPACITY> const& slots_of_() const noexcept {
-        if constexpr (std::is_same_v<T, Entry>) {
-            return entries_;
-        } else if constexpr (std::is_same_v<T, MetaIndex>) {
+        if constexpr (std::is_same_v<T, MetaIndex>) {
             return meta_starts_;
         } else if constexpr (std::is_same_v<T, ScopeHash>) {
             return scope_hashes_;
@@ -801,6 +875,21 @@ private:
             return callsite_hashes_;
         } else {
             return depths_;
+        }
+    }
+
+    // Copies the slots of the ring array of T from start into each element of
+    // a window of an output.  The entries copy out of their laps, and each
+    // parallel array copies its run.  The callers prove that the run fits the
+    // ring and that the counts agree.
+    template <class T, class Brand, std::size_t Extent>
+    CRUCIBLE_INLINE void copy_slots_(::fixy::ViewMut<T, Brand, Extent> window, std::size_t start) const noexcept {
+        if constexpr (std::is_same_v<T, Entry>) {
+            entries_.copy_run(start, std::move(window)).expect("the run fits the ring");
+        } else {
+            const std::size_t count = window.size();
+            ::fixy::copy(std::move(window), slots_of_<T>().view().window(start, count).expect("the run fits the ring"))
+                .expect("the two windows hold the same count");
         }
     }
 
@@ -813,9 +902,7 @@ private:
     template <class T, class Brand, std::size_t Extent>
     CRUCIBLE_INLINE void copy_run_(::fixy::ViewMut<T, Brand, Extent> out, std::size_t start,
                                    std::size_t count) const noexcept {
-        ::fixy::copy(::fixy::take_window(std::move(out), 0, count).expect("the count fits the output"),
-                     slots_of_<T>().view().window(start, count).expect("the run fits the ring"))
-            .expect("the two windows hold the same count");
+        copy_slots_(::fixy::take_window(std::move(out), 0, count).expect("the count fits the output"), start);
     }
 
     // Copies a run of count slots that wraps the end of the ring into the
@@ -826,15 +913,11 @@ private:
     template <class T, class Brand, std::size_t Extent>
     CRUCIBLE_INLINE void copy_wrapped_run_(::fixy::ViewMut<T, Brand, Extent> out, std::size_t start, std::size_t first,
                                            std::size_t count) const noexcept {
-        const std::size_t second = count - first;
         auto [front, back] =
             ::fixy::split_at(::fixy::take_window(std::move(out), 0, count).expect("the count fits the output"), first)
                 .expect("the first run fits the drained count");
-        ::fixy::FixedArray<T, CAPACITY> const& slots = slots_of_<T>();
-        ::fixy::copy(std::move(front), slots.view().window(start, first).expect("the run fits the ring"))
-            .expect("the two windows hold the same count");
-        ::fixy::copy(std::move(back), slots.view().window(0, second).expect("the run fits the ring"))
-            .expect("the two windows hold the same count");
+        copy_slots_(std::move(front), start);
+        copy_slots_(std::move(back), 0);
     }
 
     // The body of the drains: copies at most out.size() entries into out,
@@ -896,18 +979,16 @@ private:
         return static_cast<uint32_t>(count);
     }
 
-    // Writes the entry and its four parallel slots into the reserved slot,
-    // and warms the slot of the next append.
-    [[gnu::hot]] CRUCIBLE_INLINE void fill_slot_(Reservation const& reserved, const Entry& e, MetaIndex meta_start,
-                                                 ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                                 OpDepth depth) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    // Writes the four parallel slots of the reserved slot, whose entry a lap
+    // wrote, and warms the slot of the next append.
+    [[gnu::hot]] CRUCIBLE_INLINE void fill_columns_(Reservation const& reserved, SlotColumns columns) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         const uint64_t h = reserved.head_;
         const RingSlot slot = mask_slot_(h);
-        entries_.set(slot, e);
-        meta_starts_.set(slot, meta_start);
-        scope_hashes_.set(slot, scope_hash);
-        callsite_hashes_.set(slot, callsite_hash);
-        depths_.set(slot, depth);
+        meta_starts_.set(slot, columns.meta_start);
+        scope_hashes_.set(slot, columns.scope_hash);
+        callsite_hashes_.set(slot, columns.callsite_hash);
+        depths_.set(slot, columns.depth);
 
         // Warm the destination of the following append while the caller is
         // still busy with its own post-append work.  One line of the depths
@@ -915,7 +996,7 @@ private:
         // the next 31 appends too.
         const RingSlot next_slot = mask_slot_(h + 1);
         constexpr ::fixy::PrefetchAccess write_access = ::fixy::PrefetchAccess::write;
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(entries_.at(next_slot));
+        entries_.prefetch_slot<write_access, tracering_hw::kPrefetchLocality>(next_slot);
         ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(meta_starts_.at(next_slot));
         ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(scope_hashes_.at(next_slot));
         ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(callsite_hashes_.at(next_slot));
