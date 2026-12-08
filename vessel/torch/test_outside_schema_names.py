@@ -30,10 +30,10 @@ checks:
                     operator gives its value two times, and the trace holds
                     no operation and no name of it
 
-The refused operators run before the loop of the region.  The operation
-inside a refused operator gives the closing entry of an unrecorded nest
-(Vigil::give_unrecorded_nest), and the build refuses each region that holds
-one, so a loop with a refused operator gets no region.
+The refused operators run before the loop of the region.  A refused operator
+gives the opaque op in its place (Vigil::give_opaque_op), and a region that
+holds it keeps each tensor born before it alive until it.  The loop holds no
+refused operator, so its region holds no opaque op.
 
 Usage:
     python test_outside_schema_names.py
@@ -156,12 +156,16 @@ def record(directory: Path) -> tuple[Path, list[str]]:
                                 f"{int(SchemaNameResult.REGISTERED)}")
                 break
         # The second call of each refused operator finds the refusal in the
-        # schema cache of the fallback.
-        for _ in range(2):
-            for label, operator in refused:
+        # schema cache of the fallback.  Each refused call gives the opaque op
+        # in its place, and the six calls give six equal opaque ops.  So a
+        # marker of a size of its own follows each call, and the detector finds
+        # no period in the calls before the loop.
+        for round_index in range(2):
+            for operator_index, (label, operator) in enumerate(refused):
                 value = operator(source)
                 if not torch.equal(value, wanted):
                     problems.append(f"the operator {label} gives {value.tolist()}, not {wanted.tolist()}")
+                torch.zeros(round_index * len(refused) + operator_index + 1)
         for _ in range(MAX_ITERATIONS):
             for label, operator in (("long name", long_name), ("at the limit", at_limit)):
                 value = operator(source)

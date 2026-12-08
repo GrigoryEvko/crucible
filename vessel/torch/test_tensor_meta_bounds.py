@@ -24,18 +24,20 @@ Each other check records a loop under CrucibleNative, the dispatch library:
                     operation with a tensor of rank 9 past the inline records,
                     and the boxed fallback with a tensor of rank 9 or 10 as an
                     input, as an output of a list, and past the inline records.
-                    The Vigil records the operations inside, and the closing
-                    entry of the nest of the refused operation keeps the loop
-                    eager, so no region forms.  The same loop with a tensor of
-                    rank 8 in place of the wide tensor forms a region that
-                    holds the operation
+                    The Vigil records the operations inside, and the nest of
+                    the refused operation gives the opaque op in its place.  A
+                    region forms, it holds the opaque op and no record of the
+                    refused operation, and it replays.  The same loop with a
+                    tensor of rank 8 in place of the wide tensor forms a region
+                    that holds the operation
     extent          a view of the size 2^60 (an expand of one element, which
                     holds no storage) and a view of the stride 2^60 (an
                     as_strided with the size 1).  A region forms, it holds no
                     operation of these views, and the process does not end.
                     The boxed fallback with the view of the size 2^60 as an
-                    input forms no region, and the same loop with the element
-                    forms one
+                    input forms a region with the opaque op in the place of the
+                    operation, and the same loop with the element forms a
+                    region that holds the operation
     eager results   each refused operation gives the result of eager PyTorch,
                     and the replay of each region counts no divergence
 
@@ -73,6 +75,10 @@ META_SIZES_OFFSET = CrucibleMeta.sizes.offset
 
 # The most dimensions of a TensorMeta.
 MAX_NDIM = 8
+
+# The schema hash of the opaque op (kOpaqueOpSchema of crucible/Types.h), which
+# a region holds in the place of a refused operation.
+OPAQUE_OP_SCHEMA = 0xB984E8AE07060156
 
 # A size and a stride past the largest extent, 2^59 - 1.  The views of this
 # size and stride hold one element of storage, so the test allocates nothing
@@ -235,12 +241,12 @@ def check_region_with(label: str, recording: Recording, name: str) -> list[str]:
     return []
 
 
-def check_no_region(label: str, recording: Recording) -> list[str]:
-    """Return one line when a region formed, so the Vigil recorded the operation with the wide tensor."""
-    if recording.ops is not None:
-        return [f"{label}: a region of {len(recording.ops)} operations formed, so the Vigil recorded the operation "
-                f"of a tensor that a TensorMeta cannot describe"]
-    return []
+def check_opaque_in_place(label: str, recording: Recording, name: str) -> list[str]:
+    """Return lines when the region of a refused operation holds the operation, or holds no opaque op in its place."""
+    problems = check_region_without(label, recording, (name,))
+    if recording.ops is not None and all(op.schema_hash != OPAQUE_OP_SCHEMA for op in recording.ops):
+        problems.append(f"{label}: the region holds no opaque op in the place of the refused {name}")
+    return problems
 
 
 def check_two_shapes(label: str, recording: Recording) -> list[str]:
@@ -324,7 +330,7 @@ def rank_checks(directory: Path) -> list[str]:
         wide_step = make_step(wide_shape)
         twin_step = make_step(twin_shape)
         wide = record(wide_step, directory, f"{label} wide")
-        problems += report(check_no_region(f"{label}, rank above 8", wide))
+        problems += report(check_opaque_in_place(f"{label}, rank above 8", wide, name))
         problems += report(check_eager(f"{label}, rank above 8", wide, wide_step))
         twin = record(twin_step, directory, f"{label} twin")
         problems += report(check_region_with(f"{label}, the twin of rank 8 or less", twin, name))
@@ -352,7 +358,7 @@ def extent_checks(directory: Path) -> list[str]:
         return [torch.ops.crucible_bounds.huge_input(seed)]
 
     wide = record(huge_step, directory, "boxed extent wide")
-    problems += report(check_no_region("boxed input, size 2^60", wide))
+    problems += report(check_opaque_in_place("boxed input, size 2^60", wide, "crucible_bounds::huge_input"))
     problems += report(check_eager("boxed input, size 2^60", wide, huge_step))
     twin = record(seed_step, directory, "boxed extent twin")
     problems += report(check_region_with("boxed input, size 1", twin, "crucible_bounds::huge_input"))

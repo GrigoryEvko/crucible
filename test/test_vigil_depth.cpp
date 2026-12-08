@@ -172,10 +172,11 @@ void give_op_at(crucible::Vigil& vigil, uint64_t schema, crucible::OpDepth depth
 
 }  // namespace
 
-// A nest gives its closing entry at its own depth only when an op inside it
-// reached the Vigil and its own op did not.  The record stack counts each op
-// that reaches the Vigil, so the count and the last depth show each entry.
-void test_unrecorded_nest_gives_its_closing_entry() {
+// A nest gives the opaque op at its own depth when its own op did not reach
+// the Vigil, with or without ops inside it that did.  The record stack counts
+// each op that reaches the Vigil, so the count and the last depth show each
+// entry.
+void test_unrecorded_op_gives_its_opaque_op() {
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     const crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
@@ -183,20 +184,22 @@ void test_unrecorded_nest_gives_its_closing_entry() {
     const crucible::OpDepth child{1};
     const crucible::OpDepth grandchild{2};
 
-    // The op raises after a child reached the Vigil: one closing entry at
-    // the depth of the op.
+    // The op raises after a child reached the Vigil: one opaque op at the
+    // depth of the op.
     uint64_t given = stack.given();
     vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x300, child); });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && stack.last_given_depth() == top
-                                    && "a raise after a child gives the closing entry at the depth of the op");
+                                    && "a raise after a child gives the opaque op at the depth of the op");
 
-    // The op raises before an op inside it reached the Vigil: no entry.
+    // The op raises, or the adapter refuses it, before an op inside it
+    // reached the Vigil: one opaque op at the depth of the op.
     given = stack.given();
     vigil.with_op_nest(fg, [](crucible::OpDepth) {});
-    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given && "a raise with no child gives no entry");
+    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 1 && stack.last_given_depth() == top
+                                    && "a refused op with no child gives the opaque op");
 
     // A child raises after its own child reached the Vigil, and the unwind
-    // passes through the parent: one entry at each depth, the child first.
+    // passes through the parent: one opaque op at each depth, the child first.
     given = stack.given();
     vigil.with_op_nest(fg, [&](crucible::OpDepth) {
         vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x301, grandchild); });
@@ -207,38 +210,44 @@ void test_unrecorded_nest_gives_its_closing_entry() {
                                     && "the parent gives its entry after the entry of the child");
 
     // The parent catches the raise of the child and reaches the Vigil: the
-    // child gives its entry, and the parent gives none.
+    // child gives its opaque op, and the parent gives none.
     given = stack.given();
     vigil.with_op_nest(fg, [&](crucible::OpDepth) {
         vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x302, grandchild); });
         give_op_at(vigil, 0x303, top);
     });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 3 && stack.last_given_depth() == top
-                                    && "a parent that reaches the Vigil gives no closing entry");
+                                    && "a parent that reaches the Vigil gives no opaque op");
 
     // An op of a larger depth that reached the Vigil before the nest opened
-    // does not count for the nest.
+    // does not count for the nest: the refused op gives one opaque op.
     give_op_at(vigil, 0x304, crucible::OpDepth{3});
     given = stack.given();
     vigil.with_op_nest(fg, [](crucible::OpDepth) {});
-    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given && "an op given before the open does not count for the nest");
+    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 1 && stack.last_given_depth() == top
+                                    && "an op given before the open does not count for the nest");
 
-    // An op that reaches the Vigil after its child gives no entry.
+    // An op that reaches the Vigil after its child gives no opaque op.
     given = stack.given();
     vigil.with_op_nest(fg, [&](crucible::OpDepth) {
         give_op_at(vigil, 0x305, child);
         give_op_at(vigil, 0x306, top);
     });
-    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && "a recorded op gives no closing entry");
+    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && "a recorded op gives no opaque op");
 
-    ::fixy::check::pass(kTest, "  test_unrecorded_nest_gives_its_closing_entry: PASSED\n");
+    // A recorded op with no child gives no opaque op.
+    given = stack.given();
+    vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x307, top); });
+    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 1 && "a recorded leaf op gives no opaque op");
+
+    ::fixy::check::pass(kTest, "  test_unrecorded_op_gives_its_opaque_op: PASSED\n");
 }
 
 namespace {
 
 // One iteration of a loop of NUM_OPS ops: op 3 runs op 2 inside it, and the
 // other ops run at the top.  When does_raise is true, op 3 raises after op 2
-// reached the Vigil, so its nest gives the closing entry in its place.
+// reached the Vigil, so its nest gives the opaque op in its place.
 void give_iteration(crucible::Vigil& vigil, bool does_raise) {
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     for (uint32_t op = 0; op < NUM_OPS; ++op) {
@@ -261,31 +270,19 @@ constexpr uint32_t kIterations = 6;
 }  // namespace
 
 // A loop whose op raises after an op inside it reached the Vigil gives the
-// closing entry in each iteration.  The build refuses each region that holds
-// it, so the loop stays eager.  The same loop with no raise builds a region.
-void test_unrecorded_nest_keeps_the_loop_eager() {
-    {
+// opaque op in each iteration, and the build makes a region that holds it, as
+// for the same loop with no raise.
+void test_opaque_op_builds_a_region() {
+    const auto build_region = [](bool does_raise) {
         crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
         for (uint32_t iter = 0; iter < kIterations; ++iter)
-            give_iteration(vigil, true);
-        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             vigil.flush_complete() && "flush() returned but bg thread did not finish processing");
-        CRUCIBLE_TEST_ASSERT(
-            kTest,
-            !vigil.has_pending_region()
-                && vigil.with_active_region(vigil.mint_producer_context(), [](crucible::RegionNode const&) noexcept {})
-                       .is_none()
-                && "a region that holds the closing entry of a nest must not build");
-    }
-    {
-        crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-        for (uint32_t iter = 0; iter < kIterations; ++iter)
-            give_iteration(vigil, false);
+            give_iteration(vigil, does_raise);
         crucible::test::flush_and_wait_region_published(kTest, vigil);
-    }
+    };
+    build_region(true);
+    build_region(false);
 
-    ::fixy::check::pass(kTest, "  test_unrecorded_nest_keeps_the_loop_eager: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_opaque_op_builds_a_region: PASSED\n");
 }
 
 namespace {
@@ -302,8 +299,8 @@ constexpr uint32_t kFirstOpAfterTheClose = 4;
 enum class NestEnd : uint8_t {
     // Op 3 reaches the Vigil after op 2, as in each iteration of the rig.
     RECORDED,
-    // Op 3 raises after op 2 reached the Vigil, so its nest gives the closing
-    // entry in its place.
+    // Op 3 raises after op 2 reached the Vigil, so its nest gives the opaque
+    // op in its place.
     RAISED,
 };
 
@@ -336,12 +333,12 @@ public:
         give_iteration(end, [] noexcept {});
     }
 
-    // Gives recorded iterations until the loop replays, at most kReplayBound
-    // of them.  A flush after each recorded iteration makes the result
-    // independent of the speed of the background thread.
-    void give_iterations_until_replay() {
+    // Gives iterations of the end until the loop replays, at most
+    // kReplayBound of them.  A flush after each recorded iteration makes the
+    // result independent of the speed of the background thread.
+    void give_iterations_until_replay(NestEnd end = NestEnd::RECORDED) {
         for (uint32_t step = 0; step < kReplayBound && !vigil.is_compiled(); ++step) {
-            give_iteration(NestEnd::RECORDED);
+            give_iteration(end);
             if (!vigil.is_compiled()) CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
         }
     }
@@ -357,9 +354,10 @@ private:
     uint32_t iteration_ = 0;
 };
 
-// Gives a replayed loop one iteration in which op 3 raises.  The replay
-// diverges at the closing entry of the nest, before op 4 arrives.  A replay
-// that took the close with no compare would stay compiled until op 4.
+// Gives a replayed loop one iteration in which op 3 raises.  The region holds
+// no opaque op, so the replay diverges at the opaque op of the nest, before
+// op 4 arrives.  A replay that took the close with no compare would stay
+// compiled until op 4.
 void give_raise_to_a_replayed_loop(NestedLoop& loop) {
     loop.give_iterations_until_replay();
     CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.is_compiled() && loop.vigil.diverged_count() == 0
@@ -382,7 +380,7 @@ void give_raise_to_a_replayed_loop(NestedLoop& loop) {
 // The raise of one iteration does not change the loop.  So after the
 // divergence at the close, the loop replays again with a region of the ops of
 // one iteration.  The region starts at the first op that the loop recorded
-// after the close, and it holds no closing entry.
+// after the close, and it holds no opaque op.
 void test_replay_diverges_at_the_close_of_a_nest() {
     NestedLoop loop;
     give_raise_to_a_replayed_loop(loop);
@@ -394,8 +392,8 @@ void test_replay_diverges_at_the_close_of_a_nest() {
             .with_active_region(
                 loop.vigil.mint_producer_context(),
                 [](crucible::RegionNode const& region) noexcept {
-                    CRUCIBLE_TEST_ASSERT(kTest,
-                                         region.num_ops() == NUM_OPS && "the region holds the ops of one iteration");
+                    CRUCIBLE_TEST_ASSERT(kTest, region.num_ops() == NUM_OPS && !region.has_opaque_op()
+                                                    && "the region holds the ops of one iteration");
                     for (uint32_t op = 0; op < NUM_OPS; ++op) {
                         CRUCIBLE_TEST_ASSERT(
                             kTest,
@@ -417,20 +415,33 @@ void test_replay_diverges_at_the_close_of_a_nest() {
 }
 
 // A loop whose op 3 raises in each iteration after the divergence gives the
-// closing entry in each iteration.  The build refuses each region that holds
-// it, so the loop stays eager, and it diverges no more.
-void test_raise_in_each_iteration_after_a_replay_keeps_the_loop_eager() {
+// opaque op in each iteration.  The build makes a region that holds it, and
+// the replay matches it as each op, so the loop replays again and diverges no
+// more.
+void test_raise_in_each_iteration_after_a_replay_replays_the_opaque_op() {
     NestedLoop loop;
     give_raise_to_a_replayed_loop(loop);
 
-    for (uint32_t step = 0; step < kReplayBound; ++step) {
-        loop.give_iteration(NestEnd::RAISED);
-        CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.flush(kTest).is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest, !loop.vigil.is_compiled() && "a loop that raises in each iteration stays eager");
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.diverged_count() == 1);
+    loop.give_iterations_until_replay(NestEnd::RAISED);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.is_compiled() && "a loop that raises in each iteration replays");
+    static_cast<void>(loop.vigil
+                          .with_active_region(loop.vigil.mint_producer_context(),
+                                              [](crucible::RegionNode const& region) noexcept {
+                                                  CRUCIBLE_TEST_ASSERT(kTest, region.has_opaque_op()
+                                                                                  && "the region holds the opaque op");
+                                              })
+                          .expect("a region replays"));
 
-    ::fixy::check::pass(kTest, "  test_raise_in_each_iteration_after_a_replay_keeps_the_loop_eager: PASSED\n");
+    constexpr uint32_t kReplayed = 3;
+    loop.give_iteration(NestEnd::RAISED);
+    const uint64_t replayed = loop.vigil.compiled_iterations();
+    for (uint32_t step = 0; step < kReplayed; ++step)
+        loop.give_iteration(NestEnd::RAISED);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.vigil.diverged_count() == 1
+                                    && loop.vigil.compiled_iterations() == replayed + kReplayed
+                                    && "the replay matches the opaque op in each iteration");
+
+    ::fixy::check::pass(kTest, "  test_raise_in_each_iteration_after_a_replay_replays_the_opaque_op: PASSED\n");
 }
 
 }  // namespace test_vigil

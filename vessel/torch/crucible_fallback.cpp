@@ -1044,9 +1044,8 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // The nest holds the depth of the operation until the operation returns
     // or unwinds, as in the unboxed kernels of record_kernel.h.  Each
     // operation that the redispatch runs gets a depth one more.  When the
-    // operation raises, or record_boxed_op refuses it, after an operation
-    // inside it got to the Vigil, the close of the nest gives the closing
-    // entry of the nest (Vigil::with_foreign_op_nest).
+    // operation raises, or record_boxed_op refuses it, the close of the nest
+    // gives the opaque op in its place (Vigil::with_foreign_op_nest).
     //
     // The frame holds MAX_INLINE_METAS slots from the extraction of the
     // inputs to the dispatch.  An operation that the redispatch runs opens

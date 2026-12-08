@@ -101,17 +101,15 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     uint32_t total_outputs = 0;
     uint32_t total_scalars = 0;
     bool has_overflow = false;
-    bool has_unrecorded_nest = false;
     bool has_meta_out_of_order = false;
     bool has_entry_past_the_ladder = false;
     const auto scan_op = [trace_data, meta_data, &max_meta_end, &first_meta, &total_inputs, &total_outputs,
-                          &total_scalars, &has_overflow, &has_unrecorded_nest, &has_meta_out_of_order,
+                          &total_scalars, &has_overflow, &has_meta_out_of_order,
                           &has_entry_past_the_ladder](auto index) noexcept {
         MetaIndex ms = meta_data.at(index);
         const TraceRing::Entry& re = trace_data.at(index);
         // An overflow is an op that has tensors and no metadata index.
         has_overflow |= !ms.is_valid() && (re.num_inputs + re.num_outputs) > 0;
-        has_unrecorded_nest |= re.schema_hash == kUnrecordedNestSchema;
         // The trust ladder refuses each of these two shapes for each entry of
         // the record path (entry_is_well_formed of crucible/ValidatedOp.h).
         // A raw entry of the ring, a test or a trace file skips the ladder, so
@@ -147,11 +145,6 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
                       ::fixy::err(BuildRefusal::RunCountMismatch));
     if (has_overflow) {
         return ::fixy::err(BuildRefusal::MetaLogOverflow);
-    }
-    // A nest whose op did not reach the Vigil holds ops of a computation that
-    // the trace does not finish, so a region of it must not compile.
-    if (has_unrecorded_nest) {
-        return ::fixy::err(BuildRefusal::UnrecordedNest);
     }
     if (has_meta_out_of_order) {
         return ::fixy::err(BuildRefusal::MetaOutOfOrder);
@@ -352,12 +345,17 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     // numerics of the stream at the cut of the work (BgBuildWork::numerics).
     ContentHashFold content_fold{numerics};
 
+    // The last opaque op of the trace (kOpaqueOpSchema of TraceRing.h), for
+    // the barrier of the plan below.
+    OpIndex last_opaque_op = OpIndex::none();
+
     for (const auto index : trace_data.indices()) {
         const uint32_t i = ::fixy::narrow<uint32_t>(index.raw()).expect("a branded index fits in 32 bits");
         const TraceRing::Entry& re = trace_data.at(index);
         MetaIndex ms = meta_data.at(index);
         const auto op = op_data.element(index);
         TraceEntry& te = *op;
+        if (re.schema_hash == kOpaqueOpSchema) last_opaque_op = OpIndex{i};
 
         te.schema_hash = re.schema_hash;
         te.shape_hash = re.shape_hash;
@@ -669,13 +667,23 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     auto tensor_slots_frame_run = frame.array(a, num_slots, TensorSlot{});
     ::fixy::ArenaRun<TensorSlot, DagArena> tensor_slots_run = tensor_slots_frame_run.weaken();
     const ::fixy::View<TensorSlot> tensor_slots = tensor_slots_run.view();
+    //
+    // The barrier of an opaque op: PyTorch computed the op, and its reads are
+    // not in the trace.  It can read each tensor that exists when it runs, so
+    // each slot born before an opaque op at index c lives at least until c.
+    // The largest c after the birth of a slot is the last opaque op when that
+    // op comes after the birth, so one compare for each slot covers each
+    // opaque op of the trace.  O(slots).
     uint32_t slot_idx = 0;
     for (const auto [info, slot] :
          built_slots.walk().try_zip(tensor_slots.walk()).expect("the run of the slots holds each slot of the build")) {
+        const OpIndex birth = info->is_external ? OpIndex{0} : info->birth_op;
+        const bool is_held_by_the_barrier =
+            last_opaque_op.is_valid() && birth < last_opaque_op && info->death_op < last_opaque_op;
         *slot = TensorSlot{.offset_bytes = 0,
                            .nbytes = info->nbytes,
-                           .birth_op = info->is_external ? OpIndex{0} : info->birth_op,
-                           .death_op = info->death_op,
+                           .birth_op = birth,
+                           .death_op = is_held_by_the_barrier ? last_opaque_op : info->death_op,
                            .dtype = info->dtype,
                            .device_type = info->device_type,
                            .device_idx = info->device_idx,

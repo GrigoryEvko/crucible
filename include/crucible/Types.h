@@ -584,6 +584,20 @@ CRUCIBLE_STRONG_HASH(RowHash);  // identity of an effect row
 
 #undef CRUCIBLE_STRONG_HASH
 
+// The schema hash of the opaque op: the closing entry of an op that did not
+// reach the Vigil (OpNest::is_unrecorded of crucible/ValidatedOp.h).  The op
+// raised, or the adapter refused its record, with or without ops of its nest
+// that reached the Vigil.  PyTorch computed the op, and Crucible did not.  The
+// adapter gives the entry at the depth of the op, with no record, so a reader
+// of the post-order stream gives the ops of the nest to it and not to the next
+// op.  A region holds the entry as an op with no tensor
+// (RegionNode::has_opaque_op), and the plan of the region keeps each slot born
+// before it alive until it, because the op can read each tensor that exists
+// when it runs.  The value is the FNV-1a hash of the name
+// "crucible::unrecorded_nest", the fold of the schema hash of each name of the
+// vessel, and no operator of PyTorch has that name.
+inline constexpr SchemaHash kOpaqueOpSchema{0xb984e8ae07060156ULL};
+
 namespace hash_family {
 struct FamilyA {};
 struct FamilyB {};

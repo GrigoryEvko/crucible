@@ -157,10 +157,11 @@ static_assert(::fixy::find_if(kClassifiedRows.view(),
     return is_found;
 }
 
-// The build refuses each region that holds the closing entry of a nest, so no
-// op of the table may have its schema hash.
-static_assert(!has_row_with_schema_hash(crucible::kUnrecordedNestSchema),
-              "an op of the table has the schema hash of the closing entry of a nest");
+// The opaque op stands for an op that PyTorch computed and Crucible did not,
+// and the plan of a region keeps each tensor alive across it.  So no op of the
+// table may have its schema hash.
+static_assert(!has_row_with_schema_hash(crucible::kOpaqueOpSchema),
+              "an op of the table has the schema hash of the opaque op");
 
 // =====================================================================
 // Registration

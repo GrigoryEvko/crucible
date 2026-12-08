@@ -13,6 +13,10 @@
 // and it reads the slot of its base.  An op that returns the tensor that an op
 // in its nest wrote, as linear returns the result of addmm, keeps the slot.
 // Each read of one external storage reads one slot.
+//
+// An opaque op is an op that PyTorch computed and Crucible did not.  It can
+// read each tensor that exists when it runs, so each slot born before it lives
+// until it.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/CKernel.h>
@@ -112,6 +116,18 @@ struct Work {
         // A work of the test holds at most CAPACITY ops.
         CRUCIBLE_TEST_ASSERT(kTest,
                              ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
+    }
+
+    // An op of the schema with no tensor, at the depth.  The opaque op of an
+    // op that did not reach the Vigil (kOpaqueOpSchema) is such an op, as
+    // Vigil::give_opaque_op gives it.
+    void push_no_tensor(crucible::SchemaHash schema, crucible::OpDepth depth = {}) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = schema;
+        entry.shape_hash = crucible::ShapeHash{0x8100ULL};
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            ops.append(entry, MetaIndex::none(), crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
     }
 
     // An op that writes the tensor output and reads no tensor.
@@ -531,6 +547,48 @@ void test_unknown_storage_of_another_period_is_a_new_input() {
     ::fixy::check::pass(kTest, "  test_unknown_storage_of_another_period_is_a_new_input: PASSED\n");
 }
 
+// The barrier of an opaque op.  Op 0 writes X, op 1 reads X and writes Y, op 2
+// is an opaque op, and op 3 reads Y and writes Z.  The opaque op can read
+// each tensor that exists when it runs, so X lives until op 2, and not only
+// until its last recorded read at op 1.  Y lives past op 2 already, and Z is
+// born after it, so the barrier moves neither.  The same work with an op of
+// no tensor in the place of the opaque op keeps X until op 1, and the two
+// regions have two content hashes.
+void test_opaque_op_holds_each_slot_born_before_it() {
+    const auto build = [](Rig& rig, bool is_opaque) {
+        rig.work.push_source(rig.log, 0, vector_at(kX));
+        rig.work.push_unary(rig.log, 1, vector_at(kX), vector_at(kY));
+        rig.work.push_no_tensor(is_opaque ? crucible::kOpaqueOpSchema : crucible::SchemaHash{0x7002ULL});
+        rig.work.push_unary(rig.log, 3, vector_at(kY), vector_at(kZ));
+        return rig.build();
+    };
+    Rig opaque_rig;
+    Rig plain_rig;
+    const BuiltRegion opaque = build(opaque_rig, true);
+    const BuiltRegion plain = build(plain_rig, false);
+
+    CRUCIBLE_TEST_ASSERT(kTest, opaque.ops().size() == 4
+                                    && opaque.ops().get(2).expect("the region holds op 2")->schema_hash
+                                           == crucible::kOpaqueOpSchema
+                                    && "the region holds the opaque op as an op");
+    const crucible::SlotId x_slot = output_slot(opaque, 0, 0);
+    const crucible::SlotId y_slot = output_slot(opaque, 1, 0);
+    const crucible::SlotId z_slot = output_slot(opaque, 3, 0);
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(opaque, x_slot).death_op == crucible::OpIndex{2}
+                                    && "a slot born before the opaque op lives until it");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(opaque, y_slot).death_op == crucible::OpIndex{3}
+                                    && "a slot that lives past the opaque op keeps its death");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(opaque, z_slot).birth_op == crucible::OpIndex{3}
+                                    && slot_of(opaque, z_slot).death_op == crucible::OpIndex{3}
+                                    && "a slot born after the opaque op keeps its life");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(plain, output_slot(plain, 0, 0)).death_op == crucible::OpIndex{1}
+                                    && "with no opaque op, a slot dies at its last read");
+    CRUCIBLE_TEST_ASSERT(kTest, opaque.content_hash() != plain.content_hash()
+                                    && opaque.content_hash()
+                                           == crucible::compute_content_hash(opaque.ops(), opaque.numerics()));
+    ::fixy::check::pass(kTest, "  test_opaque_op_holds_each_slot_born_before_it: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -549,6 +607,7 @@ int main() {
     test_new_storage_at_a_dead_address_is_a_new_input();
     test_output_with_the_same_generation_keeps_the_slot();
     test_unknown_storage_of_another_period_is_a_new_input();
+    test_opaque_op_holds_each_slot_born_before_it();
     ::fixy::check::pass(kTest, "test_build_address_reuse: ALL PASSED\n");
     return 0;
 }

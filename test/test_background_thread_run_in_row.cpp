@@ -425,7 +425,7 @@ int main() {
     test_published_regions_keep_their_hashes();
     test_long_run_keeps_its_scratch();
     test_overflow_build_leaves_tail();
-    test_unrecorded_nest_refuses_the_build();
+    test_opaque_op_builds();
     test_meta_out_of_order_refuses_the_build();
     test_unpublished_meta_refuses_the_build();
     test_scalars_past_the_slots_refuse_the_build();

@@ -34,9 +34,9 @@ as a .crtrace file, and reads the file back:
                     crucible_nest::scale and crucible_nest::outer have the
                     depth 0.  The aten::t of aten::linear reaches the Vigil
                     before the raise, so the iteration of the raise holds the
-                    closing entry of the nest of aten::linear, and the build
-                    refuses its region (test_raised_nest.py).  So it raises
-                    one time, before the loop
+                    opaque op in the place of aten::linear (test_opaque_op.py).
+                    It raises one time, before the loop, so the region of the
+                    loop holds no op of it
 
 Usage:
     python test_nested_boxed_ops.py

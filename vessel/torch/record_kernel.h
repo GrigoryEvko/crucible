@@ -1574,9 +1574,8 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // opens its nest inside this one, so it gets a depth one more.  The
     // dispatch to the Vigil stays after the redispatch, so a child gets to
     // the Vigil before its parent, as the replay cursor expects.  When the
-    // operation raises, or append_trace_entry refuses it, after a child got
-    // to the Vigil, the close of the nest gives the closing entry of the nest
-    // (Vigil::with_foreign_op_nest).
+    // operation raises, or append_trace_entry refuses it, the close of the
+    // nest gives the opaque op in its place (Vigil::with_foreign_op_nest).
     //
     // The frame holds the slots from the record of the inputs to the dispatch
     // to the Vigil.  An operation that the redispatch runs opens its frame

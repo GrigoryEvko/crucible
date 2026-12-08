@@ -565,6 +565,19 @@ struct RegionNode : TraceNode {
         return *ops.view().get(index).expect("an op index of a region is below its count of ops");
     }
 
+    // True when the region holds an opaque op (kOpaqueOpSchema of
+    // crucible/Types.h): an op that PyTorch computed and Crucible did not, so
+    // the region does not compute each of its ops, and its result is not the
+    // result of a Crucible kernel alone.  The query reads the ops and keeps no
+    // field, so the persisted layout of the node stays as it is.  O(ops): call
+    // it once for a decision about the region, not for each op.
+    [[nodiscard]] bool has_opaque_op() const noexcept {
+        for (const TraceEntry& op : ops.view()) {
+            if (op.schema_hash == kOpaqueOpSchema) return true;
+        }
+        return false;
+    }
+
     // The field itself stays bare because the layout is locked.  A region
     // built from zero ops hashes to zero by design, and this accessor
     // refuses that case: those callers read content_hash directly.

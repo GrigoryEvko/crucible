@@ -38,7 +38,7 @@ void test_limits_refuse_what_passes_them(::fixy::TestRunnerCtx const& test);
 // scratch arenas beside a publish, and the regions that the store releases
 // (test_background_thread_run_in_row_meta.cpp).
 void test_overflow_build_leaves_tail();
-void test_unrecorded_nest_refuses_the_build();
+void test_opaque_op_builds();
 void test_meta_out_of_order_refuses_the_build();
 void test_unpublished_meta_refuses_the_build();
 void test_scalars_past_the_slots_refuse_the_build();

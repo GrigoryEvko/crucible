@@ -379,10 +379,10 @@ int main() {
     test_vigil::test_region_keeps_the_depth_of_each_op();
     test_vigil::test_region_keeps_the_depth_past_a_growth_of_the_held_ops();
     test_vigil::test_op_nest_counts_the_open_records();
-    test_vigil::test_unrecorded_nest_gives_its_closing_entry();
-    test_vigil::test_unrecorded_nest_keeps_the_loop_eager();
+    test_vigil::test_unrecorded_op_gives_its_opaque_op();
+    test_vigil::test_opaque_op_builds_a_region();
     test_vigil::test_replay_diverges_at_the_close_of_a_nest();
-    test_vigil::test_raise_in_each_iteration_after_a_replay_keeps_the_loop_eager();
+    test_vigil::test_raise_in_each_iteration_after_a_replay_replays_the_opaque_op();
     test_vigil::test_external_follows_the_live_op();
     test_vigil::test_views_of_an_external_bind_its_storage();
     test_vigil::test_internal_slot_of_a_nest_keeps_its_pool_bytes();

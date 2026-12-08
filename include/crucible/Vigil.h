@@ -313,8 +313,8 @@ public:
         const TraceRing::Entry& entry = op.entry();
 
         // The record stack notes each op that reaches the Vigil, on each
-        // path, so a nest can tell if its own op reached it after the ops
-        // inside it (OpNest::is_unrecorded).
+        // path, so a nest can tell if its own op reached it
+        // (OpNest::is_unrecorded).
         op_record_stack_.note_given(depth);
 
         // The scope of the context is open only while the context replays, so
@@ -820,9 +820,8 @@ public:
     // that opens a nest while body runs gets a depth one more.  The door
     // closes the nest when body returns or raises, and gives the result of
     // body, also a reference that an operator of PyTorch gives.  At the
-    // close, when the op did not reach this Vigil after an op inside the nest
-    // did, the door gives the closing entry of the nest
-    // (give_unrecorded_nest).  O(1), and the cost of body.
+    // close, when the op did not reach this Vigil, the door gives the opaque
+    // op in its place (give_opaque_op).  O(1), and the cost of body.
     template <class Body>
         requires std::is_invocable_v<Body&&, OpDepth>
     decltype(auto) with_op_nest(VigilFgCtx const& fg, Body&& body) &;
@@ -838,27 +837,28 @@ public:
     decltype(auto) with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) &;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-    // Gives the closing entry of a nest whose op did not reach this Vigil
-    // after an op inside the nest did (OpNest::is_unrecorded): the op raised,
-    // or the adapter refused its record.  The entry has the schema hash
-    // kUnrecordedNestSchema, the depth of the nest and no record, so a reader
-    // of the post-order stream gives the ops of the nest to it and not to the
-    // next op.  The build refuses each region that holds it.  A replay
-    // diverges at it, because no region holds it.  The result of the dispatch
-    // tells the adapter nothing, so the call drops it.  VigilOpNest calls it
-    // at its close, also in an unwind.  Cold: an op that raises is rare.
-    [[gnu::cold]] CRUCIBLE_NOINLINE void give_unrecorded_nest(OpDepth depth) {
-        const TraceRing::SealedEntry entry{::fixy::build_sealed, [depth]() noexcept {
-                                               TraceRing::Entry built{};
-                                               built.schema_hash = kUnrecordedNestSchema;
-                                               built.shape_hash = ShapeHash{::foundation::reflect::combine_ids(
-                                                   kUnrecordedNestSchema.raw(), depth.raw())};
-                                               return built;
-                                           }};
+    // Gives the opaque op in the place of an op that did not reach this Vigil
+    // (OpNest::is_unrecorded): the op raised, or the adapter refused its
+    // record.  The entry is the closing entry of the nest of the op: the
+    // schema hash kOpaqueOpSchema, the depth of the op and no record, so a
+    // reader of the post-order stream gives the ops of the nest to it and not
+    // to the next op.  A region holds it as an op with no tensor, and a replay
+    // matches it as each op.  A replay of a region that does not hold it
+    // diverges at it.  The result of the dispatch tells the adapter nothing,
+    // so the call drops it.  VigilOpNest calls it at its close, also in an
+    // unwind.  Cold: an op that raises or that the adapter refuses is rare.
+    [[gnu::cold]] CRUCIBLE_NOINLINE void give_opaque_op(OpDepth depth) {
+        const TraceRing::SealedEntry entry{
+            ::fixy::build_sealed, [depth]() noexcept {
+                TraceRing::Entry built{};
+                built.schema_hash = kOpaqueOpSchema;
+                built.shape_hash = ShapeHash{::foundation::reflect::combine_ids(kOpaqueOpSchema.raw(), depth.raw())};
+                return built;
+            }};
         // This code builds each field of the entry, and the trust ladder
         // admits it: a schema hash other than zero, and no tensor or scalar.
         const ValidatedOp op =
-            mint_validated_op(validate_entry(mint_ffi_entry(entry)).expect("the trust ladder admits the closing entry"))
+            mint_validated_op(validate_entry(mint_ffi_entry(entry)).expect("the trust ladder admits the opaque op"))
                 .expect("an entry with no tensor takes no record");
         (void)dispatch_op(op, ScopeHash{}, CallsiteHash{}, depth);
     }
@@ -1310,12 +1310,12 @@ private:
         // ring was recorded before it, and the next op comes after it.  A
         // restart refutes the period of the region that diverged, and it
         // names the divergent op, so a later divergence at another op can
-        // lift that refutation.  The closing entry of a nest whose op raised
-        // is no evidence against that period: the op did not finish, and the
-        // next iteration can repeat the period.  So that reset is a mark,
-        // which makes each region cut before the point stale and keeps the
-        // periods of the detector.
-        if (schema_hash == kUnrecordedNestSchema) {
+        // lift that refutation.  An opaque op of an op that raised is no
+        // evidence against that period: the op did not finish, and the next
+        // iteration can repeat the period.  So that reset is a mark, which
+        // makes each region cut before the point stale and keeps the periods
+        // of the detector.
+        if (schema_hash == kOpaqueOpSchema) {
             bg_.shared().request_mark(ring_total_produced());
         } else {
             bg_.shared().request_restart(ring_total_produced(), schema_hash, shape_hash);
@@ -2029,18 +2029,18 @@ private:
 
 // The nest of the record of one op that an adapter gives to a Vigil.  It
 // opens an OpNest on the record stack of the Vigil, and the adapter gives the
-// op its depth.  At the close, when the op did not reach the Vigil after an
-// op inside the nest did, the nest gives the closing entry at its depth
-// (Vigil::give_unrecorded_nest).  The constructor is private: only the nest
-// door Vigil::with_op_nest makes a nest, as a local of the door, so an
-// unwind of a raise in the body of the door closes it too.  An adapter opens
+// op its depth.  At the close, when the op did not reach the Vigil, the nest
+// gives the opaque op at its depth (Vigil::give_opaque_op).  The constructor
+// is private: only the nest door Vigil::with_op_nest makes a nest, as a local
+// of the door, so an unwind of a raise in the body of the door closes it
+// too.  An adapter opens
 // the nest before the frame of the op on the record stack, so the frame
 // closes first.  O(1) for each open and each close that gives no entry.
 class [[nodiscard]] VigilOpNest {
 public:
     ~VigilOpNest() {
         if (nest_.is_unrecorded()) [[unlikely]]
-            vigil_->give_unrecorded_nest(nest_.depth());
+            vigil_->give_opaque_op(nest_.depth());
     }
 
     VigilOpNest(const VigilOpNest&) = delete("a nest closes at the end of the scope of its op");

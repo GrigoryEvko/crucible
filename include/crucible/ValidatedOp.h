@@ -184,9 +184,9 @@ public:
     [[nodiscard]] constexpr OpDepth depth() const noexcept { return depth_; }
 
     // An adapter calls it each time it gives an op of the depth to the Vigil,
-    // on each path: a recorded op, a replayed op and a closing entry.  A nest
-    // reads the two values to tell if its own op reached the Vigil after the
-    // ops inside it (OpNest::is_unrecorded).  O(1).
+    // on each path: a recorded op, a replayed op and an opaque op.  A nest
+    // reads the two values to tell if its own op reached the Vigil
+    // (OpNest::is_unrecorded).  O(1).
     constexpr void note_given(OpDepth depth) noexcept {
         ++given_;
         last_given_depth_ = depth;
@@ -286,16 +286,16 @@ public:
     // The depth of the op of this nest.
     [[nodiscard]] constexpr OpDepth depth() const noexcept { return depth_; }
 
-    // True when an op inside this nest reached the Vigil and the op of this
-    // nest did not.  The Vigil takes the ops in post-order, so the last op
-    // given since the open is the op of this nest when it reached the Vigil,
-    // and an op of a larger depth when it did not: the op raised, or the
-    // adapter refused its record.  The adapter then gives the closing entry
-    // (kUnrecordedNestSchema of TraceRing.h) at the depth of this nest, so
-    // the ops inside it do not pass to the next op.  An op given before the
-    // open does not count, also when it is deeper.  O(1).
+    // True when the op of this nest did not reach the Vigil: the op raised, or
+    // the adapter refused its record.  The Vigil takes the ops in post-order,
+    // so the last op given since the open is the op of this nest when it
+    // reached the Vigil.  It is an op of a larger depth when only ops inside
+    // the nest reached it, and no op was given when none did.  The adapter
+    // then gives the opaque op (kOpaqueOpSchema of TraceRing.h) at the depth of
+    // this nest, so the ops inside it do not pass to the next op.  An op given
+    // before the open does not count, also when it is deeper.  O(1).
     [[nodiscard]] bool is_unrecorded() const noexcept {
-        return stack_->given_ != given_at_open_ && depth_.raw() < stack_->last_given_depth_.raw();
+        return stack_->given_ == given_at_open_ || depth_.raw() < stack_->last_given_depth_.raw();
     }
 
 private:

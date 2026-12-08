@@ -154,11 +154,11 @@ struct Work {
     // records it when the log is full.
     void push_op_without_meta(uint32_t op) { push_row(output_entry(op), MetaIndex::none(), crucible::OpDepth{}); }
 
-    // The closing entry of a nest whose op did not reach the Vigil, at the
-    // depth of that op, with no tensor, as Vigil::give_unrecorded_nest gives it.
-    void push_closing_entry(crucible::OpDepth depth) {
+    // The opaque op of an op that did not reach the Vigil, at the depth of
+    // that op, with no tensor, as Vigil::give_opaque_op gives it.
+    void push_opaque_op(crucible::OpDepth depth) {
         TraceRing::Entry entry{};
-        entry.schema_hash = crucible::kUnrecordedNestSchema;
+        entry.schema_hash = crucible::kOpaqueOpSchema;
         entry.shape_hash = crucible::ShapeHash{0x8100ULL};
         push_row(entry, MetaIndex::none(), depth);
     }
@@ -265,12 +265,12 @@ void test_overflow_build_leaves_tail() {
     ::fixy::check::pass(kTest, "  overflow_build_leaves_tail:                PASSED\n");
 }
 
-// A work that holds the closing entry of a nest whose op did not reach the
-// Vigil holds ops of a computation that the trace does not finish.  The build
-// refuses it, so the region stays eager.  The same work with no closing entry
-// builds.  The ops hold no tensor, so the build reads no metadata log.
+// A work that holds the opaque op of an op that did not reach the Vigil
+// builds: the region holds the opaque op as an op with no tensor.  The same
+// work with no opaque op builds too, with another content hash.  The ops hold
+// no tensor, so the build reads no metadata log.
 template <class Stopped>
-static void check_unrecorded_nest_refuses_the_build(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
+static void check_opaque_op_builds(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
@@ -280,38 +280,47 @@ static void check_unrecorded_nest_refuses_the_build(crucible::test::RigLog& meta
 
     Work raised;
     raised.push_op_with_scalars(0, 1, 2, crucible::OpDepth{1});
-    raised.push_closing_entry(crucible::OpDepth{0});
+    raised.push_opaque_op(crucible::OpDepth{0});
     raised.push_op_with_scalars(1, 3, 4);
 
     Work recorded;
     recorded.push_op_with_scalars(0, 1, 2, crucible::OpDepth{1});
     recorded.push_op_with_scalars(1, 3, 4);
 
-    const auto build = [&raised, &recorded, log, numerics, &test, &scratch](BuildState& state) noexcept {
-        scratch.arena.with_epoch(
-            [&raised, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-                const BackgroundThread::TraceBuild refused = raised.build(state, log, numerics, alloc, epoch);
-                CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("the closing entry refuses the build")
-                                                == BackgroundThread::BuildRefusal::UnrecordedNest);
-            });
-        scratch.arena.with_epoch(
-            [&recorded, &state, log, numerics, alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-                CRUCIBLE_TEST_ASSERT(kTest, recorded.build(state, log, numerics, alloc, epoch).is_ok()
-                                                && "the work with no closing entry builds");
-            });
+    crucible::ContentHash raised_hash{};
+    crucible::ContentHash recorded_hash{};
+    const auto build = [&raised, &recorded, &raised_hash, &recorded_hash, log, numerics, &test,
+                        &scratch](BuildState& state) noexcept {
+        scratch.arena.with_epoch([&raised, &raised_hash, &state, log, numerics,
+                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            const BuiltRegion region =
+                BuiltRegion{raised.build(state, log, numerics, alloc, epoch).expect("the opaque op builds").region};
+            CRUCIBLE_TEST_ASSERT(kTest, region.ops().size() == 3
+                                            && region.ops().get(1).expect("the region holds op 1")->schema_hash
+                                                   == crucible::kOpaqueOpSchema
+                                            && "the region holds the opaque op");
+            raised_hash = region.content_hash();
+        });
+        scratch.arena.with_epoch([&recorded, &recorded_hash, &state, log, numerics,
+                                  alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
+            const BuiltRegion region = BuiltRegion{
+                recorded.build(state, log, numerics, alloc, epoch).expect("the work with no opaque op builds").region};
+            recorded_hash = region.content_hash();
+        });
     };
     stopped.with_trace_build_state(build);
+    CRUCIBLE_TEST_ASSERT(kTest, raised_hash != recorded_hash && "the opaque op moves the content hash");
 }
 
-void test_unrecorded_nest_refuses_the_build() {
+void test_opaque_op_builds() {
     meta_rig::seal_global_tables();
     crucible::test::RigLog metalog{};
     meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
                                [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
-                                   check_unrecorded_nest_refuses_the_build(log, stopped);
+                                   check_opaque_op_builds(log, stopped);
                                });
 
-    ::fixy::check::pass(kTest, "  unrecorded_nest_refuses_the_build:         PASSED\n");
+    ::fixy::check::pass(kTest, "  opaque_op_builds:                          PASSED\n");
 }
 
 // The record path and the trace loader give the metadata of the ops as one

@@ -2290,10 +2290,6 @@ public:
         // An op has tensors and no metadata index.  The foreground records
         // such an op when the metadata log is full.
         MetaLogOverflow,
-        // An op is the closing entry of a nest whose op did not reach the
-        // Vigil (kUnrecordedNestSchema of TraceRing.h).  That op did not
-        // finish its computation in the trace, so the region stays eager.
-        UnrecordedNest,
         // The metadata of an op does not start where the metadata of the
         // last op with metadata ends.  The record path and the trace loader
         // give the metadata of the ops as one run in their order, so only a
