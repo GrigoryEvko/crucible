@@ -7,7 +7,7 @@ refuses, does not reach the Vigil.  Its nest gives the opaque op in its place
 (Vigil::give_opaque_op), so a reader of the stream gives the operations of the
 nest to it and not to the next operation.  The region holds the opaque op, the
 plan keeps each tensor born before it alive until it, and the replay matches
-it as each operation.  The check records four loops under CrucibleNative:
+it as each operation.  The check records five loops under CrucibleNative:
 
     raised nest     aten::linear with a weight of the wrong shape runs
                     aten::t, and then the aten::addmm that it runs raises.  A
@@ -21,6 +21,9 @@ it as each operation.  The check records four loops under CrucibleNative:
                     refuses the complex wrapped number of aten::mul after its
                     nest recorded.  A region builds, holds the opaque op, and
                     replays with no divergence
+    warm-up         200 refused calls of crucible_raise::fail in a row, then a
+                    real loop.  The run of opaque ops gives no iteration and no
+                    region, and the region of the loop holds no opaque op
 
 Usage:
     python test_opaque_op.py
@@ -63,6 +66,11 @@ GOOD_WEIGHT = (4, 3)
 BAD_WEIGHT = (4, 5)
 SCALE_SOURCE = (5,)
 COMPLEX_FACTOR = 1 + 2j
+
+# The refused calls in a row of the warm-up, and the shape of the loop after it.
+WARM_UP_CALLS = 200
+LOOP_ROWS = 16
+LOOP_WIDTH = 64
 
 
 @torch.library.custom_op("crucible_raise::fail", mutates_args=())
@@ -113,6 +121,36 @@ def record_loop(body: Callable[[], None], directory: Path, label: str) -> LoopRe
                           is_compiled=ctx.is_compiled())
 
 
+def check_warm_up(source: torch.Tensor, problems: list[str]) -> None:
+    """Run WARM_UP_CALLS refused calls in a row, then a real loop, and add a problem for each fault.
+
+    Each refused call gives one opaque op of one key, so the run is a run of one
+    key.  The detector accepts no period of opaque ops alone, so the run gives no
+    iteration and no region, and the real loop gets a region with no opaque op.
+    """
+    weight = torch.ones(LOOP_WIDTH, LOOP_WIDTH)
+    hidden = torch.ones(LOOP_ROWS, LOOP_WIDTH)
+    with tempfile.TemporaryDirectory() as temporary, CrucibleNative() as ctx:
+        for _ in range(WARM_UP_CALLS):
+            call_and_ignore_raise(lambda: torch.ops.crucible_raise.fail(source))
+        ctx.flush()
+        if ctx.bg_iterations() != 0 or ctx.active_num_ops() != 0:
+            problems.append(f"a warm-up of {WARM_UP_CALLS} refused calls gives {ctx.bg_iterations()} iteration(s) "
+                            f"and a region of {ctx.active_num_ops()} op(s)")
+        for _ in range(MAX_ITERATIONS):
+            torch.relu(hidden @ weight).sum()
+            ctx.flush()
+            if ctx.active_num_ops() > 0:
+                break
+        path = Path(temporary) / "warm-up.crtrace"
+        if ctx.active_num_ops() == 0 or not ctx.export_trace(str(path)):
+            problems.append(f"the loop after the warm-up has no region after {MAX_ITERATIONS} iterations")
+            return
+        opaque_ops = sum(1 for op in read_trace(path) if op.schema_hash == OPAQUE_OP_SCHEMA)
+        if opaque_ops != 0:
+            problems.append(f"the region of the loop after the warm-up holds {opaque_ops} opaque op(s)")
+
+
 def check_replayed(label: str, region: LoopRegion, problems: list[str]) -> None:
     """Add a problem when the loop has no region, or when its replay diverged or left the compiled mode."""
     if region.num_ops == 0:
@@ -124,7 +162,7 @@ def check_replayed(label: str, region: LoopRegion, problems: list[str]) -> None:
 
 
 def main() -> int:
-    """Record the four loops, and report."""
+    """Record the five loops, and report."""
     linear_input = torch.ones(LINEAR_INPUT)
     good_weight = torch.ones(GOOD_WEIGHT)
     bad_weight = torch.ones(BAD_WEIGHT)
@@ -164,6 +202,7 @@ def main() -> int:
             problems.append(f"the region of the loop of {label} holds no opaque op")
     if finished.opaque_ops != 0:
         problems.append(f"the region of the loop of a finished aten::linear holds {finished.opaque_ops} opaque op(s)")
+    check_warm_up(source, problems)
 
     for line in problems:
         print(f"  FAIL: {line}")

@@ -64,6 +64,13 @@ namespace crucible {
 // A boundary is reported only at an accepted period, and each report proves
 // that the iteration just completed equals the iteration before it.
 //
+// A body of opaque ops alone (kOpaqueOpSchema of crucible/Types.h) is no
+// period.  Each refused op of one depth gives one key, so a run of refused
+// ops, such as a warm-up, is a run of one key, and its squares would report a
+// boundary at each K ops and publish a region that Crucible computes no op
+// of.  The detector keeps the end of the newest op that is not opaque, and a
+// square is a candidate only when its body holds such an op.
+//
 // Assumptions:
 //   - The detector runs on the background thread, never on the foreground
 //     dispatch path.  It keeps a history of keys in a ring that grows from
@@ -203,6 +210,10 @@ struct IterationDetector {
     // Absolute index of the next op that check() receives.
     uint64_t pos_ = 0;
 
+    // The absolute index past the newest op that is not an opaque op, or
+    // zero when no such op arrived since the last restart.
+    uint64_t last_real_op_end_ = 0;
+
     // Absolute index where the next iteration starts, while a period is
     // accepted.
     uint64_t next_boundary_ = 0;
@@ -239,6 +250,7 @@ struct IterationDetector {
                                              ShapeHash shape_hash = ShapeHash{}) {
         ops_since_boundary.bump();
         const uint64_t key = key_of_(schema_hash, shape_hash);
+        if (schema_hash != kOpaqueOpSchema) last_real_op_end_ = pos_ + 1;
         if (period_ != 0 && has_room_()) [[likely]] {
             write_key_(key);
             const uint64_t op_index = pos_;
@@ -360,6 +372,14 @@ private:
     [[nodiscard]] static constexpr uint64_t key_of_(SchemaHash schema_hash, ShapeHash shape_hash) noexcept {
         return ::foundation::reflect::fmix64(schema_hash.raw()
                                              ^ ::foundation::reflect::fmix64(shape_hash.raw() + POLY_BASE));
+    }
+
+    // True when an op that is not opaque arrived at body_begin or after it.
+    // For the body of a square that starts there, that op is in the body or
+    // in the window after it, which repeats the start of the body with the
+    // same keys, so the body holds an op that is not opaque.  O(1).
+    [[nodiscard]] CRUCIBLE_INLINE bool has_real_op_since_(uint64_t body_begin) const noexcept {
+        return last_real_op_end_ > body_begin;
     }
 
     // The ring holds the ops from held_from_() up to pos_.
@@ -581,6 +601,7 @@ private:
         periods_reported_ = 0;
         current_period_reported_ = false;
         pos_ = 0;
+        last_real_op_end_ = 0;
         next_boundary_ = 0;
         base_ = 0;
         // The ring keeps its slots, and the empty history makes each one
@@ -742,7 +763,7 @@ private:
             if (earlier < base_) break;
             const uint64_t period = start - earlier;
             if (start - base_ < 2 * period) break;
-            if (period >= K && is_square_(start, period)) {
+            if (period >= K && has_real_op_since_(start - period) && is_square_(start, period)) {
                 const uint64_t body_sum = window_sum_(start - period, start);
                 const auto length = static_cast<uint32_t>(period);
                 if (!is_refuted(length, body_sum)) {

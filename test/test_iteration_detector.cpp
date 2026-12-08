@@ -893,6 +893,47 @@ void test_a_period_holds_only_with_a_full_window() {
     ::fixy::check::pass(kTest, "  test_period_needs_full_window:   PASSED ({} ops in a period)\n", ops_in_a_period);
 }
 
+// A run of opaque ops of one depth is a run of one key, such as a warm-up of
+// refused ops in a row.  Its squares have a body of opaque ops alone, so no
+// period is accepted and no boundary fires.  A run of groups with one real op
+// in each group repeats a body that holds a real op, so its period holds, and
+// the real ops after the opaque run still find their own period.
+void test_a_run_of_opaque_ops_gives_no_period() {
+    const ShapeHash opaque_shape{0x0A};
+    constexpr uint32_t kRun = 8 * K;
+    {
+        IterationDetector d;
+        for (uint32_t op = 0; op < kRun; ++op)
+            CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, crucible::kOpaqueOpSchema, opaque_shape));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             !d.confirmed && d.boundaries_detected.get() == 0 && "a run of opaque ops gives no period");
+
+        // The real loop after the run settles on its own period.
+        const ::fixy::FixedArray<SchemaHash, 5> body{H(31), H(32), H(33), H(34), H(35)};
+        uint32_t fired = 0;
+        for (uint32_t iteration = 0; iteration < 4; ++iteration) {
+            for (const SchemaHash schema : body)
+                fired += d.check(kAlloc, schema) ? 1u : 0u;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             fired != 0 && d.last_completed_len == 5 && "the real loop after the run finds its period");
+    }
+    {
+        // Each group is one real op and K opaque ops, so each body holds a
+        // real op.
+        IterationDetector d;
+        uint32_t fired = 0;
+        for (uint32_t group = 0; group < 4; ++group) {
+            fired += d.check(kAlloc, H(77)) ? 1u : 0u;
+            for (uint32_t op = 0; op < K; ++op)
+                fired += d.check(kAlloc, crucible::kOpaqueOpSchema, opaque_shape) ? 1u : 0u;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, fired != 0 && d.last_completed_len == K + 1
+                                        && "a group with a real op repeats as a period");
+    }
+    ::fixy::check::pass(kTest, "  test_a_run_of_opaque_ops_gives_no_period: PASSED\n");
+}
+
 void test_reset_clears_everything() {
     IterationDetector d;
     const auto body = inference_mlp_body();
@@ -972,8 +1013,9 @@ int main() {
     test_equal_groups_replay_through_the_foreground();
     test_two_runs_with_two_tails_settle_within_the_lifts();
     test_a_period_holds_only_with_a_full_window();
+    test_a_run_of_opaque_ops_gives_no_period();
     test_reset_clears_everything();
     test_typestate_witness_minting();
-    ::fixy::check::pass(kTest, "test_iteration_detector: 22 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_iteration_detector: 23 groups, all passed\n");
     return 0;
 }
