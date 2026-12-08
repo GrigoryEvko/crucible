@@ -148,8 +148,8 @@ write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedV
         if (!is_same_shape || whole.count() == 0 || positions < 2 || is_one_thread) {
             return core::write_pointwise(out, op, inputs...);
         }
-        bool const apart[1 + sizeof...(Inputs)] = {false, core::detail::is_branded_apart_<Inputs, Brand>()...};
-        if (core::detail::plan_pointwise_(Sequence{}, apart, whole, core::detail::plain_view_of_(inputs)...)
+        if (core::detail::plan_pointwise_(Sequence{}, core::detail::apart_inputs_<Brand, Inputs...>, whole,
+                                          core::detail::plain_view_of_(inputs)...)
                 .is_shared) {
             return core::write_pointwise(out, op, inputs...);
         }
@@ -159,9 +159,9 @@ write_pointwise_in_parallel_body_(Loop const& loop, ::foundation::core::StridedV
         // window at the same positions of the first axis, and the check above
         // gives the whole views the same sizes, so the walk compares no size.
         using Unique = core::StridedViewMut<T, Rank, Brand>;
-        auto const shard_body = [ruled = core::detail::ruled_op_<T>(op), apart](Unique rows,
-                                                                                auto const&... windows) noexcept {
-            core::detail::walk_pointwise_(ruled, Sequence{}, apart, core::detail::writable_view_of_(rows), windows...);
+        auto const shard_body = [ruled = core::detail::ruled_op_<T>(op)](Unique rows, auto const&... windows) noexcept {
+            core::detail::walk_pointwise_(ruled, Sequence{}, core::detail::apart_inputs_<Brand, Inputs...>,
+                                          core::detail::writable_view_of_(rows), windows...);
         };
         // The form reborrows out, and the loop cuts the lent view into the
         // rows of the shards.  The body of the reborrow holds a copy of the

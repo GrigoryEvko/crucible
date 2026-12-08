@@ -249,6 +249,12 @@ template <class In, class Brand>
     }
 }
 
+// The flags of the plan of a pointwise walk: false for the output, then
+// is_branded_apart_ of each input.  A constant of the types, so each walk
+// over the same types reads one array.
+template <class Brand, class... Inputs>
+inline constexpr bool apart_inputs_[1 + sizeof...(Inputs)] = {false, is_branded_apart_<Inputs, Brand>()...};
+
 // The relation of an input of the elements E to an output of the elements
 // T, for views of equal sizes that hold an element, in the answers of
 // classify_overlap of foundation/core/Region.h.  The compare of the bytes is
@@ -1529,9 +1535,9 @@ template <class T, std::size_t Rank, class Brand, class Op, class... Inputs>
 [[nodiscard]] constexpr Result<Unit, ShapeMismatch> write_pointwise(StridedViewMut<T, Rank, Brand>& out, Op op,
                                                                     Inputs const&... inputs) noexcept {
     ::foundation::linear::lend_kept(op);
-    bool const apart[1 + sizeof...(Inputs)] = {false, detail::is_branded_apart_<Inputs, Brand>()...};
-    return detail::write_pointwise_(detail::ruled_op_<T>(op), std::index_sequence_for<Inputs...>{}, apart,
-                                    detail::plain_view_of_(out), detail::plain_view_of_(inputs)...);
+    return detail::write_pointwise_(detail::ruled_op_<T>(op), std::index_sequence_for<Inputs...>{},
+                                    detail::apart_inputs_<Brand, Inputs...>, detail::plain_view_of_(out),
+                                    detail::plain_view_of_(inputs)...);
 }
 
 // An op that holds a linear value by value binds to this overload, so the
