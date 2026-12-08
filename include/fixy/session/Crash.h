@@ -640,7 +640,7 @@ struct erase_algebra {
     }
     template <class Child>
     consteval std::meta::info step(const crash::tr::node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {view.payload, child(view.next, ctx)});
+        return crash::tr::detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     // The kept branches are a stack of fixy/session/Registry.h, so
     // the walk changes no vector.
@@ -656,16 +656,16 @@ struct erase_algebra {
     }
     template <class Child>
     consteval std::meta::info binder(const crash::tr::node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {child(view.next, ctx)});
+        return crash::tr::detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info wrapper(const crash::tr::node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {view.value, child(view.next, ctx)});
+        return crash::tr::detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const crash::tr::node& view, context ctx, const Child& child) const {
         if (removes == erasure::checkpoints) return child(view.next, ctx);
-        return std::meta::substitute(view.entry.shape, {child(view.next, ctx)});
+        return crash::tr::detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     // The erasure of a named state is a named state, so the erased protocol
     // keeps each name.

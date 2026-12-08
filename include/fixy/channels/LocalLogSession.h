@@ -74,9 +74,7 @@ struct local_dual_algebra {
     template <class Child>
     consteval std::meta::info step(const transition::node& view, context ctx, const Child& child) const {
         if (transition::is_keyed_step(registry, view)) return {};
-        const std::meta::info next = child(view.next, ctx);
-        if (next == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.dual, {view.payload, next});
+        return transition::detail::rebuild_over_unless_null(view, view.entry.dual, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info choice(const transition::node& view, context ctx, const Child& child) const {
@@ -91,21 +89,15 @@ struct local_dual_algebra {
     }
     template <class Child>
     consteval std::meta::info binder(const transition::node& view, context ctx, const Child& child) const {
-        const std::meta::info next = child(view.next, ctx);
-        if (next == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.dual, {next});
+        return transition::detail::rebuild_over_unless_null(view, view.entry.dual, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info wrapper(const transition::node& view, context ctx, const Child& child) const {
-        const std::meta::info next = child(view.next, ctx);
-        if (next == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.dual, {view.value, next});
+        return transition::detail::rebuild_over_unless_null(view, view.entry.dual, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const transition::node& view, context ctx, const Child& child) const {
-        const std::meta::info next = child(view.next, ctx);
-        if (next == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.dual, {next});
+        return transition::detail::rebuild_over_unless_null(view, view.entry.dual, child(view.next, ctx));
     }
     // The local dual of a name that the local dual made is its first name.
     template <class Child>

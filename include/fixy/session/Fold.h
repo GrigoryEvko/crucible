@@ -1019,6 +1019,42 @@ consteval void push_choice_arguments(std::meta::info registry, const node& choic
     return std::meta::substitute(target_shape, arguments);
 }
 
+// A call stops the constant evaluation, and the diagnostic names it.
+void a_rebuild_over_one_child_reads_a_node_with_no_child() noexcept;
+
+// The node `view` of `target_shape` over the mapped child `below`: a step
+// keeps its payload, a wrapper keeps its value, and a binder and a marker
+// hold the child alone.  A terminal, a back node, a choice and a named
+// state have no such form, so a call on one stops the build.
+[[nodiscard]] consteval std::meta::info rebuild_over(const node& view, std::meta::info target_shape,
+                                                     std::meta::info below) {
+    switch (view.entry.kind) {
+        case shape_kind::step:
+            return std::meta::substitute(target_shape, {view.payload, below});
+        case shape_kind::wrapper:
+            return std::meta::substitute(target_shape, {view.value, below});
+        case shape_kind::binder:
+        case shape_kind::marker:
+            return std::meta::substitute(target_shape, {below});
+        case shape_kind::terminal:
+        case shape_kind::back:
+        case shape_kind::choice:
+        case shape_kind::named:
+        default:
+            break;
+    }
+    a_rebuild_over_one_child_reads_a_node_with_no_child();
+    return {};
+}
+
+// rebuild_over for a fold whose null result is a refusal: a null child
+// gives the null reflection, so the refusal goes up to the root.
+[[nodiscard]] consteval std::meta::info rebuild_over_unless_null(const node& view, std::meta::info target_shape,
+                                                                 std::meta::info below) {
+    if (below == std::meta::info{}) return {};
+    return rebuild_over(view, target_shape, below);
+}
+
 }  // namespace detail
 
 // True for a node where a protocol may stop: a terminal, under any
@@ -1214,7 +1250,7 @@ struct dual_algebra {
     }
     template <class Child>
     consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.dual, {view.payload, child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.dual, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info choice(const node& view, context ctx, const Child& child) const {
@@ -1225,15 +1261,15 @@ struct dual_algebra {
     }
     template <class Child>
     consteval std::meta::info binder(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.dual, {child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.dual, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.dual, {view.value, child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.dual, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.dual, {child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.dual, child(view.next, ctx));
     }
     // The dual of a name that the dual made is its first name, so the dual
     // of the dual of a named state is that state.
@@ -1283,7 +1319,7 @@ struct canonical_algebra {
     }
     template <class Child>
     consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {view.payload, child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info choice(const node& view, context ctx, const Child& child) const {
@@ -1301,15 +1337,15 @@ struct canonical_algebra {
     }
     template <class Child>
     consteval std::meta::info binder(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {view.value, child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info named(const node& view, context ctx, const Child& child) const {
@@ -1337,7 +1373,7 @@ struct compose_algebra {
     }
     template <class Child>
     consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {view.payload, child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info choice(const node& view, context ctx, const Child& child) const {
@@ -1348,15 +1384,15 @@ struct compose_algebra {
     }
     template <class Child>
     consteval std::meta::info binder(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {view.value, child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
-        return std::meta::substitute(view.entry.shape, {child(view.next, ctx)});
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info named(const node& view, context ctx, const Child& child) const {
@@ -1387,9 +1423,7 @@ struct compose_at_choice_algebra {
     }
     template <class Child>
     consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {view.payload, below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info choice(const node& view, context, const Child&) const {
@@ -1403,21 +1437,15 @@ struct compose_at_choice_algebra {
     }
     template <class Child>
     consteval std::meta::info binder(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {view.value, below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info named(const node& view, context ctx, const Child& child) const {
@@ -1449,9 +1477,7 @@ struct unfold_algebra {
     }
     template <class Child>
     consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {view.payload, below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info choice(const node& view, context ctx, const Child& child) const {
@@ -1469,15 +1495,11 @@ struct unfold_algebra {
     }
     template <class Child>
     consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {view.value, below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
-        const std::meta::info below = child(view.next, ctx);
-        if (below == std::meta::info{}) return {};
-        return std::meta::substitute(view.entry.shape, {below});
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, ctx));
     }
     template <class Child>
     consteval std::meta::info named(const node& view, context, const Child&) const {
