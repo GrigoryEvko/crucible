@@ -203,7 +203,7 @@ void read_each_round(vm::ModeCell const& cell, Shared& shared) noexcept {
     auto whole = ::foundation::permissions::mint_permission_root<mode_race_tags::Whole>();
     using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
     using ::foundation::permissions::WriteView;
-    auto rebuilt = ::fixy::concurrent::mint_permission_fork<mode_race_tags::Writer, mode_race_tags::Reader>(
+    auto started = ::fixy::concurrent::mint_permission_fork<mode_race_tags::Writer, mode_race_tags::Reader>(
         BgCtx{eff::testing::bg()}, std::move(whole),
         [&cell, writer = std::move(writer), &shared](WriteView<mode_race_tags::Writer, WholeBrand> const&,
                                                      BgCtx const& ctx) mutable noexcept {
@@ -212,6 +212,7 @@ void read_each_round(vm::ModeCell const& cell, Shared& shared) noexcept {
         [&cell, &shared](WriteView<mode_race_tags::Reader, WholeBrand> const&, BgCtx const&) noexcept {
             read_each_round(cell, shared);
         });
+    auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
     ::foundation::linear::drop(std::move(rebuilt));
     if (shared.wrong_reads.load_acquire() != 0 || shared.read_recording.load_acquire() != kRounds) {
         ::fixy::report(::fixy::Sink::Err, "the reader saw {} wrong reads in {} of {} rounds\n",

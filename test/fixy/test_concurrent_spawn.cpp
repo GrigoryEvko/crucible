@@ -106,7 +106,7 @@ namespace {
 
     // Each body borrows its child under the brand of the parent, and a
     // body may spell that brand.
-    auto rebuilt = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
+    auto started = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
         ctx, dram_bound_budget(), std::move(whole),
         [&ran](perm::WriteView<Left, WholeBrand> const&, BgCtx const&) noexcept {
             static_cast<void>(ran.fetch_add_acq_rel(1));
@@ -114,6 +114,7 @@ namespace {
         [&ran](perm::WriteView<Right, WholeBrand> const&, BgCtx const&) noexcept {
             static_cast<void>(ran.fetch_add_acq_rel(2));
         });
+    auto rebuilt = std::move(started).expect("the spawn starts its bodies");
 
     // 1 from the left body and 2 from the right: a total of 3 says both
     // ran, and says which one is missing if they did not.
@@ -144,17 +145,19 @@ namespace {
     auto const thread_of_body = [](auto const&, BgCtx const&) noexcept {
         return ::fixy::process::current_thread(::fixy::BgLoadCtx{eff::testing::bg()});
     };
-    auto [inline_left, inline_right, after_inline] = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
+    auto inline_spawn = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
         ctx, fixy::concurrent::WorkBudget{.read_bytes = 64}, perm::mint_permission_root<Whole>(), thread_of_body,
         thread_of_body);
+    auto [inline_left, inline_right, after_inline] = std::move(inline_spawn).expect("the spawn starts its bodies");
     (void)after_inline;
     if (inline_left != caller || inline_right != caller) {
         std::fprintf(stderr, "mint_spawn: a 64-byte budget must run both bodies on the calling thread\n");
         return 1;
     }
 
-    auto [spawned_left, spawned_right, after_spawn] = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
+    auto thread_spawn = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
         ctx, dram_bound_budget(), perm::mint_permission_root<Whole>(), thread_of_body, thread_of_body);
+    auto [spawned_left, spawned_right, after_spawn] = std::move(thread_spawn).expect("the spawn starts its bodies");
     (void)after_spawn;
     if (spawned_left == caller || spawned_right == caller || spawned_left == spawned_right) {
         std::fprintf(stderr, "mint_spawn: a budget past L3 must run each body on a thread of its own\n");
@@ -246,19 +249,21 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     for (fixy::concurrent::WorkBudget const budget : budgets) {
         failures += exchange_messages(
             "mint_spawn of two bodies that exchange messages", [&ctx, budget](auto&& left, auto&& right) noexcept {
-                auto rebuilt = spawn::mint_spawn<spawn::BodyCoupling::WaitOnEachOther, Left, Right>(
+                auto started = spawn::mint_spawn<spawn::BodyCoupling::WaitOnEachOther, Left, Right>(
                     ctx, budget, perm::mint_permission_root<Whole>(), std::forward<decltype(left)>(left),
                     std::forward<decltype(right)>(right));
+                auto rebuilt = std::move(started).expect("the spawn starts its bodies");
                 ::foundation::linear::drop(std::move(rebuilt));
             });
         for (fixy::concurrent::HostFacts const& host : hosts) {
             failures +=
                 exchange_messages("mint_spawn_on_host of two bodies that exchange messages",
                                   [&ctx, &test_ctx, &host, budget](auto&& left, auto&& right) noexcept {
-                                      auto rebuilt =
+                                      auto started =
                                           spawn::mint_spawn_on_host<spawn::BodyCoupling::WaitOnEachOther, Left, Right>(
                                               ctx, test_ctx, host, budget, perm::mint_permission_root<Whole>(),
                                               std::forward<decltype(left)>(left), std::forward<decltype(right)>(right));
+                                      auto rebuilt = std::move(started).expect("the spawn starts its bodies");
                                       ::foundation::linear::drop(std::move(rebuilt));
                                   });
             if (spawn::choose_spawn_arm(spawn::BodyCoupling::WaitOnEachOther, host, budget)
@@ -281,7 +286,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     for (fixy::concurrent::HostFacts const& host :
          ::fixy::FixedArray<fixy::concurrent::HostFacts, 2>{kHugeCaches, kTinyCaches}) {
         ::fixy::Atomic<int> bodies_on_main{0};
-        auto rebuilt = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
+        auto started = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
             ctx, test_ctx, host, one_mib, perm::mint_permission_root<Whole>(),
             [&bodies_on_main](auto const&, BgCtx const&) noexcept {
                 if (is_main_thread) static_cast<void>(bodies_on_main.fetch_add_acq_rel(1));
@@ -289,6 +294,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
             [&bodies_on_main](auto const&, BgCtx const&) noexcept {
                 if (is_main_thread) static_cast<void>(bodies_on_main.fetch_add_acq_rel(1));
             });
+        auto rebuilt = std::move(started).expect("the spawn starts its bodies");
         ::foundation::linear::drop(std::move(rebuilt));
         int const want =
             spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, host, one_mib) == spawn::SpawnArm::Inline ? 2 : 0;

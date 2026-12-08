@@ -439,8 +439,8 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Pa
           typename... Callables>
     requires CtxFitsSpawn<Ctx, Parent, Brand, ::foundation::reflect::Pack<Children...>,
                           ::foundation::reflect::Pack<std::decay_t<Callables>...>>
-[[nodiscard]] perm::fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
-                                  perm::detail::fork_pack_<std::decay_t<Callables>...>>
+[[nodiscard]] ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
+                                                       perm::detail::fork_pack_<std::decay_t<Callables>...>>
 spawn_on_host_(Ctx const& ctx, ::fixy::concurrent::HostFacts const& host, ::fixy::concurrent::WorkBudget budget,
                perm::Permission<Parent, Brand>&& parent, Callables&&... callables) noexcept {
     // Design note 1.  The clause above has already checked each callable's
@@ -458,8 +458,11 @@ spawn_on_host_(Ctx const& ctx, ::fixy::concurrent::HostFacts const& host, ::fixy
         "borrow, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");
     if constexpr (Coupling == BodyCoupling::Independent) {
         if (choose_spawn_arm(Coupling, host, budget) == SpawnArm::Inline) {
-            return perm::mint_permission_fork_inline<Children...>(ctx, std::move(parent),
-                                                                  std::forward<Callables>(callables)...);
+            // The inline arm starts no thread, so it has no refusal.
+            return ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
+                                                            perm::detail::fork_pack_<std::decay_t<Callables>...>>{
+                perm::mint_permission_fork_inline<Children...>(ctx, std::move(parent),
+                                                               std::forward<Callables>(callables)...)};
         }
     } else {
         static_cast<void>(host);
@@ -471,7 +474,9 @@ spawn_on_host_(Ctx const& ctx, ::fixy::concurrent::HostFacts const& host, ::fixy
 
 }  // namespace detail
 
-// The call returns once every child has joined.  The coupling states whether
+// The call returns once every child has joined, or with the RefusedFork of
+// fixy/concurrent/PermissionFork.h when a thread of the fork did not start,
+// and then no body ran and the parent comes back.  The coupling states whether
 // a body can wait on another body, and the budget states the bytes the
 // children touch together.  choose_spawn_arm gives the arm from the two and
 // the facts of this host, per design note 4.  Each body borrows its child
@@ -480,8 +485,8 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Pa
           typename... Callables>
     requires CtxFitsSpawn<Ctx, Parent, Brand, ::foundation::reflect::Pack<Children...>,
                           ::foundation::reflect::Pack<std::decay_t<Callables>...>>
-[[nodiscard]] perm::fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
-                                  perm::detail::fork_pack_<std::decay_t<Callables>...>>
+[[nodiscard]] ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
+                                                       perm::detail::fork_pack_<std::decay_t<Callables>...>>
 mint_spawn(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
            Callables&&... callables) noexcept {
     return detail::spawn_on_host_<Coupling, Children...>(ctx, ::fixy::concurrent::ParallelismRule::host_facts(), budget,
@@ -494,8 +499,8 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Te
           typename... Callables>
     requires CtxFitsSpawnOnHost<Ctx, TestCtx, Parent, Brand, ::foundation::reflect::Pack<Children...>,
                                 ::foundation::reflect::Pack<std::decay_t<Callables>...>>
-[[nodiscard]] perm::fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
-                                  perm::detail::fork_pack_<std::decay_t<Callables>...>>
+[[nodiscard]] ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
+                                                       perm::detail::fork_pack_<std::decay_t<Callables>...>>
 mint_spawn_on_host(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::HostFacts const& host,
                    ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
                    Callables&&... callables) noexcept {

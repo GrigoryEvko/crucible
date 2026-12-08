@@ -42,8 +42,9 @@ struct MarkedBody {
 int main() {
     BgCtx ctx{eff::testing::bg()};
     auto whole = perm::mint_permission_root<Whole>();
-    [[maybe_unused]] auto rebuilt = fixy::spawn::mint_spawn<fixy::spawn::BodyCoupling::Independent, Left, Right>(
+    auto started = fixy::spawn::mint_spawn<fixy::spawn::BodyCoupling::Independent, Left, Right>(
         ctx, fixy::concurrent::WorkBudget{}, std::move(whole), MarkedBody<fixy::atom::ctrl::throws<SampleException>>{},
         [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+    [[maybe_unused]] auto rebuilt = std::move(started).expect("the spawn starts its bodies");
     return 0;
 }

@@ -3434,10 +3434,18 @@ public:
         using PeerSide = forked_endpoint_<PeerProto, SelfProto, Policy, ResourcePeer, ResourceSelf, PeerBody>;
         const auto [self_endpoint, peer_endpoint] =
             detail::claim_channel_<SelfProto, PeerProto, Policy, session_priority(^^ResourceSelf)>(site);
+        // A refused start ran no side, and the two records of the channel
+        // stay claimed, so the refusal ends the process here.
         return ::fixy::concurrent::mint_permission_fork<SelfTag, PeerTag>(
-            ctx, std::move(parent),
-            SelfSide{std::forward<ResourceSelf>(self_resource), std::move(self_body), site, self_endpoint},
-            PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, peer_endpoint});
+                   ctx, std::move(parent),
+                   SelfSide{std::forward<ResourceSelf>(self_resource), std::move(self_body), site, self_endpoint},
+                   PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, peer_endpoint})
+            .match([](::foundation::permissions::Permission<Parent, Brand> back) noexcept { return back; },
+                   [](::fixy::concurrent::RefusedFork<Parent, Brand>) noexcept
+                       -> ::foundation::permissions::Permission<Parent, Brand> {
+                       ::foundation::core::fatal("fork_channel: no side thread started, and the two claimed records of "
+                                                 "the channel stay claimed");
+                   });
     }
 
     // mint_test_channel: the two endpoints of one channel to one caller, for

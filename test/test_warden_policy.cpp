@@ -669,13 +669,14 @@ void test_snapshot_pairs_each_start_with_its_own_length() {
 
     auto whole = ::foundation::permissions::mint_permission_root<RaceWhole>();
     using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
-    auto rebuilt = ::fixy::concurrent::mint_permission_fork<RaceWriter, RaceReader>(
+    auto started = ::fixy::concurrent::mint_permission_fork<RaceWriter, RaceReader>(
         RaceCtx{::foundation::effects::testing::bg()}, std::move(whole),
         [&write_turns](::foundation::permissions::WriteView<RaceWriter, WholeBrand> const&, RaceCtx const&) noexcept {
             write_turns();
         },
         [&read_snapshots](::foundation::permissions::WriteView<RaceReader, WholeBrand> const&,
                           RaceCtx const&) noexcept { read_snapshots(); });
+    auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
     ::foundation::linear::drop(std::move(rebuilt));
     CHECK(torn_reads.load_acquire() == 0, "no snapshot pairs a first byte with the length of a different region");
 }

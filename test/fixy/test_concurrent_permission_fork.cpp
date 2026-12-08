@@ -4,9 +4,12 @@
 // comes back with its brand, and a fork can run inside the door of a read
 // view.  The tsan preset runs the same binary.
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <fixy/concurrent/PermissionFork.h>
 
 #include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
@@ -40,6 +43,25 @@ struct Config {
 
 }  // namespace
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: a limit of the threads of the user makes the C library refuse a thread start")
+#include <sys/resource.h>
+
+namespace {
+
+// Limits the threads of the user to one, so the kernel refuses each new
+// thread of the process, and pthread_create gives EAGAIN.  A limit of the
+// address space would also refuse the maps of the sanitizer.  True when the
+// kernel took the limit.
+[[nodiscard]] bool limit_threads_to_one() noexcept {
+    ::rlimit limit{};
+    if (::getrlimit(RLIMIT_NPROC, &limit) != 0) return false;
+    limit.rlim_cur = 1;
+    return ::setrlimit(RLIMIT_NPROC, &limit) == 0;
+}
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 namespace {
 
 namespace eff = ::foundation::effects;
@@ -48,6 +70,9 @@ using ::foundation::permissions::mint_permission_root;
 using ::foundation::permissions::WriteView;
 
 using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+
+// The context of the test, which the checks of the Check family take.
+constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 
 // The thread of each child copies the context of the fork, so the gate asks
 // that the context is Sendable.  Each context that owns Bg is.
@@ -67,7 +92,7 @@ void test_bodies_run_at_the_same_time() {
 
     auto whole = mint_permission_root<fork_tags::Whole>();
     using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
-    auto rebuilt = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
+    auto started = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
         BgCtx{eff::testing::bg()}, std::move(whole),
         [&](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {
             left_on_main.store_release(is_main_thread);
@@ -81,6 +106,7 @@ void test_bodies_run_at_the_same_time() {
             while (!left_arrived.load_acquire())
                 CRUCIBLE_SPIN_PAUSE;
         });
+    auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
     static_assert(std::is_same_v<decltype(rebuilt), decltype(whole)>, "the parent comes back with its own brand");
     CRUCIBLE_FATAL_INVARIANT(!left_on_main.load_acquire() && !right_on_main.load_acquire());
     ::foundation::linear::drop(std::move(rebuilt));
@@ -120,8 +146,9 @@ struct RecordedBody {
 void test_bodies_are_copied_on_the_calling_thread_in_child_order() {
     RecordedBody const left{};
     RecordedBody const right{};
-    auto rebuilt = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
+    auto started = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
         BgCtx{eff::testing::bg()}, mint_permission_root<fork_tags::Whole>(), left, right);
+    auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
     CRUCIBLE_FATAL_INVARIANT(body_copies.load_acquire() == 2);
     CRUCIBLE_FATAL_INVARIANT(correct_runs.load_acquire() == 2);
     ::foundation::linear::drop(std::move(rebuilt));
@@ -140,7 +167,7 @@ void test_fork_inside_the_door_of_a_read_view() {
         mint_permission_root<fork_tags::Config>(), [&left_done, &right_done](auto const& config_view) noexcept {
             auto whole = mint_permission_root<fork_tags::Whole>();
             using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
-            auto rebuilt = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
+            auto started = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
                 BgCtx{eff::testing::bg()}, std::move(whole),
                 [&config_view, &left_done](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {
                     static_cast<void>(config_view);
@@ -150,12 +177,56 @@ void test_fork_inside_the_door_of_a_read_view() {
                     static_cast<void>(config_view);
                     right_done.store_release(1);
                 });
+            auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
             // The fork has returned, so both workers have joined.
             CRUCIBLE_FATAL_INVARIANT(left_done.load_acquire() == 1);
             CRUCIBLE_FATAL_INVARIANT(right_done.load_acquire() == 1);
             ::foundation::linear::drop(std::move(rebuilt));
         });
     ::foundation::linear::drop(std::move(config_back));
+}
+
+// A fork whose first thread does not start gives a RefusedFork with the error
+// number and the parent, with its brand, and no body runs.  The child limits
+// the threads of the user to one, so the first start fails with EAGAIN.  The
+// child then ends with the text that the parent expects.  A fork that ends the
+// process at the start gives a different text, and the test fails.
+void test_a_refused_start_gives_the_parent_back() {
+    ::fixy::check::expect_dies(
+        kTestRunner,
+        [] noexcept {
+            if (!limit_threads_to_one()) {
+                ::foundation::core::fatal("the kernel refused the limit of the threads of the user");
+            }
+            Atomic<std::uint32_t> runs{0};
+            auto whole = mint_permission_root<fork_tags::Whole>();
+            using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
+            using Whole = ::foundation::permissions::Permission<fork_tags::Whole, WholeBrand>;
+            using Refused = ::fixy::concurrent::RefusedFork<fork_tags::Whole, WholeBrand>;
+            auto forked = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
+                BgCtx{eff::testing::bg()}, std::move(whole),
+                [&runs](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {
+                    static_cast<void>(runs.fetch_add_acq_rel(1));
+                },
+                [&runs](WriteView<fork_tags::Right, WholeBrand> const&, BgCtx const&) noexcept {
+                    static_cast<void>(runs.fetch_add_acq_rel(1));
+                });
+            // The parent of the refusal names the brand of the root, so the
+            // arm ends it in place and gives back the error number alone.
+            ::foundation::os::Errno const error = std::move(forked).match(
+                [](Whole) noexcept -> ::foundation::os::Errno {
+                    ::foundation::core::fatal("the fork started its two threads");
+                },
+                [](Refused refusal) noexcept -> ::foundation::os::Errno {
+                    ::foundation::os::Errno const refused = refusal.error();
+                    ::foundation::linear::drop(std::move(refusal).take_parent());
+                    return refused;
+                });
+            CRUCIBLE_FATAL_INVARIANT(error == ::foundation::os::Errno::eagain);
+            CRUCIBLE_FATAL_INVARIANT(runs.load_acquire() == 0);
+            ::foundation::core::fatal("the refused fork gave the parent back, and no body ran");
+        },
+        ::foundation::core::TextView{"the refused fork gave the parent back, and no body ran"});
 }
 
 }  // namespace
@@ -165,5 +236,6 @@ int main() {
     test_bodies_run_at_the_same_time();
     test_bodies_are_copied_on_the_calling_thread_in_child_order();
     test_fork_inside_the_door_of_a_read_view();
+    test_a_refused_start_gives_the_parent_back();
     return 0;
 }

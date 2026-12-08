@@ -1765,6 +1765,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::PushRefused,
      "the refusal of a push of a parked wire that moves its items: the item back and the reason, a value that the "
      "caller takes and never a kernel signature argument"},
+    {^^::fixy::concurrent::RefusedFork,
+     "the refusal of a fork whose threads did not start: the error number and the parent, a value that the caller "
+     "takes and never a kernel signature argument"},
     {^^::fixy::concurrent::SpscSplit,
      "the split of an SPSC owner: the Box of the owner and its two ends, which a body borrows through a frame door"},
     {^^::fixy::concurrent::SpscHeldSplit,
