@@ -37,7 +37,10 @@
 // Reads of the characters
 //   A TextView gives the reads of a View: size(), the loop
 //   `for (char c : text)` and window(offset, count), which gives the count
-//   characters from offset, or no value when they do not fit.  The free
+//   characters from offset, or no value when they do not fit.
+//   prefix_up_to(count) and suffix_after(count) cut a text in two parts at a
+//   count, with no Option: a count past the end gives the whole text and
+//   the empty rest.  The free
 //   operations of foundation/core/Algorithms.h search and compare texts.
 //
 //   The Report family takes a TextView as an argument of a report, so
@@ -226,6 +229,16 @@ public:
     // when they do not fit.  One branch.  The return type is deduced, so the
     // Option is named only where this class and its niche are complete.
     [[nodiscard]] constexpr auto window(std::size_t offset, std::size_t count) const noexcept;
+
+    // The first count characters, or each character when this text holds
+    // count characters or fewer: a total prefix, with no Option, as
+    // prefix_up_to of a View.  One compare.  Use it where a count past the
+    // end has a meaning, or where the count comes from a walk of this text.
+    // suffix_after(count) gives the rest.
+    [[nodiscard]] constexpr TextView prefix_up_to(std::size_t count) const noexcept {
+        std::size_t const kept = count < size() ? count : size();
+        return TextView{first_, kept};
+    }
 
     // The characters after the first count, or no character when this text
     // holds count characters or fewer: a total suffix, with no Option, as

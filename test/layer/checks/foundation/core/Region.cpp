@@ -382,6 +382,13 @@ static_assert(TextView{"cpulist"}.suffix_after(3) == TextView{"list"});
 static_assert(TextView{"cpulist"}.suffix_after(7) == TextView{});
 static_assert(TextView{"cpulist"}.suffix_after(dynamic_extent) == TextView{});
 static_assert(TextView{}.suffix_after(1) == TextView{});
+// prefix_up_to of a text is total, and suffix_after gives its rest.
+static_assert(TextView{"cpulist"}.prefix_up_to(3) == TextView{"cpu"});
+static_assert(TextView{"cpulist"}.prefix_up_to(7) == TextView{"cpulist"});
+static_assert(TextView{"cpulist"}.prefix_up_to(dynamic_extent) == TextView{"cpulist"});
+static_assert(TextView{"cpulist"}.prefix_up_to(0) == TextView{});
+static_assert(TextView{}.prefix_up_to(1) == TextView{});
+static_assert(TextView{"cpulist"}.prefix_up_to(3).size() + TextView{"cpulist"}.suffix_after(3).size() == 7);
 
 // A cursor of a text never leaves the text, as a cursor of a View.
 [[nodiscard]] consteval char read_text_after_steps(int steps) noexcept {

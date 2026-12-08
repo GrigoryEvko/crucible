@@ -67,6 +67,13 @@ void test_text_view_reads_its_characters() {
     CRUCIBLE_TEST_ASSERT(kTest, list.window(5, 0).expect("the empty window fits") == TextView{});
     CRUCIBLE_TEST_ASSERT(kTest, list.window(5, 1).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, list.window(6, 0).is_none());
+    // A prefix and its rest hold each character one time, for each count.
+    for (std::size_t count = 0; count <= list.size() + 1; ++count) {
+        TextView const front = list.prefix_up_to(count);
+        TextView const rest = list.suffix_after(count);
+        CRUCIBLE_TEST_ASSERT(kTest, front.size() + rest.size() == list.size());
+        CRUCIBLE_TEST_ASSERT(kTest, front == list.window(0, front.size()).expect("a prefix is a window"));
+    }
     int turns = 0;
     for ([[maybe_unused]] char const character : TextView{}) {
         ++turns;
