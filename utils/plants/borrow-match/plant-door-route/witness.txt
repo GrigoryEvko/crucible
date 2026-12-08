@@ -1,0 +1,14 @@
+# A borrow match that takes a parameter and gives its payload to call_lent
+# (line 17), or that calls no function with the annotation arm_door (21), is
+# an error in each mode.  A door that calls call_arm, a frame door that states
+# the gate with admit_arm, a call of call_lent with no payload, and a borrow
+# match with no parameter are no findings.
+
+compile doors src/doors.cpp
+flag doors -freflection
+exit doors fail
+finding doors borrow-match borrow-match src/doors.cpp:17:47 | door planted::Lender::lend_through_call_lent
+finding doors borrow-match borrow-match src/doors.cpp:21:52 | door planted::Lender::lend_directly
+error doors src/doors.cpp:17 | this borrow match calls an arm around the arm gate (planted::Lender::lend_through_call_lent)
+error doors src/doors.cpp:21 | this borrow match calls an arm around the arm gate (planted::Lender::lend_directly)
+text doors | give the payload to the arm through

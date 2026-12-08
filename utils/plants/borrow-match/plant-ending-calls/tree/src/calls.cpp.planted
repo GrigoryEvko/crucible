@@ -1,8 +1,11 @@
-// Each call of an arm of a borrow match that ends an owner of the receiver is a
-// finding: by a reference, through a callee of two levels, with no body in the
-// unit, through an object that holds the receiver, by a member function of that
-// object, through a capture of a closure that the call gets, and in the arm of a
-// container.  The opt-out region turns one call into opted-out.
+// Each call of an arm of a borrow match that ends an owner of a static
+// receiver is a finding: by a reference, through a callee of two levels, with
+// no body in the unit, through a static object that holds the receiver, of a
+// OneOf, and in the arm of a container.  The arm names the static with no
+// capture, so the arm gate admits it.  Each static states the marker
+// CRUCIBLE_PROCESS_WIDE, and the rule refuses each call that breaks its claim.
+// The opt-out region turns one call into opted-out.
+#include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
@@ -21,9 +24,12 @@ struct Holder {
     Option<Items> held = Option<Items>::some(Items{});
 
     void clear() noexcept { held = fc::none; }
-
-    unsigned long member() noexcept;
 };
+
+CRUCIBLE_PROCESS_WIDE inline Option<Items> shared = Option<Items>::some(Items{});
+CRUCIBLE_PROCESS_WIDE inline Holder shared_holder{};
+CRUCIBLE_PROCESS_WIDE inline fc::OneOf<Items, int> shared_one_of{Items{}};
+CRUCIBLE_PROCESS_WIDE inline Items shared_items{};
 
 void clear(Option<Items>& held) noexcept { held = fc::none; }
 
@@ -33,11 +39,6 @@ void clear_out_of_line(Option<Items>& held) noexcept;
 
 void clear_holder(Holder& holder) noexcept { holder.clear(); }
 
-template <class Body>
-void run(Body body) noexcept {
-    body();
-}
-
 void replace(Items& items) noexcept { items = Items{}; }
 
 void replace(fc::OneOf<Items, int>& held) noexcept { held = fc::OneOf<Items, int>{1}; }
@@ -45,80 +46,56 @@ void replace(fc::OneOf<Items, int>& held) noexcept { held = fc::OneOf<Items, int
 // ── The calls ──
 
 unsigned long by_reference() noexcept {
-    Option<Items> held = Option<Items>::some(Items{});
-    return held.match(
-        [&held](Items const& items) noexcept {
-            clear(held);
+    return shared.match(
+        [](Items const& items) noexcept {
+            clear(shared);
             return items.size();
         },
         [] noexcept { return 0UL; });
 }
 
 unsigned long through_two_levels() noexcept {
-    Option<Items> held = Option<Items>::some(Items{});
-    return held.match(
-        [&held](Items const& items) noexcept {
-            clear_twice(held);
+    return shared.match(
+        [](Items const& items) noexcept {
+            clear_twice(shared);
             return items.size();
         },
         [] noexcept { return 0UL; });
 }
 
 unsigned long with_no_body() noexcept {
-    Option<Items> held = Option<Items>::some(Items{});
-    return held.match(
-        [&held](Items const& items) noexcept {
-            clear_out_of_line(held);
+    return shared.match(
+        [](Items const& items) noexcept {
+            clear_out_of_line(shared);
             return items.size();
         },
         [] noexcept { return 0UL; });
 }
 
-unsigned long holder_of_the_receiver(Holder& holder) noexcept {
-    return holder.held.match(
-        [&holder](Items const& items) noexcept {
-            clear_holder(holder);
-            return items.size();
-        },
-        [] noexcept { return 0UL; });
-}
-
-unsigned long Holder::member() noexcept {
-    return held.match(
-        [this](Items const& items) noexcept {
-            clear();
-            return items.size();
-        },
-        [] noexcept { return 0UL; });
-}
-
-unsigned long through_a_closure() noexcept {
-    Option<Items> held = Option<Items>::some(Items{});
-    return held.match(
-        [&held](Items const& items) noexcept {
-            run([&held] noexcept { held = fc::none; });
+unsigned long holder_of_the_receiver() noexcept {
+    return shared_holder.held.match(
+        [](Items const& items) noexcept {
+            clear_holder(shared_holder);
             return items.size();
         },
         [] noexcept { return 0UL; });
 }
 
 unsigned long one_of() noexcept {
-    fc::OneOf<Items, int> held{Items{}};
-    return held.match(
-        [&held](Items const& items) noexcept {
-            replace(held);
+    return shared_one_of.match(
+        [](Items const& items) noexcept {
+            replace(shared_one_of);
             return items.size();
         },
         [](int const&) noexcept { return 0UL; });
 }
 
 int element_of_an_array() noexcept {
-    Items items{};
     int read = 0;
-    std::as_const(items).with_element(
+    std::as_const(shared_items).with_element(
         0,
-        [&items, &read](int const& element) noexcept {
-            replace(items);
+        [&read](int const& element) noexcept {
+            replace(shared_items);
             read = element;
         },
         [] noexcept {});
@@ -126,20 +103,19 @@ int element_of_an_array() noexcept {
 }
 
 unsigned long opted_out() noexcept {
-    Option<Items> held = Option<Items>::some(Items{});
-    return held.match(
-        [&held](Items const& items) noexcept {
+    return shared.match(
+        [](Items const& items) noexcept {
             CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test ends the sum in a callee of the arm")
-            clear(held);
+            clear(shared);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return items.size();
         },
         [] noexcept { return 0UL; });
 }
 
-unsigned long calls(Holder& holder) noexcept {
-    return by_reference() + through_two_levels() + with_no_body() + holder_of_the_receiver(holder) + holder.member()
-         + through_a_closure() + one_of() + static_cast<unsigned long>(element_of_an_array()) + opted_out();
+unsigned long calls() noexcept {
+    return by_reference() + through_two_levels() + with_no_body() + holder_of_the_receiver() + one_of()
+         + static_cast<unsigned long>(element_of_an_array()) + opted_out();
 }
 
 }  // namespace planted

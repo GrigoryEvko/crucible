@@ -281,6 +281,10 @@ BORROW_ERROR = "this arm of a borrow match writes the sum that the match reads (
 # of borrow.cpp).
 BORROW_LOOP_MARK = "loop "
 BORROW_LOOP_ERROR = "this body of a loop over a sum writes the sum that the loop reads ({entity})"
+# The entity of a finding of a borrow match that calls an arm around the arm gate starts with this mark, and its error
+# starts with this text (the door route of borrow.cpp).
+BORROW_DOOR_MARK = "door "
+BORROW_DOOR_ERROR = "this borrow match calls an arm around the arm gate ({entity})"
 # The rule view-escape, and the start of the error of each of its kinds: a return, a store, an object of static storage,
 # a use, a call and a borrow class (the errors of utils/tools/quarantine/escape.cpp and live.cpp).
 ESCAPE_RULE = "view-escape"
@@ -894,6 +898,8 @@ def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: b
             errors.append((place, BINDING_ERROR.format(entity=finding.entity)))
         elif finding.rule == BORROW_RULE and finding.entity.startswith(BORROW_LOOP_MARK):
             errors.append((place, BORROW_LOOP_ERROR.format(entity=finding.entity.removeprefix(BORROW_LOOP_MARK))))
+        elif finding.rule == BORROW_RULE and finding.entity.startswith(BORROW_DOOR_MARK):
+            errors.append((place, BORROW_DOOR_ERROR.format(entity=finding.entity.removeprefix(BORROW_DOOR_MARK))))
         elif finding.rule == BORROW_RULE:
             errors.append((place, BORROW_ERROR.format(entity=finding.entity)))
         elif finding.rule == ESCAPE_RULE and finding.kind in ESCAPE_ERRORS:

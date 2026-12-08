@@ -1,10 +1,12 @@
-// Each write of an arm of a borrow match to the sum that the match reads is a
-// finding: an assignment, a move and a mutating call, through a capture by
-// reference of a local, a capture of this, a reference parameter, a local
-// reference of the arm, an object that holds the receiver, a generic arm, an
-// arm with a declared return type in an instance of a template, and the
-// borrow match of a Result and of a OneOf.  The opt-out region turns one write
-// into opted-out.
+// Each write of an arm of a borrow match to a static receiver is a finding: an
+// assignment, a move and a mutating call of a static of namespace scope, a
+// generic arm, a local reference of the arm, a static of a function, a static
+// member, the borrow match of a Result and of a OneOf, a named arm and an arm
+// that takes its payload by value.  The arm names the static with no capture,
+// so the arm gate admits it.  Each static states the marker
+// CRUCIBLE_PROCESS_WIDE, and the rule refuses each write that breaks its
+// claim.  The opt-out region turns one write into opted-out.
+#include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/OneOf.h>
@@ -16,130 +18,91 @@ namespace planted {
 using ::foundation::core::none;
 using ::foundation::core::Option;
 
-int assigned_local() {
-    Option<int> held = Option<int>::some(1);
-    return held.match([&](int const& value) { held = none; return value; }, [] { return 0; });
+CRUCIBLE_PROCESS_WIDE inline Option<int> shared = Option<int>::some(1);
+
+int assigned_static() {
+    return shared.match([](int const& value) { shared = none; return value; }, [] { return 0; });
 }
 
-int moved_local() {
-    Option<int> held = Option<int>::some(2);
-    return held.match([&held](int const& value) { return std::move(held).value_or(0) + value; }, [] { return 0; });
+int moved_static() {
+    return shared.match([](int const& value) { return std::move(shared).value_or(0) + value; }, [] { return 0; });
 }
 
-int frame_of_the_sum(Option<int>& held) {
-    return held.match([&](int const& value) {
+int frame_of_the_static() {
+    return shared.match([](int const& value) {
         int total = value;
-        total += held.with_mut([](auto item) noexcept { return *item; }, [] noexcept { return 0; });
+        total += shared.with_mut([](auto item) noexcept { return *item; }, [] noexcept { return 0; });
         return total;
     }, [] { return 0; });
 }
 
-int generic_arm(Option<int>& held) {
-    return held.match([&](auto const& value) { held = none; return value; }, [] { return 0; });
+int generic_arm() {
+    return shared.match([](auto const& value) { shared = none; return value; }, [] { return 0; });
 }
 
-int local_reference(Option<int>& held) {
-    return held.match([&](int const& value) {
-        Option<int>& alias = held;
+int local_reference() {
+    return shared.match([](int const& value) {
+        Option<int>& alias = shared;
         alias = none;
         return value;
     }, [] { return 0; });
 }
 
+CRUCIBLE_PROCESS_WIDE inline int function_static() {
+    static Option<int> held = Option<int>::some(2);
+    return held.match([](int const& value) { held = none; return value; }, [] { return 0; });
+}
+
 struct Holder {
-    Option<int> held = Option<int>::some(3);
-
-    int member() {
-        return held.match([this](int const& value) { held = none; return value; }, [] { return 0; });
-    }
-
-    int whole() {
-        return held.match([this](int const& value) { *this = Holder{}; return value; }, [] { return 0; });
-    }
+    CRUCIBLE_PROCESS_WIDE static inline Option<int> kept = Option<int>::some(3);
 };
+
+int member_static() {
+    return Holder::kept.match([](int const& value) { Holder::kept = none; return value; }, [] { return 0; });
+}
 
 enum class Fault : unsigned char { broken };
 
-template <class E>
-int result_instance(::foundation::core::Result<int, E>& result) {
-    return result.match([&](int const& value) -> int { return std::move(result).value_or(0) + value; },
-                        [](E const&) { return 0; });
+CRUCIBLE_PROCESS_WIDE inline ::foundation::core::Result<int, Fault> shared_result{4};
+
+int result_static() {
+    return shared_result.match([](int const& value) { return std::move(shared_result).value_or(0) + value; },
+                               [](Fault const&) { return 0; });
 }
 
-int one_of() {
-    ::foundation::core::OneOf<int, long> held{4};
-    return held.match([&](int const& value) { held = ::foundation::core::OneOf<int, long>{5L}; return value; },
-                      [](long const& value) { return static_cast<int>(value); });
+CRUCIBLE_PROCESS_WIDE inline ::foundation::core::OneOf<int, long> shared_one_of{5};
+
+int one_of_static() {
+    return shared_one_of.match(
+        [](int const& value) { shared_one_of = ::foundation::core::OneOf<int, long>{6L}; return value; },
+        [](long const& value) { return static_cast<int>(value); });
 }
 
-int opted(Option<int>& held) {
+int opted() {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test writes the sum in an arm")
-    int value = held.match([&](int const& payload) { held = none; return payload; }, [] { return 0; });
+    int value = shared.match([](int const& payload) { shared = none; return payload; }, [] { return 0; });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return value;
 }
 
-// An arm that the call gets by name, as a closure or as an object of a class,
-// and an arm that takes its payload by value, are arms too.
-int named_closure(Option<int>& held) {
-    auto arm = [&](int const& value) { held = none; return value; };
-    return held.match(arm, [] { return 0; });
+int named_closure() {
+    auto arm = [](int const& value) { shared = none; return value; };
+    return shared.match(arm, [] { return 0; });
 }
 
-struct Clearing {
-    Option<int>& target;
-    int operator()(int const& value) const { target = none; return value; }
-};
-
-int named_object(Option<int>& held) {
-    Clearing const arm{held};
-    return held.match(arm, [] { return 0; });
+int by_value_arm() {
+    return shared.match([](int value) { shared = none; return value; }, [] { return 0; });
 }
 
-int by_value_arm(Option<int>& held) {
-    return held.match([&](int value) { held = none; return value; }, [] { return 0; });
-}
-
-// A call whose result is a class with a destructor is a write too: a take in a
-// cast to void, a replace that initializes a local with a destructor, and an
-// assignment in an arm of a match whose result has a destructor.
-struct Handle {
-    int value = 0;
-    explicit Handle(int given) noexcept : value(given) {}
-    Handle(Handle&& other) noexcept : value(other.value) { other.value = 0; }
-    Handle& operator=(Handle&&) = delete;
-    ~Handle() { value = -1; }
-};
-
-int taken(Option<Handle>& held) {
-    return held.match([&](Handle const& handle) { static_cast<void>(held.take()); return handle.value; },
-                      [] { return 0; });
-}
-
-int replaced(Option<Handle>& held) {
-    return held.match([&](Handle const& handle) {
-        Option<Handle> const old = held.replace(Handle{80});
-        return handle.value + static_cast<int>(old.is_some());
-    }, [] { return 0; });
-}
-
-Option<Handle> class_result(Option<Handle>& held) {
-    return held.match([&](Handle const& handle) { held = none; return Option<Handle>::some(Handle{handle.value}); },
-                      [] { return Option<Handle>{}; });
-}
-
-int instances(Option<int>& source, Option<Handle>& owned) {
-    ::foundation::core::Result<int, Fault> result{6};
-    Holder holder;
-    return result_instance(result) + holder.member() + holder.whole() + assigned_local() + moved_local()
-         + frame_of_the_sum(source) + generic_arm(source) + local_reference(source) + one_of() + opted(source)
-         + named_closure(source) + named_object(source) + by_value_arm(source) + taken(owned) + replaced(owned)
-         + static_cast<int>(class_result(owned).is_some());
+int statics() {
+    return assigned_static() + moved_static() + frame_of_the_static() + generic_arm() + local_reference()
+         + function_static() + member_static() + result_static() + one_of_static() + opted() + named_closure()
+         + by_value_arm();
 }
 
 // The body of a loop over a sum is an arm too: an assignment of a local, a
-// move through a reference parameter, and a mutating call through the
-// capture of this, also with a loop variable by value.
+// move through a reference parameter, and a mutating call through this, also
+// with a loop variable by value.  No gate reads the body of a loop.
 int loop_assigns() {
     Option<int> held = Option<int>::some(7);
     int total = 0;
@@ -176,24 +139,15 @@ int loops(Option<int>& source) {
     return loop_assigns() + loop_moves(source) + holder.member();
 }
 
-// A receiver that goes through std::as_const is the same object: of a local, of a
-// member, in a generic arm, through a local reference, and as the range of a loop.
-int as_const_local() {
-    Option<int> held = Option<int>::some(9);
-    return std::as_const(held).match([&](int const& value) { held = none; return value; }, [] { return 0; });
+// A receiver that goes through std::as_const is the same object: a static, a
+// static through a local reference, and the range of a loop.
+int as_const_static() {
+    return std::as_const(shared).match([](int const& value) { shared = none; return value; }, [] { return 0; });
 }
 
-struct AsConstHolder {
-    Option<int> held = Option<int>::some(10);
-
-    int member() {
-        return std::as_const(held).match([this](auto const& value) { held = none; return value; }, [] { return 0; });
-    }
-};
-
-int as_const_reference(Option<int>& held) {
-    Option<int> const& read = std::as_const(std::as_const(held));
-    return read.match([&](int const& value) { held = none; return value; }, [] { return 0; });
+int as_const_reference() {
+    Option<int> const& read = std::as_const(std::as_const(shared));
+    return read.match([](int const& value) { shared = none; return value; }, [] { return 0; });
 }
 
 int as_const_loop(Option<int>& held) {
@@ -206,8 +160,7 @@ int as_const_loop(Option<int>& held) {
 }
 
 int as_const_calls(Option<int>& source) {
-    AsConstHolder holder;
-    return as_const_local() + holder.member() + as_const_reference(source) + as_const_loop(source);
+    return as_const_static() + as_const_reference() + as_const_loop(source);
 }
 
 }  // namespace planted

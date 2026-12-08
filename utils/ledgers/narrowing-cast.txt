@@ -43,7 +43,7 @@ include/foundation/core/ | sign-change | 95 | - | the core computes wrapped, che
 include/foundation/core/ | width-cut | 148 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/diag/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/os/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
-include/foundation/os/ | width-cut | 2 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
+include/foundation/os/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/reflect/ | sign-change | 2 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/reflect/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 src/ | sign-change | 4 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
@@ -66,18 +66,18 @@ src/topology/ | width-cut | 3 | - | the sources give integers to system calls an
 src/warden/ | sign-change | 7 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 test/ | float-to-integer | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ | sign-change | 73 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/ | width-cut | 91 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/ | width-cut | 88 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ct/ | width-cut | 7 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | float-to-integer | 2 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | sign-change | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | width-cut | 167 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/foundation/ | sign-change | 124 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/foundation/ | sign-change | 121 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/foundation/ | width-cut | 530 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/ | sign-change | 3 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | sign-change | 5 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | width-cut | 9 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/property/ | sign-change | 11 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/fuzz/property/ | width-cut | 103 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/fuzz/property/ | width-cut | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/layer/checks/crucible/ | sign-change | 1 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/layer/checks/crucible/ | width-cut | 2 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/layer/checks/fixy/ | width-cut | 3 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle

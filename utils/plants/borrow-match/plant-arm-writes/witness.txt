@@ -1,74 +1,58 @@
-# Each write of an arm of a borrow match to the sum that the match reads is an
-# error in each mode: an assignment through a capture by reference (line 21),
-# a move (26), a mutating call of the frame door of the sum (32), an
-# assignment in a generic arm through a reference parameter (38), through a
-# local reference of the arm (44), through a capture of this (53), of the
-# object that holds the receiver (57), a move in an arm with a declared return
-# type in an instance of a template, of a Result (65), and an assignment of a
-# OneOf (71).  The opt-out region turns the write on line 77 into opted-out.
-# An arm that the call gets by name as a closure (85) or as an object of a
-# class (91), and an arm that takes its payload by value (100), are arms too.
-# A call whose result is a class with a destructor is a write too: a take of
-# an Option of such a payload in a cast to void (115), a replace that
-# initializes a local with a destructor (121), and an assignment in an arm of
-# a match whose result has a destructor (127).
-# The body of a loop over a sum is an arm too: an assignment of a local (147),
-# a move through a reference parameter (156), and a mutating call through the
-# capture of this with a loop variable by value (167).
-# A receiver that goes through std::as_const is the same object: of a local (183), of
-# a member in a generic arm (190), through a local reference (196), and as the range
-# of a loop (202).
+# Each write of an arm of a borrow match to a static receiver that the arm
+# names with no capture is an error in each mode: an assignment of a static of
+# namespace scope (line 24), a move (28), a mutating call of the frame door of
+# the sum (34), an assignment in a generic arm (40), through a local reference
+# of the arm (46), of a static of a function (53), of a static member (61), a
+# move of a static Result (69), and an assignment of a static OneOf (77).  The
+# opt-out region turns the write on line 83 into opted-out.  An arm that the
+# call gets by name as a closure (89), and an arm that takes its payload by
+# value (94), are arms too.
+# The body of a loop over a sum is an arm too: an assignment of a local (110),
+# a move through a reference parameter (119), and a mutating call through the
+# capture of this with a loop variable by value (130).
+# A receiver that goes through std::as_const is the same object: of a static
+# (145), through a local reference (150), and as the range of a loop (156).
 # The second compile shows that a parse with no object gives the same errors.
 
 compile writes src/writes.cpp
 flag writes -freflection
 exit writes fail
-finding writes borrow-match borrow-match src/writes.cpp:21:52 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:26:67 | move held
-finding writes borrow-match borrow-match src/writes.cpp:32:31 | mutating-call held
-finding writes borrow-match borrow-match src/writes.cpp:38:48 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:44:15 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:53:59 | assignment this->held
-finding writes borrow-match borrow-match src/writes.cpp:57:60 | assignment this->held
-finding writes borrow-match borrow-match src/writes.cpp:65:72 | move result
-finding writes borrow-match borrow-match src/writes.cpp:71:52 | assignment held
-finding writes quarantine region src/writes.cpp:76:1 | PROBE: the test writes the sum in an arm
-finding writes quarantine opted-out src/writes.cpp:77:59 | borrow-match assignment held
-finding writes borrow-match borrow-match src/writes.cpp:85:45 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:91:53 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:100:45 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:115:78 | mutating-call held
-finding writes borrow-match borrow-match src/writes.cpp:121:48 | mutating-call held
-finding writes borrow-match borrow-match src/writes.cpp:127:58 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:147:14 | loop assignment held
-finding writes borrow-match borrow-match src/writes.cpp:156:27 | loop move held
-finding writes borrow-match borrow-match src/writes.cpp:167:40 | loop mutating-call this->held
-finding writes borrow-match borrow-match src/writes.cpp:183:67 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:190:70 | assignment this->held
-finding writes borrow-match borrow-match src/writes.cpp:196:52 | assignment held
-finding writes borrow-match borrow-match src/writes.cpp:202:14 | loop assignment held
-error writes src/writes.cpp:21 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:26 | this arm of a borrow match writes the sum that the match reads (move held)
-error writes src/writes.cpp:32 | this arm of a borrow match writes the sum that the match reads (mutating-call held)
-error writes src/writes.cpp:38 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:44 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:53 | this arm of a borrow match writes the sum that the match reads (assignment this->held)
-error writes src/writes.cpp:57 | this arm of a borrow match writes the sum that the match reads (assignment this->held)
-error writes src/writes.cpp:65 | this arm of a borrow match writes the sum that the match reads (move result)
-error writes src/writes.cpp:71 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:85 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:91 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:100 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:115 | this arm of a borrow match writes the sum that the match reads (mutating-call held)
-error writes src/writes.cpp:121 | this arm of a borrow match writes the sum that the match reads (mutating-call held)
-error writes src/writes.cpp:127 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:147 | this body of a loop over a sum writes the sum that the loop reads (assignment held)
-error writes src/writes.cpp:156 | this body of a loop over a sum writes the sum that the loop reads (move held)
-error writes src/writes.cpp:167 | this body of a loop over a sum writes the sum that the loop reads (mutating-call this->held)
-error writes src/writes.cpp:183 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:190 | this arm of a borrow match writes the sum that the match reads (assignment this->held)
-error writes src/writes.cpp:196 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error writes src/writes.cpp:202 | this body of a loop over a sum writes the sum that the loop reads (assignment held)
+finding writes borrow-match borrow-match src/writes.cpp:24:55 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:28:64 | move shared
+finding writes borrow-match borrow-match src/writes.cpp:34:33 | mutating-call shared
+finding writes borrow-match borrow-match src/writes.cpp:40:49 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:46:15 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:53:51 | assignment held
+finding writes borrow-match borrow-match src/writes.cpp:61:67 | assignment kept
+finding writes borrow-match borrow-match src/writes.cpp:69:71 | move shared_result
+finding writes borrow-match borrow-match src/writes.cpp:77:46 | assignment shared_one_of
+finding writes quarantine region src/writes.cpp:82:1 | PROBE: the test writes the sum in an arm
+finding writes quarantine opted-out src/writes.cpp:83:62 | borrow-match assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:89:46 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:94:48 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:110:14 | loop assignment held
+finding writes borrow-match borrow-match src/writes.cpp:119:27 | loop move held
+finding writes borrow-match borrow-match src/writes.cpp:130:40 | loop mutating-call this->held
+finding writes borrow-match borrow-match src/writes.cpp:145:70 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:150:53 | assignment shared
+finding writes borrow-match borrow-match src/writes.cpp:156:14 | loop assignment held
+error writes src/writes.cpp:24 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:28 | this arm of a borrow match writes the sum that the match reads (move shared)
+error writes src/writes.cpp:34 | this arm of a borrow match writes the sum that the match reads (mutating-call shared)
+error writes src/writes.cpp:40 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:46 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:53 | this arm of a borrow match writes the sum that the match reads (assignment held)
+error writes src/writes.cpp:61 | this arm of a borrow match writes the sum that the match reads (assignment kept)
+error writes src/writes.cpp:69 | this arm of a borrow match writes the sum that the match reads (move shared_result)
+error writes src/writes.cpp:77 | this arm of a borrow match writes the sum that the match reads (assignment shared_one_of)
+error writes src/writes.cpp:89 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:94 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:110 | this body of a loop over a sum writes the sum that the loop reads (assignment held)
+error writes src/writes.cpp:119 | this body of a loop over a sum writes the sum that the loop reads (move held)
+error writes src/writes.cpp:130 | this body of a loop over a sum writes the sum that the loop reads (mutating-call this->held)
+error writes src/writes.cpp:145 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:150 | this arm of a borrow match writes the sum that the match reads (assignment shared)
+error writes src/writes.cpp:156 | this body of a loop over a sum writes the sum that the loop reads (assignment held)
 text writes | an assignment, a move or a mutating call of the sum ends or changes the payload
 text writes | the loop gives its body a reference into the sum
 text writes | a test of this refusal is a fixture that must not compile
@@ -76,23 +60,3 @@ text writes | a test of this refusal is a fixture that must not compile
 compile syntax src/writes.cpp out=no stage=syntax errors=writes notes=writes
 flag syntax -freflection
 exit syntax fail
-
-# In the unit referents the arm holds a Ref of the sum by a capture by copy, and
-# it writes the sum through the Ref: an assignment through operator* (20), a
-# mutating call through operator-> (27), an assignment through a copy of a local
-# Ref (35), and an assignment of a heap bit set whose keys with_keys lends (45).
-# A borrow whose first type argument is a tag and whose statement names the sum
-# is such a Ref too (73).
-compile referents src/referents.cpp
-flag referents -freflection
-exit referents fail
-finding referents borrow-match borrow-match src/referents.cpp:20:66 | assignment held
-finding referents borrow-match borrow-match src/referents.cpp:27:39 | mutating-call held
-finding referents borrow-match borrow-match src/referents.cpp:35:66 | assignment held
-finding referents borrow-match borrow-match src/referents.cpp:45:79 | assignment set
-finding referents borrow-match borrow-match src/referents.cpp:73:66 | assignment held
-error referents src/referents.cpp:20 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error referents src/referents.cpp:27 | this arm of a borrow match writes the sum that the match reads (mutating-call held)
-error referents src/referents.cpp:35 | this arm of a borrow match writes the sum that the match reads (assignment held)
-error referents src/referents.cpp:45 | this arm of a borrow match writes the sum that the match reads (assignment set)
-error referents src/referents.cpp:73 | this arm of a borrow match writes the sum that the match reads (assignment held)

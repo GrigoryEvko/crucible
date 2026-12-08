@@ -1,19 +1,21 @@
-"""borrow-match — no arm of a borrow match writes the sum that the match reads.
+"""borrow-match — no route of a borrow match that no type sees writes the sum that the match reads.
 
 Rule
+    The arm gate of foundation/core/DoorGates.h (call_arm and admit_arm)
+    refuses each arm that reaches a writer of the receiver through a capture.
     The quarantine plugin of utils/tools/quarantine/ gives a finding of the
-    kind borrow-match for each assignment, move or mutating call of the
-    receiver of a borrow match in an arm that holds a reference into the
-    payload, and for each call that ends an owner of the receiver, in each
-    build and each mode (borrow.cpp).  A borrow match carries
-    the annotation foundation::linear::borrow_match of
-    include/foundation/Linear.h, such as the match of a const Option, Result or
-    OneOf.  The body of a range loop over a sum is an arm too, when the loop
-    door begin() carries the annotation, and the entity of its finding starts
-    with "loop".  The rule reads those finding lines in the sections of the objects
-    of the target all of one build (assay.guard.engines.plugin.runner, the
-    sections).  The same line from two objects counts one time.  The entity of
-    a finding is the kind of the write and the receiver, and for a call that
+    kind borrow-match for the rest, in each build and each mode (borrow.cpp):
+    an assignment, a move, a mutating call or a call that ends an owner of the
+    range in the body of a range loop over a sum, the same writes of a static
+    receiver in an arm of a borrow match, and a borrow match that calls an arm
+    around the gate.  A borrow match carries the annotation
+    foundation::linear::borrow_match of include/foundation/Linear.h, such as
+    the match of a const Option, Result or OneOf.  The entity of a finding of
+    a loop starts with "loop", and the entity of a finding of a door starts
+    with "door".  The rule reads those finding lines in the sections of the
+    objects of the target all of one build (assay.guard.engines.plugin.runner,
+    the sections).  The same line from two objects counts one time.  The entity
+    of a write is the kind of the write and the receiver, and for a call that
     ends an owner the callee too.
 
     The rule has no ledger, and each finding is an error.  A write in an
@@ -35,7 +37,7 @@ RULE = "borrow-match"
 
 
 def findings(context: runner.PluginContext) -> list[check_report.Finding]:
-    """Give one error for each write of an arm of a borrow match to its sum in the build, and each problem of the census.
+    """Give one error for each finding of the rule borrow-match in the build, and each problem of the census.
 
     Raises:
         NotApplicable: If the rule does not apply to the build
@@ -50,10 +52,11 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
                 item.file,
                 item.line,
                 RULE,
-                f"an arm of a borrow match, or the body of a loop over a sum, writes the sum that it reads "
-                f"({item.entity}).  Match the rvalue, std::move(sum).match(...), or change the sum after the match "
-                f"or the loop: the write ends or changes the payload while the arm holds a reference into it "
-                f"(misc/GUIDE.md section XXII)",
+                f"a route of a borrow match that no type sees writes the sum that it reads, or a borrow match calls "
+                f"an arm around the arm gate ({item.entity}).  Match the rvalue, std::move(sum).match(...), or change "
+                f"the sum after the match or the loop, and call each arm of a door through call_arm or admit_arm: the "
+                f"write ends or changes the payload while the arm holds a reference into it (misc/GUIDE.md section "
+                f"XXII)",
                 item.kind,
                 item.entity,
             )

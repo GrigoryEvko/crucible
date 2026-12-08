@@ -1,0 +1,48 @@
+// A borrow match that takes a parameter calls each arm that gets a payload
+// through the arm gate.  A door that gives the payload to call_lent, and a
+// door that calls no function with the annotation arm_door, are findings at
+// their place.  A door that calls call_arm, a frame door that states the gate
+// with admit_arm, a call of call_lent with no payload, and a borrow match
+// with no parameter are no findings.
+#include <foundation/Linear.h>
+#include <foundation/core/DoorGates.h>
+
+namespace planted {
+
+struct Lender {
+    int value = 1;
+
+    template <class Body>
+    [[= ::foundation::linear::borrow_match{}]] int lend_through_call_lent(Body&& body) const {
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), value);
+    }
+
+    template <class Body>
+    [[= ::foundation::linear::borrow_match{}]] int lend_directly(Body&& body) const {
+        return body(value);
+    }
+
+    template <class Body, class Other>
+    [[= ::foundation::linear::borrow_match{}]] int lend_gated(Body&& body, Other&& other) const {
+        int const read = ::foundation::core::call_arm(*this, static_cast<Body&&>(body), value);
+        return read + ::foundation::linear::call_lent(static_cast<Other&&>(other));
+    }
+
+    template <class Body>
+    [[= ::foundation::linear::borrow_match{}]] int lend_in_a_frame(Body&& body) const {
+        ::foundation::core::admit_arm(*this, body);
+        return body(value);
+    }
+
+    [[= ::foundation::linear::borrow_match{}]] int peek() const { return value; }
+};
+
+int calls() {
+    Lender const lender{};
+    auto const reads = [](int const& payload) noexcept { return payload; };
+    auto const none = []() noexcept { return 0; };
+    return lender.lend_through_call_lent(reads) + lender.lend_directly(reads) + lender.lend_gated(reads, none)
+         + lender.lend_in_a_frame(reads) + lender.peek();
+}
+
+}  // namespace planted

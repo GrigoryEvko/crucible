@@ -264,8 +264,9 @@ CRUCIBLE_KIND(contract_specifier, "contract-specifier", contract_specifier, each
 // The rule binding-hook (binding.cpp, in each mode): a call of the hook of a
 // structured binding outside the initializer of a name of a binding.
 CRUCIBLE_KIND(binding_hook, "binding-hook", binding_hook, each_mode, place, directory, no_owner)
-// The rule borrow-match (borrow.cpp, in each mode): an assignment, a move or a
-// mutating call, in an arm of a borrow match, of the sum that the match reads.
+// The rule borrow-match (borrow.cpp, in each mode): a write of the range in the
+// body of a loop over a sum, a write of a static receiver in an arm of a borrow
+// match, and a borrow match that calls an arm around the arm gate.
 CRUCIBLE_KIND(borrow_match, "borrow-match", borrow_match, each_mode, place, directory, no_owner)
 // The rule detsafe-ledger (the seal rows, include.cpp): an #include of a file
 // under a sealed PREFIX by a file of the include closure of its seal ROOT.

@@ -47,9 +47,9 @@
 //         binding.cpp      the family binding hook: each call of the hook
 //                          of a structured binding, for the rule
 //                          binding-hook
-//         borrow.cpp       the family borrow match: each write of an arm of
-//                          a borrow match to the sum that the match reads,
-//                          for the rule borrow-match
+//         borrow.cpp       the family borrow match: the routes that the arm
+//                          gate does not see (a loop, a static receiver, a
+//                          door around the gate), for the rule borrow-match
 //         route.cpp        the family borrow route: how a borrow of one type
 //                          reaches an object of another type
 //         live.cpp         the family live borrow: each use of a borrow after
@@ -2157,8 +2157,9 @@ void register_binding_hook(const char* plugin_name);
 void report_binding_hook(const Finding& finding);
 
 // borrow.cpp: the family borrow match, the rule borrow-match.
-// finish_borrow_matches() joins the writes of the arms and the calls after
-// the parse (the join of borrow.cpp), and report_borrow_match() gives the
+// finish_borrow_matches() joins the writes of the arms and the calls with a
+// static receiver after the parse (the join of borrow.cpp), and adds the
+// findings of the loops and the doors.  report_borrow_match() gives the
 // error of one finding that no region opts out.
 void register_borrow_match(const char* plugin_name);
 void finish_borrow_matches();
