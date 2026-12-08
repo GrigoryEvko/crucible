@@ -169,7 +169,8 @@ void checkpoint_session_walks_the_row(::fixy::TestRunnerCtx const& test) {
 // A test channel over the row of the decider and its dual.  The handles of
 // the right end stand at the duals of the named states.
 void channel_walks_the_row(::fixy::TestRunnerCtx const& test) {
-    auto [left, right] = s::mint_test_channel<NarrowDecider>(test, LeftWire{}, RightWire{});
+    auto [left, right] = s::mint_test_channel<NarrowDecider>(test, LeftWire{}, RightWire{})
+                             .expect("the watch has a record for each end");
     walk_channel_row<0>(test, std::move(left), std::move(right));
     pass(test, "  channel_walks_the_row: PASSED\n");
 }

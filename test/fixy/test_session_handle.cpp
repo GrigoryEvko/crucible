@@ -937,7 +937,8 @@ static_assert(s::CtxFitsTestChannel<ChannelTestCtx, SendsIo>);
 [[nodiscard]] int walk_test_channel() {
     Pipe pipe{};
     const ::foundation::effects::detail::ctx_witnesses::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto [self_head, peer_head] = s::mint_test_channel<Once>(ctx, SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)});
+    auto [self_head, peer_head] = s::mint_test_channel<Once>(ctx, SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)})
+                                      .expect("the watch has a record for each end");
 
     auto self_waits =
         std::move(self_head).send(Ping{7}, [](SelfEnd& e, Ping& p) noexcept { return put(e.pipe->to_peer, p.value); });
@@ -963,9 +964,11 @@ static_assert(s::CtxFitsTestChannel<ChannelTestCtx, SendsIo>);
 [[nodiscard]] int rewind_test_channel() {
     Pipe pipe{};
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto [self_end, peer_end] = s::mint_test_channel<s::End>(ctx, SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)});
+    auto [self_end, peer_end] = s::mint_test_channel<s::End>(ctx, SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)})
+                                    .expect("the watch has a record for each end");
     auto [self_again, peer_again] =
-        s::HandleFactory::rewind_channel<Once, void>(std::move(self_end), std::move(peer_end));
+        s::HandleFactory::rewind_channel<Once, void>(std::move(self_end), std::move(peer_end))
+            .expect("the watch has a record for each end");
     const bool is_each_end_live =
         s::watch::is_live(self_again.watch_endpoint()) && s::watch::is_live(peer_again.watch_endpoint());
     auto self_waits = std::move(self_again).send(Ping{20}, [](SelfEnd& e, Ping& p) noexcept {

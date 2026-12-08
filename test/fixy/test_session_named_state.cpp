@@ -264,7 +264,8 @@ struct RightWire {
 // A name of a Loop resolves before the handle enters the Loop, so the first
 // handle stands at the choice of the body, in the loop context of the Loop.
 void channel_over_a_named_loop(::fixy::TestRunnerCtx const& test) {
-    auto [left, right] = s::mint_test_channel<s::Named<Repeats>>(test, LeftWire{}, RightWire{});
+    auto [left, right] = s::mint_test_channel<s::Named<Repeats>>(test, LeftWire{}, RightWire{})
+                             .expect("the watch has a record for each end");
     static_assert(s::is_select_v<typename decltype(left)::protocol>);
     auto left_end = std::move(left).select_local<1>(test);
     auto right_end = std::move(right).pick_local<1>(test);
@@ -276,7 +277,8 @@ void channel_over_a_named_loop(::fixy::TestRunnerCtx const& test) {
 // A session whose protocol reaches one name from two branches.
 void session_over_a_shared_name(::fixy::TestRunnerCtx const& test) {
     using Shared = s::Select<s::Named<Ends>, s::Named<Ends>>;
-    auto [left, right] = s::mint_test_channel<Shared>(test, LeftWire{}, RightWire{});
+    auto [left, right] =
+        s::mint_test_channel<Shared>(test, LeftWire{}, RightWire{}).expect("the watch has a record for each end");
     auto left_end = std::move(left).select_local<0>(test);
     auto right_end = std::move(right).pick_local<0>(test);
     static_cast<void>(std::move(left_end).close());
@@ -324,7 +326,8 @@ struct PinnedChoice {
 };
 
 void channel_through_a_pin_and_a_name(::fixy::TestRunnerCtx const& test) {
-    auto [left, right] = s::mint_test_channel<s::Named<PinnedChoice>>(test, LeftWire{}, RightWire{});
+    auto [left, right] = s::mint_test_channel<s::Named<PinnedChoice>>(test, LeftWire{}, RightWire{})
+                             .expect("the watch has a record for each end");
     static_assert(s::is_select_v<typename decltype(left)::protocol>);
     auto left_end = std::move(left).select_local<0>(test);
     auto right_end = std::move(right).pick_local<0>(test);
@@ -332,7 +335,8 @@ void channel_through_a_pin_and_a_name(::fixy::TestRunnerCtx const& test) {
     static_cast<void>(std::move(right_end).close());
 
     auto [pinned_left, pinned_right] =
-        s::mint_test_channel<s::VendorPinned<s::VendorBackend::NV, s::Named<Repeats>>>(test, LeftWire{}, RightWire{});
+        s::mint_test_channel<s::VendorPinned<s::VendorBackend::NV, s::Named<Repeats>>>(test, LeftWire{}, RightWire{})
+            .expect("the watch has a record for each end");
     static_assert(s::is_select_v<typename decltype(pinned_left)::protocol>);
     auto pinned_left_end = std::move(pinned_left).select_local<1>(test);
     auto pinned_right_end = std::move(pinned_right).pick_local<1>(test);

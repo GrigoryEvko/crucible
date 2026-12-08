@@ -59,11 +59,14 @@ static_assert(sizeof(s::SessionHandle<s::End, LeftWire, void, s::check::Enforced
 // into End, so the two marks of the handles at End name each other, and the
 // second rewind takes them.  Each rewound end at Once has a live record.
 void rewind_twice(::fixy::TestRunnerCtx const& test) {
-    auto [left_end, right_end] = s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{});
+    auto [left_end, right_end] =
+        s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{}).expect("the watch has a record for each end");
     auto [left_again, right_again] =
-        s::HandleFactory::rewind_channel<s::End, void>(std::move(left_end), std::move(right_end));
+        s::HandleFactory::rewind_channel<s::End, void>(std::move(left_end), std::move(right_end))
+            .expect("the watch has a record for each end");
     auto [left_head, right_head] =
-        s::HandleFactory::rewind_channel<Once, void>(std::move(left_again), std::move(right_again));
+        s::HandleFactory::rewind_channel<Once, void>(std::move(left_again), std::move(right_again))
+            .expect("the watch has a record for each end");
     const bool is_each_end_live =
         s::watch::is_live(left_head.watch_endpoint()) && s::watch::is_live(right_head.watch_endpoint());
     std::move(left_head).detach(s::detach_reason::TestInstrumentation{});
@@ -78,11 +81,13 @@ void rewind_twice(::fixy::TestRunnerCtx const& test) {
 // it.
 void rewind_ends_in_a_loop(::fixy::TestRunnerCtx const& test) {
     using Repeats = s::Loop<s::Select<s::Send<int, s::Continue>, s::End>>;
-    auto [left_head, right_head] = s::mint_test_channel<Repeats>(test, LeftWire{}, RightWire{});
+    auto [left_head, right_head] =
+        s::mint_test_channel<Repeats>(test, LeftWire{}, RightWire{}).expect("the watch has a record for each end");
     auto left_end = std::move(left_head).select_local<1>(test);
     auto right_end = std::move(right_head).pick_local<1>(test);
     auto [left_again, right_again] =
-        s::HandleFactory::rewind_channel<s::End, void>(std::move(left_end), std::move(right_end));
+        s::HandleFactory::rewind_channel<s::End, void>(std::move(left_end), std::move(right_end))
+            .expect("the watch has a record for each end");
     static_cast<void>(std::move(left_again).close());
     static_cast<void>(std::move(right_again).close());
     pass(test, "  rewind_ends_in_a_loop: PASSED\n");
@@ -95,10 +100,13 @@ void ends_of_two_channels_are_refused(::fixy::TestRunnerCtx const& test) {
     expect_dies(
         test,
         [&test] noexcept {
-            auto [first_left, first_right] = s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{});
-            auto [second_left, second_right] = s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{});
+            auto [first_left, first_right] = s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{})
+                                                 .expect("the watch has a record for each end");
+            auto [second_left, second_right] = s::mint_test_channel<s::End>(test, LeftWire{}, RightWire{})
+                                                   .expect("the watch has a record for each end");
             auto [left_again, right_again] =
-                s::HandleFactory::rewind_channel<s::End, void>(std::move(first_left), std::move(second_right));
+                s::HandleFactory::rewind_channel<s::End, void>(std::move(first_left), std::move(second_right))
+                    .expect("the watch has a record for each end");
             static_cast<void>(std::move(left_again).close());
             static_cast<void>(std::move(right_again).close());
             static_cast<void>(std::move(first_right).close());

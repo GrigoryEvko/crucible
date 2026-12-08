@@ -129,8 +129,10 @@
 //     thread can reach an object, so no check can run there.
 //   - The table has a fixed capacity.  A session minted when it is full
 //     is not tracked, and a thread with no free slot is not either.  The
-//     mint of a test channel and the rewind of a channel end the process
-//     then, because a rewind reads the records of the two ends of a channel.
+//     mint of a test channel and the rewind of a channel give a refusal
+//     with the two Resources then (UntrackedChannel of fixy/session/
+//     Handle.h), because a rewind reads the records of the two ends of a
+//     channel.
 //   - A record holds at most 2^31 - 1 sessions, the generations of a word
 //     of 32 bits (foundation/core/Generation.h).  The end of the last one
 //     retires the record, and a claim then takes another record.  So no key
@@ -858,7 +860,7 @@ struct channel_mark {
 /// True when the two marks are the marks of the two ends of one channel:
 /// each names a record, and each names the record of the other as its peer.
 /// Each end of a channel whose ends can rewind names its record, because the
-/// mint of such a channel refuses a full table (require_records_of_a_channel).
+/// mint of such a channel refuses a full table (has_records_of_a_channel).
 [[nodiscard]] constexpr bool are_ends_of_one_channel(channel_mark first, channel_mark second) noexcept {
     return names_a_record(first.self) && names_a_record(second.self) && first.peer == second.self
         && second.peer == first.self;
@@ -870,23 +872,14 @@ struct channel_mark {
 /// its type, so the rewind reads no mark.
 [[nodiscard]] constexpr bool is_end_of_no_channel(channel_mark mark) noexcept { return !names_a_record(mark.peer); }
 
-namespace detail {
-
-/// Prints why a channel whose ends can rewind found no free record for an
-/// end, and aborts.  src/fixy/session/Watch.cpp holds the body.
-[[noreturn, gnu::cold]] void refuse_untracked_channel() noexcept;
-
-}  // namespace detail
-
-/// Ends the process when the watch gave no record to an end of a channel
-/// whose ends can rewind: a test channel or a rewound channel.  The
-/// precondition of a rewind reads the records of the two ends, so such a
-/// channel never starts untracked.  The table is a resource of the process,
-/// so the test runs on each mint of such a channel.
-inline void require_records_of_a_channel(endpoint_id first, endpoint_id second) noexcept {
-    if (!names_a_record(first) || !names_a_record(second)) [[unlikely]] {
-        detail::refuse_untracked_channel();
-    }
+/// True when the watch gave a record to each end of a channel whose ends can
+/// rewind: a test channel or a rewound channel.  The precondition of a
+/// rewind reads the records of the two ends, so the mint of such a channel
+/// refuses the channel when this is false, and such a channel never starts
+/// untracked.  The table is a resource of the process, so the mint asks on
+/// each mint of such a channel.
+[[nodiscard]] constexpr bool has_records_of_a_channel(endpoint_id first, endpoint_id second) noexcept {
+    return names_a_record(first) && names_a_record(second);
 }
 
 namespace detail {

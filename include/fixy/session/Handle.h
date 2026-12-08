@@ -3237,6 +3237,66 @@ constexpr auto HandleFactory::open_(SessionOpenKey const&, Resource r, HoldSlots
                                                         session);
 }
 
+// The two Resources that an UntrackedChannel gives back, in the order of
+// its ends.  A structured binding gives them out in that order.
+template <typename ResourceA, typename ResourceB>
+struct [[nodiscard]] ChannelResources {
+    ResourceA first;
+    ResourceB second;
+};
+
+// The refusal of a channel whose ends can rewind, when the table of the
+// watch has no free record for one end.  A rewind reads the records of the
+// two ends, so such a channel never starts untracked.  The refusal gives
+// back the two Resources, so it drops none, and it is linear: a caller
+// takes the Resources out of it, or the code does not compile.
+template <typename ResourceA, typename ResourceB>
+    requires std::is_nothrow_move_constructible_v<ResourceA> && std::is_nothrow_move_constructible_v<ResourceB>
+class [[nodiscard]][[= ::foundation::linear::linear{}]] UntrackedChannel final {
+public:
+    constexpr UntrackedChannel(ResourceA&& first, ResourceB&& second) noexcept
+        : first_{std::forward<ResourceA>(first)}, second_{std::forward<ResourceB>(second)} {}
+
+    UntrackedChannel(UntrackedChannel const&) = delete("a refusal gives back its two Resources one time");
+    UntrackedChannel& operator=(UntrackedChannel const&) = delete("a refusal gives back its two Resources one time");
+    constexpr UntrackedChannel(UntrackedChannel&&) noexcept = default;
+    UntrackedChannel& operator=(UntrackedChannel&&) = delete("a refusal moves only into a new refusal");
+    constexpr ~UntrackedChannel() = default;
+
+    // The two Resources, out of a refusal that the caller gives up.
+    [[nodiscard]] constexpr ChannelResources<ResourceA, ResourceB> take_resources() && noexcept {
+        return {std::forward<ResourceA>(first_), std::forward<ResourceB>(second_)};
+    }
+
+private:
+    ResourceA first_;
+    ResourceB second_;
+    // The seal makes the refusal not trivially copyable, which the shape of a
+    // linear class asks for (foundation/Linear.h), also when a Resource is a
+    // reference that no assignment can move.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+namespace detail {
+
+// The two linked records of a channel, one for each end, or none.
+struct channel_records {
+    watch::endpoint_id self = watch::endpoint_id::none;
+    watch::endpoint_id peer = watch::endpoint_id::none;
+};
+
+// Releases the records of a channel that the caller gives up, in a fixed
+// order: the record of self, then the record of the peer.  A claim on a full
+// table gives one end no record, and the release of a key that names no
+// record does nothing, so a partial claim releases the one record that it
+// took.
+inline void release_channel_records(channel_records records) noexcept {
+    watch::release(records.self);
+    watch::release(records.peer);
+}
+
+}  // namespace detail
+
 // The gate refuses each end of a channel by the brand in its type, so the
 // rewind reads no mark of the watch.
 template <typename R, typename LoopCtx, typename Resource, typename EndLoopCtx, AbandonmentPolicy Policy>
@@ -3254,18 +3314,20 @@ constexpr auto HandleFactory::rewind(
 // of one channel name each other (watch::are_ends_of_one_channel), and two
 // ends of two channels do not.  The gate refuses an end of no channel by its
 // type, and two channels of one mint site have one type, so this compare of
-// two instances stays.  The mint of a test channel
-// and this rewind end the process on a full table of the watch, so each end
-// of a channel that reaches this door names its record.  A policy that keeps
-// no record links no record, and it has no mark to read.  A constant
-// evaluation claims no record, so it has no mark either.
+// two instances stays.  The mint of a test channel and this rewind give an
+// UntrackedChannel on a full table of the watch, so each end of a channel
+// that reaches this door names its record.  A policy that keeps no record
+// links no record, and it has no mark to read.  A constant evaluation claims
+// no record, so it has no mark either.
 //
 // Each end rewinds to its position on a record of its own, which names the
 // calling thread as its holder.  The gate gives the two Resources one
 // priority, so the two records have the priority of one channel.  The link
 // makes them its two ends before either end steps, so a position at End
 // keeps the mark of the channel too.  Each new end carries the brand of an
-// end of a channel that one caller holds around its loop context.
+// end of a channel that one caller holds around its loop context.  When the
+// table has no record for one end, the rewind releases the record that it
+// took and gives back the two Resources of the closed ends.
 template <typename R, typename LoopCtx, typename Resource, typename PeerResource, typename EndLoopCtx,
           typename PeerEndLoopCtx, AbandonmentPolicy Policy>
     requires RewindableChannelTo<R, LoopCtx, EndLoopCtx, PeerEndLoopCtx, Resource, PeerResource>
@@ -3282,31 +3344,36 @@ constexpr auto HandleFactory::rewind_channel(
     using PeerR = dual_of_t<R>;
     using EndLoop = detail::brand_ctx_t<detail::channel_end_brand, LoopCtx>;
     using PeerEndLoop = detail::brand_ctx_t<detail::channel_end_brand, detail::dual_loop_ctx_t<LoopCtx>>;
+    using NoSlots = HoldSlots<::foundation::permissions::EmptyPermSet>;
+    using Rewound = decltype(step_<R, Resource, EndLoop, Policy, ::foundation::permissions::EmptyPermSet>(
+        std::declval<Resource>(), NoSlots{}, std::declval<detail::step_origin>()));
+    using PeerRewound =
+        decltype(step_<PeerR, PeerResource, PeerEndLoop, Policy, ::foundation::permissions::EmptyPermSet>(
+            std::declval<PeerResource>(), NoSlots{}, std::declval<detail::step_origin>()));
+    using Opened =
+        ::foundation::core::Result<RewoundChannel<Rewound, PeerRewound>, UntrackedChannel<Resource, PeerResource>>;
     Resource resource = std::move(at_end).close();
     PeerResource peer_resource = std::move(peer_at_end).close();
     const watch::session_ref session = claim_<R, Resource, Policy>(site);
     const watch::session_ref peer_session = claim_<PeerR, PeerResource, Policy>(site);
     if !consteval {
         if constexpr (Policy::checks_abandonment) {
-            watch::require_records_of_a_channel(session.endpoint, peer_session.endpoint);
+            if (!watch::has_records_of_a_channel(session.endpoint, peer_session.endpoint)) [[unlikely]] {
+                detail::release_channel_records({session.endpoint, peer_session.endpoint});
+                return Opened{::foundation::core::err(UntrackedChannel<Resource, PeerResource>{
+                    std::forward<Resource>(resource), std::forward<PeerResource>(peer_resource)})};
+            }
         }
         watch::link(session.endpoint, peer_session.endpoint);
     }
-    using NoSlots = HoldSlots<::foundation::permissions::EmptyPermSet>;
     auto rewound = step_<R, Resource, EndLoop, Policy, ::foundation::permissions::EmptyPermSet>(
         std::forward<Resource>(resource), NoSlots{}, detail::step_origin{session, site.handle_site()});
     auto peer_rewound = step_<PeerR, PeerResource, PeerEndLoop, Policy, ::foundation::permissions::EmptyPermSet>(
         std::forward<PeerResource>(peer_resource), NoSlots{}, detail::step_origin{peer_session, site.handle_site()});
-    return RewoundChannel<decltype(rewound), decltype(peer_rewound)>{std::move(rewound), std::move(peer_rewound)};
+    return Opened{RewoundChannel<Rewound, PeerRewound>{std::move(rewound), std::move(peer_rewound)}};
 }
 
 namespace detail {
-
-// The two linked records of a channel, one for each end, or none.
-struct channel_records {
-    watch::endpoint_id self = watch::endpoint_id::none;
-    watch::endpoint_id peer = watch::endpoint_id::none;
-};
 
 // Claims the two linked records of a channel, one for each end, with the
 // one priority of the channel.  The thread that claims them does not hold
@@ -3601,8 +3668,7 @@ public:
                     return Forked{std::move(back)};
                 },
                 [records](::fixy::concurrent::RefusedFork<Parent, Brand> refusal) noexcept {
-                    watch::release(records.self);
-                    watch::release(records.peer);
+                    detail::release_channel_records(records);
                     return Forked{::foundation::core::err(std::move(refusal))};
                 });
     }
@@ -3613,26 +3679,34 @@ public:
         requires CtxFitsTestEnds<Ctx, Proto, ResourceA, ResourceB>
     [[nodiscard]] static constexpr auto open_test_channel(Ctx const&, ResourceA resource_a, ResourceB resource_b,
                                                           MintSite site) noexcept {
+        // Each end carries the brand of an end of a channel that one caller
+        // holds, so a rewind of one end alone does not compile.
+        using EndLoop = detail::brand_ctx_t<detail::channel_end_brand>;
+        using Self = detail::first_handle_t<Proto, ResourceA, Policy, ::foundation::permissions::EmptyPermSet, EndLoop>;
+        using Peer = detail::first_handle_t<dual_of_t<Proto>, ResourceB, Policy,
+                                            ::foundation::permissions::EmptyPermSet, EndLoop>;
+        using Opened = ::foundation::core::Result<TestChannelEnds<Self, Peer>, UntrackedChannel<ResourceA, ResourceB>>;
         detail::channel_records records{};
         if !consteval {
             records = detail::claim_channel_<Proto, dual_of_t<Proto>, Policy, session_priority(^^ResourceA)>(site);
             // The two ends of a test channel can rewind together, and that
-            // rewind reads the records of the two ends, so a full table ends
-            // the process here.
+            // rewind reads the records of the two ends, so a full table gives
+            // the refusal here, with the two Resources.
             if constexpr (Policy::checks_abandonment) {
-                watch::require_records_of_a_channel(records.self, records.peer);
+                if (!watch::has_records_of_a_channel(records.self, records.peer)) [[unlikely]] {
+                    detail::release_channel_records(records);
+                    return Opened{::foundation::core::err(UntrackedChannel<ResourceA, ResourceB>{
+                        std::forward<ResourceA>(resource_a), std::forward<ResourceB>(resource_b)})};
+                }
             }
         }
-        // Each end carries the brand of an end of a channel that one caller
-        // holds, so a rewind of one end alone does not compile.
-        using EndLoop = detail::brand_ctx_t<detail::channel_end_brand>;
         auto self =
             open_end_<Proto, dual_of_t<Proto>, ResourceA, ResourceB, Policy, ::foundation::permissions::EmptyPermSet,
                       EndLoop>(std::forward<ResourceA>(resource_a), no_slots_{}, site, records.self);
         auto peer =
             open_end_<dual_of_t<Proto>, Proto, ResourceB, ResourceA, Policy, ::foundation::permissions::EmptyPermSet,
                       EndLoop>(std::forward<ResourceB>(resource_b), no_slots_{}, site, records.peer);
-        return TestChannelEnds<decltype(self), decltype(peer)>{std::move(self), std::move(peer)};
+        return Opened{TestChannelEnds<Self, Peer>{std::move(self), std::move(peer)}};
     }
 };
 

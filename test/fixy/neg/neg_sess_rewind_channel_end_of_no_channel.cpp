@@ -28,7 +28,8 @@ int main() {
     namespace s = ::fixy::session;
     using namespace neg_sess_rewind_channel_end_of_no_channel_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto [left_end, right_end] = s::mint_test_channel<s::End>(ctx, LeftWire{}, RightWire{});
+    auto [left_end, right_end] =
+        s::mint_test_channel<s::End>(ctx, LeftWire{}, RightWire{}).expect("the watch has a record for each end");
     auto alone = s::mint_session<s::End>(ctx, RightWire{});
     auto rewound = s::HandleFactory::rewind_channel<s::End, void>(std::move(left_end), std::move(alone));
     static_cast<void>(rewound);

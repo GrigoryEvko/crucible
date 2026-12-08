@@ -695,9 +695,11 @@ template <Receive How>
     Pipe pipe{};
     const ::fixy::TestRunnerCtx ctx{eff::testing::test()};
     auto [left_end, right_end] = s::mint_test_channel<s::End>(ctx, LeftEnd{::fixy::some(::fixy::to(pipe))},
-                                                              RightEnd{::fixy::some(::fixy::to(pipe))});
+                                                              RightEnd{::fixy::some(::fixy::to(pipe))})
+                                     .expect("the watch has a record for each end");
     auto [left_again, right_again] =
-        s::HandleFactory::rewind_channel<LeftProto, void>(std::move(left_end), std::move(right_end));
+        s::HandleFactory::rewind_channel<LeftProto, void>(std::move(left_end), std::move(right_end))
+            .expect("the watch has a record for each end");
     auto right_done = std::move(right_again).send(Ping{1}, [](RightEnd&, Ping&) noexcept { return false; });
     std::move(right_done).detach(s::detach_reason::TestInstrumentation{});
     std::move(left_again).detach(s::detach_reason::TestInstrumentation{});

@@ -2961,6 +2961,12 @@ fixy_neg_compile_test(neg_sess_rewind_end_of_a_test_channel
 fixy_neg_compile_test(neg_sess_rewind_end_of_a_rewound_channel
   "no matching function for call to .fixy::session::HandleFactory::rewind<neg_sess_rewind_end_of_a_rewound_channel_types::Once, void>"
   "satisfaction of .carries_brand<EndLoopCtx, void>. .with EndLoopCtx = fixy::session::detail::LoopFrame<void, void, fixy::session::detail::channel_end_brand>.")
+# The refusal of a test channel on a full table gives back the two
+# Resources.  The refusal and its Resources are [[nodiscard]], so an arm that
+# discards the Resources does not compile.
+fixy_neg_compile_test(neg_sess_untracked_channel_dropped
+  "ignoring return value of"
+  "fixy::session::UntrackedChannel<ResourceA, ResourceB>::take_resources")
 fixy_neg_compile_test(neg_sess_rewind_channel_end_of_no_channel
   "no matching function for call to .fixy::session::HandleFactory::rewind_channel<fixy::session::End, void>"
   "satisfaction of .carries_brand<EndLoopCtx, fixy::session::detail::channel_end_brand>. .with EndLoopCtx = void.")

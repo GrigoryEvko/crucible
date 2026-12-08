@@ -34,7 +34,8 @@ using Choice = s::Select<s::Send<int, s::End>, s::End>;
 int main() {
     Pipe pipe{};
     const ::foundation::effects::detail::ctx_witnesses::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto [self_head, peer_head] = s::mint_test_channel<Choice>(ctx, SelfEnd{&pipe}, PeerEnd{&pipe});
+    auto [self_head, peer_head] =
+        s::mint_test_channel<Choice>(ctx, SelfEnd{&pipe}, PeerEnd{&pipe}).expect("the watch has a record for each end");
     std::move(self_head).select<1>(s::no_label);
     std::move(peer_head).detach(s::detach_reason::TestInstrumentation{});
     return 0;

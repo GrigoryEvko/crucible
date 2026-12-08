@@ -160,7 +160,9 @@ void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<P
 // two sides on one thread.  The context gate, CtxFitsTestChannel of
 // fixy/session/Admission.h, admits only a context that holds the Test
 // capability.  The mint and its door state one gate, CtxFitsTestEnds of
-// fixy/session/Handle.h.
+// fixy/session/Handle.h.  The mint gives a Result: the two ends, or an
+// UntrackedChannel with the two Resources when the table of the watch has
+// no free record for an end.
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename ResourceA,
           typename ResourceB>
     requires CtxFitsTestEnds<Ctx, Proto, ResourceA, ResourceB>

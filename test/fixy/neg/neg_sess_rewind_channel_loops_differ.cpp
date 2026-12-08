@@ -29,9 +29,11 @@ int main() {
     namespace s = ::fixy::session;
     using namespace neg_sess_rewind_channel_loops_differ_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto [loop_head, loop_peer] = s::mint_test_channel<Repeats>(ctx, LoopWire{}, LoopWire{});
+    auto [loop_head, loop_peer] =
+        s::mint_test_channel<Repeats>(ctx, LoopWire{}, LoopWire{}).expect("the watch has a record for each end");
     auto in_loop = std::move(loop_head).select_local<1>(ctx);
-    auto [in_no_loop, plain_peer] = s::mint_test_channel<s::End>(ctx, PlainWire{}, PlainWire{});
+    auto [in_no_loop, plain_peer] =
+        s::mint_test_channel<s::End>(ctx, PlainWire{}, PlainWire{}).expect("the watch has a record for each end");
     auto rewound = s::HandleFactory::rewind_channel<s::End, void>(std::move(in_loop), std::move(in_no_loop));
     static_cast<void>(rewound);
     return 0;

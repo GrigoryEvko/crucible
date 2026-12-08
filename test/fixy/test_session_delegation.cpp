@@ -214,7 +214,8 @@ static_assert(!s::PermissionFlowCloses<s::Recv<CarriesRegion, s::End>, fp::PermS
     const std::uint32_t live_before = s::watch::live_count();
     Slot slot{};
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    auto [sender, recipient] = s::mint_test_channel<Outer>(ctx, SenderEnd{&slot}, RecipientEnd{&slot});
+    auto [sender, recipient] = s::mint_test_channel<Outer>(ctx, SenderEnd{&slot}, RecipientEnd{&slot})
+                                   .expect("the watch has a record for each end");
 
     auto inner = s::mint_session<Inner>(ctx, Wire{});
     Carried carried = s::mint_delegated_session(std::move(inner));
@@ -347,7 +348,8 @@ template <class Brand>
     SlotOf<Parcel> slot{};
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto [sender, recipient] =
-        s::mint_test_channel<HandsRegion<Brand>>(ctx, SenderEndOf<Parcel>{&slot}, RecipientEndOf<Parcel>{&slot});
+        s::mint_test_channel<HandsRegion<Brand>>(ctx, SenderEndOf<Parcel>{&slot}, RecipientEndOf<Parcel>{&slot})
+            .expect("the watch has a record for each end");
     static_assert(std::is_same_v<typename decltype(sender)::perm_set, fp::EmptyPermSet>);
     auto inner =
         s::mint_permissioned_session<SendsRegion<Brand>>(ctx, Wire{}, s::mint_permission_hold(std::move(root)));

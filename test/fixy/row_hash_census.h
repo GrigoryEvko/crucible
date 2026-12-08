@@ -1886,6 +1886,12 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::TestChannelEnds,
      "the two ends of a test channel, taken apart at once by a structured binding of the test: each handle in it "
      "folds on its own"},
+    {^^::fixy::session::UntrackedChannel,
+     "the refusal of a channel that the watch cannot track: the two Resources back, a value that the caller takes "
+     "and never a kernel signature argument"},
+    {^^::fixy::session::ChannelResources,
+     "the two Resources of a refused channel, taken apart at once by a structured binding of the caller: each "
+     "Resource in it folds on its own"},
     {^^::fixy::session::Stopped,
      "an arm of the result of a receive with a stop test, taken apart at once by its caller: the handle in it folds "
      "on its own"},
