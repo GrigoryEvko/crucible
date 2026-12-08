@@ -204,7 +204,16 @@ void expect_each_mode_refuses(fixy::TextView text, Errno of_creating = Errno::ef
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<ReadWrite>(kTest, root, name)) == of_creating);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteExclusive>(kTest, root, name)) == Errno::eexist);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_truncate_file_at(kTest, root, name)) == of_creating);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_append_file_at(kTest, root, name)) == of_creating);
+    bool const is_log_refused = fs::mint_durable_log_at(kTest, root, name)
+                                    .match(
+                                        [](fs::DurableLog log) {
+                                            fs::close_log(kTest, std::move(log));
+                                            return false;
+                                        },
+                                        [of_creating](fs::DurableFault fault) {
+                                            return fault.step == fs::DurableStep::open && fault.error == of_creating;
+                                        });
+    CRUCIBLE_TEST_ASSERT(kTest, is_log_refused);
     CRUCIBLE_TEST_ASSERT(kTest, count_descriptors() == before && "a refusal closes the number of its open");
 }
 

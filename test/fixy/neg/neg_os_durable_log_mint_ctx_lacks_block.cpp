@@ -1,6 +1,6 @@
-// mint_durable_append_file_at carries its own requires-clause over the three
-// atoms it fixes, so a context without Block is refused at this signature
-// rather than one layer down inside mint_file_at.
+// mint_durable_log_at opens a file and syncs its directory, and each of the
+// two can park the caller on the disk.  So a context without Block is
+// refused at the requires-clause of the mint.
 
 #include <fixy/os/Fs.h>
 
@@ -15,6 +15,6 @@ using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effec
 int main() {
     IoOnlyCtx ctx{eff::testing::init()};
     fs::DirectoryHandle const dir{};
-    [[maybe_unused]] auto r = fs::mint_durable_append_file_at(ctx, dir.ref(), "fixy-neg-fs");
+    [[maybe_unused]] auto r = fs::mint_durable_log_at(ctx, dir.ref(), "fixy-neg-fs");
     return 0;
 }

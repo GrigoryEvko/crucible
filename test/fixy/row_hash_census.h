@@ -2193,6 +2193,7 @@ inline constexpr StatedZero kZeros[] = {
      "never a value in a signature"},
     {^^::fixy::fs::DurableFile, kDescriptor},
     {^^::fixy::fs::DurableFault, kPayload},
+    {^^::fixy::fs::DurableLog, kDescriptor},
     {^^::fixy::numa::PageNodeCensus, kPayload},
     {^^::fixy::NumaNodeMask, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},

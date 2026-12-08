@@ -274,7 +274,7 @@ that the axis does not apply to the row.
 | `mint_clock_reader` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 8 |
 | `mint_duplicate` | `include/fixy/os/Handle.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_durable_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
-| `mint_durable_log_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 0 ⚠ |
+| `mint_durable_log_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_empty_ptp_clock_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_file_copy` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
@@ -456,4 +456,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 84 | 47 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 208 | 72 | 132 | 4 | 0 | 2 |
+| substrate (`include/foundation/`, `include/fixy/`) | 208 | 72 | 132 | 4 | 0 | 1 |

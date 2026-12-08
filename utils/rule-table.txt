@@ -1537,6 +1537,10 @@ witness <fixy/os/Fs.h> deleted | fixy::fs::TemporaryDirectoryDoor | fixy::fs::Te
 # of the durable file build one: a forger with a descriptor gets no file in
 # the state Synced, which a commit takes.
 witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename> | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DirectoryHandle>(), foundation::core::none}
+# A durable log holds the identity that the poison set of the process keys
+# on, so only its mint builds one: a forger with a descriptor and an identity
+# of its own would append to a poisoned file.
+witness <fixy/os/Fs.h> private | fixy::fs::DurableLog | fixy::fs::DurableLog{forge::rvalue<fixy::fs::FileOf<fixy::atom::fs::mode<fixy::fs::open_mode::WriteAppend>>>(), fixy::fs::detail::FileIdentity{}}
 witness <fixy/os/Socket.h> deleted | fixy::net::SocketDoor | fixy::net::SocketDoor{}
 witness <fixy/os/Time.h> deleted | fixy::time::PtpDeviceDoor | fixy::time::PtpDeviceDoor{}
 witness <fixy/os/PerfEvent.h> deleted | fixy::perf::PerfEventDoor | fixy::perf::PerfEventDoor{}

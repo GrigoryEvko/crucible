@@ -19,8 +19,8 @@
 // line whose order is MAX_COMMIT_ORDER.  A commit that passes is the head of a
 // reopen, because the store loads each line that it writes.
 //
-// The index lines go through the append door of the store itself,
-// mint_durable_append_file_at of fixy/os/Fs.h.
+// The index lines go through the append door of the store itself: the
+// durable log of fixy/os/Fs.h.
 
 #include "../harness.h"
 #include "region.h"
@@ -72,13 +72,12 @@ using HexName = ::foundation::os::PathText<16>;
 // attacker does.
 template <class Bytes>
 inline void append_store_file(::fixy::CText path, Bytes const& bytes) noexcept {
-    ::fixy::fs::mint_durable_append_file_at(kHarnessCtx, scratch_dir().ref(), path)
-        .match(
-            [&bytes](auto opened) noexcept {
-                auto const file = std::move(opened).consume();
-                static_cast<void>(::fixy::fs::write_full(kHarnessCtx, file.ref(), bytes));
-            },
-            [](::foundation::os::Errno) noexcept {});
+    ::fixy::fs::mint_durable_log_at(kHarnessCtx, scratch_dir().ref(), path)
+        .and_then([&bytes](::fixy::fs::DurableLog log) noexcept {
+            return ::fixy::fs::append(kHarnessCtx, std::move(log), bytes);
+        })
+        .match([](::fixy::fs::DurableLog log) noexcept { ::fixy::fs::close_log(kHarnessCtx, std::move(log)); },
+               [](::fixy::fs::DurableFault) noexcept {});
 }
 
 // Byte offsets of the step and the session in a 72-byte event record.

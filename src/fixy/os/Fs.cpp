@@ -618,6 +618,71 @@ UnitResult take_rename_fault_() noexcept { return take_commit_fault_(CommitFault
 
 UnitResult take_sync_fault_() noexcept { return take_commit_fault_(CommitFaultStep::sync); }
 
+core::Result<FileIdentity, os::Errno> file_identity_(os::OpenNumber number) noexcept {
+    int const descriptor = number.raw();
+    ::stat status{};
+    return os::result_of(os::raw_syscall(os::Syscall::fstat, descriptor, static_cast<void const*>(&status)))
+        .map([&status](std::uint64_t) noexcept {
+            return FileIdentity{.device = status.st_dev, .inode = status.st_ino};
+        });
+}
+
+// One file of the poison set.  The writer stores the device and the inode,
+// and then the mark, each with release order.  A reader that loads the mark
+// with acquire order then reads the two numbers of the writer.  The mark is a
+// word of 64 bits, so the slot holds no padding.
+struct PoisonedLog {
+    core::Atomic<std::uint64_t> device{std::uint64_t{0}};
+    core::Atomic<std::uint64_t> inode{std::uint64_t{0}};
+    core::Atomic<std::uint64_t> is_marked{std::uint64_t{0}};
+};
+
+// The poison set of the durable logs of the process.  A file goes in after a
+// failed sync of a log, and it never leaves.  The set holds no pointer and
+// gives no order to a caller: a query only asks if one file is in it.
+struct PoisonSet {
+    // The count of the slots that a poison claimed, which can pass the count
+    // of the slots.
+    core::Atomic<std::uint32_t> claimed{std::uint32_t{0}};
+    // One when a poison found no free slot: each file is then poisoned.
+    core::Atomic<std::uint32_t> is_full{std::uint32_t{0}};
+    PoisonedLog logs[kPoisonedLogs]{};
+};
+
+// The poison set of the process.  A failed sync in one store poisons the file
+// for each store of the process, also across shared libraries.
+CRUCIBLE_PROCESS_WIDE inline constinit PoisonSet poisoned_logs{};
+
+void poison_log_(FileIdentity identity) noexcept {
+    if (is_log_poisoned_(identity)) return;
+    std::uint32_t const slot = poisoned_logs.claimed.fetch_add_acq_rel(1);
+    if (slot >= kPoisonedLogs) {
+        poisoned_logs.is_full.store_release(1);
+        return;
+    }
+    std::uint32_t index = 0;
+    for (PoisonedLog& log : poisoned_logs.logs) {
+        if (index == slot) {
+            log.device.store_release(identity.device);
+            log.inode.store_release(identity.inode);
+            log.is_marked.store_release(1);
+            return;
+        }
+        ++index;
+    }
+}
+
+bool is_log_poisoned_(FileIdentity identity) noexcept {
+    if (poisoned_logs.is_full.load_acquire() != 0) return true;
+    for (PoisonedLog const& log : poisoned_logs.logs) {
+        if (log.is_marked.load_acquire() != 0 && log.device.load_acquire() == identity.device
+            && log.inode.load_acquire() == identity.inode) {
+            return true;
+        }
+    }
+    return false;
+}
+
 UnitResult write_full_test_(os::OpenNumber number, void const* first, std::size_t count,
                             ::fixy::os::detail::PipeSignal signal) noexcept {
     int const descriptor = number.raw();

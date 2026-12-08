@@ -1,6 +1,7 @@
-// mint_durable_append_file_at opens its name beneath a directory, so the
-// borrow of the directory holds the rights of the open.  A borrow with the
-// sync right alone is refused at the requires-clause.
+// mint_durable_log_at opens or makes its file beneath a directory, and syncs
+// the directory.  So the borrow of the directory holds the rights of the open,
+// of the make and of the sync.  A borrow with the sync right alone is refused
+// at the requires-clause.
 
 #include <fixy/os/Fs.h>
 
@@ -17,6 +18,6 @@ int main() {
     IoBlockCtx ctx{eff::testing::test()};
     fs::DirectoryHandle const dir{};
     [[maybe_unused]] auto r =
-        fs::mint_durable_append_file_at(ctx, dir.ref().restrict<fixy::os::RightSet::sync>(), "fixy-neg-fs");
+        fs::mint_durable_log_at(ctx, dir.ref().restrict<fixy::os::RightSet::sync>(), "fixy-neg-fs");
     return 0;
 }

@@ -1302,6 +1302,11 @@
       "constructor": "(?<!~)\\bDurableFile\\("
     },
     {
+      "name": "neg_witness_fs_durablelog_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bDurableLog\\("
+    },
+    {
       "name": "neg_witness_fs_filedoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bFileDoor\\("
@@ -3518,6 +3523,10 @@
     },
     {
       "type": "fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>",
+      "header": "fixy/os/Fs.h"
+    },
+    {
+      "type": "fixy::fs::DurableLog",
       "header": "fixy/os/Fs.h"
     },
     {

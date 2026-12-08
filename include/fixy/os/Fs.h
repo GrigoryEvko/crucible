@@ -432,6 +432,31 @@ take_rename_fault_() noexcept;
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 link_beneath_(::foundation::os::OpenNumber descriptor, int directory, ::foundation::core::CText name) noexcept;
 
+// The identity of a file: the number of its device and the number of its
+// inode.  Each path and each descriptor of one file give the same identity.
+struct FileIdentity {
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+};
+
+// The identity of the file of descriptor (fstat).
+[[nodiscard]] ::foundation::core::Result<FileIdentity, ::foundation::os::Errno>
+file_identity_(::foundation::os::OpenNumber descriptor) noexcept;
+
+// Puts identity in the poison set of the process (the durable log).  The set
+// holds a bounded count of files.  When it is full, it poisons each file, so
+// a log never leaves the set.
+void poison_log_(FileIdentity identity) noexcept;
+
+// True when identity is in the poison set of the process, or when the set is
+// full (the durable log).  Complexity: linear in the count of the poisoned
+// files, at most kPoisonedLogs.
+[[nodiscard]] bool is_log_poisoned_(FileIdentity identity) noexcept;
+
+// The count of the files that the poison set holds before it poisons each
+// file.
+inline constexpr std::uint32_t kPoisonedLogs = 64;
+
 // Full transfers
 //   The loops of read_full_ and write_full_.  The step moves at most remaining
 //   bytes at offset, and gives the count that the kernel moved or the error of
@@ -2101,7 +2126,9 @@ concept DurableState = std::is_same_v<State, durable_state::Open> || std::is_sam
 template <class State>
 concept DurableWritable = std::is_same_v<State, durable_state::Open> || std::is_same_v<State, durable_state::Written>;
 
-// The step of a durable file that gave an error.
+// The step of a durable file or of a durable log that gave an error.  cut is
+// the cut of a log, and poisoned is the refusal of the file of a log that a
+// failed sync of the process poisoned (the durable log).
 enum class DurableStep : std::uint8_t {
     open,
     write,
@@ -2109,6 +2136,8 @@ enum class DurableStep : std::uint8_t {
     link,
     rename,
     directory_sync,
+    cut,
+    poisoned,
 };
 
 // The end of a durable file that a step refused: the step and the errno of
@@ -2489,6 +2518,298 @@ inline void abandon(Ctx const&, DurableFile<State, Commit>&& file) noexcept {
     static_cast<void>(detail::DurableFileDoor::end_(std::move(file), DurableFault{}));
 }
 
+// Durable log
+//   A durable log is a file that grows only at its end, one record at a time,
+//   and a record is on the disk when its append gives the log back:
+//
+//     mint_durable_log_at(ctx, dir, name)      DurableLog
+//     log_size(ctx, log)                       FileOffset
+//     cut_log(ctx, log, size)                  DurableLog
+//     append(ctx, log, record)                 DurableLog
+//     close_log(ctx, log)
+//
+//   The mint opens or makes the file name under dir for appends, and syncs
+//   dir, so the entry of the log is on the disk before its first record.  An
+//   append is one write with O_APPEND and one fdatasync.  A failed write cuts
+//   the file back to its size before the write, and syncs the cut.  The cut
+//   of a torn last record is the work of the caller, which knows the form of a
+//   record: log_size gives the size, and cut_log cuts and syncs.
+//
+//   A failed sync poisons the file of the log for the process.  Linux marks
+//   the pages of a failed writeback clean, so a sync on a new descriptor of
+//   the file gives zero while the bytes are not on the disk.  A reader of the
+//   process would then take a record as durable that is not.  So the process
+//   keeps the identity of the file, its device and its inode, in a set of the
+//   process.  The mint, each append and each cut of that file then give the
+//   step poisoned, in each store and each thread of the process.  The key is
+//   the file and not its path, so a second path to the file gets the same
+//   refusal.  check_durable_log_at tells a reader if the file at a name is
+//   poisoned.
+//
+//   DurableLog is linear.  A door that gives a DurableFault closes the file,
+//   so no step runs again on its descriptor.  A context of the test source
+//   takes the sync fault of a test before each sync of a log.
+
+// The gate of a durable log under a directory with the rights Held: the open
+// or the make of the file of the log, and the sync of the directory.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsDurableLogAt = CtxFitsFileMintAt<Ctx, Held, ::fixy::atom::fs::mode<open_mode::WriteAppend>>
+                           && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
+                                                                | ::fixy::os::RightSet::sync>;
+
+namespace detail {
+class DurableLogDoor;
+}  // namespace detail
+
+// An open durable log (the durable log).  Only the doors of the durable log
+// make one.
+class [[nodiscard]][[= ::foundation::linear::linear{}]] DurableLog final {
+public:
+    DurableLog(DurableLog const&) = delete("a durable log is the one writer of its descriptor: a copy would let two "
+                                           "doors append to it or sync it");
+    DurableLog& operator=(DurableLog const&) = delete("a durable log is the one writer of its descriptor");
+    DurableLog(DurableLog&&) noexcept = default;
+    DurableLog& operator=(DurableLog&&) = delete("an assignment over a durable log would drop the log that it holds: "
+                                                 "give the log to a door of the durable log");
+    ~DurableLog() = default;
+
+private:
+    friend class detail::DurableLogDoor;
+
+    // The file of the appends.
+    using AppendFile = FileOf<::fixy::atom::fs::mode<open_mode::WriteAppend>>;
+
+    DurableLog(AppendFile&& file, detail::FileIdentity identity) noexcept
+        : file_{std::move(file)}, identity_{identity} {}
+
+    AppendFile file_{};
+    // The key of the file in the poison set of the process.
+    detail::FileIdentity identity_{};
+};
+
+namespace detail {
+
+// The doors of the durable log.  Each door takes the log by an rvalue, and it
+// gives the log back or ends it at close_.
+class DurableLogDoor final : ::foundation::NoObject<DurableLogDoor> {
+public:
+    // The open of the mint of a durable log at name under dir.
+    template <class Ctx, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
+    open_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, FileMode perms) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        using Opened = core::Result<DurableLog, DurableFault>;
+        using AppendMode = ::fixy::atom::fs::mode<open_mode::WriteAppend>;
+        Opened opened =
+            mint_file_at<AppendMode>(ctx, dir, name, perms)
+                .match(
+                    [](Linear<DurableLog::AppendFile> file) noexcept -> Opened {
+                        return log_of_(std::move(file).consume());
+                    },
+                    [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
+        return std::move(opened).and_then([&ctx, dir](DurableLog log) noexcept -> Opened {
+            core::Result<core::Unit, Errno> const synced = sync<sync_op::FsyncParentDir>(ctx, dir);
+            if (synced.is_err()) {
+                return core::err(close_(std::move(log),
+                                        DurableFault{DurableStep::directory_sync, synced.err().value_or(Errno::eio)}));
+            }
+            return log;
+        });
+    }
+
+    // The size of the file of log.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
+    size_(Ctx const& ctx, DurableLog const& log) noexcept {
+        return file_size(ctx, log.file_.ref());
+    }
+
+    // The cut of the file of log to size, and its sync.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault> cut_(Ctx const& ctx, DurableLog&& log,
+                                                                                   FileOffset size) noexcept {
+        using ::foundation::os::Errno;
+        DurableLog held{std::move(log)};
+        if (is_log_poisoned_(held.identity_)) {
+            return ::foundation::core::err(close_(std::move(held), DurableFault{DurableStep::poisoned, Errno::eio}));
+        }
+        ::foundation::core::Result<::foundation::core::Unit, Errno> cut = set_file_size(ctx, held.file_.ref(), size);
+        if (cut.is_ok()) cut = sync_<Ctx>(held);
+        if (cut.is_err()) {
+            return ::foundation::core::err(
+                close_(std::move(held), DurableFault{DurableStep::cut, cut.err().value_or(Errno::eio)}));
+        }
+        return held;
+    }
+
+    // The append of bytes, a View of bytes or a TextView, to log.  A failed
+    // write cuts the file to its size before the write.
+    template <class Ctx, class Bytes>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault> append_(Ctx const& ctx, DurableLog&& log,
+                                                                                      Bytes bytes) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        DurableLog held{std::move(log)};
+        if (is_log_poisoned_(held.identity_)) {
+            return core::err(close_(std::move(held), DurableFault{DurableStep::poisoned, Errno::eio}));
+        }
+        core::Result<FileOffset, Errno> before = file_size(ctx, held.file_.ref());
+        if (before.is_err()) {
+            return core::err(
+                close_(std::move(held), DurableFault{DurableStep::write, before.err().value_or(Errno::eio)}));
+        }
+        FileOffset const whole = std::move(before).value_or(FileOffset{0});
+        core::Result<core::Unit, Errno> const written = ::fixy::fs::write_full(ctx, held.file_.ref(), bytes);
+        if (written.is_err()) {
+            // The cut removes a part of the record that the write left.  Its
+            // sync is the first sync after the write, so a success holds.
+            if (set_file_size(ctx, held.file_.ref(), whole).is_ok()) {
+                static_cast<void>(sync_<Ctx>(held).is_ok());
+            }
+            return core::err(
+                close_(std::move(held), DurableFault{DurableStep::write, written.err().value_or(Errno::eio)}));
+        }
+        core::Result<core::Unit, Errno> const synced = sync_<Ctx>(held);
+        if (synced.is_err()) {
+            return core::err(
+                close_(std::move(held), DurableFault{DurableStep::sync, synced.err().value_or(Errno::eio)}));
+        }
+        return held;
+    }
+
+    // The end of log: the close of its file.  It gives fault, so a door ends
+    // the log and gives its fault in one expression.
+    [[= ::foundation::linear::drop_door{}]] static DurableFault close_(DurableLog&& log, DurableFault fault) noexcept {
+        DurableLog const closed{std::move(log)};
+        static_cast<void>(closed);
+        return fault;
+    }
+
+private:
+    // The log of the file of a new open: its identity, and the refusal of a
+    // poisoned file.
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
+    log_of_(DurableLog::AppendFile&& file) noexcept {
+        using ::foundation::os::Errno;
+        ::foundation::core::Result<FileIdentity, Errno> identity =
+            ::fixy::os::detail::HandleDoor::number_of(file.ref())
+                .and_then([](::foundation::os::OpenNumber number) noexcept { return file_identity_(number); });
+        if (identity.is_err()) {
+            return ::foundation::core::err(DurableFault{DurableStep::open, identity.err().value_or(Errno::eio)});
+        }
+        FileIdentity const key = std::move(identity).value_or(FileIdentity{});
+        if (is_log_poisoned_(key)) {
+            return ::foundation::core::err(DurableFault{DurableStep::poisoned, Errno::eio});
+        }
+        return DurableLog{std::move(file), key};
+    }
+
+    // The sync of the data of the file of log (fdatasync), with the sync
+    // fault of a test for a context of the test source.  A failed sync
+    // poisons the file for the process.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    sync_(DurableLog const& log) noexcept {
+        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> synced{
+            ::foundation::core::Unit{}};
+        if constexpr (CtxHasTestSource<Ctx>) {
+            synced = take_sync_fault_();
+        }
+        if (synced.is_ok()) {
+            synced = ::fixy::os::detail::HandleDoor::number_of(log.file_.ref())
+                         .and_then([](::foundation::os::OpenNumber number) noexcept { return sync_data_(number); });
+        }
+        if (synced.is_err()) poison_log_(log.identity_);
+        return synced;
+    }
+};
+
+}  // namespace detail
+
+// Opens or makes the durable log name under dir, and syncs dir (the durable
+// log).  The file has the permission bits perms when the mint makes it.  A
+// file that a failed sync of this process poisoned gives the step poisoned.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsDurableLogAt<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
+mint_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                    FileMode perms = FileMode::owner_read_write_others_read) noexcept {
+    return detail::DurableLogDoor::open_(ctx, dir, name, perms);
+}
+
+// The size in bytes of the file of log (the durable log).
+template <eff::IsExecCtx Ctx>
+    requires CtxAdmitsFs<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
+log_size(Ctx const& ctx, DurableLog const& log) noexcept {
+    return detail::DurableLogDoor::size_(ctx, log);
+}
+
+// Cuts the file of log to size bytes, and syncs it (the durable log).  An
+// error ends the log and gives its fault.
+template <eff::IsExecCtx Ctx>
+    requires CtxAdmitsFs<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault> cut_log(Ctx const& ctx, DurableLog&& log,
+                                                                                  FileOffset size) noexcept {
+    return detail::DurableLogDoor::cut_(ctx, std::move(log), size);
+}
+
+// Appends bytes to log, and syncs its data (the durable log).  An error ends
+// the log and gives its fault.
+template <eff::IsExecCtx Ctx>
+    requires CtxAdmitsFs<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
+append(Ctx const& ctx, DurableLog&& log, ::foundation::core::View<std::byte const> bytes) noexcept {
+    return detail::DurableLogDoor::append_(ctx, std::move(log), bytes);
+}
+
+// Appends the characters of text to log, and syncs its data (the durable
+// log).  An error ends the log and gives its fault.
+template <eff::IsExecCtx Ctx>
+    requires CtxAdmitsFs<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
+append(Ctx const& ctx, DurableLog&& log, ::foundation::core::TextView text) noexcept {
+    return detail::DurableLogDoor::append_(ctx, std::move(log), text);
+}
+
+// Closes log (the durable log).
+template <eff::IsExecCtx Ctx>
+    requires CtxAdmitsFs<Ctx>
+inline void close_log(Ctx const&, DurableLog&& log) noexcept {
+    static_cast<void>(detail::DurableLogDoor::close_(std::move(log), DurableFault{}));
+}
+
+// Unit when the file at name under dir is no poisoned log of the process (the
+// durable log).  A poisoned file gives the step poisoned, and an open that
+// fails gives the step open with its errno, enoent for a missing file.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, DurableFault>
+check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name) noexcept {
+    namespace core = ::foundation::core;
+    using ::foundation::os::Errno;
+    using Checked = core::Result<core::Unit, DurableFault>;
+    return mint_file_at<read_only>(ctx, dir, name)
+        .match(
+            [](Linear<FileOf<read_only>> opened) noexcept -> Checked {
+                FileOf<read_only> const file = std::move(opened).consume();
+                core::Result<detail::FileIdentity, Errno> identity =
+                    ::fixy::os::detail::HandleDoor::number_of(file.ref())
+                        .and_then([](::foundation::os::OpenNumber number) noexcept {
+                            return detail::file_identity_(number);
+                        });
+                if (identity.is_err()) {
+                    return core::err(DurableFault{DurableStep::open, identity.err().value_or(Errno::eio)});
+                }
+                if (detail::is_log_poisoned_(std::move(identity).value_or(detail::FileIdentity{}))) {
+                    return core::err(DurableFault{DurableStep::poisoned, Errno::eio});
+                }
+                return core::Unit{};
+            },
+            [](Errno error) noexcept -> Checked { return core::err(DurableFault{DurableStep::open, error}); });
+}
+
 namespace detail {
 
 // Durable replace with the commit Commit, with the write of the durable file
@@ -2602,25 +2923,6 @@ mint_durable_truncate_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::founda
                               FileMode perms = FileMode::owner_read_write_others_read) noexcept {
     return mint_file_at<::fixy::atom::fs::mode<open_mode::WriteTruncate>, ::fixy::atom::fs::durable<sync_op::Fsync>,
                         ::fixy::atom::fs::atomic_write<atomicity::Rename>>(ctx, dir, name, perms);
-}
-
-// O_DSYNC makes each write(2) return only once the data is on stable
-// storage, but not the metadata.  The durable<Fdatasync> atom declares
-// that the caller still calls sync<Fdatasync> between batches to cover
-// the metadata.
-//
-// There is no atomic_write atom.  An append-only file has no
-// tmp-to-target rename phase.  The file name under dir is the target.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsFileMintAt<Ctx, Rights, ::fixy::atom::fs::mode<open_mode::WriteAppend>,
-                               ::fixy::atom::fs::durable<sync_op::Fdatasync>,
-                               ::fixy::atom::fs::with_flag<flag::DataSync>>
-[[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<::fixy::atom::fs::mode<open_mode::WriteAppend>>>,
-                                                ::foundation::os::Errno>
-mint_durable_append_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
-                            FileMode perms = FileMode::owner_read_write_others_read) noexcept {
-    return mint_file_at<::fixy::atom::fs::mode<open_mode::WriteAppend>, ::fixy::atom::fs::durable<sync_op::Fdatasync>,
-                        ::fixy::atom::fs::with_flag<flag::DataSync>>(ctx, dir, name, perms);
 }
 
 }  // namespace fixy::fs

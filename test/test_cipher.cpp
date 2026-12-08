@@ -775,6 +775,36 @@ static void test_failed_index_append_cuts_back(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, step_at(loaded, 0) == 10 && step_at(loaded, 4) == 14);
 }
 
+// True when persisted is the refusal expected.
+[[nodiscard]] static bool is_refused_with(crucible::Cipher::PersistResult const& persisted,
+                                          crucible::Cipher::PersistRefusal expected) {
+    return persisted.is_err_and([expected](crucible::Cipher::PersistError const& error) {
+        return error.match([expected](crucible::Cipher::PersistRefusal refusal) { return refusal == expected; },
+                           [](crucible::LoadError) { return false; });
+    });
+}
+
+// A failed sync of the index of a session poisons its file for the process.
+// The persist of a batch that the store holds writes no batch file, so the
+// sync fault of the test reaches the sync of the index line.  That persist
+// gives index_append_failed, and each next persist of the session gives
+// index_poisoned.
+static void test_failed_index_sync_poisons_the_index(::fixy::TextView root) {
+    auto cipher = open_cipher_under(root, ::fixy::TextView{"index_poison"});
+    auto ov = cipher.mint_open_view(store_ctx());
+    const auto batch = session_batch(10, 5);
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()).is_ok());
+    {
+        const ::fixy::fs::SyncFaultScope fault = ::fixy::fs::SyncFaultScope::arm(kTest);
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             is_refused_with(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()),
+                                             crucible::Cipher::PersistRefusal::index_append_failed));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_refused_with(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()),
+                                         crucible::Cipher::PersistRefusal::index_poisoned));
+}
+
 // The size of a file of a store that the child of a refused read cannot
 // hold, and the room of the address space of that child.  The file holds no
 // block of the disk.
@@ -1376,6 +1406,7 @@ int main() {
         test_two_writers_of_one_object(root_of(anchor));
         test_batch_after_a_torn_index_line(root_of(anchor));
         test_failed_index_append_cuts_back(root_of(anchor));
+        test_failed_index_sync_poisons_the_index(root_of(anchor));
         test_keep_rename_faults_of_a_new_object(root_of(anchor));
         test_log_past_the_room_refuses_the_open(root_of(anchor));
         test_index_past_the_room_refuses_the_load(root_of(anchor));

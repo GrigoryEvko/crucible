@@ -8493,6 +8493,9 @@ set_tests_properties(test_os_fs_replace PROPERTIES FIXTURES_REQUIRED replace_fix
 # The durable file: each state in its type, the end after a failed sync, and
 # two writers of one name in two processes.
 fixy_test(test_os_durable_file)
+# The durable log: appends, the cut of a torn record, the cut after a failed
+# write, and the poison of a file after a failed sync.
+fixy_test(test_os_durable_log)
 # The mint of a durable file takes a context with IO and Block, and a
 # directory with the rights of each step.  A commit takes only a synced file,
 # a fault holds no file to sync again, and a synced file ends at a door.
@@ -8730,12 +8733,12 @@ fixy_neg_compile_test(neg_os_fs_commit_atomic_at_none
 
 # The durable mints under a directory: a context without Block, and the
 # borrow of a directory with the sync right alone.
-fixy_neg_compile_test(neg_os_fs_durable_append_at_ctx_lacks_block
+fixy_neg_compile_test(neg_os_durable_log_mint_ctx_lacks_block
   "no matching function for call"
-  "mint_durable_append_file_at\\(\\{anonymous\\}::IoOnlyCtx&")
+  "mint_durable_log_at\\(\\{anonymous\\}::IoOnlyCtx&")
 
-fixy_neg_compile_test(neg_os_fs_durable_append_at_lacks_lookup
-  "no matching function for call to .mint_durable_append_file_at\\(\\{anonymous\\}::IoBlockCtx&"
+fixy_neg_compile_test(neg_os_durable_log_mint_lacks_create
+  "no matching function for call to .mint_durable_log_at\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
 
 fixy_neg_compile_test(neg_os_fs_durable_truncate_at_ctx_lacks_block

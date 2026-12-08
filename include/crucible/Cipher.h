@@ -230,6 +230,10 @@ public:
         // The log of the commits does not read whole: a read error, no
         // memory of the host for it, or more than MAX_LOG_BYTES.
         log_unreadable,
+        // A failed sync of the log in this process poisoned its file.  Linux
+        // marks the pages of a failed writeback clean, so the open could
+        // read a record as whole while its bytes are not on the disk.
+        log_poisoned,
     };
 
     // The text of a reason, for a report to a person.
@@ -256,6 +260,9 @@ public:
         batch_write_failed,
         // The append or the flush of the index line fails.
         index_append_failed,
+        // A failed sync of the index of the session in this process poisoned
+        // its file, so no append to it reports a durable line.
+        index_poisoned,
     };
 
     // The text of a refusal, for a report to a person.
@@ -475,6 +482,10 @@ public:
         order_exhausted,
         log_append,
         head_write,
+        // A failed sync of the log in this process poisoned its file, so no
+        // append to it reports a durable record.  The commit takes its place,
+        // as a failed append does.
+        log_poisoned,
         // The step is below the step of the last commit of the store.  The
         // commit writes nothing and takes no place.
         step_order,

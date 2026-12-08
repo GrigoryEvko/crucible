@@ -895,6 +895,33 @@ static void test_failed_log_append_cuts_back(::fixy::fs::TemporaryDirectory cons
     ::fixy::check::pass(kTest, "  failed_log_append_cuts_back:            PASSED\n");
 }
 
+// A failed sync of the log poisons the file of the log for the process.  The
+// commit gives log_append, and each next commit of the store gives
+// log_poisoned.  The open of a second store on the same path gives
+// log_poisoned too.  Linux marks the pages of a failed writeback clean, so a
+// second store would read the record as whole while its bytes are not on the
+// disk.
+static void test_failed_log_sync_poisons_the_log(::fixy::fs::TemporaryDirectory const& scratch) {
+    auto cipher = open_store(scratch, "log_poison");
+    auto view = cipher.mint_open_view(store_ctx());
+    record(cipher, store_ctx(), view, ContentHash{0xB001u}, StepId{1u});
+    {
+        const ::fixy::fs::SyncFaultScope fault = ::fixy::fs::SyncFaultScope::arm(kTest);
+        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB002u}, StepId{2u}))
+                                        == Cipher::CommitError::log_append);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB003u}, StepId{3u}))
+                                    == Cipher::CommitError::log_poisoned);
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0xB001u});
+
+    const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, "log_poison");
+    CRUCIBLE_TEST_ASSERT(kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenError reason) noexcept {
+        return reason == Cipher::OpenError::log_poisoned;
+    }));
+
+    ::fixy::check::pass(kTest, "  failed_log_sync_poisons_the_log:        PASSED\n");
+}
+
 // A commit whose write of the new HEAD fails after a part of its bytes keeps
 // the old HEAD whole, and the durable replace removes its temporary file.  The
 // log append comes first and passes, so the commit stands: the head moves, and
@@ -1017,6 +1044,7 @@ int main() {
     test_failed_log_append_moves_no_head(scratch);
     test_log_that_does_not_read_refuses_the_open(scratch);
     test_failed_log_append_cuts_back(scratch);
+    test_failed_log_sync_poisons_the_log(scratch);
     test_failed_head_write_keeps_the_old_head(scratch);
     test_failed_head_write_keeps_the_logged_commit(scratch);
     test_head_without_logged_commit(scratch);

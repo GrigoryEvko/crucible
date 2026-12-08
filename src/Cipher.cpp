@@ -80,34 +80,6 @@ template <class Call>
     return file_ctx.match(call, call, call);
 }
 
-// Opens path under dir read-only and flushes its data.
-//
-// Both the new-write path and the idempotent-skip path in store() flush
-// through here, because skipping the flush breaks cross-process
-// recovery:
-//
-//   Process A writes the file and its fdatasync fails with EIO.  A
-//   returns the none hash so its caller treats the store as failed, but
-//   the file on disk holds bytes whose writeback was never acknowledged.
-//   A then exits.  Process B stores the same content hash, sees the file
-//   exists, and would return the hash as durable without ever forcing
-//   those bytes out.
-//
-// Routing the skip path through fdatasync either forces the flush or
-// fails, in which case B reports failure exactly as A did.
-template <class Ctx>
-[[nodiscard]] bool flush_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir,
-                                   ::fixy::CText path) noexcept {
-    using ReadFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
-    return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(ctx, dir.ref(), path)
-        .match(
-            [&ctx](::fixy::Linear<ReadFile> opened) {
-                const ReadFile file = std::move(opened).consume();
-                return ::fixy::fs::sync<::fixy::fs::sync_op::Fdatasync>(ctx, file.ref()).is_ok();
-            },
-            [](::foundation::os::Errno) { return false; });
-}
-
 // Puts bytes at the entry name under dir, and keeps an entry that is at the
 // name (the keep commit of the durable replace of fixy/os/Fs.h).  An object
 // and a session-event batch take it, because their content names them, so a
@@ -189,39 +161,39 @@ private:
     ::fixy::CText name_{};
 };
 
-// Cuts a torn last record of the file at path under dir, which file holds
-// open for appends, and gives the size of its whole lines: the offset after
-// its last newline.  A writer ends each record with a newline in the same
+// Cuts a torn last record of the file of log, the log at path under dir, and
+// gives the log back.  A writer ends each record with a newline in the same
 // write, so the bytes after the last newline are a record that a crash or a
 // failed write tore.  Without the cut, the next record joins them, and the
 // line of the two holds no record that a reader can trust.  The cut is
 // durable before the next append.  A file of an append open holds no read
-// right, so the scan opens the file again for reading.  A read, a cut or a
-// sync that fails gives none, and the caller appends nothing.
-template <class Ctx, class AppendFile>
-[[nodiscard]] ::fixy::Option<::fixy::fs::FileOffset>
+// right, so the scan opens the file again for reading.  A size or a read
+// that fails ends the log with the step cut, and a cut that fails ends it
+// with its own fault.
+template <class Ctx>
+[[nodiscard]] ::fixy::Result<::fixy::fs::DurableLog, ::fixy::fs::DurableFault>
 cut_torn_record_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText path,
-                 AppendFile const& file) noexcept {
-    const std::int64_t size = ::fixy::fs::file_size(ctx, file.ref()).value_or(::fixy::fs::FileOffset{-1}).raw();
-    if (size < 0) return ::fixy::none;
-    if (size == 0) return ::fixy::some(::fixy::fs::FileOffset{0});
-    using ReadFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
-    const ::fixy::Option<::fixy::fs::FileOffset> whole =
-        ::fixy::fs::mint_file_at<::fixy::fs::read_only>(ctx, dir.ref(), path)
+                 ::fixy::fs::DurableLog&& log) noexcept {
+    ::fixy::fs::DurableLog held{std::move(log)};
+    const std::int64_t size = ::fixy::fs::log_size(ctx, held).value_or(::fixy::fs::FileOffset{-1}).raw();
+    ::fixy::Option<::fixy::fs::FileOffset> whole = [&]() -> ::fixy::Option<::fixy::fs::FileOffset> {
+        if (size <= 0) return size == 0 ? ::fixy::some(::fixy::fs::FileOffset{0}) : ::fixy::none;
+        using ReadFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
+        return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(ctx, dir.ref(), path)
             .match(
                 [&](::fixy::Linear<ReadFile> opened) {
                     const ReadFile reader = std::move(opened).consume();
                     return whole_lines_size_(ctx, reader.ref(), ::fixy::fs::FileOffset{size});
                 },
                 [](::foundation::os::Errno) -> ::fixy::Option<::fixy::fs::FileOffset> { return ::fixy::none; });
-    for (const ::fixy::fs::FileOffset good : whole) {
-        if (good.raw() == size) return ::fixy::some(good);
-        const bool is_cut = ::fixy::fs::set_file_size(ctx, file.ref(), good).is_ok()
-                         && ::fixy::fs::sync<::fixy::fs::sync_op::Fdatasync>(ctx, file.ref()).is_ok();
-        if (!is_cut) return ::fixy::none;
-        return ::fixy::some(good);
+    }();
+    if (whole.is_none()) {
+        ::fixy::fs::close_log(ctx, std::move(held));
+        return ::fixy::err(::fixy::fs::DurableFault{::fixy::fs::DurableStep::cut, ::foundation::os::Errno::eio});
     }
-    return ::fixy::none;
+    const ::fixy::fs::FileOffset good = std::move(whole).value_or(::fixy::fs::FileOffset{0});
+    if (good.raw() == size) return held;
+    return ::fixy::fs::cut_log(ctx, std::move(held), good);
 }
 
 // Atomic append for the monotonically-growing files: the event log and
@@ -231,9 +203,12 @@ cut_torn_record_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy:
 // are at most 64 and 96 bytes, so they sit inside the window.  Each record
 // is one line with its newline.
 //
-// The parent-dir fsync only matters for the first record, which creates
-// the file.  Later records mutate an existing inode, where fdatasync
-// alone would do.
+// The durable log of fixy/os/Fs.h holds the steps: its mint syncs dir, so
+// the entry of a new file is durable before its first record, and each
+// append writes the record and syncs it.  A failed write cuts the file back
+// to its whole lines.  A failed sync poisons the file for the process, so
+// each next append and each next open of a store on the file gives the step
+// poisoned.
 //
 // Write-tmp-and-rename is the alternative and it loses here: logs grow
 // without bound and a rename does not compose with an append.  A crash or
@@ -243,50 +218,29 @@ cut_torn_record_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy:
 // commit of a torn record did not happen, and HEAD did not move, because a
 // commit writes HEAD only after its log record is durable.
 //
-// A write or a flush that fails cuts the file back to its whole lines.  A
-// failed write can leave a part of the record, and the cut removes it.  The
-// cut can fail too, and the next append then cuts the torn bytes.  One
-// writer appends to a file at a time: the log has the one owner of the
+// One writer appends to a file at a time: the log has the one owner of the
 // store, and the index of a session has the one writer of the session.  A
 // second writer could append between the scan and the cut of the first.
-//
-// The doors retry EINTR on write, fdatasync, fsync and ftruncate.  Returns
-// true only when both the record bytes and the directory entry are durable.
-// The fsync reaches the directory of the file, because the name of the file
-// is one name in dir.
+// Unit only when the record bytes and the entry of the file are durable.
 template <class Ctx>
-[[nodiscard]] bool append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryName name,
-                                    ::fixy::TextView record) noexcept {
+[[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault>
+append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryName name,
+                 ::fixy::TextView record) noexcept {
     ::fixy::CText const path = name.text();
     CRUCIBLE_PRE(
         ::fixy::find(record, '\n').is_some_and([&record](std::size_t at) noexcept { return at + 1 == record.size(); }));
-    using WriteAppend = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteAppend>;
-    // With O_APPEND and a record smaller than a block, a write either fails
-    // outright or writes every byte.  The door writes again after a short
-    // write on a signal, and each write is a fresh kernel-atomic O_APPEND
-    // write.
-    using AppendFile = ::fixy::fs::FileOf<WriteAppend>;
-    const bool is_flushed =
-        ::fixy::fs::mint_file_at<WriteAppend>(ctx, dir.ref(), path)
-            .match(
-                [&](::fixy::Linear<AppendFile> opened) {
-                    const AppendFile file = std::move(opened).consume();
-                    for (const ::fixy::fs::FileOffset whole : cut_torn_record_(ctx, dir, path, file)) {
-                        const bool is_durable =
-                            ::fixy::fs::write_full(ctx, file.ref(), record).is_ok()
-                            && ::fixy::fs::sync<::fixy::fs::sync_op::Fdatasync>(ctx, file.ref()).is_ok();
-                        if (!is_durable) {
-                            static_cast<void>(
-                                ::fixy::fs::set_file_size(ctx, file.ref(), whole).is_ok()
-                                && ::fixy::fs::sync<::fixy::fs::sync_op::Fdatasync>(ctx, file.ref()).is_ok());
-                        }
-                        return is_durable;
-                    }
-                    return false;
-                },
-                [](::foundation::os::Errno) { return false; });
-    // Makes the file's existence durable for the first record.
-    return is_flushed && ::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, dir.ref()).is_ok();
+    return ::fixy::fs::mint_durable_log_at(ctx, dir.ref(), path)
+        .and_then([&](::fixy::fs::DurableLog log) noexcept { return cut_torn_record_(ctx, dir, path, std::move(log)); })
+        .and_then([&](::fixy::fs::DurableLog log) noexcept { return ::fixy::fs::append(ctx, std::move(log), record); })
+        .map([&ctx](::fixy::fs::DurableLog log) noexcept {
+            ::fixy::fs::close_log(ctx, std::move(log));
+            return ::fixy::Unit{};
+        });
+}
+
+// True when fault is the refusal of a poisoned log.
+[[nodiscard]] bool is_poisoned_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.step == ::fixy::fs::DurableStep::poisoned;
 }
 
 // Opens the directory at path under dir, and gives an empty handle when it
@@ -698,13 +652,14 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
 
     // An object of the hash that is there counts as durable only when it is
     // a sound image of the hash: a crash or a second writer can leave a cut
-    // object.  The skip path also flushes the bytes and the entry of the
-    // object.  Another process may have written them and died before the
-    // kernel flushed them, and this process is about to return the hash as
-    // durable.
+    // object.  The durable file of fixy/os/Fs.h puts a name on an object only
+    // after the sync of its bytes, so the bytes of each entry are on the disk.
+    // A sync of the bytes here would prove nothing: after a failed writeback
+    // of another process, Linux marks the pages clean, and the sync gives
+    // zero.  The entry can still be only in memory: its writer can have ended
+    // before the sync of the shard.  So the skip path syncs the shard.
     const auto is_sound_and_flushed = [&](auto ctx) {
         return is_sound_object_(ctx, allocation_, shard_dir, leaf.c_text(), hash)
-            && flush_entry_at_(ctx, shard_dir, leaf.c_text())
             && ::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, shard_dir.ref()).is_ok();
     };
     const bool is_present = with_file_ctx_(file_ctx, [&](auto const& ctx) {
@@ -924,10 +879,10 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
                 CRUCIBLE_TRY(_, check_stored_batch());
             }
         }
-        if (!append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line)) {
-            return ::fixy::err(PersistRefusal::index_append_failed);
-        }
-        return ::fixy::Unit{};
+        return append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line)
+            .map_err([](::fixy::fs::DurableFault fault) noexcept -> PersistError {
+                return is_poisoned_(fault) ? PersistRefusal::index_poisoned : PersistRefusal::index_append_failed;
+            });
     });
     CRUCIBLE_TRY(_, std::move(indexed));
     return hash;
@@ -1198,10 +1153,10 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         ::fixy::join_text<64>(::fixy::DecimalText{step_id.raw()}, ::fixy::TextLiteral{","}, hash_digits,
                               ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()}, ::fixy::TextLiteral{"\n"});
     const ::fixy::TextView log_line = record.view();
-    const bool is_appended = with_file_ctx_(
+    const ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault> appended = with_file_ctx_(
         file_ctx, [&](auto ctx) { return append_entry_at_(ctx, root_directory_, EntryName{"log"}, log_line); });
-    if (!is_appended) {
-        return ::fixy::err(CommitError::log_append);
+    if (appended.is_err()) {
+        return ::fixy::err(appended.is_err_and(is_poisoned_) ? CommitError::log_poisoned : CommitError::log_append);
     }
     log_.append(allocation_, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, step_id,
                                                         ::fixy::session::StateHash{content_hash.raw()}, order));
@@ -1306,6 +1261,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case OpenError::log_unreadable:
             return ::fixy::TextView{"the log of the commits does not read whole: a read error, no memory for it, or "
                                     "more than MAX_LOG_BYTES"};
+        case OpenError::log_poisoned:
+            return ::fixy::TextView{"a sync of the log failed in this process, so its records are not sure to be "
+                                    "on the disk"};
         default:
             ::fixy::unreachable();
     }
@@ -1331,6 +1289,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the write or the flush of the batch file fails"};
         case PersistRefusal::index_append_failed:
             return ::fixy::TextView{"the append or the flush of the index line fails"};
+        case PersistRefusal::index_poisoned:
+            return ::fixy::TextView{"a sync of the index of the session failed in this process, so no line of it is "
+                                    "sure to be on the disk"};
         default:
             ::fixy::unreachable();
     }
@@ -1382,6 +1343,17 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const
     // bytes that a failed read gave are a part of the log, and an open on a
     // part of the log takes an older head.  A torn last line is no error of
     // the read: the read gives each byte, and the parse stops at the line.
+    //
+    // A log that a failed sync of this process poisoned refuses the open,
+    // also for a store other than the one that saw the failure.  Linux marks
+    // the pages of a failed writeback clean, so the read below would give a
+    // record whose bytes are not on the disk.
+    const bool is_poisoned = with_file_ctx_(file_ctx, [&](auto ctx) {
+        return ::fixy::fs::check_durable_log_at(ctx, root_directory_.ref(), "log").is_err_and(is_poisoned_);
+    });
+    if (is_poisoned) {
+        return ::fixy::err(OpenError::log_poisoned);
+    }
     ::fixy::GrowText text = ::fixy::mint_grow_text(MAX_LOG_BYTES);
     const ::fixy::Result<std::size_t, ::foundation::os::Errno> read = with_file_ctx_(file_ctx, [&](auto ctx) {
         return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "log", text);
