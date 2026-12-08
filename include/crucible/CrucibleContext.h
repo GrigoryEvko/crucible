@@ -133,6 +133,7 @@ enum class OutputRefusal : uint8_t {
     Misaligned,  // the first byte of an output is not aligned for the element
     PartialElement,  // the bytes of an output hold no whole count of elements
     Overlap,  // two outputs share a byte
+    NoMatchedOp,  // no op matched since the activation of the region, or since a rewind in an iteration
 };
 
 // Why a scope of external slots refused the bytes of a slot.
@@ -921,7 +922,8 @@ private:
         using Length = ::foundation::core::side::WindowLength;
         static constexpr ::foundation::core::Site here{};
         OutputWindows windows{};
-        for (const SlotId sid : engine_.current_entry().output_slot_ids()) {
+        CRUCIBLE_TRY(op, engine_.last_matched_op().ok_or(OutputRefusal::NoMatchedOp));
+        for (const SlotId sid : op.entry().output_slot_ids()) {
             if (!sid.is_valid()) [[unlikely]]
                 return ::fixy::err(OutputRefusal::NoSlot);
             const TensorSlot& slot =
@@ -1263,9 +1265,9 @@ public:
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] InputView<T> input_view(InputPosition position) const& {
         CrucibleContext const& context = *context_;
-        CRUCIBLE_TRY(sid, context.engine_.resolve_slot_(position));
-        // The engine gave a slot id, so it has a matched op.
-        return context.input_slot_view_<T>(context.engine_.current_entry(), sid);
+        CRUCIBLE_TRY(op, context.engine_.last_matched_op().ok_or(AddressRefusal::NoMatchedOp));
+        CRUCIBLE_TRY(sid, ReplayEngine::slot_at_(op.entry().input_slot_ids(), position.raw()));
+        return context.input_slot_view_<T>(op.entry(), sid);
     }
 
     // The same View of an input of the op that the token names, for a caller

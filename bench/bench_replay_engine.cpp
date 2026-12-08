@@ -108,7 +108,7 @@ private:
 // through auto-batch is stateless.  Each helper mints its own
 // ActiveView; engine is already initialized before being passed in.
 ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEntry> ops) {
-    auto av = engine.mint_active_view(kVigilForeground);
+    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     engine.reset(av);
     ReplayStatus last = ReplayStatus::MATCH;
     for (const TraceEntry& op : ops) {
@@ -119,7 +119,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
 
 ::fixy::Option<::fixy::RunAddress> walk_advance_output(ReplayEngine& engine, crucible::PoolAllocator const& pool,
                                                        ::fixy::View<const TraceEntry> ops) {
-    auto av = engine.mint_active_view(kVigilForeground);
+    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     engine.reset(av);
     ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
     for (const TraceEntry& op : ops) {
@@ -133,7 +133,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
 
 ::fixy::Option<::fixy::RunAddress> walk_advance_both(ReplayEngine& engine, crucible::PoolAllocator const& pool,
                                                      ::fixy::View<const TraceEntry> ops) {
-    auto av = engine.mint_active_view(kVigilForeground);
+    auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     engine.reset(av);
     ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
     for (const TraceEntry& op : ops) {

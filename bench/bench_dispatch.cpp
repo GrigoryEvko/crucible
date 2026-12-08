@@ -565,7 +565,7 @@ int main() {
         CrucibleContext engine_owner{br.test.alloc, leases.held};
         engine_owner.activate(leases.source()).expect("the host gives the pool of the bench region");
         ReplayEngine& engine = engine_owner.engine(br.test);
-        auto av = engine.mint_active_view(kVigilForeground);
+        auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
 
         // At the end of the cycle the engine starts the region again.
         OpSlot slot = ::fixy::index<0>();

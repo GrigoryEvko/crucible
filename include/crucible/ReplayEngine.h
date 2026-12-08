@@ -237,18 +237,25 @@ struct ReplayEngine {
         rewind_();
     }
 
-    // The entry is in the region, and the engine only points at it.
-    [[nodiscard]] const TraceEntry& current_entry() const { return matched_entry_(); }
-
-    // The position of the last matched op in the region.  The reset at the
-    // end of an iteration keeps the matched op, so after a COMPLETE this is
-    // the last op of the region, also when the cursor is back at the first.
-    [[nodiscard]] ::fixy::Tagged<OpIndex, op_role::Matched> matched_op_index() const {
-        // Armed in every build.  An empty current_ has no position, and the
-        // index then reaches a caller that indexes with it.  The local is for
-        // the same folding reason as in matched_entry_.
+    // The proof of the last matched op, or no value before the first match
+    // and after a rewind in the middle of an iteration.  The entry of the op
+    // is in the region, and the engine only points at it.  The member is read
+    // into a local, so no read of a member goes through this in a constant
+    // evaluation.
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<MatchedOp> last_matched_op() const noexcept {
         const ::fixy::Option<::fixy::Ref<const TraceEntry>> matched = current_;
-        CRUCIBLE_PRE(matched.is_some());
+        for (::fixy::Ref<const TraceEntry> const& entry : matched)
+            return ::fixy::some(MatchedOp{entry});
+        return ::fixy::none;
+    }
+
+    // The position of the last matched op in the region, or no value when
+    // the engine has no matched op.  The reset at the end of an iteration
+    // keeps the matched op, so after a COMPLETE this is the last op of the
+    // region, also when the cursor is back at the first.
+    [[nodiscard]] ::fixy::Option<::fixy::Tagged<OpIndex, op_role::Matched>> matched_op_index() const {
+        const ::fixy::Option<::fixy::Ref<const TraceEntry>> matched = current_;
+        if (matched.is_none()) return ::fixy::none;
         // The writers of the cursor and of the matched op keep the matched op
         // before the cursor, or at the last op after the rewind at the end of
         // an iteration (reset).  So the position of the cursor gives the
@@ -258,7 +265,7 @@ struct ReplayEngine {
         // and the minimum with the last op gives the last op with no branch.
         const uint32_t before_cursor = ops_matched() - uint32_t{1};
         const uint32_t position = ::fixy::min(before_cursor, num_ops() - uint32_t{1});
-        return ::fixy::mint_tagged<op_role::Matched>(OpIndex{position});
+        return ::fixy::some(::fixy::mint_tagged<op_role::Matched>(OpIndex{position}));
     }
 
     // Distinct in type from the matched index, so a caller that could just as
@@ -289,9 +296,11 @@ struct ReplayEngine {
     // The cursor is foreground state, so the proof that the engine is live
     // is minted only on the thread that holds the producer claim of its
     // Vigil.
-    [[nodiscard]] CRUCIBLE_INLINE constexpr ActiveView mint_active_view(VigilFgCtx const&) const noexcept {
-        CRUCIBLE_PRE(is_initialized());
-        return active_view_();
+    // It gives no view for an engine that no region binds.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr ::fixy::Option<ActiveView>
+    mint_active_view(VigilFgCtx const&) const noexcept {
+        if (!is_initialized()) return ::fixy::none;
+        return ::fixy::Option<ActiveView>::some(::fixy::erase_brand(::fixy::mint_view<engine_state::Active>(*this)));
     }
 
     // These overloads take a proof that the engine is initialised and then
@@ -454,18 +463,6 @@ private:
         return ::fixy::erase_brand(::fixy::mint_view<engine_state::Active>(*this));
     }
 
-    // The last matched op.  The engine has none only before the first advance
-    // returns MATCH, which is a mistake of the order of the calls of the
-    // caller.  The precondition refuses it in each build, and the unwrap after
-    // it folds into the precondition.  The member is read into a local first,
-    // because a contract predicate that reaches a member through `this` is
-    // rejected as non-constant when the compiler folds this body.
-    [[nodiscard]] CRUCIBLE_INLINE const TraceEntry& matched_entry_() const noexcept {
-        const ::fixy::Option<::fixy::Ref<const TraceEntry>> matched = current_;
-        CRUCIBLE_PRE(matched.is_some());
-        return *::fixy::Option<::fixy::Ref<const TraceEntry>>{matched}.expect("the precondition found the matched op");
-    }
-
     // The cursor at the first op, and the guard values of that op.  The
     // matched op does not change.  A rewind that left the cursor in the
     // middle of the region would break the determinism of the next
@@ -538,10 +535,7 @@ private:
     // evaluation.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<MatchedOp> matched_op_(ReplayStep step) const noexcept {
         if (step.status() == ReplayStatus::DIVERGED) return ::fixy::none;
-        const ::fixy::Option<::fixy::Ref<const TraceEntry>> matched = current_;
-        for (::fixy::Ref<const TraceEntry> const& entry : matched)
-            return ::fixy::some(MatchedOp{entry});
-        return ::fixy::none;
+        return last_matched_op();
     }
 
     // The address of the slot of the id at position of slot_ids, in the column

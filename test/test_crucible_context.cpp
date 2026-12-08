@@ -1024,6 +1024,13 @@ static void check_slot_views_in(CrucibleContext const& ctx, crucible::CompiledSc
     using crucible::InputPosition;
     using crucible::OutputRefusal;
     using crucible::ViewRefusal;
+    // Before the first advance, no op matched, so the doors of the matched op
+    // give NoMatchedOp and run no body.
+    CRUCIBLE_TEST_ASSERT(kTest, scope.input_view<std::uint8_t>(InputPosition{0})
+                                    .err()
+                                    .is_some_and(is_refusal(crucible::AddressRefusal::NoMatchedOp)));
+    CRUCIBLE_TEST_ASSERT(kTest, scope.with_output_views<float>([](auto&) noexcept {}).err()
+                                    == ::fixy::some(OutputRefusal::NoMatchedOp));
     CRUCIBLE_TEST_ASSERT(kTest, scope.advance(SchemaHash{700}, ShapeHash{800}).status() == ReplayStatus::MATCH);
 
     // The door checks a window against the slot of the plan.  A pooled slot, a

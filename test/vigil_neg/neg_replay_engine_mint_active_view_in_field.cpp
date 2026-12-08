@@ -24,7 +24,7 @@
 // The anchor itself does not change the discipline being tested — the
 // static_assert below is the actual neg-compile gate.
 [[maybe_unused]] static auto anchor_active_view_mint(crucible::ReplayEngine const& engine) {
-    return engine.mint_active_view(::foundation::effects::testing::foreground<crucible::Vigil>());
+    return engine.mint_active_view(::foundation::effects::testing::foreground<crucible::Vigil>()).is_some();
 }
 
 // A class with a ReplayEngine::ActiveView field.  The audit walks

@@ -56,7 +56,7 @@ static_assert(requires(::fixy::Option<MatchedOp> const& proof) {
 // context holds the step of these borrows, as the row of a store does for a
 // Link.
 template <class Engine>
-concept GivesMatchedEntry = requires(Engine const& engine) { engine.current_entry(); };
+concept GivesMatchedEntry = requires(Engine const& engine) { engine.last_matched_op(); };
 static_assert(!::foundation::core::GivesBorrowOut<ReplayEngine> && GivesMatchedEntry<ReplayEngine>);
 static_assert(::foundation::core::holds_row<ReplayEngine>(::foundation::core::LendClass::gives_out,
                                                           ::foundation::core::StorageMark::bare,

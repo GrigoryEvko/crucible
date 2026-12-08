@@ -30,10 +30,12 @@ static void requires_ckernel_mutable_view(crucible::CKernelTable::MutableView co
 int main() {
     crucible::HeldRegions held{::foundation::effects::testing::test().alloc};
     crucible::CrucibleContext ctx{::foundation::effects::testing::test().alloc, held};
-    // The context records, so its engine has no region, and the precondition
-    // of mint_active_view would end the process at run time.  The fixture does
-    // not run: the call of requires_ckernel_mutable_view does not compile.
-    auto av = ctx.engine().mint_active_view(::foundation::effects::testing::foreground<crucible::Vigil>());
+    // The context records, so its engine has no region, and the expect below
+    // would end the process at run time.  The fixture does not run: the call
+    // of requires_ckernel_mutable_view does not compile.
+    auto av = ctx.engine()
+                  .mint_active_view(::foundation::effects::testing::foreground<crucible::Vigil>())
+                  .expect("a region binds the engine");
     requires_ckernel_mutable_view(av);  // Error: cross-carrier mismatch
     return 0;
 }
