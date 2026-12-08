@@ -129,6 +129,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/OneOf.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
@@ -891,6 +892,15 @@ struct [[nodiscard]] StoppedSend {
     ::fixy::Option<T> kept;
 };
 
+// An arm of the result of a receive with a stop test (HandleFactory::recv):
+// the handle that the receive gives back when the stop test reported before
+// a value came.  The handle stands at the same Recv, so the caller receives
+// through it later, or ends it.
+template <typename Handle>
+struct [[nodiscard]] Stopped {
+    Handle handle;
+};
+
 // ── The handle factory ───────────────────────────────────────────────
 //
 // The one class that builds a handle.  It is the only friend of
@@ -1055,7 +1065,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
         auto [resource, held_slots] = std::move(handle).release_parts_();
         if constexpr (slot_form_v<T> != SlotForm::Plain) {
             auto [message, next_slots] = HoldFactory::message_from_slots<T>(std::move(held_slots), std::move(value));
-            if constexpr (std::is_same_v<Stop, detail::no_write_stop>) {
+            if constexpr (std::is_same_v<Stop, detail::no_stop>) {
                 detail::write_through<T>(transport, resource, std::move(message), endpoint);
                 return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                                  std::move(next_slots), origin);
@@ -1066,7 +1076,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
                                                                       std::move(next_slots), origin);
                 return StoppedSend<decltype(next), T>{std::move(next), std::move(kept)};
             }
-        } else if constexpr (std::is_same_v<Stop, detail::no_write_stop>) {
+        } else if constexpr (std::is_same_v<Stop, detail::no_stop>) {
             detail::write_through<T>(transport, resource, std::move(value), endpoint);
             HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
             return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots),
@@ -1099,6 +1109,54 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
         } else {
             std::decay_t<Source> transport{std::forward<Source>(source)};
             return detail::read_through<T>(transport, resource, endpoint);
+        }
+    }
+
+    // The same read, unless `stop` reports before a try.  The result holds
+    // the value, and no value when `stop` reported.
+    template <typename T, typename Resource, typename Source, typename Stop>
+    [[nodiscard]] static constexpr ::fixy::Option<T>
+    read_value_unless_(Resource& resource, Source&& source, Stop& stop, watch::endpoint_id endpoint) noexcept(
+        std::is_nothrow_invocable_v<Stop&>
+        && (ChannelPole<Resource>
+            || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
+                && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>))) {
+        if constexpr (ChannelPole<Resource>) {
+            auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<T> {
+                return pole_table_t<Resource>::read(source, pole);
+            };
+            return detail::read_unless<T>(table_read, stop, resource, endpoint);
+        } else {
+            std::decay_t<Source> transport{std::forward<Source>(source)};
+            return detail::read_unless<T>(transport, stop, resource, endpoint);
+        }
+    }
+
+    // Builds the handle at R from the parts of a handle at Recv<T, R> and the
+    // value that its read gave.  The token or the loan of a marker goes into
+    // the slots, and the Record holds the value of the marker.  A bare
+    // Permission goes into the slots, and the result is the handle alone.
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS>
+    [[nodiscard]] static constexpr auto land_value_(Resource resource, HoldSlots<PS> held_slots,
+                                                    detail::step_origin origin,
+                                                    T value) noexcept(std::is_nothrow_move_constructible_v<Resource>
+                                                                      && std::is_nothrow_move_constructible_v<T>) {
+        using Next = detail::perm_set_after_recv_t<PS, T>;
+        if constexpr (slot_form_v<T> == SlotForm::Token) {
+            HoldSlots<Next> slots =
+                HoldFactory::as_set<Next>(HoldFactory::put_slot(std::move(held_slots), std::move(value)));
+            return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots),
+                                                             origin);
+        } else if constexpr (slot_form_v<T> != SlotForm::Plain) {
+            auto [payload, next_slots] = HoldFactory::value_into_slots(std::move(held_slots), std::move(value));
+            auto next = step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
+                                                                  std::move(next_slots), origin);
+            return ::foundation::core::Record{std::move(payload), std::move(next)};
+        } else {
+            HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
+            auto next =
+                step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots), origin);
+            return ::foundation::core::Record{std::move(value), std::move(next)};
         }
     }
 
@@ -1357,15 +1415,14 @@ public:
     //
     // The stop test passes the gates of a body (FrameGates of
     // foundation/core/DoorGates.h) outside the disjunction, so the default
-    // no_write_stop states them too.  Each other stop passes WriteStop, which
+    // no_stop states them too.  Each other stop passes StepStop, which
     // states the same gates, so the conjunct admits each stop that the
     // disjunction admits.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
-              typename Transport, typename Stop = detail::no_write_stop>
+              typename Transport, typename Stop = detail::no_stop>
         requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> != SlotForm::Token) && (!ChannelPole<Resource>)
              && WriteTransport<Transport, Resource, T> && ::foundation::core::FrameGates<Stop>
-             && (std::is_same_v<Stop, detail::no_write_stop>
-                 || (CallableTryWrite<Transport, Resource, T> && WriteStop<Stop>))
+             && (std::is_same_v<Stop, detail::no_stop> || (CallableTryWrite<Transport, Resource, T> && StepStop<Stop>))
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, detail::sent_value_t<T> value,
          Transport transport, Stop stop = Stop{}) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
@@ -1389,7 +1446,7 @@ public:
         return send_value_<T, R, Resource, LoopCtx, Policy, PS>(
             std::move(handle), std::move(value),
             [&ctx](Resource& pole, T& sent) noexcept -> bool { return pole_table_t<Resource>::write(ctx, pole, sent); },
-            detail::no_write_stop{});
+            detail::no_stop{});
     }
 
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
@@ -1511,39 +1568,93 @@ public:
                       "fixy::session::diagnostic [PermissionImbalance]: the permission set does not hold what the "
                       "message closes, the message gives a region that the set already holds, or the payload walk "
                       "of fixy/session/Classification.h refuses the message.");
-        using Next = detail::perm_set_after_recv_t<PS, T>;
         auto& core = core_(handle);
         core.require_live_();
         const watch::endpoint_id endpoint = core.session_().endpoint;
         const detail::step_origin origin = core.step_origin_();
         auto [resource, held_slots] = std::move(handle).release_parts_();
         T value = read_value_<T, Resource>(resource, std::forward<Source>(source), endpoint);
-        if constexpr (slot_form_v<T> == SlotForm::Token) {
-            HoldSlots<Next> slots =
-                HoldFactory::as_set<Next>(HoldFactory::put_slot(std::move(held_slots), std::move(value)));
-            return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots),
-                                                             origin);
-        } else if constexpr (slot_form_v<T> != SlotForm::Plain) {
-            auto [payload, next_slots] = HoldFactory::value_into_slots(std::move(held_slots), std::move(value));
-            auto next = step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
-                                                                  std::move(next_slots), origin);
-            return ::foundation::core::Record{std::move(payload), std::move(next)};
-        } else {
-            HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
-            auto next =
-                step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots), origin);
-            return ::foundation::core::Record{std::move(value), std::move(next)};
-        }
+        return land_value_<T, R, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource), std::move(held_slots),
+                                                                origin, std::move(value));
     }
 
+    // Receives a value, unless the stop test reports before a try of the
+    // read.  The result holds one of two arms: the handle at the same Recv
+    // in a Stopped, when the stop test reported, or what the receive with
+    // no stop test gives.  The handle lives in each arm, so the caller steps
+    // it later or ends it.  The source is a polling read of the caller or
+    // the context of the step of a pole of a channel.  A declared read waits
+    // inside its call, where no stop test runs, so it is refused.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
-              typename Arg>
+              typename Source, typename Stop>
         requires(!is_keyed_step_v<Recv<T, R>>)
+             && ((!ChannelPole<Resource> && ReadTransport<std::remove_cvref_t<Source>, Resource, T>
+                  && PollRead<std::remove_cvref_t<Source>, Resource, T>)
+                 || PoleReadsIn<Resource, std::remove_cvref_t<Source>, T>)
+             && StepStop<Stop>
+    [[nodiscard]] static constexpr auto recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
+                                             Source&& source, Stop stop) {
+        ::foundation::linear::lend_kept(source);
+        ::foundation::linear::lend_kept(stop);
+        static_assert(
+            PayloadTransfers<T>,
+            "fixy::session::diagnostic [Payload_Not_Owned]: the payload cannot move to another thread, or it "
+            "holds a borrow (Sendable and SendableOwned of foundation/Transfer.h).  Receive a value that owns "
+            "each part that it holds.");
+        static_assert(detail::handle_admits_recv_v<PS, T>,
+                      "fixy::session::diagnostic [PermissionImbalance]: the permission set does not hold what the "
+                      "message closes, the message gives a region that the set already holds, or the payload walk "
+                      "of fixy/session/Classification.h refuses the message.");
+        using Handle = SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>;
+        using Landed = decltype(land_value_<T, R, Resource, LoopCtx, Policy, PS>(
+            std::declval<Resource>(), std::declval<HoldSlots<PS>>(), detail::step_origin{}, std::declval<T>()));
+        using Outcome = ::foundation::core::OneOf<Stopped<Handle>, Landed>;
+        auto& core = core_(handle);
+        core.require_live_();
+        ::fixy::Option<T> read = read_value_unless_<T, Resource>(core.live_resource_(), std::forward<Source>(source),
+                                                                 stop, core.session_().endpoint);
+        // The expect stands right after the test of the same Option, so the
+        // compiler folds its check.
+        if (read.is_none()) [[unlikely]]
+            return Outcome{Stopped<Handle>{std::move(handle)}};
+        const detail::step_origin origin = core.step_origin_();
+        auto [resource, held_slots] = std::move(handle).release_parts_();
+        return Outcome{
+            land_value_<T, R, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource), std::move(held_slots),
+                                                             origin, std::move(read).expect("the read gave a value"))};
+    }
+
+    // A receive with a stop test refuses a declared read, and a stop test
+    // that holds a linear value by value or stores a borrow outside the
+    // call, so each refusal gives its reason.  The step calls the stop test
+    // again while nothing is there, and a call is no consume.
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Source, typename Stop>
+        requires(!is_keyed_step_v<Recv<T, R>>) && (!ChannelPole<Resource>)
+                 && DeclaredRead<std::remove_cvref_t<Source>, Resource, T> && StepStop<Stop>
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Source&&, Stop) = delete(
+        "[Transport_Shape] a receive with a stop test takes a polling read, as fixy::Option<T>(Resource&).  A declared "
+        "read waits inside its call, where no stop test runs.");
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Source, typename Stop>
+        requires(!is_keyed_step_v<Recv<T, R>>) && ::foundation::core::LinearBody<Stop>
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Source&&,
+                     Stop) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Source, typename Stop>
+        requires(!is_keyed_step_v<Recv<T, R>>) && ::foundation::core::StoringBody<Stop>
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Source&&,
+                     Stop) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Arg, typename... Stop>
+        requires(!is_keyed_step_v<Recv<T, R>>) && (sizeof...(Stop) <= 1)
                  && ChannelPole<Resource> && (!PoleReadsIn<Resource, std::remove_cvref_t<Arg>, T>)
-    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&) = delete(
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&, Stop...) = delete(
         "[Pole_Owns_Its_Transport] a session over a pole of a channel receives through the read that the pole table "
-        "of its channel names (fixy/session/Admission.h).  Call recv(handle, ctx) with a context that the read of the "
-        "table admits.  A transport of the caller would move the values of one channel in two ways.");
+        "of its channel names (fixy/session/Admission.h).  Call recv(handle, ctx) or recv(handle, ctx, stop) with a "
+        "context that the read of the table admits.  A transport of the caller would move the values of one channel "
+        "in two ways.");
 
     // Reads the label word of a keyed message.  It returns the handle at
     // the value step, or past the message when its payload is void.  A
@@ -1575,10 +1686,68 @@ public:
                                                                                  std::move(slots), origin);
     }
 
+    // Reads the label word of a keyed message, unless the stop test reports
+    // before a try of the read.  The result holds the handle at the same
+    // Recv in a Stopped, when the stop test reported, or the handle that the
+    // keyed receive with no stop test gives.  The read polls: a declared
+    // read waits inside its call, where no stop test runs.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
-              typename Arg>
+              typename Transport, typename Stop>
+        requires is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>)
+              && ReadTransport<Transport, Resource, std::size_t> && PollRead<Transport, Resource, std::size_t>
+              && StepStop<Stop>
+    [[nodiscard]] static constexpr auto recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
+                                             Transport transport, Stop stop) {
+        static_assert(detail::handle_admits_recv_v<PS, T>,
+                      "fixy::session::diagnostic [PermissionImbalance]: the permission set does not hold what the "
+                      "message closes, or the payload walk of fixy/session/Classification.h refuses the message.");
+        using Handle = SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>;
+        using Landed = decltype(step_<keyed_landing_t<Recv<T, R>>, Resource, LoopCtx, Policy, PS>(
+            std::declval<Resource>(), std::declval<HoldSlots<PS>>(), detail::step_origin{}));
+        using Outcome = ::foundation::core::OneOf<Stopped<Handle>, Landed>;
+        auto& core = core_(handle);
+        // A constant variable, for the reason of the keyed send above.
+        constexpr std::uint64_t step_word = detail::step_wire_word_of(^^Recv<T, R>);
+        ::fixy::Option<std::size_t> read =
+            detail::read_unless<std::size_t>(transport, stop, core.live_resource_(), core.session_().endpoint);
+        // The expect stands right after the test of the same Option, so the
+        // compiler folds its check.
+        if (read.is_none()) [[unlikely]]
+            return Outcome{Stopped<Handle>{std::move(handle)}};
+        const std::size_t word = std::move(read).expect("the read gave a word");
+        if (word != step_word) [[unlikely]] {
+            detail::report_foreign_label_word(word, step_word, type_display_text_v<Recv<T, R>>);
+        }
+        const detail::step_origin origin = core.step_origin_();
+        auto [resource, slots] = std::move(handle).release_parts_();
+        return Outcome{step_<keyed_landing_t<Recv<T, R>>, Resource, LoopCtx, Policy, PS>(
+            std::forward<Resource>(resource), std::move(slots), origin)};
+    }
+
+    // The twins of the keyed receive with a stop test, as for the receive
+    // of a value.
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Stop>
+        requires is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>)
+                  && DeclaredRead<Transport, Resource, std::size_t> && StepStop<Stop>
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Transport, Stop) = delete(
+        "[Transport_Shape] a receive with a stop test takes a polling read, as fixy::Option<std::size_t>(Resource&).  "
+        "A declared read waits inside its call, where no stop test runs.");
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Stop>
+        requires is_keyed_step_v<Recv<T, R>> && ::foundation::core::LinearBody<Stop>
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Transport,
+                     Stop) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Stop>
+        requires is_keyed_step_v<Recv<T, R>> && ::foundation::core::StoringBody<Stop>
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Transport,
+                     Stop) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename... Args>
         requires is_keyed_step_v<Recv<T, R>> && ChannelPole<Resource>
-    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&) = delete(
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Args&&...) = delete(
         "[Pole_Owns_Its_Transport] a keyed receive over a pole of a channel reads a label word, and the pole table of "
         "its channel (fixy/session/Admission.h) moves no label word.  The receive needs a pole table that moves the "
         "label word.  A read of the caller would move the words of one channel in two ways.");

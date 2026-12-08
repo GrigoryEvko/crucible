@@ -59,6 +59,6 @@ struct PlainStop {
 };
 static_assert(WriteTransport<HoldingWrite, Port, std::size_t> && ReadTransport<HoldingRead, Port, std::size_t>);
 static_assert(!WriteTransport<KeepingWrite, Port, std::size_t> && !ReadTransport<KeepingRead, Port, std::size_t>);
-static_assert(WriteStop<PlainStop> && !WriteStop<KeepingStop>);
+static_assert(StepStop<PlainStop> && !StepStop<KeepingStop>);
 
 }  // namespace fixy::session::detail::transport_checks

@@ -2943,6 +2943,16 @@ fixy_neg_compile_test(neg_sess_rewind_channel_end_of_no_channel
 # channel refuses two ends whose marks do not name each other: two ends of
 # two channels of one type.
 fixy_test(test_session_rewind_channel)
+# A receive with a stop test gives the handle back at the same Recv when the
+# stop test reports before a value comes.  A declared read waits inside its
+# call, where no stop test runs, so the receive refuses it.
+fixy_test(test_session_recv_stop)
+fixy_neg_compile_test(neg_sess_recv_stop_declared_read
+  "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
+  "neg_sess_recv_stop_declared_read\\.cpp")
+fixy_neg_compile_test(neg_sess_recv_stop_keyed_declared_read
+  "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
+  "neg_sess_recv_stop_keyed_declared_read\\.cpp")
 # A full table of the watch gives an end of a channel no record, so the mint
 # of a test channel and the rewind of a channel end the process.
 fixy_test(test_session_watch_full_table)
@@ -5931,7 +5941,7 @@ fixy_neg_compile_test(neg_sess_factory_pole_send_with_a_caller_transport
   "use of deleted function .static void fixy::session::HandleFactory::send\\(fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>&&, First&&, Second&&, Rest&& \\.\\.\\.\\)"
   "Pole_Owns_Its_Transport. a session over a pole of a channel sends through the write that the pole table")
 fixy_neg_compile_test(neg_sess_factory_pole_recv_with_a_caller_transport
-  "use of deleted function .static void fixy::session::HandleFactory::recv\\(fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&\\)"
+  "use of deleted function .static void fixy::session::HandleFactory::recv\\(fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&, Stop \\.\\.\\.\\)"
   "Pole_Owns_Its_Transport. a session over a pole of a channel receives through the read that the pole table")
 fixy_neg_compile_test(neg_sess_pole_select_with_a_caller_transport
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) &&"
@@ -5949,7 +5959,7 @@ fixy_neg_compile_test(neg_sess_pole_keyed_recv_with_a_caller_transport
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Arg&&\\) &&"
   "Pole_Owns_Its_Transport. a keyed receive over a pole of a channel reads a label word")
 fixy_neg_compile_test(neg_sess_factory_pole_keyed_recv_with_a_caller_transport
-  "use of deleted function .static void fixy::session::HandleFactory::recv\\(fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&\\)"
+  "use of deleted function .static void fixy::session::HandleFactory::recv\\(fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Args&& \\.\\.\\.\\)"
   "Pole_Owns_Its_Transport. a keyed receive over a pole of a channel reads a label word")
 fixy_neg_compile_test(neg_sess_pole_token_send_with_a_caller_transport
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Arg&&\\) &&"

@@ -114,11 +114,12 @@ concept WriteTransport = WriteShape<F, Resource, T> && ::foundation::core::Frame
     "value that ends with no consume.  A function and a pointer to a function are no closure, because a pointer "    \
     "can be null."
 
-// A stop test of a trying write: bool(), true when the write must stop
-// and give the value back to the caller.  A send with a stop test calls
-// the test and the write as plain calls, so each is a callable object.
+// A stop test of a trying write or of a polling read: bool(), true when the
+// step must stop.  A send gives the value back to the caller, and a receive
+// gives the handle back.  A step with a stop test calls the test and the
+// transport as plain calls, so each is a callable object.
 template <typename F>
-concept WriteStop = ::foundation::core::FrameGates<F> && requires(F& stop) {
+concept StepStop = ::foundation::core::FrameGates<F> && requires(F& stop) {
     { stop() } -> std::same_as<bool>;
 };
 
@@ -169,41 +170,54 @@ consteval bool read_is_nothrow() noexcept {
     }
 }
 
-// Retries a polling read until it gives a value, and gives the value.  It
-// runs only after the first read found nothing, so it is outlined and cold.
-// It waits through a watch::wait_scope, which refuses a wait that breaks
-// the priority order and aborts on a cycle of waits across sessions.  The
-// expect stands right after the test of the same Option, so the compiler
-// folds its check.
-template <typename T, typename Transport, typename Resource>
-[[gnu::cold, gnu::noinline]] T
-wait_for_arrival(Transport& transport, Resource& resource,
-                 watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
+// The stop test of a step that has none.  It never reports.  A wait with it
+// has no stop test.
+struct no_stop {
+    [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
+};
+
+// Retries a polling read until it gives a value or `stop` reports.  It runs
+// only after the first read found nothing, so it is outlined and cold.  It
+// waits through a watch::wait_scope, which refuses a wait that breaks the
+// priority order and aborts on a cycle of waits across sessions.  It tests
+// `stop` before each try.  The result holds the value, and no value when
+// `stop` reported.  With no_stop the wait has no test of `stop`, and it
+// gives the value itself.  The expect stands right after the test of the
+// same Option, so the compiler folds its check.
+template <typename T, typename Transport, typename Stop, typename Resource>
+[[gnu::cold, gnu::noinline]] auto
+wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
+                 watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
+                                                       && std::is_nothrow_invocable_v<Stop&>) {
+    constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
+        if constexpr (can_stop) {
+            if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>{};
+        }
         ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
-        if (arrived.is_some()) return std::move(arrived).expect("the read gave a value");
+        if (arrived.is_some()) {
+            if constexpr (can_stop) {
+                return arrived;
+            } else {
+                return std::move(arrived).expect("the read gave a value");
+            }
+        }
         wait.poll();
     }
 }
 
-// The stop test of a send that has none.  It never reports.  A wait with it
-// has no stop test and gives nothing.
-struct no_write_stop {
-    [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
-};
-
 // Retries a trying write until it takes the value or `stop` reports, as
 // wait_for_arrival retries a read.  It tests `stop` before each try.  The
 // result holds the value when `stop` reported, and no value when the
-// transport took it.  With no_write_stop the wait has no test of `stop` and
+// transport took it.  With no_stop the wait has no test of `stop` and
 // no result.
 template <typename Transport, typename Stop, typename Resource, typename T>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, watch::endpoint_id endpoint) noexcept(
     std::is_nothrow_invocable_v<Transport&, Resource&, T&> && std::is_nothrow_invocable_v<Stop&>
-    && (std::is_same_v<Stop, no_write_stop> || std::is_nothrow_move_constructible_v<T>)) {
-    constexpr bool can_stop = !std::is_same_v<Stop, no_write_stop>;
+    && (std::is_same_v<Stop, no_stop> || std::is_nothrow_move_constructible_v<T>)) {
+    constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
         if constexpr (can_stop) {
@@ -240,7 +254,7 @@ wait_for_room_moved(Transport& transport, Stop& stop, Resource& resource, T valu
                     watch::endpoint_id endpoint) noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, T&&>
                                                           && std::is_nothrow_invocable_v<Stop&>
                                                           && std::is_nothrow_move_constructible_v<T>) {
-    constexpr bool can_stop = !std::is_same_v<Stop, no_write_stop>;
+    constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     ::fixy::Option<T> back = ::fixy::Option<T>::some(static_cast<T&&>(value));
     for (;;) {
@@ -303,13 +317,13 @@ constexpr void write_through(Transport& transport, Resource& resource, T&& value
         // the same Option, so the compiler folds its check.
         ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
         if (back.is_some()) [[unlikely]] {
-            no_write_stop never{};
+            no_stop never{};
             ::fixy::session::detail::wait_for_room_moved(
                 transport, never, resource, std::move(back).expect("the write gave the value back"), endpoint);
         }
     } else if constexpr (TryWrite<Transport, Resource, T>) {
         if (!::foundation::linear::call_lent(transport, resource, value)) [[unlikely]] {
-            no_write_stop never{};
+            no_stop never{};
             wait_for_room(transport, never, resource, value, endpoint);
         }
     } else {
@@ -328,13 +342,34 @@ read_through(Transport& transport, Resource& resource,
              watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
     if constexpr (PollRead<Transport, Resource, T>) {
         ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
-        if (arrived.is_none()) [[unlikely]]
-            return ::fixy::session::detail::wait_for_arrival<T>(transport, resource, endpoint);
+        if (arrived.is_none()) [[unlikely]] {
+            no_stop never{};
+            return ::fixy::session::detail::wait_for_arrival<T>(transport, never, resource, endpoint);
+        }
         return std::move(arrived).expect("the first read gave a value");
     } else {
         watch::wait_scope wait{endpoint};
         return ::foundation::linear::call_lent(transport, resource, wait);
     }
+}
+
+// Reads a value through a polling read, unless `stop` reports before a try.
+// The result holds the value, and no value when `stop` reported.  A read
+// that finds the message costs one test of `stop` and one call.  A declared
+// read waits inside its call, where no test of `stop` runs, so this read
+// takes only a polling read.
+template <typename T, typename Transport, typename Stop, typename Resource>
+    requires PollRead<Transport, Resource, T>
+[[nodiscard]] constexpr ::fixy::Option<T>
+read_unless(Transport& transport, Stop& stop, Resource& resource,
+            watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
+                                                  && std::is_nothrow_invocable_v<Stop&>) {
+    if (::foundation::linear::call_lent(stop)) [[unlikely]]
+        return ::fixy::Option<T>{};
+    ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
+    if (arrived.is_some()) [[likely]]
+        return arrived;
+    return ::fixy::session::detail::wait_for_arrival<T>(transport, stop, resource, endpoint);
 }
 
 // A read of the same shape as `read` that gives each value it reads to
