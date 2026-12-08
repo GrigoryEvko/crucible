@@ -140,4 +140,43 @@ void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, holds_positions_from(recombined, 0));
 }
 
+// The frame door of a split: the body writes each shard, gives the Record of
+// the shards back, and the door rebuilds the whole.  A body that gives a
+// value beside the shards gives the value beside the whole.
+void test_split_in_rebuilds_the_region(TestRunnerCtx const& test) {
+    Arena arena;
+    constexpr std::size_t N = 800;
+    auto perm = mint_permission_root<DataA>();
+    using Whole = OwnedRegion<std::uint64_t, DataA, decltype(perm)::brand_type>;
+    auto region = Whole::adopt(test_alloc_token(), arena, N, std::move(perm));
+    ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(region);
+
+    auto seeded = ::fixy::split_in<2>(std::move(region), [](auto shards) noexcept {
+        auto [low, high] = std::move(shards);
+        auto low_written = ::fixy::with_mut(std::move(low), [](auto run) noexcept {
+            std::uint64_t position = 0;
+            for (std::uint64_t& element : run)
+                element = position++;
+        });
+        auto high_written = ::fixy::with_mut(std::move(high), [](auto run) noexcept {
+            std::uint64_t position = N / 2;
+            for (std::uint64_t& element : run)
+                element = position++;
+        });
+        return decltype(shards){std::move(low_written), std::move(high_written)};
+    });
+    CRUCIBLE_TEST_ASSERT(test, starts_at(all, seeded, 0));
+    CRUCIBLE_TEST_ASSERT(test, seeded.size() == N);
+    CRUCIBLE_TEST_ASSERT(test, holds_positions_from(seeded, 0));
+
+    auto [low_size, rebuilt] = ::fixy::split_in<2>(std::move(seeded), [](auto shards) noexcept {
+        std::size_t const size = shards.at(::foundation::core::index<0>()).size();
+        return ::foundation::core::Record<std::size_t, decltype(shards)>{size, std::move(shards)};
+    });
+    CRUCIBLE_TEST_ASSERT(test, low_size == N / 2);
+    CRUCIBLE_TEST_ASSERT(test, rebuilt.size() == N);
+    CRUCIBLE_TEST_ASSERT(test, holds_positions_from(rebuilt, 0));
+    ::foundation::linear::drop(std::move(rebuilt).release());
+}
+
 }  // namespace test_owned_region

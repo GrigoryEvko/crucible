@@ -190,5 +190,6 @@ void test_split_into_chunk_math(TestRunnerCtx const& test);
 void test_split_uneven(TestRunnerCtx const& test);
 void test_split_smaller_than_n(TestRunnerCtx const& test);
 void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test);
+void test_split_in_rebuilds_the_region(TestRunnerCtx const& test);
 
 }  // namespace test_owned_region

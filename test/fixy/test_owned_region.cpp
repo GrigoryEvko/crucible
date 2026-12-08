@@ -419,6 +419,8 @@ int main() {
     pass(test, "  test_split_and_recombine_every_total_and_count: PASSED\n");
     test_split_then_rebuild_through_recombine(test);
     pass(test, "  test_split_then_rebuild_through_recombine: PASSED\n");
+    test_split_in_rebuilds_the_region(test);
+    pass(test, "  test_split_in_rebuilds_the_region: PASSED\n");
     test_brand_travels_through_split_and_recombine(test);
     pass(test, "  test_brand_travels_through_split_and_recombine: PASSED\n");
     test_recombine_refuses_shards_of_two_regions_of_one_site(test);

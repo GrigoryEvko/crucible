@@ -9906,6 +9906,14 @@ fixy_neg_compile_test(neg_disjoint_recombine_without_receipt
 # The headline: two splits of two same-typed regions, and a Record that
 # takes one shard from each.  The shard's own type carries the name of
 # the split, so the mixed Record is not the one the receipt goes with.
+# The frame door split_in rebuilds the region only from the shards of its own
+# split, and a value beside the shards holds no borrow of one.
+fixy_neg_compile_test(neg_split_in_foreign_shards
+  "no matching function for call to .split_in<2>"
+  "template argument deduction/substitution failed")
+fixy_neg_compile_test(neg_split_in_borrow_of_a_shard_leaves
+  "no matching function for call to .split_in<2>"
+  "template argument deduction/substitution failed")
 fixy_neg_compile_test(neg_disjoint_receipt_from_another_split
   "no matching function for call to .fixy::OwnedRegion<int, \\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)> >::recombine\\("
   "fixy::Disjoint<\\{anonymous\\}::Buffer, foundation::permissions::<lambda\\(\\)>, fixy::<lambda\\(\\)>, 2>"

@@ -75,6 +75,11 @@ namespace detail {
 // The one door to a disjointness receipt.  Only mint_split holds it.
 struct split_mint_t {};
 
+// The door of the frame door of a split (split_in below) to the private split
+// and rebuild of a region.  Its members are private, and split_in is its one
+// friend.
+struct SplitInDoor;
+
 // The first index of shard `index` when a split cuts `total` elements
 // into `shards` parts.  Each of the first total % shards parts holds one
 // element more than the other parts.  Shard i ends where shard i + 1
@@ -178,6 +183,8 @@ private:
 // caller reads which is which.
 template <typename Witness, typename Shards>
 struct [[nodiscard]] SplitParts {
+    using shards_type = Shards;
+
     Witness witness;
     Shards shards;
 };
@@ -442,6 +449,22 @@ public:
         recombine(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
                   ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
                       shards) noexcept {
+        return rebuild_<true>(std::move(witness), std::move(shards));
+    }
+
+private:
+    friend struct detail::SplitInDoor;
+
+    // The body of recombine.  IsChainChecked tells whether each build checks
+    // that each shard starts where the one before it ends.  The frame door
+    // split_in gives its body the shards of its own split, and no route moves
+    // a shard of another split into the Record that the body gives back, so
+    // that door holds the chain as an oracle of the test builds.
+    template <bool IsChainChecked, typename SplitName, std::size_t... Is>
+    [[= ::foundation::linear::detach_door{}]] [[nodiscard]] static OwnedRegion
+        rebuild_(Disjoint<Tag, Brand, SplitName, sizeof...(Is)>&& witness,
+                 ::foundation::core::Record<OwnedRegion<T, Slice<Tag, Is, sizeof...(Is), SplitName>, Brand>...>&&
+                     shards) noexcept {
         static_assert(sizeof...(Is) > 0, "recombine() needs at least one shard.");
         // The receipt is spent by being taken by rvalue and named here.
         // It carries no bytes, so there is nothing else to consume.
@@ -468,13 +491,14 @@ public:
             next = bases[index] + counts[index];
             total += counts[index];
         }
-        CRUCIBLE_FATAL_INVARIANT(contiguous);
+        if constexpr (IsChainChecked || ::foundation::has_test_oracles) {
+            CRUCIBLE_FATAL_INVARIANT(contiguous);
+        }
         return OwnedRegion{base, total,
                            ::foundation::permissions::mint_permission_combine_n<Tag>(
                                std::move(shards.at(::foundation::core::index<Is>()).perm_)...)};
     }
 
-private:
     template <std::size_t N, typename SplitName, std::size_t... Is>
     auto split_into_impl_(std::index_sequence<Is...>) && noexcept;
 };
@@ -760,6 +784,114 @@ class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
         }
     }
 };
+
+// The frame door of a split
+//
+// split_in<N>(std::move(region), body) splits the region into N shards, gives
+// the body the Record of the shards, and rebuilds the region from the Record
+// that the body gives back.  The shards carry the scope brand of the call as
+// the name of their split, so the rule brand-escape refuses each result and
+// each object of static storage duration that holds one: no shard leaves the
+// frame, and no shard of another split enters the Record that the body gives
+// back.  So the door needs no run-time check of the chain of the shards, and
+// the test builds hold it as an oracle.  The returning split mint_split and
+// recombine stay for a caller whose shards cross a frame, such as the bodies
+// of a fork, and recombine checks the chain there in each build.  Complexity:
+// O(N), and the cost of body.
+
+// The Record of the shards of a split of N parts.
+template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t N>
+using split_shards_t = typename split_parts_t<T, Tag, Brand, SplitName, N>::shards_type;
+
+// A body of the frame door of a split: it takes the Record of the shards by
+// value with no throw, gives it back alone, or after a value that holds no
+// borrow and names no brand of the split in a Record, and passes the gates of
+// a frame body (FrameGates of foundation/core/DoorGates.h).
+template <typename Body, typename Shards, typename SplitName>
+concept SplitBody =
+    std::is_nothrow_invocable_v<Body&&, Shards&&>
+    && detail::region_scope_value<std::invoke_result_t<Body&&, Shards&&>, Shards>::fits
+    && (std::same_as<std::invoke_result_t<Body&&, Shards&&>, Shards>
+        || ::foundation::core::FrameResult<
+            typename detail::region_scope_value<std::invoke_result_t<Body&&, Shards&&>, Shards>::type, SplitName>)
+    && ::foundation::core::FrameGates<Body>;
+
+namespace detail {
+
+// The value that a body of split_in gives beside the shards: void for a body
+// that gives the shards alone, the first part of a Record of a value and the
+// shards, and void for each other result, which SplitBody then refuses with
+// its reason.
+template <class Given, class Shards>
+using split_in_value_t = typename std::conditional_t<region_scope_value<Given, Shards>::fits,
+                                                     region_scope_value<Given, Shards>, std::type_identity<void>>::type;
+
+// The result of split_in: the region alone for a body that gives the shards
+// alone, and else a Record of the value and the region.
+template <class Body, class T, class Tag, class Brand, class SplitName, std::size_t N>
+using split_in_return_t = ::foundation::core::detail::frame_return_t<
+    split_in_value_t<std::invoke_result_t<Body&&, split_shards_t<T, Tag, Brand, SplitName, N>&&>,
+                     split_shards_t<T, Tag, Brand, SplitName, N>>,
+    OwnedRegion<T, Tag, Brand>>;
+
+}  // namespace detail
+
+template <std::size_t N, typename... Never, typename T, typename Tag, typename Brand, typename Body,
+          ::foundation::brand::IsBrand SplitName = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Never) == 0 && N > 0 && std::is_object_v<T>)
+         && SplitBody<Body, split_shards_t<T, Tag, Brand, SplitName, N>, SplitName>
+[[nodiscard]] ::foundation::core::scope_result_t<SplitName,
+                                                 detail::split_in_return_t<Body, T, Tag, Brand, SplitName, N>>
+split_in(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept;
+
+namespace detail {
+
+// The door of split_in to the private split and rebuild of a region.  The
+// invariant: split_in rebuilds only the Record of the shards of its own split.
+struct SplitInDoor final : ::foundation::NoObject<SplitInDoor> {
+private:
+    template <std::size_t N, typename... Never, typename T, typename Tag, typename Brand, typename Body,
+              ::foundation::brand::IsBrand SplitName>
+        requires(sizeof...(Never) == 0 && N > 0 && std::is_object_v<T>)
+             && SplitBody<Body, split_shards_t<T, Tag, Brand, SplitName, N>, SplitName>
+    friend auto ::fixy::split_in(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<SplitName,
+                                              ::fixy::detail::split_in_return_t<Body, T, Tag, Brand, SplitName, N>>;
+
+    template <std::size_t N, typename SplitName, typename T, typename Tag, typename Brand>
+    [[nodiscard]] static split_parts_t<T, Tag, Brand, SplitName, N>
+    split_(OwnedRegion<T, Tag, Brand>&& region) noexcept {
+        return std::move(region).template split_into_impl_<N, SplitName>(std::make_index_sequence<N>{});
+    }
+
+    template <typename T, typename Tag, typename Brand, typename Witness, typename Shards>
+    [[= ::foundation::linear::detach_door{}]] [[nodiscard]] static OwnedRegion<T, Tag, Brand>
+        rebuild_(Witness&& witness, Shards&& shards) noexcept {
+        return OwnedRegion<T, Tag, Brand>::template rebuild_<false>(static_cast<Witness&&>(witness),
+                                                                    static_cast<Shards&&>(shards));
+    }
+};
+
+}  // namespace detail
+
+template <std::size_t N, typename... Never, typename T, typename Tag, typename Brand, typename Body,
+          ::foundation::brand::IsBrand SplitName>
+    requires(sizeof...(Never) == 0 && N > 0 && std::is_object_v<T>)
+         && SplitBody<Body, split_shards_t<T, Tag, Brand, SplitName, N>, SplitName>
+[[nodiscard]] ::foundation::core::scope_result_t<SplitName,
+                                                 detail::split_in_return_t<Body, T, Tag, Brand, SplitName, N>>
+split_in(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
+    using Shards = split_shards_t<T, Tag, Brand, SplitName, N>;
+    auto [witness, shards] = detail::SplitInDoor::split_<N, SplitName>(std::move(region));
+    if constexpr (std::same_as<std::invoke_result_t<Body&&, Shards&&>, Shards>) {
+        return detail::SplitInDoor::rebuild_<T, Tag, Brand>(
+            std::move(witness), ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(shards)));
+    } else {
+        auto [value, back] = ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(shards));
+        return ::foundation::core::Record<decltype(value), OwnedRegion<T, Tag, Brand>>{
+            std::move(value), detail::SplitInDoor::rebuild_<T, Tag, Brand>(std::move(witness), std::move(back))};
+    }
+}
 
 }  // namespace fixy
 
