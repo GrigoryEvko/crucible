@@ -292,7 +292,8 @@ void test_a_witness_refuses_a_later_session_on_the_same_record(::fixy::TestRunne
     static_cast<void>(std::move(first).send(Ping{5}, send_ping).close());
 
     auto second = s::mint_session<Sending>(ctx, Wire{});
-    CRUCIBLE_TEST_ASSERT(test, second.watch_endpoint() == record);
+    CRUCIBLE_TEST_ASSERT(test, s::watch::record_index(second.watch_endpoint()) == s::watch::record_index(record));
+    CRUCIBLE_TEST_ASSERT(test, !(second.watch_endpoint() == record));
     auto const& presented = second;
     ::fixy::check::expect_dies(
         test, [&witnessed, &presented] noexcept { static_cast<void>(deref(witnessed, presented)); }, kStale);

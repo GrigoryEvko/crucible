@@ -171,14 +171,13 @@ namespace detail {
 // cannot be assembled beside the mint that weighed the witness.
 struct witnessed_mint_t {};
 
-// The time of one handle: the record of its session in the watch, the
-// generation of that record, and the count of the iterations of the loops
-// that led to the handle.  A record that a later session claimed has a new
-// generation, and a handle of the same type after an iteration of a loop has
-// a higher count.
+// The time of one handle: the key of its session in the watch, which holds
+// the record and the generation of the session in it, and the count of the
+// iterations of the loops that led to the handle.  A session that a later
+// claim of the same record started has a new generation, and a handle of
+// the same type after an iteration of a loop has a higher count.
 struct handle_stamp {
-    watch::endpoint_id endpoint = watch::endpoint_id::none;
-    std::uint32_t generation = 0;
+    watch::endpoint_id endpoint{};
     std::uint64_t iterations = 0;
 };
 
@@ -198,22 +197,18 @@ struct stamp_of<witness::AtProtocol<Handle>> {
 template <typename Witness>
 inline constexpr bool is_protocol_witness_v = std::is_same_v<typename stamp_of<Witness>::type, handle_stamp>;
 
-// The stamp of a handle now.  A constant evaluation has no watch, so the
-// stamp then holds no record.  A handle outside each loop keeps no count of
-// iterations (handle_core::keeps_iteration_count of fixy/session/Handle.h):
-// no step of its session reaches its type again, so its stamp counts zero.
+// The stamp of a handle now.  A constant evaluation has no watch, so a
+// handle there holds the empty key.  A handle outside each loop keeps no
+// count of iterations (handle_core::keeps_iteration_count of
+// fixy/session/Handle.h): no step of its session reaches its type again, so
+// its stamp counts zero.
 template <typename Handle>
 [[nodiscard]] constexpr handle_stamp stamp_handle(Handle const& handle) noexcept {
-    const watch::endpoint_id endpoint = handle.watch_endpoint();
-    std::uint32_t generation = 0;
-    if !consteval {
-        generation = watch::record_generation(endpoint);
-    }
     std::uint64_t iterations = 0;
     if constexpr (Handle::keeps_iteration_count) {
         iterations = handle.iteration_count();
     }
-    return handle_stamp{endpoint, generation, iterations};
+    return handle_stamp{handle.watch_endpoint(), iterations};
 }
 
 [[noreturn, gnu::cold, gnu::noinline]] inline void report_stale_witness() noexcept {
@@ -232,8 +227,8 @@ template <typename Handle>
 template <typename Handle>
 constexpr void require_same_time(handle_stamp const& minted, Handle const& presented) noexcept {
     const handle_stamp now = stamp_handle(presented);
-    const bool is_same_time = minted.endpoint != watch::endpoint_id::none && now.endpoint == minted.endpoint
-                           && now.generation == minted.generation && now.iterations == minted.iterations;
+    const bool is_same_time = watch::names_a_record(minted.endpoint) && now.endpoint == minted.endpoint
+                           && now.iterations == minted.iterations;
     if (!is_same_time) [[unlikely]]
         report_stale_witness();
 }

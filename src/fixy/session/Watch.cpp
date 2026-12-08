@@ -58,7 +58,7 @@ void print_endpoint(core::TextView label, std::uint32_t index) noexcept {
 void print_live_records() noexcept {
     std::uint32_t const bound = claimed_bound();
     for (std::uint32_t index = 1; index <= bound; ++index) {
-        if (record_at_(index).is_live.load_acquire() != 0) print_endpoint("live", index);
+        if (names_a_record(key_at_(index))) print_endpoint("live", index);
     }
 }
 
@@ -96,14 +96,22 @@ void report_live_on_signal(int signal_number) noexcept {
 }
 
 // Forgets every record in a child after fork.  The records belong to
-// threads of the parent, which the child does not have.  The child takes
-// each record again: the count of claimed records and the free list start
-// empty.  Each record keeps its generation, and a claim gives it the next
-// one, so no mark of the parent names a session of the child.
+// threads of the parent, which the child does not have.  The hook ends each
+// live generation, so no key of the parent matches a record again, and a
+// handle that the child took from its parent changes no record of a
+// session of the child.  The child takes each record again: the count of
+// claimed records and the free list start empty.  A claim skips a record
+// that the end retired.  The child runs one thread after the fork, so the
+// hook is the one writer.
 void forget_records_in_child() noexcept {
     std::uint32_t const bound = claimed_bound();
     for (std::uint32_t index = 1; index <= bound; ++index) {
-        record_at_(index).is_live.store_release(0);
+        endpoint_id const key = key_at_(index);
+        if (!names_a_record(key)) continue;
+        endpoint_record& record = record_at_(index);
+        record.owner.store_release(0);
+        record.peer.store_release(0);
+        record.state.store_release(record_state::of_own_word(generation_word(key)).live_of_own_slot().ended().raw());
     }
     g_registry.free_head.store_release(0);
     g_registry.next_unused.store_release(0);

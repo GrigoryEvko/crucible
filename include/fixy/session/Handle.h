@@ -2920,13 +2920,11 @@ constexpr auto HandleFactory::step_(Resource r, HoldSlots<PS> slots, detail::ste
         constexpr detail::step_origin terminal{};
         if constexpr (Policy::checks_abandonment && std::is_same_v<R, End>) {
             // The handle at End holds no record, and it keeps the mark of the
-            // record.  The release clears the peer of the record, so the mark
-            // is read first.
+            // record, which the release gives.
             auto at_end = make_<R, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots),
                                                                   detail::step_origin{terminal.session, origin.site});
             if !consteval {
-                at_end.mark_ = detail::end_mark<true>{watch::mark_of(origin.session.endpoint)};
-                watch::release(origin.session.endpoint);
+                at_end.mark_ = detail::end_mark<true>{watch::release_marked(origin.session.endpoint)};
             }
             return at_end;
         } else if constexpr (Policy::checks_abandonment && is_terminal_state_v<R>) {

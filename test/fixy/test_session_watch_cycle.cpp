@@ -58,7 +58,9 @@ constexpr std::uint32_t kMaxTracePoints = 1u << 20;
 // The one-based thread slot that no thread runs.
 constexpr std::uint32_t kIdleSlot = w::thread_capacity;
 
-// The generation of the idle slot in the first cycle of the family.
+// The generation of the idle slot in the first cycle of the family.  The
+// state of a slot that a thread holds is odd, so each member of the family
+// has an odd generation.
 constexpr std::uint32_t kFirstGeneration = 7;
 
 // The constants of the step of the digest (combine_ids of
@@ -102,10 +104,10 @@ static_assert(::foundation::reflect::combine_ids(12345, word_between(12345, 678)
 // The four endpoints of the cycle.  The test thread waits on `waited` and
 // holds `held`.  The idle slot holds `waited_peer` and waits on `idle_waits`.
 struct Cycle {
-    w::endpoint_id waited = w::endpoint_id::none;
-    w::endpoint_id waited_peer = w::endpoint_id::none;
-    w::endpoint_id idle_waits = w::endpoint_id::none;
-    w::endpoint_id held = w::endpoint_id::none;
+    w::endpoint_id waited{};
+    w::endpoint_id waited_peer{};
+    w::endpoint_id idle_waits{};
+    w::endpoint_id held{};
 };
 
 // The generation and the wait epoch of the idle slot in one cycle.
@@ -113,8 +115,6 @@ struct Member {
     std::uint32_t generation = 0;
     std::uint64_t wait_epoch = 0;
 };
-
-[[nodiscard]] std::uint32_t index_of(w::endpoint_id endpoint) noexcept { return static_cast<std::uint32_t>(endpoint); }
 
 // The Resources of the four sessions.  The two ends of a channel share one
 // priority.  The test thread waits on the channel of priority 1 and holds
@@ -149,13 +149,13 @@ void with_cycle(Body body) {
     w::link(cycle.waited, cycle.waited_peer);
     w::link(cycle.idle_waits, cycle.held);
     wd::thread_record& idle = wd::thread_at_(kIdleSlot);
-    const bool is_reserved = idle.is_taken.cas_acq_rel(0, 1).is_ok();
+    const bool is_reserved = idle.state.cas_acq_rel(0, kFirstGeneration).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, is_reserved);
-    idle.blocked_on.store_release(index_of(cycle.idle_waits));
-    wd::record_at_(index_of(cycle.idle_waits)).owner.store_release(wd::pack(kIdleSlot, kFirstGeneration));
+    idle.blocked_on.store_release(std::to_underlying(cycle.idle_waits));
+    wd::record_at_(w::record_index(cycle.idle_waits)).owner.store_release(wd::pack(kIdleSlot, kFirstGeneration));
     body(cycle);
     idle.blocked_on.store_release(0);
-    idle.is_taken.store_release(0);
+    idle.state.store_release(0);
     std::move(waited_end).detach(s::detach_reason::TestInstrumentation{});
     std::move(waited_peer_end).detach(s::detach_reason::TestInstrumentation{});
     std::move(idle_end).detach(s::detach_reason::TestInstrumentation{});
@@ -166,18 +166,18 @@ void with_cycle(Body body) {
 // names the idle slot the holder of `waited_peer`.
 void install(const Cycle& cycle, Member member) noexcept {
     wd::thread_record& idle = wd::thread_at_(kIdleSlot);
-    idle.generation.store_release(member.generation);
+    idle.state.store_release(member.generation);
     idle.wait_epoch.store_release(member.wait_epoch);
-    wd::record_at_(index_of(cycle.waited_peer)).owner.store_release(wd::pack(kIdleSlot, member.generation));
+    wd::record_at_(w::record_index(cycle.waited_peer)).owner.store_release(wd::pack(kIdleSlot, member.generation));
 }
 
 // The state of the digest of the cycle before the holder of its first link,
 // in the order of the words of detail::cycle_digest.
 [[nodiscard]] std::uint64_t state_before_holder(const Cycle& cycle) noexcept {
     std::uint64_t state = ::foundation::reflect::combine_ids(0, 2);
-    state = ::foundation::reflect::combine_ids(state, (std::uint64_t{index_of(cycle.waited)} << 32)
-                                                          | w::record_generation(cycle.waited));
-    return ::foundation::reflect::combine_ids(state, index_of(cycle.waited_peer));
+    state = ::foundation::reflect::combine_ids(state, (std::uint64_t{w::record_index(cycle.waited)} << 32)
+                                                          | w::generation_word(cycle.waited));
+    return ::foundation::reflect::combine_ids(state, w::record_index(cycle.waited_peer));
 }
 
 // The member of `generation` whose digest state after the first link is the
@@ -206,14 +206,14 @@ void cycles_of_one_digest_are_no_deadlock(const Cycle& cycle) {
     {
         w::wait_scope wait{cycle.waited};
         const std::uint64_t before_holder = state_before_holder(cycle);
-        const std::uint64_t digest = wd::cycle_digest(wd::trace_chain(self, index_of(cycle.waited)));
+        const std::uint64_t digest = wd::cycle_digest(wd::trace_chain(self, cycle.waited));
         CRUCIBLE_TEST_ASSERT(kTest, digest != 0);
         std::uint32_t traces = 0;
         for (std::uint32_t point = 0; traces < 3; ++point) {
             CRUCIBLE_TEST_ASSERT(kTest, point < kMaxTracePoints);
-            const Member member = member_like(before_holder, first, kFirstGeneration + point);
+            const Member member = member_like(before_holder, first, kFirstGeneration + (2 * point));
             install(cycle, member);
-            const wd::wait_chain chain = wd::trace_chain(self, index_of(cycle.waited));
+            const wd::wait_chain chain = wd::trace_chain(self, cycle.waited);
             CRUCIBLE_TEST_ASSERT(kTest, chain.is_cycle && chain.count == 2);
             CRUCIBLE_TEST_ASSERT(kTest, chain.links[0].holder == wd::pack(kIdleSlot, member.generation));
             CRUCIBLE_TEST_ASSERT(kTest, wd::cycle_digest(chain) == digest);

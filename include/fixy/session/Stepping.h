@@ -137,19 +137,21 @@ class policy_record {
                   "fixy/session/Stepping.h: a checking policy acts on a dropped protocol.  check::Off is the policy "
                   "that ignores one.");
 
-    bool flag_ = false;
-    // The thread that holds the handle, as the watch last saw it.  With
-    // the record below it sits in the padding after the flag, so the
-    // policy keeps its size.
-    watch::thread_slot holder_ = watch::thread_slot::none;
-    // The session's record in fixy/session/Watch.h.  A consumed policy
-    // holds none: its record belongs to the next handle now.
-    watch::endpoint_id endpoint_ = watch::endpoint_id::none;
     // The site of the mint, for the first handle of a session.  A handle
     // that a step built names no site, and the report of a dropped protocol
     // then reads the site of the mint from the record of the session
-    // (fixy/session/Handle.h).  A move keeps the site.
-    HandleSite site_{};
+    // (fixy/session/Handle.h).  A move keeps the site.  The site leaves its
+    // tail bytes to the flag and the holder slot below (no_unique_address),
+    // so the policy keeps the size of a site and one word.  The check file of
+    // this header pins the offset of the key and the size of each policy.
+    [[no_unique_address]] HandleSite site_{};
+    bool flag_ = false;
+    // The thread that holds the handle, as the watch last saw it.
+    watch::thread_slot holder_ = watch::thread_slot::none;
+    // The key of the session's record in fixy/session/Watch.h: its index and
+    // its generation, in one word.  A consumed policy holds none: its record
+    // belongs to the next handle now.
+    watch::endpoint_id endpoint_ = watch::endpoint_id::none;
 
     // Tells the watch when the handle is on a thread other than the one
     // it last saw.  A handle that stays on its thread reads one
@@ -160,7 +162,7 @@ class policy_record {
     constexpr void track_holder_() noexcept {
         if constexpr (Check == HolderCheck::EachStep) {
             if !consteval {
-                if (endpoint_ == watch::endpoint_id::none) return;
+                if (!watch::names_a_record(endpoint_)) return;
                 const watch::thread_slot current = watch::current_thread_slot();
                 if (current != holder_ || current == watch::thread_slot::none) [[unlikely]] {
                     holder_ = watch::note_holder(endpoint_);
@@ -190,7 +192,7 @@ public:
     // the holder that the reference names when it reached the handle
     // through a pointer.
     constexpr policy_record(HandleSite site, watch::session_ref session) noexcept
-        : holder_{session.holder}, endpoint_{session.endpoint}, site_{site} {
+        : site_{site}, holder_{session.holder}, endpoint_{session.endpoint} {
         track_holder_();
     }
 

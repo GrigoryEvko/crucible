@@ -25,8 +25,9 @@
 // record.  The record holds the protocol at the start, the site of the
 // mint, the peer endpoint when the mint made a channel, and the thread
 // that holds the handle now.  The session releases the record when it
-// reaches End, detaches, or cancels.  A handle carries the index of its
-// record in the padding of its policy, so a handle keeps its size.
+// reaches End, detaches, or cancels.  A handle carries the key of its
+// record in the padding of its policy and in the tail bytes of its site,
+// so a handle keeps its size.
 //
 // ── The hooks ───────────────────────────────────────────────────────
 //
@@ -130,6 +131,26 @@
 //     is not tracked, and a thread with no free slot is not either.  The
 //     mint of a test channel and the rewind of a channel end the process
 //     then, because a rewind reads the records of the two ends of a channel.
+//   - A record holds at most 2^31 - 1 sessions, the generations of a word
+//     of 32 bits (foundation/core/Generation.h).  The end of the last one
+//     retires the record, and a claim then takes another record.  So no key
+//     of an ended session matches a later session, and the capacity of the
+//     table falls by one record for each record that retires.
+//   - The holder stamp of a thread keeps 5 bits of the count of the owners
+//     of its slot.  It tells a thread from an earlier owner of the same slot
+//     until the slot has 32 more owners.  A handle that moves between two
+//     such threads then tells the watch nothing, until a step on a third
+//     thread.
+//
+// ── The key of a session ────────────────────────────────────────────
+//
+// A handle keeps the key of its session: the index of its record and the
+// generation of the session in that record.  Each door that takes a key
+// compares the generation with the record first, so a key of an ended
+// session touches no record.  A child of a fork forgets the records of its
+// parent: the hook ends each live generation.  A handle that the child took
+// from its parent then keeps a key that no record matches, and its steps,
+// moves, waits and release change no record of a session of the child.
 //
 // Every field of the endpoint table and the thread table is an atomic of the
 // Atomic family, so a reader on another thread never races a writer.  The
@@ -141,6 +162,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/Generation.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/StaticText.h>
@@ -156,11 +178,46 @@
 
 namespace fixy::session::watch {
 
-// The index of an endpoint record, plus one.  Zero is no record, so a
-// handle that no mint tracks carries the zero value.
-enum class endpoint_id : std::uint32_t {
+// The generation of a session in its record: SlotGeneration of
+// foundation/core/Generation.h over a word of 32 bits.  A claim starts it,
+// so a live session has an odd word, and the release of the session ends
+// it.  A record whose generation retires takes no session again.
+using record_state = ::foundation::core::SlotGeneration<std::uint32_t>;
+using live_generation = ::foundation::core::LiveGeneration<std::uint32_t>;
+
+// The key of a session in the watch, one word: the index of its record,
+// plus one, in the low 32 bits, and the live generation that the claim gave
+// the record in the high 32 bits, as SlotWord of foundation/core/SlotMap.h.
+// none names no record, so a handle that no mint tracks carries it.  Each
+// door of the watch that takes a key compares its generation with the
+// record first.  So a key of an ended session, such as the key of a handle
+// that a child of a fork took from its parent, touches no record of a later
+// session.
+//
+// The claim builds the key of a new session (detail::id_of_claim).  A key
+// is a word, so the steady step of a handle copies it in one register, as
+// it copies a number.  A class with members would make GCC keep the
+// temporary handle of each step in memory, and the steady loop of a send
+// would write that handle at each turn.  A cast can build a key, but a key
+// of a cast matches a record only with the exact live generation of its
+// session, so a door that reads it changes no record.
+enum class endpoint_id : std::uint64_t {
     none = 0
 };
+
+// The index of the record of `key`, plus one, or zero for none.
+[[nodiscard]] constexpr std::uint32_t record_index(endpoint_id key) noexcept {
+    return static_cast<std::uint32_t>(std::to_underlying(key) & 0xFFFFFFFFU);
+}
+
+// True when `key` names a record.
+[[nodiscard]] constexpr bool names_a_record(endpoint_id key) noexcept { return record_index(key) != 0; }
+
+// The word of the live generation of the session of `key`, or zero for
+// none.  A live word is odd, so no session has the word zero.
+[[nodiscard]] constexpr std::uint32_t generation_word(endpoint_id key) noexcept {
+    return static_cast<std::uint32_t>(std::to_underlying(key) >> 32);
+}
 
 // The priority of a session in the order that the watch keeps.  A
 // Resource states it as a static constexpr member session_priority of
@@ -198,9 +255,12 @@ inline constexpr std::uint64_t low_half = 0xFFFFFFFFu;
 // detector reads it as an unknown holder.
 inline constexpr std::uint64_t untracked_owner = ~std::uint64_t{0};
 
-// Packs a one-based index with a generation.  Zero is none.
-[[nodiscard]] constexpr std::uint64_t pack(std::uint32_t index, std::uint32_t generation) noexcept {
-    return (std::uint64_t{generation} << 32) | index;
+// Packs a one-based index with a word of 32 bits above it, as the word of
+// an endpoint_id.  Zero is none.  The owner token of a thread holds its
+// slot and the live generation of the slot, and the head of the free list
+// holds its top record and a tag.
+[[nodiscard]] constexpr std::uint64_t pack(std::uint32_t index, std::uint32_t high) noexcept {
+    return (std::uint64_t{high} << 32) | index;
 }
 
 [[nodiscard]] constexpr std::uint32_t index_of(std::uint64_t packed) noexcept {
@@ -211,20 +271,35 @@ inline constexpr std::uint64_t untracked_owner = ~std::uint64_t{0};
     return static_cast<std::uint32_t>(packed >> 32);
 }
 
-// One live endpoint.  A record changes generation at each claim, so a
-// stale reference to an old session never matches a new one.
+// The key of the session that a claim started at the record `index`.
+[[nodiscard]] constexpr endpoint_id id_of_claim(std::uint32_t index, live_generation generation) noexcept {
+    return static_cast<endpoint_id>(pack(index, generation.raw()));
+}
+
+// The key of a word that the watch stored from a key, such as the peer of a
+// record, or none for the word zero.  The word is own data, so the door
+// tests nothing.
+[[nodiscard]] constexpr endpoint_id id_of_own_word(std::uint64_t word) noexcept {
+    return static_cast<endpoint_id>(word);
+}
+
+// One endpoint.  The state is the generation of the record (record_state):
+// odd while a session holds the record.  A claim stores it last, so a
+// reader that finds a live state finds the other fields of that session.
+// A key matches its record when the state is the generation of the key,
+// so a key of an ended session never matches a later one.
 struct alignas(64) endpoint_record {
-    ::foundation::core::Atomic<std::uint32_t> is_live{};
-    ::foundation::core::Atomic<std::uint32_t> generation{};
+    ::foundation::core::Atomic<std::uint32_t> state{};
     // The next free record, one-based, while the record is free.
     ::foundation::core::Atomic<std::uint32_t> next_free{};
     // The priority of the session, from its Resource.  0 is the lowest.
     ::foundation::core::Atomic<std::uint32_t> priority{};
     // The line of the site of the mint.
     ::foundation::core::Atomic<std::uint32_t> site_line{};
-    // The peer endpoint, packed with its generation.
+    // The word of the key of the peer endpoint, or zero for none.
     ::foundation::core::Atomic<std::uint64_t> peer{};
-    // The thread that holds the handle, packed with its slot generation.
+    // The owner token of the thread that holds the handle: its slot and the
+    // live generation of the slot.
     ::foundation::core::Atomic<std::uint64_t> owner{};
     // The text of the protocol at the mint, an object of static storage that a
     // claim names as its template argument.  The cell holds one pointer, and an
@@ -237,12 +312,14 @@ struct alignas(64) endpoint_record {
     ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::StaticText>> site_file{};
 };
 
-// One thread that has touched the watch.
+// One thread that has touched the watch.  The state is the generation of
+// the slot (record_state): odd while a thread holds the slot.  A thread
+// claims the slot with a compare-and-swap from a free state to its start,
+// and the end of the thread ends it.
 struct alignas(64) thread_record {
-    ::foundation::core::Atomic<std::uint32_t> is_taken{};
-    ::foundation::core::Atomic<std::uint32_t> generation{};
-    // The endpoint the thread waits on, one-based, or zero.
-    ::foundation::core::Atomic<std::uint32_t> blocked_on{};
+    ::foundation::core::Atomic<std::uint32_t> state{};
+    // The word of the key of the endpoint that the thread waits on, or zero.
+    ::foundation::core::Atomic<std::uint64_t> blocked_on{};
     // Counts the waits of the thread, so that a detector can tell one
     // wait from the next.
     ::foundation::core::Atomic<std::uint64_t> wait_epoch{};
@@ -276,25 +353,30 @@ CRUCIBLE_PROCESS_WIDE inline constinit registry g_registry{};
 CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint64_t tls_owner_token = 0;
 
 // The holder stamp of this thread: its one-based slot index, with the
-// low bits of the slot generation above it.  Zero until the thread
-// claims a slot, and for a thread that found no free slot.  The check
-// file of this header checks that the one-based slot index fits the low
-// bits.
+// low bits of the count of the owners of the slot above it.  Zero until
+// the thread claims a slot, and for a thread that found no free slot.  The
+// check file of this header checks that the one-based slot index fits the
+// low bits.  The stamp has 5 bits of the count, so it tells a thread from
+// an earlier owner of its slot until the slot has 32 more owners.  This is
+// a limit of 16 bits: no generation word of a slot of 1024 slots fits.
 inline constexpr unsigned stamp_index_bits = 11;
 CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint16_t tls_holder_stamp = 0;
 
-// The records that this thread took as holder, each a one-based index
-// packed with its generation.  An entry is only a candidate: the order
-// check keeps the entries whose record is live, has that generation and
-// names this thread as its owner.  Only this thread reads or writes the
-// list.  When every entry is taken by a record this thread still holds,
-// the check reads the whole table instead.
+// The records that this thread took as holder, each the word of a key.  An
+// entry is only a candidate: the order check keeps the entries whose
+// record has the generation of the key and names this thread as its owner.
+// Only this thread reads or writes the list.  When every entry is taken by
+// a record this thread still holds, the check reads the whole table
+// instead.
 inline constexpr std::size_t held_capacity = 16;
 CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint64_t tls_held[held_capacity]{};
 CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = false;
 
-[[nodiscard]] constexpr std::uint16_t holder_stamp_of(std::uint32_t slot, std::uint32_t generation) noexcept {
-    return static_cast<std::uint16_t>(slot | (generation << stamp_index_bits));
+// The stamp of a thread in the slot `slot` with the live generation
+// `generation`.  A live word is odd and the start and the end of each owner
+// add one each, so the word divided by two counts the owners of the slot.
+[[nodiscard]] constexpr std::uint16_t holder_stamp_of(std::uint32_t slot, live_generation generation) noexcept {
+    return static_cast<std::uint16_t>((slot | ((generation.raw() >> 1) << stamp_index_bits)) & 0xFFFFU);
 }
 
 [[nodiscard]] inline endpoint_record& record_at_(std::uint32_t one_based) noexcept {
@@ -303,6 +385,32 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
 
 [[nodiscard]] inline thread_record& thread_at_(std::uint32_t one_based) noexcept {
     return g_registry.threads[one_based - 1];
+}
+
+// True when the record of `key` holds the session of the key: the state of
+// the record is the generation of the key.  A live word is odd, so none and
+// a free or retired record never match.  The index test is one unsigned
+// compare: it refuses none, whose index is zero, and an index above the
+// table, which a key that a cast built can hold.  So no door reads outside
+// the table.  One load.
+[[nodiscard]] inline bool is_current(endpoint_id key) noexcept {
+    const bool is_in_table = record_index(key) - 1U < endpoint_capacity;
+    return is_in_table && record_at_(record_index(key)).state.load_acquire() == generation_word(key);
+}
+
+// The key of the session that the record at `index` holds, or none for a
+// record that holds no session.  One load of the state.
+[[nodiscard]] inline endpoint_id key_at_(std::uint32_t index) noexcept {
+    const record_state state = record_state::of_own_word(record_at_(index).state.load_acquire());
+    if (!state.is_live()) return endpoint_id::none;
+    return id_of_claim(index, state.live_of_own_slot());
+}
+
+// True when the thread slot of the owner token `owner` still holds the
+// thread of the token: the state of the slot is the generation of the
+// token.  One load.
+[[nodiscard]] inline bool is_owner_current(std::uint64_t owner) noexcept {
+    return thread_at_(index_of(owner)).state.load_acquire() == generation_of(owner);
 }
 
 // The count of the records that a claim ever took: a bound of each walk
@@ -321,23 +429,30 @@ public:
     slot_releaser(const slot_releaser&) = delete("one releaser owns the slot of its thread");
     slot_releaser& operator=(const slot_releaser&) = delete("one releaser owns the slot of its thread");
 
-    /// Takes the one-based slot that the claim of the thread took.
-    void adopt(std::uint32_t slot) noexcept { slot_ = slot; }
+    /// Takes the one-based slot that the claim of the thread took, with the
+    /// word of the live generation that the claim started.
+    void adopt(std::uint32_t slot, live_generation generation) noexcept {
+        slot_ = slot;
+        generation_ = generation.raw();
+    }
 
-    /// Publishes that the thread waits on nothing, bumps the slot
-    /// generation so that no stale owner token matches it, and frees it.
+    /// Publishes that the thread waits on nothing, and ends the generation
+    /// of the slot, so no stale owner token matches it.  The slot is free
+    /// after the end, or retired, and a claim takes no retired slot.
     ~slot_releaser() {
         if (slot_ == 0) return;
         thread_record& me = thread_at_(slot_);
         me.blocked_on.store_release(0);
-        static_cast<void>(me.generation.fetch_add_acq_rel(1));
-        me.is_taken.store_release(0);
+        // The releaser keeps the word that its claim started, so the word is
+        // own data.
+        me.state.store_release(record_state::of_own_word(generation_).live_of_own_slot().ended().raw());
         tls_owner_token = 0;
         tls_holder_stamp = 0;
     }
 
 private:
     std::uint32_t slot_ = 0;
+    std::uint32_t generation_ = 0;
 };
 
 /// Claims a thread slot for the calling thread and returns its owner
@@ -346,13 +461,15 @@ private:
 CRUCIBLE_PROCESS_WIDE [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_thread_slot() noexcept {
     for (std::uint32_t slot = 1; slot <= thread_capacity; ++slot) {
         thread_record& candidate = thread_at_(slot);
-        if (candidate.is_taken.load_acquire() != 0) continue;
-        if (candidate.is_taken.cas_acq_rel(0, 1).is_err()) continue;
+        const record_state state = record_state::of_own_word(candidate.state.load_acquire());
+        // A live slot belongs to a thread, and a retired slot takes no thread.
+        if (!state.is_free()) continue;
+        const live_generation started = state.free_of_own_slot().started();
+        if (candidate.state.cas_acq_rel(state.raw(), started.raw()).is_err()) continue;
         thread_local slot_releaser releaser;
-        releaser.adopt(slot);
-        const std::uint32_t generation = candidate.generation.load_acquire();
-        tls_owner_token = pack(slot, generation);
-        tls_holder_stamp = holder_stamp_of(slot, generation);
+        releaser.adopt(slot, started);
+        tls_owner_token = pack(slot, started.raw());
+        tls_holder_stamp = holder_stamp_of(slot, started);
         return tls_owner_token;
     }
     tls_owner_token = untracked_owner;
@@ -409,7 +526,7 @@ inline void push_free(std::uint32_t index) noexcept {
     const std::uint32_t bound = claimed_bound();
     std::uint32_t live = 0;
     for (std::uint32_t index = 1; index <= bound; ++index) {
-        if (record_at_(index).is_live.load_acquire() != 0) ++live;
+        if (names_a_record(key_at_(index))) ++live;
     }
     return live;
 }
@@ -459,30 +576,25 @@ struct wait_chain {
 };
 
 /// Follows the wait-for chain from the calling thread, which waits on
-/// `start`.  The result is a cycle only when the chain comes back to the
-/// caller.  Complexity: linear in max_chain.
-[[nodiscard]] inline wait_chain trace_chain(std::uint64_t self, std::uint32_t start) noexcept {
+/// `start`.  Each record of the chain must still hold the session of its
+/// key, and each thread slot the thread of its token.  The result is a
+/// cycle only when the chain comes back to the caller.  Complexity: linear
+/// in max_chain.
+[[nodiscard]] inline wait_chain trace_chain(std::uint64_t self, endpoint_id start) noexcept {
     wait_chain chain{};
-    std::uint32_t current = start;
+    endpoint_id current = start;
     for (std::size_t step = 0; step < max_chain; ++step) {
-        const endpoint_record& waiting = record_at_(current);
-        if (waiting.is_live.load_acquire() == 0) return chain;
-        const std::uint64_t peer = waiting.peer.load_acquire();
-        if (peer == 0) return chain;
-        const endpoint_record& held = record_at_(index_of(peer));
-        if (held.is_live.load_acquire() == 0 || held.generation.load_acquire() != generation_of(peer)) {
-            return chain;
-        }
-        const std::uint64_t holder = held.owner.load_acquire();
+        if (!is_current(current)) return chain;
+        const endpoint_id peer = id_of_own_word(record_at_(record_index(current)).peer.load_acquire());
+        if (!is_current(peer)) return chain;
+        const std::uint64_t holder = record_at_(record_index(peer)).owner.load_acquire();
         if (holder == 0 || holder == untracked_owner) return chain;
+        if (!is_owner_current(holder)) return chain;
         const thread_record& thread = thread_at_(index_of(holder));
-        if (thread.is_taken.load_acquire() == 0 || thread.generation.load_acquire() != generation_of(holder)) {
-            return chain;
-        }
         chain.links[chain.count++] = chain_link{
-            .endpoint = current,
-            .endpoint_generation = waiting.generation.load_acquire(),
-            .peer = index_of(peer),
+            .endpoint = record_index(current),
+            .endpoint_generation = generation_word(current),
+            .peer = record_index(peer),
             .holder = holder,
             .holder_epoch = thread.wait_epoch.load_acquire(),
         };
@@ -490,8 +602,8 @@ struct wait_chain {
             chain.is_cycle = true;
             return chain;
         }
-        const std::uint32_t next = thread.blocked_on.load_acquire();
-        if (next == 0) return chain;
+        const endpoint_id next = id_of_own_word(thread.blocked_on.load_acquire());
+        if (!names_a_record(next)) return chain;
         for (std::size_t seen = 0; seen + 1 < chain.count; ++seen) {
             // A cycle that does not pass through the caller belongs to the
             // threads on it, and each of them detects it.
@@ -576,25 +688,23 @@ CRUCIBLE_PROCESS_WIDE inline constinit suspect_cycle g_suspects[thread_capacity]
 
 // ── The priority order ───────────────────────────────────────────────
 
-/// True when the record at `index` is live, has `generation`, and has
+/// True when the record of `key` holds the session of the key and has
 /// `self` as its owner.
-[[nodiscard]] inline bool holds_record(std::uint64_t self, std::uint32_t index, std::uint32_t generation) noexcept {
-    const endpoint_record& record = record_at_(index);
-    return record.is_live.load_acquire() != 0 && record.generation.load_acquire() == generation
-        && record.owner.load_acquire() == self;
+[[nodiscard]] inline bool holds_record(std::uint64_t self, endpoint_id key) noexcept {
+    return is_current(key) && record_at_(record_index(key)).owner.load_acquire() == self;
 }
 
 /// Adds a record that this thread just took as holder to its list.  It
 /// takes an entry whose record this thread no longer holds, and marks the
 /// list overflowed when every entry is still held.  Complexity: linear in
 /// held_capacity, on the cold path of a claim or a change of holder.
-inline void remember_held(std::uint64_t self, std::uint32_t index) noexcept {
-    const std::uint64_t entry = pack(index, record_at_(index).generation.load_acquire());
+inline void remember_held(std::uint64_t self, endpoint_id key) noexcept {
+    const std::uint64_t entry = std::to_underlying(key);
     std::size_t free_slot = held_capacity;
     for (std::size_t slot = 0; slot < held_capacity; ++slot) {
         const std::uint64_t held = tls_held[slot];
         if (held == entry) return;
-        if (free_slot == held_capacity && (held == 0 || !holds_record(self, index_of(held), generation_of(held)))) {
+        if (free_slot == held_capacity && (held == 0 || !holds_record(self, id_of_own_word(held)))) {
             free_slot = slot;
         }
     }
@@ -622,32 +732,33 @@ enum class wait_refusal : std::uint8_t {
 /// another live endpoint whose priority is not below the priority of
 /// `waited`.  Complexity: linear in held_capacity, or in the records ever
 /// claimed after the list overflowed.
-inline void check_wait_order(std::uint64_t self, std::uint32_t waited) noexcept {
-    const endpoint_record& waited_record = record_at_(waited);
+inline void check_wait_order(std::uint64_t self, endpoint_id waited) noexcept {
+    const endpoint_record& waited_record = record_at_(record_index(waited));
     const std::uint32_t priority = waited_record.priority.load_acquire();
-    const std::uint64_t peer = waited_record.peer.load_acquire();
-    const auto check_one = [&](std::uint32_t index, std::uint32_t generation) noexcept {
-        if (index == waited) return;
-        if (peer != 0 && index == index_of(peer) && generation == generation_of(peer)) {
-            refuse_wait(wait_refusal::held_peer, waited, index);
+    const endpoint_id peer = id_of_own_word(waited_record.peer.load_acquire());
+    const auto check_one = [&](endpoint_id held) noexcept {
+        if (record_index(held) == record_index(waited)) return;
+        if (names_a_record(peer) && held == peer) {
+            refuse_wait(wait_refusal::held_peer, record_index(waited), record_index(held));
         }
-        if (record_at_(index).priority.load_acquire() >= priority) {
-            refuse_wait(wait_refusal::breaks_priority_order, waited, index);
+        if (record_at_(record_index(held)).priority.load_acquire() >= priority) {
+            refuse_wait(wait_refusal::breaks_priority_order, record_index(waited), record_index(held));
         }
     };
     if (!tls_held_overflowed) {
-        for (const std::uint64_t held : tls_held) {
-            if (held == 0 || !holds_record(self, index_of(held), generation_of(held))) continue;
-            check_one(index_of(held), generation_of(held));
+        for (const std::uint64_t entry : tls_held) {
+            const endpoint_id held = id_of_own_word(entry);
+            if (!holds_record(self, held)) continue;
+            check_one(held);
         }
         return;
     }
     const std::uint32_t bound = claimed_bound();
     for (std::uint32_t index = 1; index <= bound; ++index) {
-        const endpoint_record& record = record_at_(index);
-        if (record.is_live.load_acquire() == 0) continue;
-        if (record.owner.load_acquire() != self) continue;
-        check_one(index, record.generation.load_acquire());
+        const endpoint_id held = key_at_(index);
+        if (!names_a_record(held)) continue;
+        if (record_at_(index).owner.load_acquire() != self) continue;
+        check_one(held);
     }
 }
 
@@ -676,29 +787,37 @@ namespace detail {
 [[nodiscard]] inline endpoint_id claim_with_text(
     ::foundation::core::Ref<::foundation::core::TextView const, ::foundation::core::StaticStorageBrand> protocol,
     ::foundation::core::Site site, priority order, holder_on_claim holder) noexcept {
-    std::uint32_t index = pop_free();
-    if (index == 0) index = take_unused();
-    if (index == 0) return endpoint_id::none;
-    endpoint_record& record = record_at_(index);
-    // The claimant is the only writer of a record's generation, so a load
-    // and a store suffice.  A concurrent trace only reads it.
-    record.generation.store_release(record.generation.load_acquire() + 1);
-    record.peer.store_release(0);
-    record.protocol_text.store_release(::foundation::core::Option<decltype(protocol)>::some(protocol));
-    record.site_file.store_release(
-        ::foundation::core::Option<::foundation::core::StaticText>::some(::foundation::core::StaticText{site}));
-    record.site_line.store_release(::foundation::core::detail::site_line_(site));
-    record.priority.store_release(std::to_underlying(order));
-    if (holder == holder_on_claim::calling_thread) {
-        const std::uint64_t self = owner_token();
-        record.owner.store_release(self);
-        record.is_live.store_release(1);
-        if (self != untracked_owner) remember_held(self, index);
-    } else {
-        record.owner.store_release(0);
-        record.is_live.store_release(1);
+    for (;;) {
+        std::uint32_t index = pop_free();
+        if (index == 0) index = take_unused();
+        if (index == 0) return endpoint_id::none;
+        endpoint_record& record = record_at_(index);
+        // The free list holds only free records, and a record that no claim
+        // took is free, so the claimant is the only writer of its state.  A
+        // child of a fork takes the records of its parent again in order,
+        // and the end of a live generation of the parent can retire one.  A
+        // retired record takes no session, so the claim takes the next one.
+        const record_state state = record_state::of_own_word(record.state.load_acquire());
+        if (!state.is_free()) continue;
+        const live_generation started = state.free_of_own_slot().started();
+        record.peer.store_release(0);
+        record.protocol_text.store_release(::foundation::core::Option<decltype(protocol)>::some(protocol));
+        record.site_file.store_release(
+            ::foundation::core::Option<::foundation::core::StaticText>::some(::foundation::core::StaticText{site}));
+        record.site_line.store_release(::foundation::core::detail::site_line_(site));
+        record.priority.store_release(std::to_underlying(order));
+        const endpoint_id key = id_of_claim(index, started);
+        if (holder == holder_on_claim::calling_thread) {
+            const std::uint64_t self = owner_token();
+            record.owner.store_release(self);
+            record.state.store_release(started.raw());
+            if (self != untracked_owner) remember_held(self, key);
+        } else {
+            record.owner.store_release(0);
+            record.state.store_release(started.raw());
+        }
+        return key;
     }
-    return static_cast<endpoint_id>(index);
 }
 
 }  // namespace detail
@@ -717,50 +836,39 @@ template <::foundation::core::TextView const& Protocol>
     return detail::claim_with_text(::foundation::core::ref_of_static<Protocol>(), site, order, holder);
 }
 
-/// Makes `first` and `second` the two ends of one channel.
+/// Makes `first` and `second` the two ends of one channel.  A key whose
+/// record holds no session of it links nothing.
 inline void link(endpoint_id first, endpoint_id second) noexcept {
-    if (first == endpoint_id::none || second == endpoint_id::none) return;
-    const auto first_index = static_cast<std::uint32_t>(first);
-    const auto second_index = static_cast<std::uint32_t>(second);
-    detail::record_at_(first_index)
-        .peer.store_release(detail::pack(second_index, detail::record_at_(second_index).generation.load_acquire()));
-    detail::record_at_(second_index)
-        .peer.store_release(detail::pack(first_index, detail::record_at_(first_index).generation.load_acquire()));
+    if (!detail::is_current(first) || !detail::is_current(second)) return;
+    detail::record_at_(record_index(first)).peer.store_release(std::to_underlying(second));
+    detail::record_at_(record_index(second)).peer.store_release(std::to_underlying(first));
 }
 
 // What a handle at End keeps of the record that the step into End
-// released: the record of the end and the record of its peer, each packed
-// with its generation, or zero for none.  The two ends of one channel keep
-// two marks that name each other, also when one end releases its record
-// before the other.  A claim gives a record a new generation, so a mark does
-// not name the session of a later claim of the same record.
+// released: the key of the end and the key of its peer, or none.  The two
+// ends of one channel keep two marks that name each
+// other, also when one end releases its record before the other.  A claim
+// gives a record a new generation, so a mark does not name the session of
+// a later claim of the same record.
 struct channel_mark {
-    std::uint64_t self = 0;
-    std::uint64_t peer = 0;
+    endpoint_id self{};
+    endpoint_id peer{};
 };
-
-/// The mark of the session of `endpoint`.  Read it before the release of the
-/// record, which clears the peer.
-[[nodiscard]] inline channel_mark mark_of(endpoint_id endpoint) noexcept {
-    if (endpoint == endpoint_id::none) return {};
-    const auto index = static_cast<std::uint32_t>(endpoint);
-    const detail::endpoint_record& record = detail::record_at_(index);
-    return {detail::pack(index, record.generation.load_acquire()), record.peer.load_acquire()};
-}
 
 /// True when the two marks are the marks of the two ends of one channel:
 /// each names a record, and each names the record of the other as its peer.
 /// Each end of a channel whose ends can rewind names its record, because the
 /// mint of such a channel refuses a full table (require_records_of_a_channel).
 [[nodiscard]] constexpr bool are_ends_of_one_channel(channel_mark first, channel_mark second) noexcept {
-    return first.self != 0 && second.self != 0 && first.peer == second.self && second.peer == first.self;
+    return names_a_record(first.self) && names_a_record(second.self) && first.peer == second.self
+        && second.peer == first.self;
 }
 
 /// True when the mark names no peer, so its end is the end of no channel.
 /// An end that the watch did not track names no record and no peer.  The
 /// gate of a rewind of one end refuses each end of a channel by the brand in
 /// its type, so the rewind reads no mark.
-[[nodiscard]] constexpr bool is_end_of_no_channel(channel_mark mark) noexcept { return mark.peer == 0; }
+[[nodiscard]] constexpr bool is_end_of_no_channel(channel_mark mark) noexcept { return !names_a_record(mark.peer); }
 
 namespace detail {
 
@@ -776,20 +884,48 @@ namespace detail {
 /// channel never starts untracked.  The table is a resource of the process,
 /// so the test runs on each mint of such a channel.
 inline void require_records_of_a_channel(endpoint_id first, endpoint_id second) noexcept {
-    if (first == endpoint_id::none || second == endpoint_id::none) [[unlikely]] {
+    if (!names_a_record(first) || !names_a_record(second)) [[unlikely]] {
         detail::refuse_untracked_channel();
     }
 }
 
-/// Ends the session of `endpoint`: it reached End, detached or cancelled.
-inline void release(endpoint_id endpoint) noexcept {
-    if (endpoint == endpoint_id::none) return;
-    const auto index = static_cast<std::uint32_t>(endpoint);
-    detail::endpoint_record& record = detail::record_at_(index);
-    record.is_live.store_release(0);
+namespace detail {
+
+// Ends the session of a key whose record holds it: is_current(endpoint)
+// holds.  The end of the generation frees the record, or retires it after
+// its last generation, and a retired record goes on no free list.
+inline void end_session_(endpoint_id endpoint) noexcept {
+    endpoint_record& record = record_at_(record_index(endpoint));
+    // The state of the record is the generation of the key, so the word is
+    // a live generation of own data.
+    const live_generation live = record_state::of_own_word(generation_word(endpoint)).live_of_own_slot();
     record.owner.store_release(0);
     record.peer.store_release(0);
-    detail::push_free(index);
+    record.state.store_release(live.ended().raw());
+    if (live.freed().is_some()) push_free(record_index(endpoint));
+}
+
+}  // namespace detail
+
+/// Ends the session of `endpoint`: it reached End, detached or cancelled.
+/// A key whose record holds no session of it releases nothing: the record
+/// belongs to a later session, as after the fork of a child that took the
+/// handle from its parent.  Only the holder of the handle of a session
+/// releases its record, so the test and the stores are not two writers.
+inline void release(endpoint_id endpoint) noexcept {
+    if (detail::is_current(endpoint)) detail::end_session_(endpoint);
+}
+
+/// Ends the session of `endpoint` as release does, and gives its mark: the
+/// key and the key of its peer, which a handle at End keeps.  The end clears
+/// the peer of the record, so the door reads the peer first.  A key whose
+/// record holds no session of it releases nothing and gives the empty mark.
+[[nodiscard]] inline channel_mark release_marked(endpoint_id endpoint) noexcept {
+    if (!detail::is_current(endpoint)) return {};
+    const channel_mark mark{endpoint,
+                            detail::id_of_own_word(detail::record_at_(record_index(endpoint)).peer.load_acquire())};
+    detail::end_session_(endpoint);
+    return mark;
 }
 
 // The slot of a thread in the thread table, one-based, in the low bits,
@@ -809,40 +945,30 @@ enum class thread_slot : std::uint16_t {
     return static_cast<thread_slot>(detail::tls_holder_stamp);
 }
 
-// What a handle keeps of the watch: the session's record, and the thread
-// that the watch names as its holder.  The count of the iterations of a
-// handle in a loop is no part of the watch (fixy/session/Handle.h keeps it).
+// What a handle keeps of the watch: the key of the session's record, and
+// the thread that the watch names as its holder.  The count of the
+// iterations of a handle in a loop is no part of the watch
+// (fixy/session/Handle.h keeps it).
 struct session_ref {
-    endpoint_id endpoint = endpoint_id::none;
+    endpoint_id endpoint{};
     thread_slot holder = thread_slot::none;
 };
 
 /// Records that the calling thread holds the handle of `endpoint` now,
 /// and returns the slot of the thread.  A handle calls it when it finds
-/// itself on a thread other than the one it last saw.
+/// itself on a thread other than the one it last saw.  A key whose record
+/// holds no session of it changes no record.
 [[gnu::cold, gnu::noinline]] inline thread_slot note_holder(endpoint_id endpoint) noexcept {
     const std::uint64_t token = detail::owner_token();
-    if (endpoint != endpoint_id::none) {
-        const auto index = static_cast<std::uint32_t>(endpoint);
-        detail::record_at_(index).owner.store_release(token);
-        if (token != detail::untracked_owner) detail::remember_held(token, index);
+    if (detail::is_current(endpoint)) {
+        detail::record_at_(record_index(endpoint)).owner.store_release(token);
+        if (token != detail::untracked_owner) detail::remember_held(token, endpoint);
     }
     return current_thread_slot();
 }
 
-/// True while the record of `endpoint` belongs to a live session.
-[[nodiscard]] inline bool is_live(endpoint_id endpoint) noexcept {
-    return endpoint != endpoint_id::none
-        && detail::record_at_(static_cast<std::uint32_t>(endpoint)).is_live.load_acquire() != 0;
-}
-
-/// The generation of the record of `endpoint`, or zero for none.  A claim
-/// of a record gives it a new generation, so a record that a second
-/// session took after the first released it has a different generation.
-[[nodiscard]] inline std::uint32_t record_generation(endpoint_id endpoint) noexcept {
-    if (endpoint == endpoint_id::none) return 0;
-    return detail::record_at_(static_cast<std::uint32_t>(endpoint)).generation.load_acquire();
-}
+/// True while the record of `endpoint` holds the session of the key.
+[[nodiscard]] inline bool is_live(endpoint_id endpoint) noexcept { return detail::is_current(endpoint); }
 
 // The site of the mint of a session, as its record keeps it: the file, or
 // none, and the line.
@@ -852,11 +978,11 @@ struct record_site {
 };
 
 /// The site of the mint of the session of `endpoint`, for the report of a
-/// dropped protocol of a handle that names no site.  An endpoint that names no
-/// record gives no file.
+/// dropped protocol of a handle that names no site.  A key whose record
+/// holds no session of it gives no file.
 [[nodiscard]] inline record_site site_of(endpoint_id endpoint) noexcept {
-    if (endpoint == endpoint_id::none) return {};
-    const detail::endpoint_record& record = detail::record_at_(static_cast<std::uint32_t>(endpoint));
+    if (!detail::is_current(endpoint)) return {};
+    const detail::endpoint_record& record = detail::record_at_(record_index(endpoint));
     return {record.site_file.load_acquire(), record.site_line.load_acquire()};
 }
 
@@ -902,14 +1028,17 @@ template <::foundation::effects::IsExecCtx Ctx>
 // The scope lives on the stack of the waiting thread only.
 //
 // A scope of no endpoint, as under check::Off, does no work: the
-// constructor stores five zero words and returns, and poll() only pauses.
+// constructor stores six zero words and returns, and poll() only pauses.
 // A tracked scope counts its trace points, and the count decides when it
 // traces.  The chain of its last trace lives in the suspect of its thread
 // (detail::g_suspects), not in the scope, so no scope carries a chain to
 // clear.
 class wait_scope {
-    std::uint32_t endpoint_ = 0;
+    endpoint_id endpoint_{};
     std::uint32_t spins_ = 0;
+    // The four bytes after the count of the polls, so the scope has no
+    // padding byte.
+    std::uint32_t pad_ = 0;
     std::uint64_t self_ = 0;
     // The trace points that this wait passed, and the trace point of its
     // last trace.  Each is zero before its first event.
@@ -938,17 +1067,19 @@ class wait_scope {
 
 public:
     /// Refuses the wait when it breaks the priority order, and otherwise
-    /// publishes that the calling thread waits on `endpoint`.
+    /// publishes that the calling thread waits on `endpoint`.  A key whose
+    /// record holds no session of it opens no tracked wait: the order and
+    /// the chain of that record belong to a later session.
     explicit wait_scope(endpoint_id endpoint) noexcept {
-        if (endpoint == endpoint_id::none) return;
+        if (!detail::is_current(endpoint)) return;
         const std::uint64_t self = detail::owner_token();
         if (self == detail::untracked_owner) return;
-        endpoint_ = static_cast<std::uint32_t>(endpoint);
+        endpoint_ = endpoint;
         self_ = self;
         detail::check_wait_order(self, endpoint_);
         detail::thread_record& me = detail::thread_at_(detail::index_of(self));
         wait_epoch_ = me.wait_epoch.fetch_add_acq_rel(1) + 1;
-        me.blocked_on.store_release(endpoint_);
+        me.blocked_on.store_release(std::to_underlying(endpoint_));
     }
 
     wait_scope(const wait_scope&) = delete("a wait belongs to one frame of one thread");
@@ -958,7 +1089,7 @@ public:
 
     /// Publishes that the thread waits no more.
     ~wait_scope() {
-        if (endpoint_ == 0) return;
+        if (!names_a_record(endpoint_)) return;
         detail::thread_at_(detail::index_of(self_)).blocked_on.store_release(0);
     }
 
@@ -969,7 +1100,7 @@ public:
     /// cycle and aborts.
     void poll() noexcept {
         CRUCIBLE_SPIN_PAUSE;
-        if (endpoint_ == 0 || (++spins_ & (polls_per_trace_point - 1u)) != 0) return;
+        if (!names_a_record(endpoint_) || (++spins_ & (polls_per_trace_point - 1u)) != 0) return;
         trace_when_due_();
     }
 
