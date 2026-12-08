@@ -420,8 +420,9 @@ template <std::size_t N>
 inline constexpr FixedArray<Comparator, sort_network_size<N>> network_of = plan_sort_network<N>();
 
 // Selects. Each compare-exchange, merge and small sort below picks a
-// position by a mask: `left + ((right - left) & (0 - bit))` is left when the
-// bit is 0 and right when it is 1, with unsigned arithmetic that wraps.  The
+// position by a mask: select_position_(left, right, bit), that is
+// `left + ((right - left) & (0 - bit))`, is left when the bit is 0 and right
+// when it is 1, with unsigned arithmetic that wraps.  The
 // compiler then emits an and, and no branch on an element.  A select of a
 // float element in a vector register has no cmov, so GCC makes it a branch,
 // and on random runs that branch misses on about one half of the steps.
@@ -444,6 +445,14 @@ template <std::same_as<bool> Bit>
         __asm__("" : "+r"(word));
     }
     return word;
+}
+
+// The select of a position by a bit of select_bit_: when_clear for the bit 0,
+// and when_set for the bit 1.  The difference wraps, and the mask of the bit
+// keeps all of it or none of it, so the select is one and with no branch.
+[[nodiscard]] CRUCIBLE_INLINE constexpr std::size_t select_position_(std::size_t when_clear, std::size_t when_set,
+                                                                     std::size_t bit) noexcept {
+    return when_clear + ((when_set - when_clear) & (std::size_t{0} - bit));
 }
 
 // One compare-exchange.  The one compare gives the two selects, so the two
@@ -637,19 +646,19 @@ CRUCIBLE_INLINE constexpr void sort_four_(View<T const, 4> source, View<T, 4> ta
     std::size_t const high_b = 2 + (second_pair ^ 1u);
     std::size_t const is_low_b = select_bit_(::foundation::linear::call_lent(less, from[low_b], from[low_a]));
     std::size_t const is_high_a = select_bit_(::foundation::linear::call_lent(less, from[high_b], from[high_a]));
-    std::size_t const smallest = low_a + ((low_b - low_a) & (std::size_t{0} - is_low_b));
-    std::size_t const largest = high_b + ((high_a - high_b) & (std::size_t{0} - is_high_a));
+    std::size_t const smallest = select_position_(low_a, low_b, is_low_b);
+    std::size_t const largest = select_position_(high_b, high_a, is_high_a);
     // The two elements between the minimum and the maximum.  The two compares
     // of the minimum and the maximum tell which of them comes first in the
     // input, so a tie keeps that order.
-    std::size_t const inner_b = high_a + ((low_b - high_a) & (std::size_t{0} - is_high_a));
-    std::size_t const inner_a = low_b + ((high_a - low_b) & (std::size_t{0} - is_low_b));
-    std::size_t const unknown_left = inner_b + ((low_a - inner_b) & (std::size_t{0} - is_low_b));
-    std::size_t const unknown_right = inner_a + ((high_b - inner_a) & (std::size_t{0} - is_high_a));
+    std::size_t const inner_b = select_position_(high_a, low_b, is_high_a);
+    std::size_t const inner_a = select_position_(low_b, high_a, is_low_b);
+    std::size_t const unknown_left = select_position_(inner_b, low_a, is_low_b);
+    std::size_t const unknown_right = select_position_(inner_a, high_b, is_high_a);
     std::size_t const is_swapped =
         select_bit_(::foundation::linear::call_lent(less, from[unknown_right], from[unknown_left]));
-    std::size_t const middle_low = unknown_left + ((unknown_right - unknown_left) & (std::size_t{0} - is_swapped));
-    std::size_t const middle_high = unknown_right + ((unknown_left - unknown_right) & (std::size_t{0} - is_swapped));
+    std::size_t const middle_low = select_position_(unknown_left, unknown_right, is_swapped);
+    std::size_t const middle_high = select_position_(unknown_right, unknown_left, is_swapped);
     to[0] = from[smallest];
     to[1] = from[middle_low];
     to[2] = from[middle_high];
@@ -683,13 +692,13 @@ template <class T, class Less>
     std::size_t out_back = count - 1;
     for (std::size_t step = 0; step < half; ++step) {
         std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
-        to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
+        to[out] = from[select_position_(left, right, is_right)];
         ++out;
         right += is_right;
         left += 1 - is_right;
         std::size_t const is_left =
             select_bit_(::foundation::linear::call_lent(less, from[right_back], from[left_back]));
-        to[out_back] = from[right_back + ((left_back - right_back) & (std::size_t{0} - is_left))];
+        to[out_back] = from[select_position_(right_back, left_back, is_left)];
         --out_back;
         left_back -= is_left;
         right_back -= 1 - is_left;
@@ -698,7 +707,7 @@ template <class T, class Less>
     std::size_t const right_end = right_back + 1;
     if (count % 2 != 0) {
         std::size_t const is_left = select_bit_(left < left_end);
-        to[out] = from[right + ((left - right) & (std::size_t{0} - is_left))];
+        to[out] = from[select_position_(right, left, is_left)];
         left += is_left;
         right += 1 - is_left;
     }
@@ -824,21 +833,21 @@ private:
         std::size_t const shorter = left_end < count - left_end ? left_end : count - left_end;
         for (std::size_t step = 0; step < shorter; ++step) {
             std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
-            to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
+            to[out] = from[select_position_(left, right, is_right)];
             ++out;
             right += is_right;
             left += 1 - is_right;
             std::size_t const is_left =
                 select_bit_(::foundation::linear::call_lent(less, from[right_end - 1], from[left_end - 1]));
             --out_end;
-            to[out_end] = from[right_end - 1 + ((left_end - right_end) & (std::size_t{0} - is_left))];
+            to[out_end] = from[select_position_(right_end - 1, left_end - 1, is_left)];
             left_end -= is_left;
             right_end -= 1 - is_left;
         }
         if (left > left_end || right > right_end) return MergeEnds::crossed;
         while (left < left_end && right < right_end) {
             std::size_t const is_right = select_bit_(::foundation::linear::call_lent(less, from[right], from[left]));
-            to[out] = from[left + ((right - left) & (std::size_t{0} - is_right))];
+            to[out] = from[select_position_(left, right, is_right)];
             ++out;
             right += is_right;
             left += 1 - is_right;
