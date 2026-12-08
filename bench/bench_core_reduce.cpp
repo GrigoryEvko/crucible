@@ -308,7 +308,7 @@ constexpr std::size_t kDotAccumulators = 8;
     }
     Vector const total = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7]));
     float sum = 0.0f;
-    for (int lane = 0; lane < ::foundation::simd::native_lanes<float>; ++lane) {
+    for (auto const lane : Vector::indices()) {
         sum += total[lane];
     }
     return sum;

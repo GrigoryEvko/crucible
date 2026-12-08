@@ -8,5 +8,5 @@
 int main() {
     int const count = 64;
     ::foundation::simd::vec<long, 4> const shifted = ::foundation::simd::vec<long, 4>{-5L} >> count;
-    return static_cast<int>(shifted[0]);
+    return static_cast<int>(shifted[::foundation::core::index<0>()]);
 }

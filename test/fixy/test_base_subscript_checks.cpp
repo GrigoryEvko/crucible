@@ -6,8 +6,11 @@
 // the text of the check.  The controls then read each run inside its bounds.
 //
 // The subscripts: AppendOnly (operator[], front and back), OrderedAppendOnly,
-// which reads through AppendOnly, static_run, and the lane of a mask and of a
-// vector of the Simd facade.  test_session_event_log_writers.cpp holds the
+// which reads through AppendOnly, and static_run.  The lane of a mask and of
+// a vector of the Simd facade is an Index of the lane count, so it has no
+// check at run time, and the read of a lane past the count does not compile
+// (the fixtures neg_simd_vec_lane_of_an_int and neg_simd_mask_lane_of_an_int).
+// The control reads each lane.  test_session_event_log_writers.cpp holds the
 // deaths of the subscripts of a SessionEventLog.  A SharedRead has no
 // subscript: its element door compares the position with the count and runs
 // on_none past the end, and test_shared_region.cpp holds that control.
@@ -82,17 +85,6 @@ void read_static_run_past_end() noexcept {
 
 using Lanes4 = ::foundation::simd::vec<std::int32_t, 4>;
 
-void read_vector_lane_past_end() noexcept {
-    Lanes4 const vector{std::int32_t{7}};
-    (void)opaque(vector[opaque(4)]);
-}
-
-void read_mask_lane_below_zero() noexcept {
-    Lanes4 const vector{std::int32_t{7}};
-    auto const equal = vector == vector;
-    (void)opaque(equal[opaque(-1)]);
-}
-
 }  // namespace
 
 int main() {
@@ -102,8 +94,6 @@ int main() {
     expect_dies(test, read_back_of_empty_append_only, ::fixy::TextView{"fatal invariant failed: !empty()"});
     expect_dies(test, read_ordered_past_end, ::fixy::TextView{"fatal invariant failed: i < size()"});
     expect_dies(test, read_static_run_past_end, ::fixy::TextView{"fatal invariant failed: index < length"});
-    expect_dies(test, read_vector_lane_past_end, ::fixy::TextView{"a read of lane 4 of a vector of 4 lanes"});
-    expect_dies(test, read_mask_lane_below_zero, ::fixy::TextView{"a read of lane -1 of a mask of 4 lanes"});
 
     // The controls: each read inside its bounds.
     ::fixy::AppendOnly<int> const log = log_of(3);
@@ -111,7 +101,9 @@ int main() {
     constexpr transition::static_run<int> run = run_of_three();
     CRUCIBLE_TEST_ASSERT(test, run[opaque(std::size_t{2})] == 6);
     Lanes4 const vector{std::int32_t{7}};
-    CRUCIBLE_TEST_ASSERT(test, vector[opaque(3)] == 7 && (vector == vector)[opaque(0)]);
+    for (Lanes4::lane_index const lane : Lanes4::indices()) {
+        CRUCIBLE_TEST_ASSERT(test, vector[opaque(lane)] == 7 && (vector == vector)[opaque(lane)]);
+    }
 
     pass(test, "test_base_subscript_checks: PASSED\n");
     return 0;

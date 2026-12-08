@@ -90,12 +90,16 @@ static_assert(collect_word_sign_bits(0xFF00FF00FF00FF00u) == 0xAAu);
     Quad const even = pick_even_lanes(low, high);
     Quad const odd = pick_odd_lanes(low, high);
     bool is_ordered = true;
-    for (int lane = 0; lane < 4; ++lane) {
-        is_ordered = is_ordered && even[lane] == 2 * lane && odd[lane] == 2 * lane + 1;
+    std::int32_t number = 0;
+    for (auto const lane : Quad::indices()) {
+        is_ordered = is_ordered && even[lane] == 2 * number && odd[lane] == 2 * number + 1;
+        ++number;
     }
     vec<std::int32_t, 2> const half_even = pick_even_lanes(low);
     vec<std::int32_t, 2> const half_odd = pick_odd_lanes(low);
-    return is_ordered && half_even[0] == 0 && half_even[1] == 2 && half_odd[0] == 1 && half_odd[1] == 3;
+    using core::index;
+    return is_ordered && half_even[index<0>()] == 0 && half_even[index<1>()] == 2 && half_odd[index<0>()] == 1
+        && half_odd[index<1>()] == 3;
 }
 static_assert(alternate_lanes_keep_their_order());
 
@@ -109,7 +113,9 @@ static_assert(alternate_lanes_keep_their_order());
         return index == 0 ? 0x7FC12345u : index == 1 ? 0x7F800001u : index == 2 ? 0xFF800000u : 0xFFFFFFFFu;
     }};
     Words const output = bit_cast<Words>(canonicalize_nans(bit_cast<Floats>(input)));
-    return output[0] == 0x7FC00000u && output[1] == 0x7FC00000u && output[2] == 0xFF800000u && output[3] == 0x7FC00000u;
+    using core::index;
+    return output[index<0>()] == 0x7FC00000u && output[index<1>()] == 0x7FC00000u && output[index<2>()] == 0xFF800000u
+        && output[index<3>()] == 0x7FC00000u;
 }
 static_assert(canonicalizes_each_nan_lane());
 static_assert(std::is_same_v<decltype(pick_even_lanes(vec<float, 16>{})), vec<float, 8>>);

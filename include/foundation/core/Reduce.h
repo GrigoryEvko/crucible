@@ -398,7 +398,7 @@ template <class T, int Lanes>
 template <class T, int Lanes>
 [[nodiscard]] CRUCIBLE_INLINE T reduce_tree_lanes_(simd::vec<T, Lanes> lanes) noexcept {
     if constexpr (Lanes == 2) {
-        return lanes[0] + lanes[1];
+        return lanes[index<0>()] + lanes[index<1>()];
     } else {
         simd::vec<T, Lanes / 2> const pairs = simd::pick_even_lanes(lanes) + simd::pick_odd_lanes(lanes);
         return reduce_tree_lanes_<T, Lanes / 2>(pairs);

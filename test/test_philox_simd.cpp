@@ -45,10 +45,9 @@ template <std::size_t Word, class Blocks>
     });
 }
 
-// The lane index is taken as a size for parity with the arrays used
-// throughout the file, and narrowed at the subscript, which wants a
-// signed index.
-[[nodiscard]] uint32_t at(foundation::simd::u32x8 v, std::size_t lane) noexcept { return v[static_cast<int>(lane)]; }
+// The lane is an index of the eight lanes, as the index of each array of
+// the file is.
+[[nodiscard]] uint32_t at(foundation::simd::u32x8 v, ::fixy::Index<8> lane) noexcept { return v[lane]; }
 
 [[nodiscard]] PhiloxBatch8 batch_of(Counters const& counters, Keys const& keys) noexcept {
     return philox_batch8(lanes_of_word<0>(counters), lanes_of_word<1>(counters), lanes_of_word<2>(counters),
@@ -67,10 +66,10 @@ void check_equivalence(Counters counters, Keys keys, ::fixy::TextView what) noex
         uint32_t const want1 = expected.at(::fixy::index<1>());
         uint32_t const want2 = expected.at(::fixy::index<2>());
         uint32_t const want3 = expected.at(::fixy::index<3>());
-        uint32_t got0 = at(batch.r0, lane);
-        uint32_t got1 = at(batch.r1, lane);
-        uint32_t got2 = at(batch.r2, lane);
-        uint32_t got3 = at(batch.r3, lane);
+        uint32_t got0 = at(batch.r0, position);
+        uint32_t got1 = at(batch.r1, position);
+        uint32_t got2 = at(batch.r2, position);
+        uint32_t got3 = at(batch.r3, position);
 
         if (got0 != want0 || got1 != want1 || got2 != want2 || got3 != want3) {
             ::fixy::fatal("[{}] lane {} MISMATCH:\n"
@@ -195,9 +194,11 @@ void test_per_lane_independence() {
 
     // Equal outputs from different inputs are possible in principle
     // and vanishingly unlikely here.
-    CRUCIBLE_TEST_ASSERT(kTest, at(a.r0, 0) != at(b.r0, 0) && "lane 0 must change when its input changes");
+    CRUCIBLE_TEST_ASSERT(kTest, at(a.r0, ::fixy::index<0>()) != at(b.r0, ::fixy::index<0>())
+                                    && "lane 0 must change when its input changes");
 
-    for (std::size_t lane = 1; lane < 8; ++lane) {
+    for (::fixy::Index<8> const lane : counters_b.indices()) {
+        if (lane.raw() == 0) continue;
         CRUCIBLE_TEST_ASSERT(kTest, at(a.r0, lane) == at(b.r0, lane) && "non-perturbed lane must not change");
         CRUCIBLE_TEST_ASSERT(kTest, at(a.r1, lane) == at(b.r1, lane));
         CRUCIBLE_TEST_ASSERT(kTest, at(a.r2, lane) == at(b.r2, lane));
@@ -227,10 +228,10 @@ void test_known_vector_lane0() {
 
     auto batch = batch_of(counters, keys);
 
-    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r0, 0) == 0x6627E8D5u);
-    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r1, 0) == 0xE169C58Du);
-    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r2, 0) == 0xBC57AC4Cu);
-    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r3, 0) == 0x9B00DBD8u);
+    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r0, ::fixy::index<0>()) == 0x6627E8D5u);
+    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r1, ::fixy::index<0>()) == 0xE169C58Du);
+    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r2, ::fixy::index<0>()) == 0xBC57AC4Cu);
+    CRUCIBLE_TEST_ASSERT(kTest, at(batch.r3, ::fixy::index<0>()) == 0x9B00DBD8u);
 
     ::fixy::check::pass(kTest, "  test_known_vector_lane0: PASSED\n");
 }

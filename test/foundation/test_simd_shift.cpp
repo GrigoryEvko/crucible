@@ -78,7 +78,7 @@ template <typename T>
 // The digest of the lanes of a vector, folded into digest.
 template <typename T, int Lanes>
 [[nodiscard]] std::uint64_t fold_lanes(std::uint64_t digest, simd::vec<T, Lanes> value) noexcept {
-    for (int lane = 0; lane < Lanes; ++lane) {
+    for (auto const lane : simd::vec<T, Lanes>::indices()) {
         digest = (digest ^ fc::wrapping_narrow<std::uint64_t>(value[lane])) * 0x100000001B3ULL;
     }
     return digest;
@@ -93,14 +93,14 @@ template <typename T, int Lanes, int... Counts>
     auto const check_one = [&]<int Count>() noexcept {
         simd::vec<T, Lanes> const left = simd::shift_left<Count>(value);
         simd::vec<T, Lanes> const right = simd::shift_right<Count>(value);
-        for (int lane = 0; lane < Lanes; ++lane) {
+        for (auto const lane : simd::vec<T, Lanes>::indices()) {
             CRUCIBLE_TEST_ASSERT(kTest, left[lane] == scalar_left(value[lane], Count));
             CRUCIBLE_TEST_ASSERT(kTest, right[lane] == scalar_right(value[lane], Count));
         }
         digest = fold_lanes(fold_lanes(digest, left), right);
         if constexpr (std::is_unsigned_v<T> && Count > 0) {
             simd::vec<T, Lanes> const turned = simd::rotate_left<Count>(value);
-            for (int lane = 0; lane < Lanes; ++lane) {
+            for (auto const lane : simd::vec<T, Lanes>::indices()) {
                 T const expected = fc::wrapping_narrow<T>(scalar_left(value[lane], Count)
                                                           | scalar_right(value[lane], simd::lane_bits<T> - Count));
                 CRUCIBLE_TEST_ASSERT(kTest, turned[lane] == expected);
@@ -129,7 +129,7 @@ template <typename T, int Lanes>
         CRUCIBLE_TEST_ASSERT(kTest, shift.raw() == given);
         simd::vec<T, Lanes> const left = simd::shift_left(value, shift);
         simd::vec<T, Lanes> const right = simd::shift_right(value, shift);
-        for (int lane = 0; lane < Lanes; ++lane) {
+        for (auto const lane : simd::vec<T, Lanes>::indices()) {
             CRUCIBLE_TEST_ASSERT(kTest, left[lane] == scalar_left(value[lane], given));
             CRUCIBLE_TEST_ASSERT(kTest, right[lane] == scalar_right(value[lane], given));
         }

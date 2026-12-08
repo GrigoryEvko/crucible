@@ -351,7 +351,7 @@ template <class T, int Lanes, int Level>
 [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> scan_block_prefix_(simd::vec<T, Lanes> sums,
                                                                      simd::vec<T, Lanes> carry, T& total) noexcept {
     if constexpr ((1 << Level) == Lanes) {
-        total = sums[0];
+        total = sums[index<0>()];
         return carry;
     } else {
         simd::vec<T, Lanes> const siblings =

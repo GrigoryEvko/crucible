@@ -39,6 +39,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
@@ -172,25 +173,26 @@ template <typename MaskElement, int Lanes>
 class mask {
 public:
     using raw_type = detail::raw_vector_t<MaskElement, Lanes>;
+    using lane_index = ::foundation::core::Index<static_cast<std::size_t>(Lanes)>;
 
     constexpr mask() noexcept = default;
     constexpr mask(raw_type raw) noexcept : m_{raw} {}
 
     [[nodiscard]] static constexpr std::size_t size() noexcept { return static_cast<std::size_t>(Lanes); }
+    // Each lane index in order, for a loop over the lanes.
+    [[nodiscard]] static constexpr auto indices() noexcept {
+        return ::foundation::core::IndexRange<static_cast<std::size_t>(Lanes)>{};
+    }
     // The raw vector, by value, for the free operations of the facade and for
     // the builtins of a SIMD arm.
     [[nodiscard]] constexpr raw_type raw() const noexcept { return m_; }
-    // The index is int, matching the raw builtin's own subscript type, so
-    // no conversion appears on the access.  A lane outside the mask ends the
-    // process in each build, because the builtin subscript reads past the
-    // vector.  The optimizer folds the test for a constant lane and for the
-    // lane of a loop below the count.
-    [[nodiscard]] constexpr bool operator[](int lane) const noexcept {
-        if (lane < 0 || lane >= Lanes) [[unlikely]] {
-            ::foundation::core::fatal("a read of lane {} of a mask of {} lanes", lane, Lanes);
-        }
-        return m_[lane] != 0;
-    }
+    // The lane is an Index of the lane count, so the read cannot pass the
+    // mask.  A constant lane is index<I>(), and a loop over the lanes walks
+    // indices().
+    [[nodiscard]] constexpr bool operator[](lane_index lane) const noexcept { return m_[lane.raw()] != 0; }
+    bool operator[](int lane) const = delete(
+        "a lane of a mask is an Index of the lane count: index<I>() for a constant lane, or a walk of "
+        "indices()");
 
     // The logical forms below do not short-circuit.  Both operands are
     // masks that have already been evaluated.
@@ -233,8 +235,13 @@ public:
     using value_type = ElementType;
     using raw_type = detail::raw_vector_t<ElementType, Lanes>;
     using mask_type = mask<detail::comparison_lane_t<ElementType, Lanes>, Lanes>;
+    using lane_index = ::foundation::core::Index<static_cast<std::size_t>(Lanes)>;
 
     [[nodiscard]] static constexpr std::size_t size() noexcept { return static_cast<std::size_t>(Lanes); }
+    // Each lane index in order, for a loop over the lanes.
+    [[nodiscard]] static constexpr auto indices() noexcept {
+        return ::foundation::core::IndexRange<static_cast<std::size_t>(Lanes)>{};
+    }
     // The raw vector, by value, for the free operations of the facade and for
     // the builtins of a SIMD arm.
     [[nodiscard]] constexpr raw_type raw() const noexcept { return v_; }
@@ -287,14 +294,12 @@ public:
               return raw_type{static_cast<ElementType>(other.v_[Lane])...};
           }(std::make_integer_sequence<int, Lanes>{})) {}
 
-    // A lane outside the vector ends the process in each build, as the
-    // subscript of a mask does.
-    [[nodiscard]] constexpr ElementType operator[](int lane) const noexcept {
-        if (lane < 0 || lane >= Lanes) [[unlikely]] {
-            ::foundation::core::fatal("a read of lane {} of a vector of {} lanes", lane, Lanes);
-        }
-        return v_[lane];
-    }
+    // The lane is an Index of the lane count, as the subscript of a mask is,
+    // so the read cannot pass the vector.
+    [[nodiscard]] constexpr ElementType operator[](lane_index lane) const noexcept { return v_[lane.raw()]; }
+    ElementType operator[](int lane) const = delete(
+        "a lane of a vector is an Index of the lane count: index<I>() for a constant lane, or a walk of "
+        "indices()");
 
     // On signed integer lanes, the add, the subtract, the multiply and the
     // negate wrap modulo two to the width of the lane, with no overflow

@@ -64,8 +64,8 @@ void check_prefixes() {
         fc::HeapArray<T> const run = fc::mint_heap_array_with<T>(
             test.alloc, fc::ElementCount{count}, [](std::size_t position) noexcept { return value_of<T>(position); });
         V const loaded = simd::load_prefix<V>(fc::View<T const>{run.view()});
-        for (int lane = 0; lane < Lanes; ++lane) {
-            std::size_t const position = static_cast<std::size_t>(lane);
+        for (auto const lane : V::indices()) {
+            std::size_t const position = lane.raw();
             T const expected = position < count ? value_of<T>(position) : T{0};
             CRUCIBLE_FATAL_INVARIANT(is_same_lane(loaded[lane], expected));
         }
@@ -111,8 +111,8 @@ void check_division() {
         return *divisors.get(static_cast<std::size_t>(decltype(lane)::value) % 8).expect("eight divisors");
     }};
     V const quotient = left / right;
-    for (int lane = 0; lane < Lanes; ++lane) {
-        std::size_t const position = static_cast<std::size_t>(lane) % 8;
+    for (auto const lane : V::indices()) {
+        std::size_t const position = lane.raw() % 8;
         T const expected = *dividends.get(position).expect("eight dividends") / *divisors.get(position).expect("eight");
         CRUCIBLE_FATAL_INVARIANT(is_same_lane(quotient[lane], expected));
     }
@@ -154,9 +154,9 @@ void check_division_by_zero() {
     }};
     V const quotient = left / right;
     // The NaN test accepts a quiet NaN and refuses the infinity of lane 0.
-    CRUCIBLE_FATAL_INVARIANT(is_nan_lane(quiet_nan<T>()) && !is_nan_lane(quotient[0]));
-    for (int lane = 0; lane < Lanes; ++lane) {
-        std::size_t const position = static_cast<std::size_t>(lane) % 4;
+    CRUCIBLE_FATAL_INVARIANT(is_nan_lane(quiet_nan<T>()) && !is_nan_lane(quotient[fc::index<0>()]));
+    for (auto const lane : V::indices()) {
+        std::size_t const position = lane.raw() % 4;
         Bits<T> const bits = fc::bit_cast<Bits<T>>(quotient[lane]);
         if (position == 3) {
             CRUCIBLE_FATAL_INVARIANT(is_nan_lane(quotient[lane]));

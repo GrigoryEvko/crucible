@@ -8230,6 +8230,12 @@ foundation_neg_compile_test(neg_simd_shift_count_of_a_float
 foundation_neg_compile_test(neg_simd_shift_count_of_a_bool
   "no matching function for call to .mint_shift_count<bool>\\(int\\)."
   "required for the satisfaction of .ShiftLane<ElementType>. \\[with ElementType = bool\\]")
+foundation_neg_compile_test(neg_simd_vec_lane_of_an_int
+  "use of deleted function .ElementType foundation::simd::target_[a-z0-9]+::vec<ElementType, Lanes>::operator\\[\\]\\(int\\) const \\[with ElementType = int; int Lanes = 4\\]."
+  "a lane of a vector is an Index of the lane count")
+foundation_neg_compile_test(neg_simd_mask_lane_of_an_int
+  "use of deleted function .bool foundation::simd::target_[a-z0-9]+::mask<MaskElement, Lanes>::operator\\[\\]\\(int\\) const \\[with MaskElement = int; int Lanes = 4\\]."
+  "a lane of a mask is an Index of the lane count")
 
 # ── The interaction nets of foundation/algebra/net ────────────────────
 #

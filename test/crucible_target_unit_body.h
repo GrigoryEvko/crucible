@@ -79,7 +79,7 @@ template <std::meta::info Home>
         [](auto lane) noexcept -> std::uint32_t { return 0x85EBCA6Bu ^ (std::uint32_t{decltype(lane)::value} << 8); });
     ::crucible::detail::PhiloxBatch8 const batch =
         ::crucible::detail::philox_batch8(counter, counter + key, key, counter ^ key, key, counter);
-    for (int lane = 0; lane < 8; ++lane) {
+    for (auto const lane : simd::u32x8::indices()) {
         digest = fold_word(digest, batch.r0[lane]);
         digest = fold_word(digest, batch.r3[lane]);
     }

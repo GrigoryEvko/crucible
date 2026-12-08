@@ -8,5 +8,5 @@
 
 int main() {
     ::foundation::simd::u64x4 const shifted = ::foundation::simd::shift_right<64>(::foundation::simd::u64x4{5ULL});
-    return static_cast<int>(shifted[0]);
+    return static_cast<int>(shifted[::foundation::core::index<0>()]);
 }

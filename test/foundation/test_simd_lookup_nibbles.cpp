@@ -11,6 +11,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
+#include <foundation/core/Convert.h>
 
 #include <cstdint>
 
@@ -45,8 +46,8 @@ template <int Lanes>
         for (int lane = 0; lane < Lanes; ++lane)
             index_lanes[lane] = index_of(round, lane);
         Indices const looked_up = simd::lookup_nibbles(entries, Indices{index_lanes});
-        for (int lane = 0; lane < Lanes; ++lane) {
-            int const position = index_of(round, lane) & 0x0f;
+        for (auto const lane : Indices::indices()) {
+            int const position = index_of(round, ::foundation::core::wrapping_narrow<int>(lane.raw())) & 0x0f;
             if (looked_up[lane] != entry_of(table, position)) return false;
         }
     }

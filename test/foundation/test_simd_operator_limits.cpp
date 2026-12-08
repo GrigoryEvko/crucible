@@ -14,6 +14,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Number.h>
 
 #include <cstdint>
@@ -92,9 +93,10 @@ void check_operations(int shift) {
     const V difference = left - right;
     const V product = left * right;
     const V negation = -left;
-    for (int lane = 0; lane < Lanes; ++lane) {
-        const T left_value = limit_value<T>(lane);
-        const T right_value = limit_value<T>(lane + shift);
+    for (auto const lane : V::indices()) {
+        const int position = fc::wrapping_narrow<int>(lane.raw());
+        const T left_value = limit_value<T>(position);
+        const T right_value = limit_value<T>(position + shift);
         CRUCIBLE_FATAL_INVARIANT(sum[lane] == wrap_scalar(Operation::add, left_value, right_value));
         CRUCIBLE_FATAL_INVARIANT(difference[lane] == wrap_scalar(Operation::subtract, left_value, right_value));
         CRUCIBLE_FATAL_INVARIANT(product[lane] == wrap_scalar(Operation::multiply, left_value, right_value));
@@ -116,10 +118,10 @@ void check_lane_type() {
 using I32x4 = simd::vec<std::int32_t, 4>;
 constexpr I32x4 greatest{fc::max_of<std::int32_t>};
 constexpr I32x4 least{fc::min_of<std::int32_t>};
-static_assert((greatest + I32x4{1})[0] == fc::min_of<std::int32_t>);
-static_assert((least - I32x4{1})[0] == fc::max_of<std::int32_t>);
-static_assert((greatest * I32x4{2})[0] == -2);
-static_assert((-least)[0] == fc::min_of<std::int32_t>);
+static_assert((greatest + I32x4{1})[fc::index<0>()] == fc::min_of<std::int32_t>);
+static_assert((least - I32x4{1})[fc::index<0>()] == fc::max_of<std::int32_t>);
+static_assert((greatest * I32x4{2})[fc::index<0>()] == -2);
+static_assert((-least)[fc::index<0>()] == fc::min_of<std::int32_t>);
 
 }  // namespace
 

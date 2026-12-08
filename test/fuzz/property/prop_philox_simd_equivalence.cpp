@@ -98,13 +98,13 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                 const auto& counter = inputs.counters.at(lane_index);
                 const auto& key = inputs.keys.at(lane_index);
                 const auto scalar = ::fixy::Philox4x32::generate(counter, key);
-                const int li = static_cast<int>(lane);
                 const uint32_t word0 = scalar.at(::fixy::index<0>());
                 const uint32_t word1 = scalar.at(::fixy::index<1>());
                 const uint32_t word2 = scalar.at(::fixy::index<2>());
                 const uint32_t word3 = scalar.at(::fixy::index<3>());
 
-                if (batch.r0[li] != word0 || batch.r1[li] != word1 || batch.r2[li] != word2 || batch.r3[li] != word3) {
+                if (batch.r0[lane_index] != word0 || batch.r1[lane_index] != word1 || batch.r2[lane_index] != word2
+                    || batch.r3[lane_index] != word3) {
                     using Word = ::fixy::Hex<8>;
                     ::fixy::report(::fixy::Sink::Err,
                                    "\n[lane {}] SIMD/scalar divergence:\n"
@@ -115,8 +115,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                                    lane, Word{counter.at(::fixy::index<0>())}, Word{counter.at(::fixy::index<1>())},
                                    Word{counter.at(::fixy::index<2>())}, Word{counter.at(::fixy::index<3>())},
                                    Word{key.at(::fixy::index<0>())}, Word{key.at(::fixy::index<1>())}, Word{word0},
-                                   Word{word1}, Word{word2}, Word{word3}, Word{batch.r0[li]}, Word{batch.r1[li]},
-                                   Word{batch.r2[li]}, Word{batch.r3[li]});
+                                   Word{word1}, Word{word2}, Word{word3}, Word{batch.r0[lane_index]},
+                                   Word{batch.r1[lane_index]}, Word{batch.r2[lane_index]}, Word{batch.r3[lane_index]});
                     return false;
                 }
             }

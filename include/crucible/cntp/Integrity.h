@@ -158,10 +158,10 @@ CRUCIBLE_HOT void process_stripe(::fixy::View<std::byte const, xxh_stripe_bytes>
     acc = ::foundation::simd::rotate_left<31>(acc);
     acc = acc * u64x4(xxh_prime64_1);
 
-    v1 = acc[0];
-    v2 = acc[1];
-    v3 = acc[2];
-    v4 = acc[3];
+    v1 = acc[::fixy::index<0>()];
+    v2 = acc[::fixy::index<1>()];
+    v3 = acc[::fixy::index<2>()];
+    v4 = acc[::fixy::index<3>()];
 }
 
 // The step of the word at the constant position Word of a tail, when the

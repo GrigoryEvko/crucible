@@ -26,6 +26,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 }  // namespace
 
 namespace simd = foundation::simd;
+using ::fixy::index;
 
 static void test_type_aliases() {
     static_assert(simd::i64x8::size() == 8);
@@ -37,8 +38,8 @@ static void test_type_aliases() {
 
 static void test_iota() {
     auto indices = simd::iota_v<simd::i64x8>();
-    for (int lane = 0; lane < static_cast<int>(simd::i64x8::size()); ++lane) {
-        CRUCIBLE_TEST_ASSERT(kTest, indices[lane] == static_cast<int64_t>(lane));
+    for (auto const lane : simd::i64x8::indices()) {
+        CRUCIBLE_TEST_ASSERT(kTest, indices[lane] == ::fixy::wrapping_narrow<int64_t>(lane.raw()));
     }
     ::fixy::check::pass(kTest, "  test_iota: PASSED\n");
 }
@@ -47,17 +48,17 @@ static void test_prefix_mask() {
     // Both ends of the range are covered as well as a partial count,
     // because an off-by-one implementation passes the middle case.
     auto mask0 = simd::prefix_mask<simd::i64x8>(0);
-    for (int lane = 0; lane < static_cast<int>(simd::i64x8::size()); ++lane) {
+    for (auto const lane : simd::i64x8::indices()) {
         CRUCIBLE_TEST_ASSERT(kTest, !mask0[lane]);
     }
     auto mask5 = simd::prefix_mask<simd::i64x8>(5);
-    for (int lane = 0; lane < 5; ++lane)
-        CRUCIBLE_TEST_ASSERT(kTest, mask5[lane]);
-    for (int lane = 5; lane < 8; ++lane)
-        CRUCIBLE_TEST_ASSERT(kTest, !mask5[lane]);
+    for (auto const lane : simd::i64x8::indices()) {
+        CRUCIBLE_TEST_ASSERT(kTest, mask5[lane] == (lane.raw() < 5));
+    }
     auto mask8 = simd::prefix_mask<simd::i64x8>(8);
-    for (int lane = 0; lane < 8; ++lane)
+    for (auto const lane : simd::i64x8::indices()) {
         CRUCIBLE_TEST_ASSERT(kTest, mask8[lane]);
+    }
     ::fixy::check::pass(kTest, "  test_prefix_mask: PASSED\n");
 }
 
@@ -84,7 +85,7 @@ static void test_load() {
     ::foundation::core::FixedArray<int64_t, 8> source{10, 20, 30, 40, 50, 60, 70, 80};
     auto v = simd::load<simd::i64x8>(source.view());
     for (auto const index : source.indices()) {
-        CRUCIBLE_TEST_ASSERT(kTest, v[static_cast<int>(index.raw())] == source.at(index));
+        CRUCIBLE_TEST_ASSERT(kTest, v[index] == source.at(index));
     }
     ::fixy::check::pass(kTest, "  test_load: PASSED\n");
 }
@@ -98,10 +99,10 @@ static void test_load_bytes() {
         bytes.set(index, static_cast<std::byte>(index.raw() + 1));
     }
     auto const v = simd::load<simd::u64x4>(bytes.view().window<32>(1).expect("32 bytes fit after the first"));
-    CRUCIBLE_TEST_ASSERT(kTest, v[0] == 0x0908070605040302ULL);
-    CRUCIBLE_TEST_ASSERT(kTest, v[1] == 0x11100F0E0D0C0B0AULL);
-    CRUCIBLE_TEST_ASSERT(kTest, v[2] == 0x1918171615141312ULL);
-    CRUCIBLE_TEST_ASSERT(kTest, v[3] == 0x21201F1E1D1C1B1AULL);
+    CRUCIBLE_TEST_ASSERT(kTest, v[index<0>()] == 0x0908070605040302ULL);
+    CRUCIBLE_TEST_ASSERT(kTest, v[index<1>()] == 0x11100F0E0D0C0B0AULL);
+    CRUCIBLE_TEST_ASSERT(kTest, v[index<2>()] == 0x1918171615141312ULL);
+    CRUCIBLE_TEST_ASSERT(kTest, v[index<3>()] == 0x21201F1E1D1C1B1AULL);
     ::fixy::check::pass(kTest, "  test_load_bytes: PASSED\n");
 }
 
@@ -114,8 +115,8 @@ static void test_load_lanes() {
         lanes.set(index, static_cast<int64_t>(index.raw()) * -3);
     }
     auto const v = simd::load<simd::i64x8>(lanes.view().window<8>(1).expect("8 lanes fit after the first"));
-    for (int lane = 0; lane < 8; ++lane) {
-        CRUCIBLE_TEST_ASSERT(kTest, v[lane] == static_cast<int64_t>(lane + 1) * -3);
+    for (auto const lane : simd::i64x8::indices()) {
+        CRUCIBLE_TEST_ASSERT(kTest, v[lane] == ::fixy::wrapping_narrow<int64_t>(lane.raw() + 1) * -3);
     }
     ::fixy::check::pass(kTest, "  test_load_lanes: PASSED\n");
 }
@@ -135,8 +136,9 @@ static void test_store_bytes_and_bit_cast() {
         CRUCIBLE_TEST_ASSERT(kTest, bytes.at(index) == static_cast<std::byte>(expected));
     }
     auto const halves = simd::bit_cast<simd::vec<std::uint32_t, 8>>(v);
-    CRUCIBLE_TEST_ASSERT(kTest, halves[0] == 0x04030201U && halves[1] == 0x08070605U && halves[7] == 0x201F1E1DU);
-    CRUCIBLE_TEST_ASSERT(kTest, simd::bit_cast<simd::u64x4>(halves)[2] == v[2]);
+    CRUCIBLE_TEST_ASSERT(kTest, halves[index<0>()] == 0x04030201U && halves[index<1>()] == 0x08070605U
+                                    && halves[index<7>()] == 0x201F1E1DU);
+    CRUCIBLE_TEST_ASSERT(kTest, simd::bit_cast<simd::u64x4>(halves)[index<2>()] == v[index<2>()]);
     ::fixy::check::pass(kTest, "  test_store_bytes_and_bit_cast: PASSED\n");
 }
 
@@ -157,7 +159,7 @@ static void test_store_lanes() {
         CRUCIBLE_TEST_ASSERT(kTest, lanes.at(index) == expected);
     }
     auto const back = simd::load<simd::i64x8>(lanes.view().window<8>(1).expect("8 lanes fit after the first"));
-    for (int lane = 0; lane < 8; ++lane) {
+    for (auto const lane : simd::i64x8::indices()) {
         CRUCIBLE_TEST_ASSERT(kTest, back[lane] == v[lane]);
     }
 
@@ -308,21 +310,15 @@ static void test_select() {
 
     auto mask = simd::prefix_mask<simd::i64x8>(4);
     auto out = simd::select(mask, t_v, f_v);
-    CRUCIBLE_TEST_ASSERT(kTest, out[0] == 100);
-    CRUCIBLE_TEST_ASSERT(kTest, out[1] == 200);
-    CRUCIBLE_TEST_ASSERT(kTest, out[2] == 300);
-    CRUCIBLE_TEST_ASSERT(kTest, out[3] == 400);
-    CRUCIBLE_TEST_ASSERT(kTest, out[4] == 5);
-    CRUCIBLE_TEST_ASSERT(kTest, out[5] == 6);
-    CRUCIBLE_TEST_ASSERT(kTest, out[6] == 7);
-    CRUCIBLE_TEST_ASSERT(kTest, out[7] == 8);
+    for (auto const lane : out.indices()) {
+        CRUCIBLE_TEST_ASSERT(kTest, out[lane] == (lane.raw() < 4 ? on_true.at(lane) : on_false.at(lane)));
+    }
 
     // The two operands are re-read afterwards: a select that wrote
     // into one of them would still produce the right result above.
-    for (auto const index : on_true.indices()) {
-        int const lane = static_cast<int>(index.raw());
-        CRUCIBLE_TEST_ASSERT(kTest, t_v[lane] == on_true.at(index));
-        CRUCIBLE_TEST_ASSERT(kTest, f_v[lane] == on_false.at(index));
+    for (auto const lane : on_true.indices()) {
+        CRUCIBLE_TEST_ASSERT(kTest, t_v[lane] == on_true.at(lane));
+        CRUCIBLE_TEST_ASSERT(kTest, f_v[lane] == on_false.at(lane));
     }
     ::fixy::check::pass(kTest, "  test_select: PASSED\n");
 }
