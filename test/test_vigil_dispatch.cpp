@@ -168,6 +168,7 @@ int main() {
     test_dispatch_data_flow();
     test_dispatch_pool_bounds();
     test_dispatch_pure_matches_dispatch_op();
+    test_dispatch_built_matches_dispatch_op();
     test_dispatch_pure_divergence_and_recovery();
     test_dispatch_binds_each_data_scalar();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");

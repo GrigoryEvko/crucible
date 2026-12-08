@@ -74,6 +74,7 @@ void test_dispatch_pool_bounds();
 // dispatch_op_pure (test_vigil_dispatch_pure.cpp and
 // test_vigil_dispatch_pure_recovery.cpp).
 void test_dispatch_pure_matches_dispatch_op();
+void test_dispatch_built_matches_dispatch_op();
 void test_dispatch_pure_divergence_and_recovery();
 
 // The data scalars of a replayed region (test_vigil_dispatch_scalars.cpp).

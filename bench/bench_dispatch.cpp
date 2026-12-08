@@ -714,9 +714,10 @@ int main() {
         return report;
     }());
 
-    // The record door of a kernel (with_recorded_op of crucible/ValidatedOp.h)
-    // as the vessel calls it: the door builds the entry, checks it against the
-    // ladder, and gives the op to a dispatch.  The two records are the slots
+    // The record door of a kernel (with_recorded_source of
+    // crucible/ValidatedOp.h) as the vessel calls it: the dispatch builds the
+    // entry in the slot of the ring, checks it against the ladder, and records
+    // the op.  The two records are the slots
     // of a frame, as the slots of a Recording are.  Each body gives the op a
     // schema hash that no other body gives, so the Vigil stays in the RECORD
     // mode, and the run stays below the room of the ring.
@@ -734,14 +735,14 @@ int main() {
                               const SchemaHash schema{0x2000000u + tick++};
                               slots.template with_foreign_window<2>(
                                   [&vigil, &recorded, schema](auto run) noexcept {
-                                      crucible::with_recorded_op<2>(
+                                      crucible::with_recorded_source<2>(
                                           std::move(run), crucible::OpRecordCounts{.inputs = 1, .outputs = 1},
                                           [schema](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept {
                                               built.schema_hash = schema;
                                               built.shape_hash = SHAPE.at(::fixy::index<1>());
                                           },
-                                          [&vigil, &recorded](crucible::ValidatedOp const& op) noexcept {
-                                              const auto r = vigil.dispatch_op(op);
+                                          [&vigil, &recorded](auto const& source) noexcept {
+                                              const auto r = vigil.dispatch_built_op(kVigilForeground, source);
                                               recorded += static_cast<uint64_t>(r.is_record());
                                               bench::do_not_optimize(r);
                                           });

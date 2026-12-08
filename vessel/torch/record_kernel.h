@@ -1361,10 +1361,10 @@ void write_recorded_scalars(crucible::TraceRing::Entry& entry,
 }
 
 // Builds the entry of a Recording that fill_meta described in full, and hands
-// it to the Vigil (append_trace_entry).  The entry is a local of 64-byte
-// alignment, so this frame realigns the stack and saves the registers of
-// the dispatch.  The test of the refused description stays out of this
-// frame.  Never inlined, for the reason of append_trace_entry.
+// it to the Vigil (append_trace_entry).  The Vigil builds the entry in the
+// slot of the ring or of the replay, so this frame holds no entry and does
+// not realign the stack.  The test of the refused description stays out of
+// this frame.  Never inlined, for the reason of append_trace_entry.
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
 [[gnu::noinline]] void append_built_entry_(Recording<Capacity, MayOverflow, Home>& recording,
                                            crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
@@ -1372,11 +1372,11 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
                                            crucible::ScopeHash scope_hash, crucible::OpDepth depth) {
     const crucible::OpFlags op_flags = entry_op_flags<IsMutable, IsForeach>(dispatch_keys);
 
-    // The door of the record of one op (with_recorded_op of
+    // The door of the source of one op (with_recorded_source of
     // crucible/ValidatedOp.h) takes the one writer of the records from the
-    // Recording, so no code writes them after the door.  It writes the two
-    // counts of the entry and cuts the run of the records from the same
-    // counts, so the op needs no check of a count.
+    // Recording, so no code writes them after the door.  The build of the
+    // source writes the two counts of the entry, and the door cuts the run of
+    // the records from the same counts.
     //
     // The trust ladder is discharged at compile time by the ceiling door of
     // the ladder. Each count of records of the Recording is at most Capacity,
@@ -1394,27 +1394,31 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // constant, because one copy of this function serves each kernel of its
     // family. The door ends the process for a schema hash of zero, in each
     // build.
-    crucible::with_recorded_op<Capacity>(
+    // The build reads the Recording and writes no capture, so it captures
+    // each part by value or by const reference.  The source keeps the build,
+    // and a body of a lap that reaches it then reaches no writer.
+    crucible::with_recorded_source<Capacity>(
         recording.take_slots(), recording.counted(),
-        [&](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
+        [&held = ::fixy::as_const(recording), schema_hash, op_flags,
+         depth](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
             built.schema_hash = schema_hash;
             built.op_flags = op_flags;
-            write_recorded_scalars(built, recording);
+            write_recorded_scalars(built, held);
             // The guard word reads the scalar slots and the counts, which
             // the door wrote, and the records of the inputs.  The records hold
             // the inputs as they were before the operation ran, and no
             // operation of the redispatch wrote them.
             built.shape_hash = compute_shape_hash(inputs, built, depth);
         },
-        // dispatch_op_pure rather than dispatch_op: it takes the context of
-        // the Vigil's producer claim. recording_vigil confirmed that this
-        // thread can take the claim. A kernel reached from an init,
-        // background or test context has no such context, so its call does
-        // not compile.  The body inlines, so the op stays in the frame of the
-        // door and the dispatch inlines there.
-        [&] [[gnu::always_inline]] (crucible::ValidatedOp const& certified) noexcept {
+        // dispatch_built_op takes the context of the Vigil's producer claim.
+        // recording_vigil confirmed that this thread can take the claim.  A
+        // kernel reached from an init, background or test context has no such
+        // context, so its call does not compile.  The dispatch builds the
+        // entry in the slot of the ring or of the replay, so this frame holds
+        // no entry.  The body inlines, so the dispatch inlines here.
+        [&] [[gnu::always_inline]] (auto const& source) noexcept {
             const crucible::DispatchResult result =
-                vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
+                vigil.dispatch_built_op(fg, source, scope_hash, crucible::CallsiteHash{}, depth);
             // A region entry comes once for each iteration of a region, so
             // the read of the eager word is a cold call.
             if (result.enters_region()) [[unlikely]]
@@ -1431,8 +1435,8 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
 //
 // The function holds only the test of the refused description, and the
 // build goes to append_built_entry_ as a tail call with the same arguments.
-// So the refused operation returns with no frame, and the frame of 64-byte
-// alignment of the entry is the frame of the build alone.
+// So the refused operation returns with no frame, and the frame of the
+// dispatch is the frame of the build alone.
 //
 // Never inlined: an inline copy in each of the 3110 kernels would take the
 // place of the one copy of each family.

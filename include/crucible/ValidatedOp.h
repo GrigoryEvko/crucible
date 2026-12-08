@@ -8,9 +8,9 @@
 // build reads that many records for the op.  A count of records that
 // disagrees with the entry makes the build read the records of a different
 // op.  Two doors give a ValidatedOp.  mint_validated_op gives no op when the
-// two counts disagree.  with_recorded_op, the door of a recording kernel,
-// writes the counts of the entry and cuts the run of the records from the
-// same counts.  Vigil::record_op, Vigil::dispatch_op and the record door of
+// two counts disagree.  The source of a recorded op (with_recorded_source and
+// with_recorded_op, the doors of a recording kernel) writes the counts of the
+// entry and cuts the run of the records from the same counts.  Vigil::record_op, Vigil::dispatch_op and the record door of
 // the ring (try_record) take only a ValidatedOp, so no caller gives them a
 // count that no door made agree.
 //
@@ -331,7 +331,9 @@ class ValidatedOpDoor;
 // the records live in the caller, each in a source that no code writes while
 // the op lives: a sealed entry (TraceRing::SealedEntry), and the sources of
 // the doors below.  So an op lives no longer than its sealed entry and the
-// frame or the sealed list of its records.  The op holds a Ref and a View, 24
+// frame or the sealed list of its records.  A sealed entry in a slot of a
+// holder of laps (foundation/core/LapSealed.h) lives for one lap, and the op
+// of such an entry lives only in the body of the lap, where no code ends it.  The op holds a Ref and a View, 24
 // bytes, and copies no byte of the entry or of a record.
 class ValidatedOp {
 public:
@@ -447,9 +449,42 @@ concept RecordedOpBody = std::is_nothrow_invocable_v<Body&&, ValidatedOp const&>
 // body.
 template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
     requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
-          && RecordedEntryBuild<Build> && RecordedOpBody<Body>
+          && RecordedEntryBuild<std::remove_reference_t<Build> const> && RecordedOpBody<Body>
 CRUCIBLE_INLINE decltype(auto) with_recorded_op(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
                                                 OpRecordCounts counts, Build&& build, Body&& body) noexcept;
+
+// The records of one recorded op and the build of its entry, which
+// with_recorded_source lends to a body (the definition below).
+template <uint32_t Capacity, class Build>
+class RecordedOpSource;
+
+// The records of one recorded op, which its source gives (the definition
+// below).
+template <uint32_t Capacity>
+class RecordedOpRecords;
+
+// The body of with_recorded_source: it takes the source of the op for the
+// life of its frame, and its result holds no borrow, so no View of the
+// records leaves the frame.
+template <class Body, uint32_t Capacity, class Build>
+concept RecordedSourceBody =
+    std::is_nothrow_invocable_v<Body&&, RecordedOpSource<Capacity, Build> const&>
+    && (std::is_void_v<std::invoke_result_t<Body&&, RecordedOpSource<Capacity, Build> const&>>
+        || ::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body&&, RecordedOpSource<Capacity, Build> const&>>);
+
+// The door of the source of one op of a recording kernel.  It takes the slots
+// of the records, the one writer of the slots, by move, and the counts of the
+// records in them, as with_recorded_op does.  It gives body the source of the
+// op: the records, and the build of the entry with the two counts.  The body
+// builds the entry where it wants it, such as in a slot of the trace ring,
+// and gets the op of that entry from the source.  The source lives in the
+// frame of the door, and the door gives the result of body.  O(1), and the
+// cost of body.
+template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
+    requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
+          && RecordedEntryBuild<Build const> && RecordedSourceBody<Body, Capacity, std::remove_cvref_t<Build>>
+CRUCIBLE_INLINE decltype(auto) with_recorded_source(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
+                                                    OpRecordCounts counts, Build const& build, Body&& body) noexcept;
 
 namespace detail {
 
@@ -475,18 +510,18 @@ class ValidatedOpDoor {
         return MetaRun{records};
     }
 
-    // The op of an entry whose counts cut the records, for with_recorded_op,
-    // which wrote the counts and cut the run from the same counts.
+    // The op of an entry whose counts cut the records, for the source of a
+    // recorded op, whose build wrote the counts and whose door cut the run
+    // from the same counts.
     [[nodiscard]] static constexpr ValidatedOp counted_(::fixy::Ref<TraceRing::SealedEntry const> entry,
                                                         ::fixy::View<const TensorMeta> records) noexcept {
         return ValidatedOp{entry, records};
     }
 
-    template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
-        requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
-              && RecordedEntryBuild<Build> && RecordedOpBody<Body>
-    friend decltype(auto) crucible::with_recorded_op(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
-                                                     OpRecordCounts counts, Build&& build, Body&& body) noexcept;
+    template <uint32_t Capacity, class Build>
+    friend class crucible::RecordedOpSource;
+    template <uint32_t Capacity>
+    friend class crucible::RecordedOpRecords;
 
     friend constexpr MetaRun ValidatedOp::records() const noexcept;
 
@@ -525,28 +560,126 @@ mint_validated_op(TraceRing::ValidatedEntry entry, SealedRecords<N> const& recor
 
 template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
     requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
-          && RecordedEntryBuild<Build> && RecordedOpBody<Body>
+          && RecordedEntryBuild<std::remove_reference_t<Build> const> && RecordedOpBody<Body>
 CRUCIBLE_INLINE decltype(auto) with_recorded_op(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
                                                 OpRecordCounts counts, Build&& build, Body&& body) noexcept {
+    return with_recorded_source<Capacity>(std::move(slots), counts, build,
+                                          [&body]<class Source>(Source const& source) noexcept -> decltype(auto) {
+                                              return source.with_local_op(static_cast<Body&&>(body));
+                                          });
+}
+
+// The records of one recorded op, which its source gives (op_records).  A
+// body of a lap captures them by value, and op_of gives the op of the entry
+// of that lap.  The value holds a View of the records of the frame of the
+// source, so a body of the source gives none as its result
+// (RecordedSourceBody).
+template <uint32_t Capacity>
+class RecordedOpRecords {
+public:
+    // The op of an entry in a lap, which the build of the source gave.  The
+    // ceiling door of the trust ladder gives the entry its tag, and the mint
+    // compares the counts of the entry with the records.  The build wrote
+    // those counts just before, so the compare folds.  An entry of another
+    // build with other counts ends the process.  The op lives no longer than
+    // the body of the lap.
+    [[nodiscard]] CRUCIBLE_INLINE ValidatedOp op_of(::foundation::core::LapRef<TraceRing::Entry> entry) const noexcept {
+        TraceRing::ValidatedEntry const validated = validate_entry_within_ceiling<Capacity>(mint_ffi_entry(*entry));
+        return detail::ValidatedOpDoor::mint_(validated.value(), records_)
+            .expect("the entry of a source holds the counts that cut its records");
+    }
+
+private:
+    template <uint32_t C, class Build>
+    friend class RecordedOpSource;
+
+    constexpr explicit RecordedOpRecords(::fixy::View<const TensorMeta> records) noexcept : records_{records} {}
+
+    ::fixy::View<const TensorMeta> records_{};
+};
+
+// The source of one recorded op: the records of its inputs, all its records,
+// their two counts, and the build of the other fields of its entry.  Only
+// with_recorded_source makes a source, in its frame, and lends it to a body
+// by const reference.  A source does not copy and does not move, so no body
+// keeps one past the frame.
+//
+// The entry of a source comes from entry_build, a build of a lap
+// (foundation/core/LapSealed.h): it writes the two counts, then the fields of
+// build, then the two counts again, so the entry holds the counts that cut the
+// run of the records.  op_of gives the op of such an entry in a lap, and
+// with_local_op builds the entry in a seal on the stack.
+template <uint32_t Capacity, class Build>
+class RecordedOpSource {
+public:
+    RecordedOpSource(RecordedOpSource const&) =
+        delete("a source names the records of the frame of its door, so it stays in that frame");
+    RecordedOpSource& operator=(RecordedOpSource const&) =
+        delete("a source names the records of the frame of its door, so it stays in that frame");
+
+    // The build of the entry of the op, which gives the entry as a prvalue.
+    // A door of a lap calls it, so the entry starts in the storage of its
+    // slot.  O(1), and the cost of the build of the caller.
+    [[nodiscard]] CRUCIBLE_INLINE auto entry_build() const noexcept {
+        return [this]() noexcept {
+            TraceRing::Entry built{};
+            built.num_inputs = counts_.inputs;
+            built.num_outputs = counts_.outputs;
+            build_(built, inputs_);
+            built.num_inputs = counts_.inputs;
+            built.num_outputs = counts_.outputs;
+            return built;
+        };
+    }
+
+    // The records of the op, with the door of the op of an entry in a lap.  A
+    // body of a lap captures them by value, and not the source, so the body
+    // reaches no capture of the build.
+    [[nodiscard]] CRUCIBLE_INLINE RecordedOpRecords<Capacity> op_records() const noexcept {
+        return RecordedOpRecords<Capacity>{records_};
+    }
+
+    // Builds the entry in a seal on the stack, and gives body the op of the
+    // entry and of the records.  The entry is built in the storage of its
+    // seal, so the seal copies no byte.  The door gives the result of body.
+    // O(1), and the cost of the build and of body.
+    template <class Body>
+        requires RecordedOpBody<Body>
+    CRUCIBLE_INLINE decltype(auto) with_local_op(Body&& body) const noexcept {
+        TraceRing::SealedEntry const entry{::fixy::build_sealed, entry_build()};
+        TraceRing::ValidatedEntry const validated = validate_entry_within_ceiling<Capacity>(mint_ffi_entry(entry));
+        return static_cast<Body&&>(body)(detail::ValidatedOpDoor::counted_(validated.value(), records_));
+    }
+
+private:
+    template <uint32_t C, ::foundation::brand::IsBrand Brand, std::size_t Extent, class B, class Body>
+        requires LadderCeiling<C> && (Extent != ::foundation::core::dynamic_extent) && (C <= Extent)
+              && RecordedEntryBuild<B const> && RecordedSourceBody<Body, C, std::remove_cvref_t<B>>
+    friend decltype(auto) crucible::with_recorded_source(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
+                                                         OpRecordCounts counts, B const& build, Body&& body) noexcept;
+
+    constexpr RecordedOpSource(::fixy::View<const TensorMeta> inputs, ::fixy::View<const TensorMeta> records,
+                               OpRecordCounts counts, Build const& build) noexcept
+        : inputs_{inputs}, records_{records}, counts_{counts}, build_{build} {}
+
+    ::fixy::View<const TensorMeta> inputs_{};
+    ::fixy::View<const TensorMeta> records_{};
+    OpRecordCounts counts_{};
+    uint32_t pad_word_ = 0;
+    Build const& build_;
+};
+
+template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
+    requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
+          && RecordedEntryBuild<Build const> && RecordedSourceBody<Body, Capacity, std::remove_cvref_t<Build>>
+CRUCIBLE_INLINE decltype(auto) with_recorded_source(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
+                                                    OpRecordCounts counts, Build const& build, Body&& body) noexcept {
     CRUCIBLE_PRE(counts.total() <= Capacity);
     ::fixy::ViewMut<TensorMeta, Brand, Extent> const held{std::move(slots)};
     ::fixy::View<const TensorMeta, Extent> const all = held.view();
-    ::fixy::View<const TensorMeta> const inputs = all.prefix_up_to(counts.inputs);
-    ::fixy::View<const TensorMeta> const records = all.prefix_up_to(counts.total());
-    // The entry is built in the storage of its seal, so the seal copies no
-    // byte.  The counts are written again after build, so build writes no
-    // count that differs from the run.
-    TraceRing::SealedEntry const entry{::fixy::build_sealed, [&]() noexcept {
-                                           TraceRing::Entry built{};
-                                           built.num_inputs = counts.inputs;
-                                           built.num_outputs = counts.outputs;
-                                           build(built, inputs);
-                                           built.num_inputs = counts.inputs;
-                                           built.num_outputs = counts.outputs;
-                                           return built;
-                                       }};
-    TraceRing::ValidatedEntry const validated = validate_entry_within_ceiling<Capacity>(mint_ffi_entry(entry));
-    return static_cast<Body&&>(body)(detail::ValidatedOpDoor::counted_(validated.value(), records));
+    RecordedOpSource<Capacity, std::remove_cvref_t<Build>> const source{
+        all.prefix_up_to(counts.inputs), all.prefix_up_to(counts.total()), counts, build};
+    return static_cast<Body&&>(body)(source);
 }
 
 // Records one op through the producer ends of the ring and of its metadata

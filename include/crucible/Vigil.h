@@ -368,6 +368,67 @@ public:
         return dispatch_op(op, scope_hash, callsite_hash, depth);
     }
 
+    // The dispatch of an op of a recording kernel, whose entry the source
+    // builds in place (RecordedOpSource of crucible/ValidatedOp.h).  It gives
+    // the result of dispatch_op for the same op, and builds no entry on the
+    // stack on a hot path:
+    //
+    //   - the compiled mode builds the entry in the slot of compiled_entry_,
+    //     and replays the op of that entry
+    //   - the record mode reserves the slot at the head of the ring, builds
+    //     the entry in that slot, appends the records of the op to the log,
+    //     and commits the slot.  A full ring drops the op, as record_op does
+    //
+    // A divergence, a pending region and an activation take a cold path,
+    // which builds the entry again on the stack from the same source and
+    // calls the helper of dispatch_op.  The build reads only the records and
+    // the source, so the second build gives the same entry.
+    //
+    // The bodies of the two laps reach no member of this Vigil: the door of a
+    // lap refuses a body that reaches its holder.  So each body takes only
+    // the parts that it reads or writes, and the context and the log as
+    // arguments of the lap.
+    template <uint32_t Capacity, class Build>
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE DispatchResult
+    dispatch_built_op(VigilFgCtx const& /*fg*/, RecordedOpSource<Capacity, Build> const& source,
+                      ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {}, OpDepth depth = {}) {
+        // The same gate of the thread as dispatch_op.
+        const VigilFgCtx fg = assert_producer_thread_();
+        op_record_stack_.note_given(depth);
+
+        ::fixy::Option<ReplayStep> replayed =
+            replay_.with_compiled([&slot = compiled_entry_, &bound = bound_scalars_,
+                                   &source] [[gnu::always_inline]] (CompiledScope & scope) noexcept {
+                return slot.with_next_lap(
+                    ::fixy::index<0>(), source.entry_build(),
+                    [records = source.op_records()] [[gnu::always_inline]] (
+                        ::foundation::core::LapRef<TraceRing::Entry> lap, CompiledScope & lent_scope,
+                        BoundScalars & lent_bound) noexcept {
+                        const ValidatedOp op = records.op_of(lap);
+                        const TraceRing::Entry& entry = op.entry();
+                        return replay_op_(lent_scope, entry.schema_hash, entry.shape_hash, op, lent_bound);
+                    },
+                    scope, bound);
+            });
+        return std::move(replayed).match(
+            [this, &fg, &source] [[gnu::always_inline]] (ReplayStep step) -> DispatchResult {
+                return step.match([] [[gnu::always_inline]] (
+                                      MatchedStep matched) noexcept { return DispatchResult::compiled(matched); },
+                                  [this, &fg, &source] [[gnu::always_inline]] () -> DispatchResult {
+                                      return diverge_built_(fg, source);
+                                  });
+            },
+            [this, &fg, &source, scope_hash, callsite_hash, depth] [[gnu::always_inline]] () -> DispatchResult {
+                // The acquire load pairs with the release store of the
+                // background thread, as in dispatch_op.
+                if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
+                    return transit_built_(fg, source, scope_hash, callsite_hash, depth);
+
+                record_built_(fg, source, scope_hash, callsite_hash, depth);
+                return DispatchResult::record();
+            });
+    }
+
     // True when a call to record_op or dispatch_op from this thread is
     // permitted: either no thread holds the producer role yet, or this
     // thread holds it.
@@ -921,6 +982,57 @@ private:
                                                       return try_record(ring, log, op, scope_hash, callsite_hash,
                                                                         depth);
                                                   });
+    }
+
+    // Records one built op: one frame opens the two producer sides, the ring
+    // reserves its head slot, the source builds the entry in that slot, the
+    // log takes the records, and the slot commits with the index of the
+    // records.  A full ring drops the op before the build, as record_proven_
+    // drops it.  The lap body reaches no part of this Vigil, and it gets the
+    // producer end of the log as an argument.
+    template <uint32_t Capacity, class Build>
+    [[gnu::hot]] CRUCIBLE_INLINE void
+    record_built_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source, ScopeHash scope_hash,
+                  CallsiteHash callsite_hash, OpDepth depth) noexcept {
+        const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
+        static_cast<void>(::fixy::concurrent::with_held_ends(
+            ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+            [&source, scope_hash, callsite_hash, depth] [[gnu::always_inline]] (TraceRing::Producer & ring,
+                                                                                MetaLog::Producer & log) noexcept {
+                return TraceRing::with_reserved_entry(
+                    ring, source.entry_build(),
+                    [records = source.op_records(), scope_hash, callsite_hash, depth] [[gnu::always_inline]] (
+                        ::foundation::core::LapRef<TraceRing::Entry> lap, MetaLog::Producer & lent_log) noexcept {
+                        const ValidatedOp op = records.op_of(lap);
+                        return ::fixy::Option<TraceRing::SlotColumns>::some(
+                            TraceRing::SlotColumns{.meta_start = MetaLog::try_append(lent_log, op.records()),
+                                                   .scope_hash = scope_hash,
+                                                   .callsite_hash = callsite_hash,
+                                                   .depth = depth});
+                    },
+                    log);
+            }));
+    }
+
+    // The cold path of a built op whose replay diverged: the entry starts
+    // again on the stack, and the op goes to the divergence of dispatch_op.
+    template <uint32_t Capacity, class Build>
+    [[nodiscard]] CRUCIBLE_COLD DispatchResult diverge_built_(VigilFgCtx const& fg,
+                                                              RecordedOpSource<Capacity, Build> const& source) {
+        return source.with_local_op([this, &fg](ValidatedOp const& op) noexcept { return handle_divergence_(fg, op); });
+    }
+
+    // The cold path of a built op that meets a pending region or an
+    // activation: the entry starts again on the stack, and the op goes to the
+    // transition of dispatch_op.
+    template <uint32_t Capacity, class Build>
+    [[nodiscard]] CRUCIBLE_COLD DispatchResult transit_built_(VigilFgCtx const& fg,
+                                                              RecordedOpSource<Capacity, Build> const& source,
+                                                              ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                              OpDepth depth) {
+        return source.with_local_op([this, &fg, scope_hash, callsite_hash, depth](ValidatedOp const& op) noexcept {
+            return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
+        });
     }
 
     // The body of with_active_region: it lends the newest region to body.  The
@@ -1867,6 +1979,11 @@ private:
     // The data slots of the active region and the cursor of the iteration
     // (BoundScalars).
     BoundScalars bound_scalars_{};
+
+    // The slot of the entry of a built op that the compiled mode replays
+    // (dispatch_built_op).  The entry of each such op starts here, so the
+    // replay builds no entry on the stack, and the ring stays as it was.
+    ::foundation::core::LapSealed<TraceRing::Entry, 1> compiled_entry_{};
 
     // The watchdog owns its telemetry source, the Senses, so the two end
     // together.  wd_ must precede bg_.  The background thread's region-ready
