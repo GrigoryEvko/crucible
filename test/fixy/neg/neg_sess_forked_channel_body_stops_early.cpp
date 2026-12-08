@@ -47,6 +47,6 @@ int main() {
             return std::move(head).send(Msg{}, [](Wire&, Msg&) noexcept { return true; });
         },
         [](auto head, auto const& /*right_view*/, DrainCtx const&) noexcept { return head; });
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

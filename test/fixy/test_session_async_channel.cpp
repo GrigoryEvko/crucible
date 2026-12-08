@@ -266,7 +266,7 @@ struct RightBody {
     auto back = s::mint_forked_async_channel<LeftProto, RightProto, async_tags::Left, async_tags::Right>(
         ctx, perm::mint_permission_root<async_tags::Whole>(), LeftEnd{::fixy::to(pipe)}, RightEnd{::fixy::to(pipe)},
         LeftBody{}, RightBody{});
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     if (g_left_received.load(std::memory_order_relaxed) != 22
         || g_right_received.load(std::memory_order_relaxed) != 11) {
         std::fprintf(stderr, "test_session_async_channel: the pair did not exchange its two messages\n");

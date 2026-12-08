@@ -89,7 +89,7 @@ int main() {
                          HeldProducer<typename decltype(producer)::scope_type>{.pole = std::move(producer)},
                          HeldConsumer<typename decltype(consumer)::scope_type>{.pole = std::move(consumer)}, AnyBody{},
                          AnyBody{});
-                     ::foundation::linear::drop(std::move(back));
+                     ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
                  });
     return 0;
 }

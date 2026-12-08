@@ -98,7 +98,10 @@ void mint_channel(ResourceA, ResourceB) noexcept =
 // over self_resource, and the peer body runs the dual over peer_resource.
 // Each body gets its endpoint, the fork's view of its child permission
 // and the context, and must return its endpoint at End.  The call returns
-// the parent permission after the two threads join.
+// the parent permission after the two threads join, or the refusal of a
+// start that ran no side (ForkedChannelResult of fixy/session/Handle.h).
+// The refusal holds the error number and the parent, and the mint has
+// released the two records of the channel.
 //
 // No thread holds the two endpoints when the mint makes them.  Each
 // endpoint exists in the thread that runs its body, so ownership is a
@@ -112,7 +115,7 @@ template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy 
           typename SelfBody, typename PeerBody>
     requires CtxFitsForkedSides<Ctx, Proto, dual_of_t<Proto>, Parent, Brand, SelfTag, PeerTag, Policy, ResourceSelf,
                                 ResourcePeer, SelfBody, PeerBody>
-[[nodiscard]] ::foundation::permissions::Permission<Parent, Brand>
+[[nodiscard]] ForkedChannelResult<Parent, Brand>
 mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                     ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
                     MintSite site = {}) noexcept {

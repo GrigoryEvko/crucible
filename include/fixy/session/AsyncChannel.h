@@ -76,7 +76,8 @@ concept CtxFitsAsyncForkedChannel = CtxFitsForkedChannel<Ctx, SelfProto, PeerPro
 
 // Makes a channel whose self side runs SelfProto and whose peer side runs
 // PeerProto, and starts the two sides on two threads.  The call returns
-// the parent permission after the two threads join.  The deadlock-freedom
+// the parent permission after the two threads join, or the refusal of a
+// start that ran no side, as mint_forked_channel does.  The deadlock-freedom
 // scope of fixy/session/Handle.h applies: ownership must stay a forest.
 template <typename SelfProto, typename PeerProto, typename SelfTag, typename PeerTag,
           AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Parent, typename Brand,
@@ -84,7 +85,7 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
     requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
           && CtxFitsForkedSides<Ctx, SelfProto, PeerProto, Parent, Brand, SelfTag, PeerTag, Policy, ResourceSelf,
                                 ResourcePeer, SelfBody, PeerBody>
-[[nodiscard]] ::foundation::permissions::Permission<Parent, Brand>
+[[nodiscard]] ForkedChannelResult<Parent, Brand>
 mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                           ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
                           PeerBody peer_body, MintSite site = {}) noexcept {

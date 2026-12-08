@@ -69,6 +69,6 @@ int main() {
             static_cast<void>(msg);
             return std::move(done);
         });
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

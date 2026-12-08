@@ -50,6 +50,6 @@ int main() {
             (void)msg;
             return std::move(at_end);
         });
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

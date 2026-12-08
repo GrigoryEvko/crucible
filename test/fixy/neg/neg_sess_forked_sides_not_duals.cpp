@@ -51,6 +51,6 @@ int main() {
     };
     auto back = s::SessionMintDoor::fork_channel<Proto, Proto, Left, Right, s::DefaultAbandonmentPolicy>(
         ctx, perm::mint_permission_root<Whole>(), Wire{}, Wire{}, send_body, send_body);
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

@@ -50,6 +50,7 @@
 #include <utility>
 
 #include "../padding_bytes.h"
+#include "thread_limit.h"
 
 namespace {
 
@@ -1008,13 +1009,75 @@ static_assert(s::CtxFitsTestChannel<ChannelTestCtx, SendsIo>);
             return std::move(sends).send(Pong{ping.value + 1},
                                          [](PeerEnd& e, Pong& p) noexcept { return put(e.pipe->to_self, p.value); });
         });
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
 
     if (seen_pong.load_acquire() != 21) {
         std::fprintf(stderr, "the forked channel did not carry the reply\n");
         return 1;
     }
     return 0;
+}
+
+// A forked channel whose side threads do not start gives the refusal with
+// the error number and the parent, runs no side, and releases the two
+// records that it claimed.  The child limits the threads of the user to one,
+// so the first start fails with EAGAIN.  The child then ends with the text
+// that the parent expects.  A mint that ends the process at the refusal
+// gives a different text, and the test fails.
+void refuse_a_forked_channel_that_starts_no_side(::fixy::TestRunnerCtx const& test) {
+    constexpr ::foundation::core::TextView kRefused{
+        "the refused forked channel gave the parent back, ran no side and released its two records"};
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            if (!::test_thread_limit::limit_threads_to_one()) {
+                ::foundation::core::fatal("the kernel refused the limit of the threads of the user");
+            }
+            namespace eff = ::foundation::effects;
+            using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+            Pipe pipe{};
+            ::fixy::Atomic<int> runs{0};
+            const BgCtx ctx{eff::testing::bg()};
+            auto whole = ::foundation::permissions::mint_permission_root<channel_tags::Whole>();
+            using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
+            using Whole = ::foundation::permissions::Permission<channel_tags::Whole, WholeBrand>;
+            using Refused = ::fixy::concurrent::RefusedFork<channel_tags::Whole, WholeBrand>;
+            const std::uint32_t live_before = s::watch::live_count();
+            auto forked = s::mint_forked_channel<Once, channel_tags::Self, channel_tags::Peer>(
+                ctx, std::move(whole), SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)},
+                [&runs](auto head, auto const& /*self_view*/, BgCtx const&) noexcept {
+                    static_cast<void>(runs.fetch_add_acq_rel(1));
+                    auto waits = std::move(head).send(
+                        Ping{20}, [](SelfEnd& e, Ping& p) noexcept { return put(e.pipe->to_peer, p.value); });
+                    auto [pong, done] =
+                        std::move(waits).recv([](SelfEnd& e) noexcept { return try_take_as<Pong>(e.pipe->to_self); });
+                    static_cast<void>(pong);
+                    return std::move(done);
+                },
+                [&runs](auto head, auto const& /*peer_view*/, BgCtx const&) noexcept {
+                    static_cast<void>(runs.fetch_add_acq_rel(1));
+                    auto [ping, sends] =
+                        std::move(head).recv([](PeerEnd& e) noexcept { return try_take_as<Ping>(e.pipe->to_peer); });
+                    return std::move(sends).send(Pong{ping.value + 1}, [](PeerEnd& e, Pong& p) noexcept {
+                        return put(e.pipe->to_self, p.value);
+                    });
+                });
+            ::foundation::os::Errno const error = std::move(forked).match(
+                [](Whole) noexcept -> ::foundation::os::Errno {
+                    ::foundation::core::fatal("the forked channel started its two side threads");
+                },
+                [](Refused refusal) noexcept -> ::foundation::os::Errno {
+                    ::foundation::os::Errno const refused = refusal.error();
+                    ::foundation::linear::drop(std::move(refusal).take_parent());
+                    return refused;
+                });
+            CRUCIBLE_FATAL_INVARIANT(error == ::foundation::os::Errno::eagain);
+            CRUCIBLE_FATAL_INVARIANT(runs.load_acquire() == 0);
+            CRUCIBLE_FATAL_INVARIANT(s::watch::live_count() == live_before);
+            ::foundation::core::fatal(
+                "the refused forked channel gave the parent back, ran no side and released its two records");
+        },
+        kRefused);
 }
 
 // ── Runtime: the policy actually runs ────────────────────────────────
@@ -1286,7 +1349,7 @@ struct PollBox {
             std::this_thread::sleep_for(late);
             return std::move(second_answer).send(second + 1, send_to_self);
         });
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     if (total.load_acquire() != 4) {
         std::fprintf(stderr, "the polling channel carried %d, not 4\n", total.load_acquire());
         return 1;
@@ -1464,6 +1527,7 @@ int main() {
     if (const int rc = walk_test_channel(); rc != 0) return rc;
     if (const int rc = walk_forked_channel(); rc != 0) return rc;
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    refuse_a_forked_channel_that_starts_no_side(test);
     policy_runs(test);
     liveness_and_cancel_run(test);
     if (const int rc = watch_counts_sessions(); rc != 0) return rc;

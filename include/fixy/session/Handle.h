@@ -3330,6 +3330,13 @@ template <typename Ctx, typename Proto, typename ResourceA, typename ResourceB>
 concept CtxFitsTestEnds = CtxFitsTestChannel<Ctx, Proto> && PlainSessionResource<ResourceA>
                        && PlainSessionResource<ResourceB> && ChannelEndsShareAPriority<ResourceA, ResourceB>;
 
+// The result of a fork-shaped channel mint: the parent after the two sides
+// join, or the refusal of a start that ran no side (RefusedFork of
+// fixy/concurrent/PermissionFork.h), with the error number and the parent.
+template <typename Parent, typename Brand>
+using ForkedChannelResult = ::foundation::core::Result<::foundation::permissions::Permission<Parent, Brand>,
+                                                       ::fixy::concurrent::RefusedFork<Parent, Brand>>;
+
 // The two ends of a test channel of mint_test_channel: the end at the
 // protocol over the first Resource, and the end at its dual over the second
 // Resource.  A structured binding gives them out in that order.
@@ -3469,7 +3476,7 @@ public:
               typename SelfBody, typename PeerBody>
         requires CtxFitsForkedSides<Ctx, SelfProto, PeerProto, Parent, Brand, SelfTag, PeerTag, Policy, ResourceSelf,
                                     ResourcePeer, SelfBody, PeerBody>
-    [[nodiscard]] static ::foundation::permissions::Permission<Parent, Brand>
+    [[nodiscard]] static ForkedChannelResult<Parent, Brand>
     fork_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                  ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
                  MintSite site = {}) noexcept {
@@ -3477,20 +3484,25 @@ public:
         ::foundation::linear::lend_kept(peer_body);
         using SelfSide = forked_endpoint_<SelfProto, PeerProto, Policy, ResourceSelf, ResourcePeer, SelfBody>;
         using PeerSide = forked_endpoint_<PeerProto, SelfProto, Policy, ResourcePeer, ResourceSelf, PeerBody>;
-        const auto [self_endpoint, peer_endpoint] =
+        using Forked = ForkedChannelResult<Parent, Brand>;
+        const detail::channel_records records =
             detail::claim_channel_<SelfProto, PeerProto, Policy, session_priority(^^ResourceSelf)>(site);
-        // A refused start ran no side, and the two records of the channel
-        // stay claimed, so the refusal ends the process here.
+        // A refused start ran no side, so no handle of the channel exists.
+        // The refusal releases the two claimed records, and the caller gets
+        // the error number and the parent.
         return ::fixy::concurrent::mint_permission_fork<SelfTag, PeerTag>(
                    ctx, std::move(parent),
-                   SelfSide{std::forward<ResourceSelf>(self_resource), std::move(self_body), site, self_endpoint},
-                   PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, peer_endpoint})
-            .match([](::foundation::permissions::Permission<Parent, Brand> back) noexcept { return back; },
-                   [](::fixy::concurrent::RefusedFork<Parent, Brand>) noexcept
-                       -> ::foundation::permissions::Permission<Parent, Brand> {
-                       ::foundation::core::fatal("fork_channel: no side thread started, and the two claimed records of "
-                                                 "the channel stay claimed");
-                   });
+                   SelfSide{std::forward<ResourceSelf>(self_resource), std::move(self_body), site, records.self},
+                   PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, records.peer})
+            .match(
+                [](::foundation::permissions::Permission<Parent, Brand> back) noexcept {
+                    return Forked{std::move(back)};
+                },
+                [records](::fixy::concurrent::RefusedFork<Parent, Brand> refusal) noexcept {
+                    watch::release(records.self);
+                    watch::release(records.peer);
+                    return Forked{::foundation::core::err(std::move(refusal))};
+                });
     }
 
     // mint_test_channel: the two endpoints of one channel to one caller, for

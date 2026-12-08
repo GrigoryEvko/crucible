@@ -672,7 +672,7 @@ template <Receive How>
     auto back = s::mint_forked_channel<LeftProto, attack_tags::Left, attack_tags::Right>(
         ctx, perm::mint_permission_root<attack_tags::Whole>(), LeftEnd{::fixy::some(::fixy::to(pipe))},
         RightEnd{::fixy::some(::fixy::to(pipe))}, TakesBothBody<How>{}, GiveAwayBody{});
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     std::_Exit(kSilentExit);
 }
 
@@ -777,13 +777,13 @@ struct CycleLeftB {
         auto back = s::mint_forked_channel<LeftProto, attack_tags::Left, attack_tags::Right>(
             ctx, perm::mint_permission_root<attack_tags::Whole>(), LeftEnd{::fixy::some(::fixy::to(pipe_a))},
             RightEnd{::fixy::some(::fixy::to(pipe_a))}, CycleLeftA{}, CycleRightA{});
-        ::foundation::linear::drop(std::move(back));
+        ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     }};
     std::jthread run_b{[&] {
         auto back = s::mint_forked_channel<LeftProto, attack_tags::Left2, attack_tags::Right2>(
             ctx, perm::mint_permission_root<attack_tags::Whole2>(), LeftEnd{::fixy::some(::fixy::to(pipe_b))},
             RightEnd{::fixy::some(::fixy::to(pipe_b))}, CycleLeftB{}, CycleRightB{});
-        ::foundation::linear::drop(std::move(back));
+        ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     }};
     run_a.join();
     run_b.join();

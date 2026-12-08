@@ -4,12 +4,13 @@
 // comes back with its brand, and a fork can run inside the door of a read
 // view.  The tsan preset runs the same binary.
 
+#include "thread_limit.h"
+
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/PermissionFork.h>
 
 #include <foundation/Platform.h>
-#include <foundation/Quarantine.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
@@ -43,26 +44,9 @@ struct Config {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: a limit of the threads of the user makes the C library refuse a thread start")
-#include <sys/resource.h>
-
 namespace {
 
-// Limits the threads of the user to one, so the kernel refuses each new
-// thread of the process, and pthread_create gives EAGAIN.  A limit of the
-// address space would also refuse the maps of the sanitizer.  True when the
-// kernel took the limit.
-[[nodiscard]] bool limit_threads_to_one() noexcept {
-    ::rlimit limit{};
-    if (::getrlimit(RLIMIT_NPROC, &limit) != 0) return false;
-    limit.rlim_cur = 1;
-    return ::setrlimit(RLIMIT_NPROC, &limit) == 0;
-}
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-namespace {
+using ::test_thread_limit::limit_threads_to_one;
 
 namespace eff = ::foundation::effects;
 using ::foundation::core::Atomic;

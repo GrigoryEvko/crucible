@@ -55,6 +55,6 @@ int main() {
     const BgCtx ctx{eff::testing::bg()};
     auto back = s::mint_forked_async_channel<NeverStops, AwaitsStop, tags::Left, tags::Right>(
         ctx, perm::mint_permission_root<tags::Whole>(), RingEnd{}, RingEnd{}, AnyBody{}, AnyBody{});
-    ::foundation::linear::drop(std::move(back));
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

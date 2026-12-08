@@ -2821,10 +2821,21 @@ fixy_test(test_session_protocol)
 # handle still reports the drop.
 fixy_test(test_session_pin)
 
+# The limit of the threads of the user of thread_limit.h, in one object, so
+# the tree holds one opt-out region for this oracle.  The tests of a refused
+# thread start link it.
+add_library(fixy_test_thread_limit OBJECT thread_limit.cpp)
+target_link_libraries(fixy_test_thread_limit PRIVATE fixy)
+target_compile_options(fixy_test_thread_limit PRIVATE -UNDEBUG)
+if(CRUCIBLE_SAN_COMPILE_FLAGS)
+  target_compile_options(fixy_test_thread_limit PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
+endif()
+
 # Handle.h is the runtime half.  The test forks a child to prove the
 # abandonment policy's destructor really runs, so a passing run prints
-# one abandonment banner on stderr from that child.
-fixy_test(test_session_handle)
+# one abandonment banner on stderr from that child.  A child also shows that
+# a forked channel whose threads do not start gives the refusal.
+fixy_test(test_session_handle test_session_handle.cpp $<TARGET_OBJECTS:fixy_test_thread_limit>)
 
 # A declared read or write under check::Off opens a wait scope that reads
 # no clock, and a tracked scope reads it first at its first trace point.
@@ -9042,7 +9053,8 @@ fixy_test(test_thread_door_holders)
 # the holders of its owner, with the shape of the record kernel of the vessel.
 fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
-fixy_test(test_concurrent_permission_fork)
+fixy_test(test_concurrent_permission_fork test_concurrent_permission_fork.cpp
+          $<TARGET_OBJECTS:fixy_test_thread_limit>)
 fixy_test(test_core_atomic)
 crucible_property_test(test_core_atomic)
 # test_os_wide_atomic runs the two forms of the cell of 128 bits alone,
