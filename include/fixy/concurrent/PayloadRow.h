@@ -84,6 +84,7 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Columns.h>
 #include <foundation/core/DataAddress.h>
+#include <foundation/core/OneOf.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
@@ -164,6 +165,7 @@ inline constexpr std::meta::info transparent_payload_families[] = {
 // holds no row.
 inline constexpr std::meta::info argument_carrying_payload_families[] = {
     ^^::foundation::core::Record,  // the parts of the product
+    ^^::foundation::core::OneOf,  // the alternatives of the sum, each held by value
     ^^::foundation::core::HeapColumns,  // the element of each column
     ^^::foundation::core::FixedColumns,  // the element of each column; the capacity holds no row
 };

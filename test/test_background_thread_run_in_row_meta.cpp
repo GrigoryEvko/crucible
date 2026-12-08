@@ -84,15 +84,15 @@ struct Work {
     // The region of the work, which the handle of a thread that runs no
     // pipeline builds from the log.
     template <class Stopped>
-    [[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLogConsumerView log) const {
+    [[nodiscard]] BuiltRegion::Parts build_region(Stopped& stopped, crucible::MetaLogConsumerView log) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
         const auto build_in_frame = [this, log, numerics](BuildState& state) noexcept {
             const auto test = ::foundation::effects::testing::test();
             crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-            ::fixy::Option<BuiltRegion> built{};
+            ::fixy::Option<BuiltRegion::Parts> built{};
             scratch.arena.with_epoch([this, &state, log, numerics, alloc = test.alloc,
                                       &built](crucible::TraceScratch::Epoch& epoch) noexcept {
-                built = ::fixy::Option<BuiltRegion>::some(
+                built = ::fixy::Option<BuiltRegion::Parts>::some(
                     build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region);
             });
             return std::move(built).expect("the epoch built the region");
@@ -197,8 +197,8 @@ auto with_idle_thread(crucible::test::RigLog& metalog, crucible::PipelineLimits 
         metalog, crucible::PipelineLimits{},
         [&work](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
             const auto bg = ::foundation::effects::testing::bg();
-            BuiltRegion region = work.build_region(stopped, log.view());
-            PublishedBytes bytes{.built = region.arena_bytes()};
+            BuiltRegion::Parts region = work.build_region(stopped, log.view());
+            PublishedBytes bytes{.built = ::fixy::Quantity<::fixy::unit::Byte, size_t>{region.parcel.retained_bytes()}};
             stopped.run_on_publish_stage([&](BackgroundThread::PublishStageView& owner,
                                              BackgroundThread::PublishStage const& stage) noexcept {
                 owner.publish_region(bg, stage, std::move(region), StreamPoint{});
@@ -440,8 +440,8 @@ static void check_scalars_past_the_slots_refuse_the_build(crucible::test::RigLog
             const BackgroundThread::TraceBuild refused = past_the_slots.build(state, log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, refused.err().expect("an entry with seven scalars refuses the build")
                                             == BackgroundThread::BuildRefusal::RunCountMismatch);
-            built = ::fixy::Option<BuiltRegion>::some(
-                at_the_slots.build(state, log, numerics, alloc, epoch).expect("five scalars build").region);
+            built = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
+                at_the_slots.build(state, log, numerics, alloc, epoch).expect("five scalars build").region});
         });
     };
     stopped.with_trace_build_state(build);
@@ -499,9 +499,9 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
         scratch.arena.with_epoch(
             [&ops, &state, log, numerics, alloc = test.alloc, &built](crucible::TraceScratch::Epoch& epoch) noexcept {
                 built = ::fixy::Option<BuiltRegion>::some(
-                    BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
-                        .expect("the trace of the storages builds")
-                        .region);
+                    BuiltRegion{BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
+                                    .expect("the trace of the storages builds")
+                                    .region});
             });
     };
     stopped.with_trace_build_state(build);
@@ -594,14 +594,15 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     const crucible::MetaLogConsumerView read_log = log.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
-    ::fixy::Option<BuiltRegion> first_built{};
+    ::fixy::Option<BuiltRegion::Parts> first_built{};
     const auto build = [&first, &overflowing, read_log, numerics, &test, &scratch,
                         &first_built](BuildState& state) noexcept {
         scratch.arena.with_epoch([&first, &state, read_log, numerics, alloc = test.alloc,
                                   &first_built](crucible::TraceScratch::Epoch& epoch) noexcept {
             BackgroundThread::TraceBuild built = first.build(state, read_log, numerics, alloc, epoch);
             CRUCIBLE_TEST_ASSERT(kTest, built.is_ok());
-            first_built = ::fixy::Option<BuiltRegion>::some(std::move(built).expect("the first work builds").region);
+            first_built =
+                ::fixy::Option<BuiltRegion::Parts>::some(std::move(built).expect("the first work builds").region);
         });
         scratch.arena.with_epoch([&overflowing, &state, read_log, numerics,
                                   alloc = test.alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
@@ -612,7 +613,7 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     stopped.with_trace_build_state(build);
     CRUCIBLE_TEST_ASSERT(kTest, log.total_released() == MetaIndex{0});
 
-    BuiltRegion first_region = std::move(first_built).expect("the first epoch built the region");
+    BuiltRegion::Parts first_region = std::move(first_built).expect("the first epoch built the region");
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(bg, stage, std::move(first_region), StreamPoint{});
@@ -735,7 +736,7 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
-    ::fixy::Option<BuiltRegion> built_parts{};
+    ::fixy::Option<BuiltRegion::Parts> built_parts{};
     const auto build = [&work, log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
         scratch.arena.with_epoch([&work, &state, log, numerics, alloc = test.alloc,
                                   &built_parts](crucible::TraceScratch::Epoch& epoch) noexcept {
@@ -759,11 +760,11 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
             CRUCIBLE_TEST_ASSERT(kTest,
                                  ::fixy::address_of(::fixy::to(graph->op(region_parts.ops(), crucible::OpIndex{0})))
                                      == ::fixy::address_of(region_parts.ops().get(0).expect("the region holds op 0")));
-            built_parts = ::fixy::Option<BuiltRegion>::some(std::move(region_parts));
+            built_parts = ::fixy::Option<BuiltRegion::Parts>::some(std::move(region_parts));
         });
     };
     stopped.with_trace_build_state(build);
-    BuiltRegion parts = std::move(built_parts).expect("the epoch built the region");
+    BuiltRegion::Parts parts = std::move(built_parts).expect("the epoch built the region");
     ::fixy::Address const first_op_address =
         ::fixy::address_of(parts.ops().get(0).expect("the region of the build holds op 0"));
 
@@ -815,7 +816,7 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
     crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
     const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
-    ::fixy::Option<BuiltRegion> built_parts{};
+    ::fixy::Option<BuiltRegion::Parts> built_parts{};
     const auto build = [&work, log, numerics, &test, &scratch, &built_parts](BuildState& state) noexcept {
         scratch.arena.with_epoch([&work, &state, log, numerics, alloc = test.alloc,
                                   &built_parts](crucible::TraceScratch::Epoch& epoch) noexcept {
@@ -829,11 +830,11 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
                          .expect("a test reads an element at or past the count of its View");
                 CRUCIBLE_TEST_ASSERT(kTest, first_meta.data_ptr == output_meta(op).data_ptr);
             }
-            built_parts = ::fixy::Option<BuiltRegion>::some(std::move(region_parts));
+            built_parts = ::fixy::Option<BuiltRegion::Parts>::some(std::move(region_parts));
         });
     };
     stopped.with_trace_build_state(build);
-    BuiltRegion parts = std::move(built_parts).expect("the epoch built the region");
+    BuiltRegion::Parts parts = std::move(built_parts).expect("the epoch built the region");
 
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
@@ -878,10 +879,10 @@ static void check_scalars_of_an_op_with_no_tensors(crucible::test::RigLog& metal
                         &built_b](BuildState& state) noexcept {
         scratch.arena.with_epoch([&five_six, &five_seven, &state, log, numerics, alloc = test.alloc, &built_a,
                                   &built_b](crucible::TraceScratch::Epoch& epoch) noexcept {
-            built_a = ::fixy::Option<BuiltRegion>::some(
-                five_six.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region);
-            built_b = ::fixy::Option<BuiltRegion>::some(
-                five_seven.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region);
+            built_a = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
+                five_six.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region});
+            built_b = ::fixy::Option<BuiltRegion>::some(BuiltRegion{
+                five_seven.build(state, log, numerics, alloc, epoch).expect("the work builds a graph").region});
         });
     };
     stopped.with_trace_build_state(build);
@@ -1029,8 +1030,8 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
     for (const ::fixy::Index<PUBLISHES> publish : hashes.indices()) {
         Work work;
         work.push_op_with_scalars(0, static_cast<int64_t>(publish.raw()), 7);
-        BuiltRegion region = work.build_region(stopped, metalog.view());
-        hashes.set(publish, region.content_hash());
+        BuiltRegion::Parts region = work.build_region(stopped, metalog.view());
+        hashes.set(publish, region.content_hash);
         const auto publish_and_check = [&](BackgroundThread::PublishStageView& owner,
                                            BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(bg, stage, std::move(region), StreamPoint{});

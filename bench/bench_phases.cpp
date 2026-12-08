@@ -396,7 +396,7 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
             num_slots = ref->num_slots;
             // The forward edges are in the order of their sources.
             saved_edges = ::fixy::mint_heap_array_copy<Edge>(A, ref->fwd_edges.view());
-            ref_region = std::move(region);
+            ref_region = BuiltRegion{std::move(region)};
         });
 
         const ::fixy::View<const TensorSlot> saved_slots = ref_region.slots();
@@ -699,7 +699,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         BuiltRegion ref{};
         bench::refill_meta_log(meta_log, trace);
         build_scratch.arena.with_epoch([&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch) noexcept {
-            ref = build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region;
+            ref = BuiltRegion{
+                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
         });
         const ::fixy::View<TraceEntry const> ref_ops = ref.ops();
 
@@ -740,7 +741,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         BuiltRegion ref{};
         bench::refill_meta_log(meta_log, trace);
         build_scratch.arena.with_epoch([&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch) noexcept {
-            ref = build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region;
+            ref = BuiltRegion{
+                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
         });
         const ::fixy::View<TraceEntry const> ref_ops = ref.ops();
 
@@ -789,7 +791,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         BuiltRegion ref{};
         bench::refill_meta_log(meta_log, trace);
         build_scratch.arena.with_epoch([&state, &log, &trace, numerics, &ref](TraceScratch::Epoch& epoch) noexcept {
-            ref = build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region;
+            ref = BuiltRegion{
+                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
         });
         const ::fixy::View<TraceEntry const> ref_ops = ref.ops();
 
@@ -833,8 +836,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         bench::refill_meta_log(meta_log, trace);
         build_scratch.arena.with_epoch([&state, &log, &trace, numerics,
                                         &saved_slots](TraceScratch::Epoch& epoch) noexcept {
-            const BuiltRegion region =
-                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region;
+            const BuiltRegion region{
+                build_recorded(state, log, trace, numerics, epoch).expect("the recorded trace builds").region};
             const ::fixy::View<TensorSlot const> region_slots = region.slots();
             saved_slots = ::fixy::mint_heap_array_with<BackgroundThread::SlotInfo>(
                 A, ::fixy::ElementCount{region_slots.size()}, [region_slots](size_t position) noexcept {

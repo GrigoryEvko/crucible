@@ -241,7 +241,7 @@ private:
 // Builds a region of one op with no tensor and two scalar arguments, so each
 // value gives a region of its own content.
 template <class Stopped>
-[[nodiscard]] BuiltRegion build_region(Stopped& stopped, crucible::MetaLogConsumerView log, int64_t value) {
+[[nodiscard]] BuiltRegion::Parts build_region(Stopped& stopped, crucible::MetaLogConsumerView log, int64_t value) {
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     const auto build_in_frame = [log, numerics, value](BackgroundThread::TraceBuildState& state) noexcept {
         crucible::TraceRing::Entry entry{};
@@ -258,11 +258,11 @@ template <class Stopped>
             [](std::size_t /*position*/) noexcept { return crucible::CallsiteHash{}; },
             [](std::size_t /*position*/) noexcept { return crucible::OpDepth{}; });
         crucible::TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16}};
-        ::fixy::Option<BuiltRegion> built{};
+        ::fixy::Option<BuiltRegion::Parts> built{};
         scratch.arena.with_epoch(
             [&state, log, &built, &ops, numerics,
              alloc = ::foundation::effects::testing::test().alloc](crucible::TraceScratch::Epoch& epoch) noexcept {
-                built = ::fixy::Option<BuiltRegion>::some(
+                built = ::fixy::Option<BuiltRegion::Parts>::some(
                     BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
                         .expect("the work builds a graph")
                         .region);
@@ -274,7 +274,8 @@ template <class Stopped>
 
 // Publishes the region in a job, through either handle of the thread.
 template <class Handle>
-void publish(Handle& handle, BuiltRegion region, crucible::StreamPoint point = crucible::StreamPoint{}) noexcept {
+void publish(Handle& handle, BuiltRegion::Parts region,
+             crucible::StreamPoint point = crucible::StreamPoint{}) noexcept {
     handle.run_on_publish_stage([&region, point](BackgroundThread::PublishStageView& owner,
                                                  BackgroundThread::PublishStage const& stage) noexcept {
         owner.publish_region(::foundation::effects::testing::bg(), stage, std::move(region), point);
@@ -348,19 +349,35 @@ template <class Handle>
 }
 class BuiltRegions final {
 public:
+    // Builds the regions in the order of their numbers, and keeps them with
+    // the first region at the end of the list, so a take of the last element
+    // gives the regions in the order of their numbers.  No element is ended
+    // in its place after a move out of it.
     template <class Stopped>
     BuiltRegions(Stopped& stopped, crucible::MetaLogConsumerView log) {
-        for (const ::fixy::Index<BUILT> position : built_.indices())
+        ::fixy::FixedList<BuiltRegion::Parts, BUILT> in_order{};
+        for (uint32_t number = 0; number < BUILT; ++number) {
+            static_cast<void>(in_order.append(build_region(stopped, log, static_cast<int64_t>(number)))
+                                  .expect("the list holds each region of the test"));
+        }
+        for (uint32_t moved = 0; moved < BUILT; ++moved) {
             static_cast<void>(
-                built_.exchange(position, build_region(stopped, log, static_cast<int64_t>(position.raw()))));
+                built_.append(in_order.take_last().expect("the list holds each region that is not moved yet"))
+                    .expect("the list holds each region of the test"));
+        }
     }
-    [[nodiscard]] BuiltRegion take(uint32_t position) noexcept {
-        return built_.exchange(::fixy::Index<BUILT>::check(position).expect("the test built this region"),
-                               BuiltRegion{});
+
+    // The region of the number.  The test takes each region one time, in the
+    // order of the numbers.
+    [[nodiscard]] BuiltRegion::Parts take(uint32_t number) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(number == next_);
+        ++next_;
+        return built_.take_last().expect("the test takes each region one time");
     }
 
 private:
-    ::fixy::FixedArray<BuiltRegion, BUILT> built_{};
+    ::fixy::FixedList<BuiltRegion::Parts, BUILT> built_{};
+    uint32_t next_ = 0;
 };
 
 // Makes a thread that runs no pipeline, with the foreground and the limits, and
@@ -623,8 +640,8 @@ void act_at_random(Stopped& stopped, Foreground& foreground, OwnerKind kind, Wal
 template <class Stopped>
 void publish_and_compare(Stopped& stopped, crucible::MetaLogConsumerView log, Foreground& foreground,
                          WalkOracle& oracle, uint32_t number, RunCounts& counts) {
-    BuiltRegion region = build_region(stopped, log, int64_t{number});
-    const crucible::ContentHash hash = region.content_hash();
+    BuiltRegion::Parts region = build_region(stopped, log, int64_t{number});
+    const crucible::ContentHash hash = region.content_hash;
     const crucible::StreamPoint point = crucible::StreamPoint::mark_at(uint64_t{number} + 1);
     const bool is_admitted = oracle.admits(foreground.marks(), counts);
     publish(stopped, std::move(region), point);

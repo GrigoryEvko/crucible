@@ -142,7 +142,7 @@ struct Work {
                         auto built = BackgroundThread::build_trace_from(
                             state, meta_log, ::foundation::effects::testing::test().alloc, epoch, ops.view(), numerics);
                         region = ::fixy::Option<BuiltRegion>::some(
-                            std::move(built).expect("a work with the metadata of each op builds").region);
+                            BuiltRegion{std::move(built).expect("a work with the metadata of each op builds").region});
                     });
                 return std::move(region).expect("the epoch built the region");
             });

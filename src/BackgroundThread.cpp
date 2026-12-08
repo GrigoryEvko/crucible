@@ -673,8 +673,8 @@ void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex met
 // the queue finds the key before its region is in the store.
 //
 // Complexity: O(1) for the insert, and the sweep (sweep_regions_).
-void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion parts,
-                                      StreamPoint reset_point) {
+void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage,
+                                      BuiltRegion::Parts built_parts, StreamPoint reset_point) {
     if (is_store_full_()) [[unlikely]] {
         sweep_regions_(stage, (*region_marks_)(PublishStage{}));
     }
@@ -683,18 +683,19 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
         return;
     }
 
-    // Each caller gives a region of a build, which holds its parcel.  A sum type of the publish message will prove it.
-    BuiltRegion::Parcel parcel = parts.parcel_.take().expect("a built region holds the parcel of its runs");
-    // The plan lives in the arena of the region, outside the epoch.  The body
-    // of the epoch captures the device of the plan, the plan and the slots by
-    // value, and not the owner, so it reaches no arena of an epoch.  A refused
-    // plan leaves the region with no plan, so the region stays on eager.  A
-    // region with no slot has no plan.
+    // The parts of a build hold their parcel by value, so the frame takes it
+    // with no test.  The plan lives in the arena of the region, outside the
+    // epoch.  The body of the epoch captures the device of the plan, the plan
+    // and the slots by value, and not the owner, so it reaches no arena of an
+    // epoch.  A refused plan leaves the region with no plan, so the region
+    // stays on eager.  A region with no slot has no plan.
+    ContentHash const content_hash = built_parts.content_hash;
+    FoldableNumericsHash const numerics = built_parts.numerics;
     auto built = ::foundation::core::with_arena_frame(
-        std::move(parcel),
-        [alloc = bg.alloc, &scratch = publish_scratch_, target = plan_target_(), content_hash = parts.content_hash(),
-         numerics = parts.numerics()](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
-                                      auto& /*slot_ids*/, auto& slots) noexcept {
+        std::move(built_parts.parcel),
+        [alloc = bg.alloc, &scratch = publish_scratch_, target = plan_target_(), content_hash,
+         numerics](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
+                   auto& slots) noexcept {
             const auto made = mint_dag_node<RegionNode>(alloc, frame);
             init_region_node(frame, made, ops, content_hash, numerics);
             if (slots.size() > 0) {
@@ -715,7 +716,8 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
             return made.weaken();
         });
     const DagRef<RegionNode> region = built.at(::fixy::index<0>());
-    parts.parcel_ = ::fixy::Option<BuiltRegion::Parcel>::some(std::move(built.at(::fixy::index<1>())));
+    BuiltRegion parts{BuiltRegion::Parts{
+        .parcel = std::move(built.at(::fixy::index<1>())), .content_hash = content_hash, .numerics = numerics}};
 
     // The sweep reads the new region, and the region that its push took out of
     // the queue.  The build captures the queue and no part of this object, so
@@ -1087,10 +1089,9 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
             // being computed.
             ::fixy::Box<BgGraphPublish> marker =
                 ::fixy::mint_box_built<BgGraphPublish>(ctx.cap().alloc, [&work]() noexcept {
-                    return BgGraphPublish{.kind = BgGraphPublish::Kind::Commit,
-                                          .commit_count = work.commit_count,
-                                          .meta_floor = work.meta_floor,
-                                          .reset_point = work.reset_point};
+                    return BgGraphPublish{
+                        .payload = BgGraphCommit{.commit_count = work.commit_count, .meta_floor = work.meta_floor},
+                        .reset_point = work.reset_point};
                 });
             detail::bg_pipeline::push_item(ctx, sink, std::move(marker));
             return StageStep::Next;
@@ -1126,18 +1127,17 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        build.scratch.arena.with_epoch([&build_state, meta_log, alloc, &work,
-                                        &publish](TraceScratch::Epoch& epoch) noexcept {
-            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.numerics)
-                .match(
-                    [&](BuiltTrace trace) noexcept {
-                        publish = ::fixy::some(
-                            ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.kind = BgGraphPublish::Kind::Region,
-                                                                                   .region = std::move(trace.region),
-                                                                                   .reset_point = work.reset_point}));
-                    },
-                    [](BuildRefusal /*refusal*/) noexcept {});
-        });
+        build.scratch.arena.with_epoch(
+            [&build_state, meta_log, alloc, &work, &publish](TraceScratch::Epoch& epoch) noexcept {
+                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.numerics)
+                    .match(
+                        [&](BuiltTrace trace) noexcept {
+                            publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
+                                alloc,
+                                BgGraphPublish{.payload = std::move(trace.region), .reset_point = work.reset_point}));
+                        },
+                        [](BuildRefusal /*refusal*/) noexcept {});
+            });
 
         // A refused work sends no region.  The floor of a later commit marker
         // releases its records.
@@ -1166,39 +1166,42 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         // The stage takes the message out of its Box, so it holds the message
         // alone.
         BgGraphPublish message = std::move(item).consume();
-
-        if (message.kind == BgGraphPublish::Kind::Commit) {
-            // The marker sits strictly after every publish message from
-            // the same and earlier batches, so the release and the bump
-            // happen after every publish above.  A reset does not drop a
-            // marker, so its floor releases records on each side of a
-            // reset.  The release comes first, so a caller that sees the
-            // count after a flush sees the tail too.  The bump's release
-            // pairs with the foreground's acquire load.
-            owner.release_meta_log(PublishStage{}, message.meta_floor);
-            (void)owner.total_processed.bump_by(PublishStage{}, message.commit_count);
-            // The count comes first, and then the notify wakes each flush
-            // that parks.  With no flush that parks, the notify is one fence
-            // and one load.
-            owner.processed_events_.notify_all(ctx);
-            return StageStep::Next;
-        }
-
-        // The producer requested a reset at a point after the ops of this
-        // region, so the region describes the shape that failed to replay.
-        // Publishing it would hand that shape back to a foreground that has
-        // already fallen back to recording.
-        //
-        // The stale check sits here rather than at the build stage, so it
-        // also catches a reset requested while the build stage was
-        // mid-graph.  A request can come between this check and the
-        // publication, so the foreground does the same check when it takes
-        // a region.  The region memory frees when its parts end here.
         const StreamPoint reset_point = message.reset_point;
-        if (reset_point != owner.requested_reset()) return StageStep::Next;
 
-        owner.publish_region(bg, PublishStage{}, std::move(message.region), reset_point);
-        return StageStep::Next;
+        return std::move(message.payload)
+            .match(
+                [&owner, bg, reset_point](BuiltRegion::Parts parts) noexcept {
+                    // The producer requested a reset at a point after the ops of
+                    // this region, so the region describes the shape that failed
+                    // to replay.  Publishing it would hand that shape back to a
+                    // foreground that has already fallen back to recording.
+                    //
+                    // The stale check sits here rather than at the build stage, so
+                    // it also catches a reset requested while the build stage was
+                    // mid-graph.  A request can come between this check and the
+                    // publication, so the foreground does the same check when it
+                    // takes a region.  The region memory frees when its parts end
+                    // here.
+                    if (reset_point != owner.requested_reset()) return StageStep::Next;
+                    owner.publish_region(bg, PublishStage{}, std::move(parts), reset_point);
+                    return StageStep::Next;
+                },
+                [&owner, &ctx](BgGraphCommit commit) noexcept {
+                    // The marker sits strictly after every publish message from
+                    // the same and earlier batches, so the release and the bump
+                    // happen after every publish above.  A reset does not drop a
+                    // marker, so its floor releases records on each side of a
+                    // reset.  The release comes first, so a caller that sees the
+                    // count after a flush sees the tail too.  The bump's release
+                    // pairs with the foreground's acquire load.
+                    owner.release_meta_log(PublishStage{}, commit.meta_floor);
+                    (void)owner.total_processed.bump_by(PublishStage{}, commit.commit_count);
+                    // The count comes first, and then the notify wakes each flush
+                    // that parks.  With no flush that parks, the notify is one
+                    // fence and one load.
+                    owner.processed_events_.notify_all(ctx);
+                    return StageStep::Next;
+                });
     };
     const auto park_or_end = [](::fixy::concurrent::NoItem refusal) noexcept {
         return refusal == ::fixy::concurrent::NoItem::Closed ? StageStep::End : StageStep::Park;

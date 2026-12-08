@@ -241,10 +241,9 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
                 local_edges.prefix_up_to(fill.num_edges));
             graph->content_hash = fill.content_hash;
             return TraceBuild{BuiltTrace{.graph = graph,
-                                         .region = BuiltRegion{BuiltRegion::Parts{
-                                             .parcel = ::fixy::Option<BuiltRegion::Parcel>::some(std::move(parcel)),
-                                             .content_hash = graph->content_hash,
-                                             .numerics = numerics}}}};
+                                         .region = BuiltRegion::Parts{.parcel = std::move(parcel),
+                                                                      .content_hash = graph->content_hash,
+                                                                      .numerics = numerics}}};
         });
 }
 

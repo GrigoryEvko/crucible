@@ -288,10 +288,10 @@ private:
 // The arena is on the heap, so a move of the region moves no run.  The parcel
 // is private, because an assignment to it would free the storage that the ops
 // still name.  The region gives Views of const of its runs, and it moves only
-// as a whole.  Only BackgroundThread builds a region with parts, and only the
-// publish stage writes the ops and the slots of a region, in a frame on the
-// parcel.  The default region holds no parcel, as in a commit message, and so
-// does a region that a move took the parts of.
+// as a whole.  A region with a parcel comes only from the Parts of a build,
+// which hold their parcel by value, and only the publish stage writes the ops
+// and the slots of a region, in a frame on the parcel.  The default region
+// holds no parcel, and so does a region that a move took the parts of.
 class[[= ::foundation::transfer::sendable{}]] BuiltRegion {
 public:
     // The arena of the region and its runs: the ops, the tensor metadata, the
@@ -335,6 +335,25 @@ public:
             []() noexcept { return ::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{0}}; });
     }
 
+    // The parts of one build: the parcel of the region, and the hashes of its
+    // ops.  The parcel is a value, so the parts of each build hold one, and
+    // the publish stage takes the parcel with no test.  The parts move between
+    // threads as the region does, for the reason of the region above.
+    struct[[= ::foundation::transfer::sendable{}]] Parts {
+        Parcel parcel;
+        ContentHash content_hash{};
+        FoldableNumericsHash numerics = kDefaultNumerics;
+
+        // The ops of the parcel, as the region of the parts gives them.
+        [[nodiscard]] ::fixy::View<TraceEntry const> ops() const noexcept { return parcel.template view<kOps>(); }
+    };
+
+    // The region of the parts of a build, which holds their parcel.
+    explicit BuiltRegion(Parts&& parts) noexcept
+        : parcel_{::fixy::Option<Parcel>::some(std::move(parts.parcel))},
+          content_hash_{parts.content_hash},
+          numerics_{parts.numerics} {}
+
 private:
     friend struct BackgroundThread;
 
@@ -345,17 +364,6 @@ private:
     static constexpr size_t kProducers = 3;
     static constexpr size_t kSlotIds = 4;
     static constexpr size_t kSlots = 5;
-
-    // The parts of one build: the parcel of the region, and the hashes of its
-    // ops.
-    struct Parts {
-        ::fixy::Option<Parcel> parcel{};
-        ContentHash content_hash{};
-        FoldableNumericsHash numerics = kDefaultNumerics;
-    };
-
-    explicit BuiltRegion(Parts&& parts) noexcept
-        : parcel_{parts.parcel.take()}, content_hash_{parts.content_hash}, numerics_{parts.numerics} {}
 
     // The elements of run Run of the parcel, or no element for a region with
     // no parcel.
@@ -381,7 +389,7 @@ private:
 struct BuiltTrace {
     using brand_type = TraceGraph::brand_type;
     TraceGraphRef graph;
-    BuiltRegion region;
+    BuiltRegion::Parts region;
 };
 
 // The slots of the region store of a pipeline, as the domain of their keys
@@ -636,17 +644,16 @@ struct BgBuildWork {
 // record before the floor went into the channels before the marker, and the
 // build stage copied its records before it sent the marker on, because each
 // channel is FIFO.
-struct BgGraphPublish {
-    enum class Kind : uint8_t {
-        Region,
-        Commit
-    };
-    Kind kind = Kind::Commit;
-    // The parts of the region.  Only a region message holds them.
-    BuiltRegion region{};
+struct BgGraphCommit {
     uint32_t commit_count = 0;
-    // The release floor of the metadata log.  Only a commit marker sets it.
+    // The release floor of the metadata log.
     MetaIndex meta_floor = MetaIndex{0};
+};
+
+// A message to the publish stage: the parts of a region, or a commit marker.
+// A message of a region holds the parts of its build, which hold their parcel.
+struct BgGraphPublish {
+    ::fixy::OneOf<BuiltRegion::Parts, BgGraphCommit> payload;
     // Carried through from the BgBuildWork this came from, so a reset that
     // lands while the build stage is mid-graph is still caught here, one stage
     // later.
@@ -1799,7 +1806,7 @@ public:
     // handed to the region callback, which runs on the same thread.  After
     // the callback, the sweep releases each region that no holder names.
     // The record of the region carries reset_point, the point of its work.
-    void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion parts,
+    void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion::Parts parts,
                         StreamPoint reset_point) CRUCIBLE_NO_THREAD_SAFETY;
 
 private:
@@ -1985,7 +1992,7 @@ public:
             return ::fixy::Quantity<::fixy::unit::Byte, size_t>{owner_.publish_scratch_.arena.retained_bytes()};
         }
 
-        void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion parts,
+        void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion::Parts parts,
                             StreamPoint reset_point) CRUCIBLE_NO_THREAD_SAFETY {
             owner_.publish_region(bg, stage, std::move(parts), reset_point);
         }

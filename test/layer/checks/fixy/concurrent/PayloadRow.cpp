@@ -12,8 +12,8 @@ static_assert(rosters_are_disjoint(), "A payload family is on two of the four ro
                                       "belongs to exactly one: it carries a row, it hides a payload, its parts "
                                       "are its type arguments, or it is a leaf.");
 
-static_assert(sizeof(argument_carrying_payload_families) == 3 * sizeof(std::meta::info),
-              "Three families have their type arguments as their parts: a Record, a HeapColumns and a "
+static_assert(sizeof(argument_carrying_payload_families) == 4 * sizeof(std::meta::info),
+              "Four families have their type arguments as their parts: a Record, a OneOf, a HeapColumns and a "
               "FixedColumns.  The walk reads each type argument and no value argument, such as the capacity of a "
               "FixedColumns.  A new family is one roster line plus this pin.");
 
@@ -205,6 +205,10 @@ static_assert(std::is_same_v<payload_row_t<::foundation::core::FixedColumns<4, i
               "the capacity of a FixedColumns is a value argument, and the walk reads no value argument");
 static_assert(!payload_row_is_classified<::foundation::core::Record<int, ColumnBorrow>>(),
               "a Record of a Ref holds a borrow of an object that no part of the payload owns");
+static_assert(std::is_same_v<payload_row_t<::foundation::core::OneOf<int, RowParcel>>, eff::Row<eff::Effect::Bg>>,
+              "a OneOf reports the row of each alternative");
+static_assert(!payload_row_is_classified<::foundation::core::OneOf<int, ColumnBorrow>>(),
+              "a OneOf of a Ref holds a borrow of an object that no part of the payload owns");
 static_assert(!payload_row_is_classified<::foundation::core::HeapColumns<int, ColumnBorrow>>(),
               "a column of Refs holds borrows of objects that no part of the payload owns");
 static_assert(
