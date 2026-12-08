@@ -142,6 +142,7 @@
 
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
+#include <fixy/os/MonotonicClock.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/contracts/Pre.h>
@@ -383,15 +384,13 @@ private:
 // One child process that runs, and the read end of the pipe of its standard
 // error.  Only spawn_child makes a Child that names a process, and wait
 // takes it.  A Child that no wait took waits for its child in its
-// destructor.
+// destructor.  A move or a wait leaves the empty Child, which names no
+// process and holds no descriptor, and a wait for it gives the error echild.
+// Each Child holds the clock keys of a deadline wait, which spawn_child took
+// from its context.
 class [[nodiscard]] Child {
 public:
-    // The empty Child names no process and holds no descriptor, as a Child
-    // after a move.  It stays public, because it claims nothing.  A wait for
-    // it gives the error echild.
-    Child() noexcept = default;
-
-    Child(Child&& other) noexcept : id_{other.id_}, error_output_{other.error_output_} {
+    Child(Child&& other) noexcept : id_{other.id_}, error_output_{other.error_output_}, clocks_{other.clocks_} {
         other.id_ = 0;
         other.error_output_ = -1;
     }
@@ -404,12 +403,14 @@ public:
     [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
 
 private:
-    Child(std::int32_t id, std::int32_t error_output) noexcept : id_{id}, error_output_{error_output} {}
+    Child(std::int32_t id, std::int32_t error_output, ::fixy::time::ClockWaitKeys clocks) noexcept
+        : id_{id}, error_output_{error_output}, clocks_{clocks} {}
 
     friend struct detail::ChildDoor;
 
     std::int32_t id_ = 0;
     std::int32_t error_output_ = -1;
+    [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
 };
 
 // One child process that the calling thread traces, and the read end of the
@@ -418,10 +419,12 @@ private:
 // TracedChild that no wait took ends its child with SIGKILL in its
 // destructor.  A move or a wait leaves the empty TracedChild, which names no
 // process and holds no descriptor, and a wait for it gives the error echild.
-// Each TracedChild holds the key of ptrace of its mint.
+// Each TracedChild holds the key of ptrace and the clock keys of a deadline
+// wait of its mint.
 class [[nodiscard]] TracedChild {
 public:
-    TracedChild(TracedChild&& other) noexcept : id_{other.id_}, error_output_{other.error_output_}, key_{other.key_} {
+    TracedChild(TracedChild&& other) noexcept
+        : id_{other.id_}, error_output_{other.error_output_}, key_{other.key_}, clocks_{other.clocks_} {
         other.id_ = 0;
         other.error_output_ = -1;
     }
@@ -434,14 +437,18 @@ public:
     [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
 
 private:
-    TracedChild(std::int32_t id, std::int32_t error_output, detail::PtraceKey key) noexcept
-        : id_{id}, error_output_{error_output}, key_{key} {}
+    TracedChild(std::int32_t id, std::int32_t error_output, detail::PtraceKey key,
+                ::fixy::time::ClockWaitKeys clocks) noexcept
+        : id_{id}, error_output_{error_output}, key_{key}, clocks_{clocks} {}
 
     friend struct detail::ChildDoor;
 
     std::int32_t id_ = 0;
     std::int32_t error_output_ = -1;
     [[no_unique_address]] detail::PtraceKey key_;
+    // The seal of each key needs its own byte, so the clock keys go after the
+    // id and the descriptor.
+    [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
 };
 
 // The number of a system call on the architecture of the build, as the
@@ -566,8 +573,15 @@ struct ChildParts {
 };
 
 struct ChildDoor {
-    [[nodiscard]] static Child make(std::int32_t child, std::int32_t error_output) noexcept {
-        return Child{child, error_output};
+    [[nodiscard]] static Child make(std::int32_t child, std::int32_t error_output,
+                                    ::fixy::time::ClockWaitKeys clocks) noexcept {
+        return Child{child, error_output, clocks};
+    }
+
+    // The clock keys that a child holds.
+    [[nodiscard]] static ::fixy::time::ClockWaitKeys clocks_of(Child const& child) noexcept { return child.clocks_; }
+    [[nodiscard]] static ::fixy::time::ClockWaitKeys clocks_of(TracedChild const& child) noexcept {
+        return child.clocks_;
     }
 
     // The proof of the child.  Only the child branch of spawn_child calls it.
@@ -581,9 +595,9 @@ struct ChildDoor {
         return parts;
     }
 
-    [[nodiscard]] static TracedChild make_traced(std::int32_t child, std::int32_t error_output,
-                                                 PtraceKey key) noexcept {
-        return TracedChild{child, error_output, key};
+    [[nodiscard]] static TracedChild make_traced(std::int32_t child, std::int32_t error_output, PtraceKey key,
+                                                 ::fixy::time::ClockWaitKeys clocks) noexcept {
+        return TracedChild{child, error_output, key, clocks};
     }
 
     // The key of ptrace that the traced child holds.
@@ -632,7 +646,7 @@ collect_child_(ChildParts parts) noexcept;
 // Complexity: one look at the child in each tick, and O(n) in the bytes of
 // the output.
 [[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
-collect_child_within_(ChildParts parts, WaitLimit limit) noexcept;
+collect_child_within_(::fixy::time::ClockWaitKeys clocks, ChildParts parts, WaitLimit limit) noexcept;
 
 // The first step of the child of spawn_traced_child: PTRACE_TRACEME, the
 // dumpable flag of a readable child, then a stop by SIGSTOP.  A refused trace
@@ -646,7 +660,7 @@ void enter_trace_(PtraceKey key, TracedMemory memory) noexcept;
 // the child is ended and collected, and the descriptor is closed.  The
 // TracedChild keeps the key.
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
-attach_tracer_(PtraceKey key, ChildParts parts) noexcept;
+attach_tracer_(PtraceKey key, ::fixy::time::ClockWaitKeys clocks, ChildParts parts) noexcept;
 
 // Ends the traced child with SIGKILL, collects it, and closes the descriptor.
 void discard_traced_child_(ChildParts parts) noexcept;
@@ -674,8 +688,10 @@ enum class TraceState : std::uint8_t {
 // pending_signal is the signal that the next resume delivers.  error holds
 // the first error of the wait, and the wait then ended the child.  key is
 // the key of the TracedChild of the wait, and each stop of the run keeps it.
+// clocks are the clock keys of the TracedChild, for the deadline.
 struct TraceRun {
     [[no_unique_address]] PtraceKey key;
+    [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks;
     ChildParts parts{};
     TraceStops stops = TraceStops::signals_only;
     TraceState state = TraceState::running;
@@ -687,7 +703,8 @@ struct TraceRun {
 };
 
 // Starts a wait of the traced child with the deadline of now plus limit.
-[[nodiscard]] TraceRun begin_trace_(PtraceKey key, ChildParts parts, TraceStops stops, WaitLimit limit) noexcept;
+[[nodiscard]] TraceRun begin_trace_(PtraceKey key, ::fixy::time::ClockWaitKeys clocks, ChildParts parts,
+                                    TraceStops stops, WaitLimit limit) noexcept;
 
 // Resumes the child, and gives its next stop at a system call.  The wait
 // delivers each signal of the child, other than a stop signal.  No stop
@@ -755,16 +772,19 @@ concept ChildBody = std::is_invocable_v<Body&> || std::is_invocable_v<Body&, For
 // child.  A closure that the caller gives up goes to the once door, and a
 // lent body or a function gets one call in place (the child door).
 template <eff::IsExecCtx Ctx, typename Body>
-    requires CtxFitsChildProcess<Ctx> && ChildBody<Body>
-[[nodiscard]] ::foundation::core::Result<Child, ::foundation::os::Errno> spawn_child(Ctx const& /*test*/,
+    requires CtxFitsChildProcess<Ctx> && ::fixy::time::CtxAdmitsClockWait<Ctx> && ChildBody<Body>
+[[nodiscard]] ::foundation::core::Result<Child, ::foundation::os::Errno> spawn_child(Ctx const& test,
                                                                                      Body&& body) noexcept {
+    ::fixy::time::ClockWaitKeys const clocks{
+        .read = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(test),
+        .sleep = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_nanosleep>(test)};
     namespace os = ::foundation::os;
     namespace linear = ::foundation::linear;
     // The arm of the start runs the body in the child and ends the child, so
     // the start is a match and not a map.  The match calls the arm one time.
     using Spawned = ::foundation::core::Result<Child, os::Errno>;
     return os::detail::start_child_().match(
-        [&body](os::detail::ChildStart start) noexcept -> Spawned {
+        [&body, clocks](os::detail::ChildStart start) noexcept -> Spawned {
             if (start.child == 0) {
                 if constexpr (std::is_invocable_v<Body&, ForkedChild const&>) {
                     ForkedChild const proof = detail::ChildDoor::make_forked_child();
@@ -780,7 +800,7 @@ template <eff::IsExecCtx Ctx, typename Body>
                 }
                 os::detail::exit_child_(0);
             }
-            return detail::ChildDoor::make(start.child, start.error_output);
+            return detail::ChildDoor::make(start.child, start.error_output, clocks);
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
@@ -820,7 +840,7 @@ wait_within(Child&& child, WaitLimit limit) noexcept {
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
     }
-    return detail::collect_child_within_(parts, limit);
+    return detail::collect_child_within_(detail::ChildDoor::clocks_of(child), parts, limit);
 }
 
 // Starts a child process that the calling thread traces, and that runs body
@@ -832,14 +852,17 @@ wait_within(Child&& child, WaitLimit limit) noexcept {
 // (the child door).
 template <eff::IsExecCtx Ctx, typename Body>
     requires CtxFitsChildProcess<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::ptrace, Ctx>
-          && std::is_invocable_v<Body&>
+          && ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
 spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
     namespace os = ::foundation::os;
     using Spawned = ::foundation::core::Result<TracedChild, os::Errno>;
     detail::PtraceKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::ptrace>(test);
+    ::fixy::time::ClockWaitKeys const clocks{
+        .read = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(test),
+        .sleep = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_nanosleep>(test)};
     return os::detail::start_child_().match(
-        [&body, memory, key](os::detail::ChildStart start) noexcept -> Spawned {
+        [&body, memory, key, clocks](os::detail::ChildStart start) noexcept -> Spawned {
             if (start.child == 0) {
                 detail::enter_trace_(key, memory);
                 if constexpr (::foundation::linear::OnceClosure<Body>) {
@@ -849,7 +872,7 @@ spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
                 }
                 os::detail::exit_child_(0);
             }
-            return detail::attach_tracer_(key, detail::ChildParts{start.child, start.error_output});
+            return detail::attach_tracer_(key, clocks, detail::ChildParts{start.child, start.error_output});
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
@@ -863,8 +886,8 @@ wait_within(TracedChild&& child, WaitLimit limit) noexcept {
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
     }
-    detail::TraceRun run =
-        detail::begin_trace_(detail::ChildDoor::key_of(child), parts, detail::TraceStops::signals_only, limit);
+    detail::TraceRun run = detail::begin_trace_(detail::ChildDoor::key_of(child), detail::ChildDoor::clocks_of(child),
+                                                parts, detail::TraceStops::signals_only, limit);
     while (detail::next_syscall_stop_(run).is_some()) {}
     return detail::end_trace_(run);
 }
@@ -884,8 +907,8 @@ trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
     }
-    detail::TraceRun run =
-        detail::begin_trace_(detail::ChildDoor::key_of(child), parts, detail::TraceStops::system_calls, limit);
+    detail::TraceRun run = detail::begin_trace_(detail::ChildDoor::key_of(child), detail::ChildDoor::clocks_of(child),
+                                                parts, detail::TraceStops::system_calls, limit);
     for (;;) {
         ::foundation::core::Option<SyscallStop> stop = detail::next_syscall_stop_(run);
         if (stop.is_none()) {

@@ -257,10 +257,12 @@ void sleeper_gives_the_error_of_a_failed_call(Tally& tally) {
 // error of the kernel too.
 void read_of_a_clock_the_kernel_refuses_gives_its_error(Tally& tally) {
     constexpr fixy::time::ClockId no_clock = static_cast<fixy::time::ClockId>(99);
+    const fixy::TestRunnerCtx ctx{eff::testing::test()};
+    const fixy::time::ClockReadKey key = fixy::mint_grant_key<fixy::atom::syscall::SyscallId::clock_gettime>(ctx);
     use_the_kernel_clock();
-    const auto refused = fixy::time::detail::read_clock_nanos(no_clock);
+    const auto refused = fixy::time::detail::read_clock_nanos(key, no_clock);
     fail_each_read(EPERM);
-    const auto refused_again = fixy::time::detail::read_clock_nanos(no_clock);
+    const auto refused_again = fixy::time::detail::read_clock_nanos(key, no_clock);
     use_the_kernel_clock();
 
     tally.expect(refused.err().value_or(Errno::eio) == Errno::einval);

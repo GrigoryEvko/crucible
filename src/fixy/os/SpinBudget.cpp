@@ -15,6 +15,7 @@
 
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Time.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/os/Cpuid.h>
 #include <foundation/os/SpinHint.h>
@@ -22,6 +23,30 @@
 #include <cstdint>
 
 namespace fixy::time {
+
+namespace detail {
+
+// One read of CLOCK_MONOTONIC in nanoseconds for the calibration of the
+// start-up hook, or the error of the read.
+[[nodiscard]] static ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
+read_calibration_clock_nanos_() noexcept;
+
+// The one source of the key of clock_gettime with no context.  GrantKey of
+// fixy/os/GrantKey.h names this class as a friend, and the class makes only
+// that key.  Its one friend is the read of the calibration above, and the
+// class is in this file only, so no other code reaches the key.  No object of
+// the class exists.
+class CalibrationClockKey final : ::foundation::NoObject<CalibrationClockKey> {
+    friend ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> read_calibration_clock_nanos_() noexcept;
+
+    [[nodiscard]] static constexpr ClockReadKey make_() noexcept { return ClockReadKey{}; }
+};
+
+static ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> read_calibration_clock_nanos_() noexcept {
+    return read_clock_nanos(CalibrationClockKey::make_(), clockid_for(ClockSource_v::Monotonic));
+}
+
+}  // namespace detail
 
 namespace {
 
@@ -44,12 +69,11 @@ constinit TickRate tick_rate_at_load{};
 // One read of CLOCK_MONOTONIC: the span from the start of the clock, or no
 // value for a read that failed.
 [[nodiscard]] ::foundation::core::Option<SpanNanos> read_monotonic_span() noexcept {
-    return detail::read_clock_nanos(clockid_for(ClockSource_v::Monotonic))
-        .match(
-            [](std::uint64_t nanoseconds) noexcept {
-                return ::foundation::core::Option<SpanNanos>::some(SpanNanos{nanoseconds});
-            },
-            [](::foundation::os::Errno) noexcept { return ::foundation::core::Option<SpanNanos>{}; });
+    return detail::read_calibration_clock_nanos_().match(
+        [](std::uint64_t nanoseconds) noexcept {
+            return ::foundation::core::Option<SpanNanos>::some(SpanNanos{nanoseconds});
+        },
+        [](::foundation::os::Errno) noexcept { return ::foundation::core::Option<SpanNanos>{}; });
 }
 
 // One read of CLOCK_MONOTONIC with the counter at the middle of the read.

@@ -207,9 +207,11 @@ fail_assertion(Ctx const& /*test*/, char const (&condition)[Length], char const*
 // other end, and an error of the child door, ends the test with the site of
 // the call.  The body goes on to the child door as the caller gave it, so a
 // closure that the caller gives up reaches the once door in the child.
-// Complexity: one child process, and O(n) in the bytes of its output.
+// The context also admits the rows of the clock, because the Child holds the
+// clock keys of a wait with a limit.  Complexity: one child process, and O(n)
+// in the bytes of its output.
 template <TestContext Ctx, typename Body>
-    requires std::is_invocable_v<Body&>
+    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
 void expect_dies(Ctx const& test, Body&& body, ::foundation::core::TextView expected,
                  ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
     namespace core = ::foundation::core;
@@ -239,9 +241,10 @@ void expect_dies(Ctx const& test, Body&& body, ::foundation::core::TextView expe
 // signal.  Each other end, and an error of the child door, ends the test with
 // the site of the call.  A closure that the caller gives up goes to the once
 // door in the child, and a lent body or a function gets one call in place.
+// The context also admits the rows of the clock, as for expect_dies.
 // Complexity: one child process, and O(n) in the bytes of its output.
 template <TestContext Ctx, typename Body>
-    requires std::is_invocable_v<Body&>
+    requires ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
 void expect_dies_by(Ctx const& test, Body&& body, ::fixy::signal::FatalSignal fatal_signal,
                     ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
     namespace core = ::foundation::core;

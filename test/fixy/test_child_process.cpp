@@ -1,8 +1,8 @@
 // The child door of fixy/os/Process.h: a child that exits with a code, a
 // child whose body returns, a child that aborts, a child that is not
 // dumpable, a child whose output is larger than the report and than a pipe,
-// a child that limits its address space, a Child that no wait takes, the
-// decode of a wait, and the empty Child.
+// a child that limits its address space, a Child that no wait takes, and the
+// decode of a wait.
 // The report holds the end of the child and the last bytes of its standard
 // error.
 //
@@ -353,19 +353,6 @@ void decode_tells_the_core_dump(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, faulted.has_core_dump);
 }
 
-// The empty Child names no process, so a wait for it gives echild and waits
-// for no child of the test.
-void empty_child_names_no_process(::fixy::TestRunnerCtx const& test) {
-    fp::Child empty{};
-    CRUCIBLE_TEST_ASSERT(test, static_cast<std::uint32_t>(empty.id()) == 0);
-    CRUCIBLE_TEST_ASSERT(test, fp::wait(std::move(empty)).err().value_or(::foundation::os::Errno::eio)
-                                   == ::foundation::os::Errno::echild);
-    fp::Child empty_with_a_limit{};
-    CRUCIBLE_TEST_ASSERT(
-        test, fp::wait_within(std::move(empty_with_a_limit), kShortLimit).err().value_or(::foundation::os::Errno::eio)
-                  == ::foundation::os::Errno::echild);
-}
-
 // A child that ends before the limit gives its own end, and its output.
 void child_ends_within_the_limit(::fixy::TestRunnerCtx const& test) {
     fp::Child child = fp::spawn_child(test, [&test] noexcept {
@@ -619,7 +606,6 @@ int main() {
     child_limits_its_address_space(test);
     child_with_no_wait(test);
     decode_tells_the_core_dump(test);
-    empty_child_names_no_process(test);
     child_ends_within_the_limit(test);
     counted_bytes_read_the_last_line(test);
     child_on_a_full_pipe_ends_at_the_limit(test);

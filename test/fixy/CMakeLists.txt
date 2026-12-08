@@ -7281,7 +7281,7 @@ fixy_neg_compile_test(neg_nondet_tag_from_the_source_of_a_narrow_ctx
   "required for the satisfaction of .Subrow<foundation::effects::cap_permitted_row_t<Cap>, Row>.")
 fixy_neg_compile_test(neg_os_clock_reader_direct_ctor
   "is private within this context"
-  "ClockReader\\(\\) \\[with foundation::algebra::lattices::ClockSource Source = foundation::algebra::lattices::ClockSource::Monotonic\\]")
+  "ClockReader\\(fixy::time::ClockReadKey\\) \\[with foundation::algebra::lattices::ClockSource Source = foundation::algebra::lattices::ClockSource::Monotonic")
 
 # The TSC has no clock id, so the clock-reader mint has no candidate for
 # it, and a TSC read goes through the pin-gated mint.
@@ -8085,7 +8085,7 @@ fixy_neg_compile_test(neg_os_socket_door_is_private
 
 fixy_neg_compile_test(neg_os_ptp_device_door_is_private
   "is private within this context"
-  "fixy::time::PtpDeviceDoor::open_\\(fixy::time::PtpDeviceIndex\\)")
+  "fixy::time::PtpDeviceDoor::open_\\(fixy::time::PtpDeviceIndex, fixy::time::ClockReadKey\\)")
 
 # ── The temporary file door ──────────────────────────────────────────
 #

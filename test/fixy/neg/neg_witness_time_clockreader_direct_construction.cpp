@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::time::ClockReader<foundation::algebra::lattices::ClockSource::Monotonic>{};
+    [[maybe_unused]] auto forged = fixy::time::ClockReader<foundation::algebra::lattices::ClockSource::Monotonic>{forge::rvalue<fixy::time::ClockReadKey>()};
     return 0;
 }

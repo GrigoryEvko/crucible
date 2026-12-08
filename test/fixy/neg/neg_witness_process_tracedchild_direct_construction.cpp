@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>()};
+    [[maybe_unused]] auto forged = fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>(), forge::rvalue<fixy::time::ClockWaitKeys>()};
     return 0;
 }

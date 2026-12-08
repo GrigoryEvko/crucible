@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::time::BoundedSleeper<1000>{};
+    [[maybe_unused]] auto forged = fixy::time::BoundedSleeper<1000>{forge::rvalue<fixy::time::ClockWaitKeys>()};
     return 0;
 }

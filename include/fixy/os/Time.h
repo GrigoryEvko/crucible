@@ -19,9 +19,11 @@
 
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <fixy/os/MonotonicClock.h>
 #include <foundation/Lifetime.h>
@@ -176,8 +178,8 @@ namespace detail {
 // conversion.  ClockReader::read and PtpClockReader::read are its callers,
 // and a mint gate keeps each reader off the replay-bound foreground path.
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-read_clock_nanos(ClockId clock) noexcept {
-    CRUCIBLE_TRY(reading, read_clock_(clock));
+read_clock_nanos(ClockReadKey key, ClockId clock) noexcept {
+    CRUCIBLE_TRY(reading, read_clock_(key, clock));
     return nanos_from_timespec(reading);
 }
 
@@ -188,8 +190,8 @@ read_clock_nanos(ClockId clock) noexcept {
 // caller, admits the number of its device first, and a reader that a move
 // emptied gives ebadf and reads no clock.
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-read_ptp_clock_nanos(::foundation::os::OpenNumber descriptor) noexcept {
-    return read_clock_nanos(ptp_clockid_from_fd(descriptor.raw()));
+read_ptp_clock_nanos(ClockReadKey key, ::foundation::os::OpenNumber descriptor) noexcept {
+    return read_clock_nanos(key, ptp_clockid_from_fd(descriptor.raw()));
 }
 
 }  // namespace detail
@@ -253,8 +255,13 @@ concept IsOwnedExplicitSingletonPin = IsSingletonCpuPin<PinT> && !std::is_refere
 template <typename Ctx>
 concept CtxFitsMonotonicClock = eff::CtxOwnsCapability<Ctx, eff::Effect::Nondet>;
 
+// The mint of a reader of a kernel clock also mints the key of clock_gettime
+// from the context, so the row of the context admits the row of that call.
+template <typename Ctx>
+concept CtxAdmitsClockRead = ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::clock_gettime, Ctx>;
+
 template <typename Ctx, ClockSource_v Source>
-concept CtxFitsClockReaderMint = CtxFitsMonotonicClock<Ctx> && ClockBacked<Source>;
+concept CtxFitsClockReaderMint = CtxFitsMonotonicClock<Ctx> && CtxAdmitsClockRead<Ctx> && ClockBacked<Source>;
 
 template <ClockSource_v Source>
     requires ClockBacked<Source>
@@ -312,7 +319,7 @@ struct ClockReader final {
     [[nodiscard]] ::foundation::core::Result<result_type, ::foundation::os::Errno>
     read(eff::cap::Nondet) const noexcept {
         using Reading = ::foundation::core::Result<result_type, ::foundation::os::Errno>;
-        return detail::read_clock_nanos(clockid_for(Source))
+        return detail::read_clock_nanos(key_, clockid_for(Source))
             .match(
                 [this](std::uint64_t raw) noexcept -> Reading {
                     if constexpr (is_clamped) {
@@ -338,7 +345,7 @@ private:
     // One door.  The mint's requires-clause is the whole gate, and the
     // mint is the only friend, so a reader cannot be built anywhere the
     // evidence of being off the replay path was not checked.
-    constexpr ClockReader() noexcept : last_{make_clamp_state()} {}
+    constexpr explicit ClockReader(ClockReadKey key) noexcept : last_{make_clamp_state()}, key_{key} {}
 
     template <ClockSource_v S, eff::IsExecCtx Ctx>
         requires CtxFitsClockReaderMint<Ctx, S>
@@ -361,6 +368,8 @@ private:
     }
 
     mutable clamp_state last_;
+    // The key of the read of the clock, which the mint took from its context.
+    [[no_unique_address]] ClockReadKey key_;
     // No byte route builds a reader, so a reader exists only in a frame
     // whose context the mint read.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
@@ -432,13 +441,15 @@ private:
 // replay-bound foreground path.  It also needs the file system gate,
 // which demands IO and Block.
 template <typename Ctx>
-concept CtxFitsPtpClockReaderMint = CtxFitsMonotonicClock<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx>;
+concept CtxFitsPtpClockReaderMint =
+    CtxFitsMonotonicClock<Ctx> && CtxAdmitsClockRead<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx>;
 
 // The reader of no device is for a test of the code that holds a reader, on
 // a host with no /dev/ptpN.  So only a context that owns the Test capability
-// gets one.
+// gets one.  Each reader holds the key of a clock read, so the context also
+// admits the row of clock_gettime.
 template <typename Ctx>
-concept CtxFitsEmptyPtpClockReaderMint = eff::CtxOwnsCapability<Ctx, eff::Effect::Test>;
+concept CtxFitsEmptyPtpClockReaderMint = eff::CtxOwnsCapability<Ctx, eff::Effect::Test> && CtxAdmitsClockRead<Ctx>;
 
 // The index of a /dev/ptpN device.  The kernel numbers PTP clocks from
 // zero, and the bound keeps the device path in the fixed buffer that the
@@ -509,7 +520,7 @@ struct PtpClockReader final {
     read(eff::cap::Nondet) const noexcept {
         CRUCIBLE_TRY(device,
                      ::foundation::os::OpenNumber::admit(::fixy::os::detail::HandleDoor::owned_descriptor_of(device_)));
-        return detail::read_ptp_clock_nanos(device).map([](std::uint64_t nanos) noexcept {
+        return detail::read_ptp_clock_nanos(key_, device).map([](std::uint64_t nanos) noexcept {
             return detail::clock_stamp_access::stamp<ClockSource_v::PtpHwClock>(nanos);
         });
     }
@@ -530,11 +541,13 @@ private:
     // this constructor.  The door is the only friend.  A Result of a reader
     // needs the complete class, so the door, which comes after the class,
     // builds the reader.
-    explicit PtpClockReader(PtpClockHandle device) noexcept : device_{std::move(device)} {}
+    PtpClockReader(PtpClockHandle device, ClockReadKey key) noexcept : device_{std::move(device)}, key_{key} {}
 
     friend class PtpDeviceDoor;
 
     PtpClockHandle device_;
+    // The key of the read of the clock, which the mint took from its context.
+    [[no_unique_address]] ClockReadKey key_;
 };
 
 // The door to the open of a /dev/ptpN node.  No object of it exists.  Its
@@ -555,13 +568,15 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
     friend PtpClockReader mint_empty_ptp_clock_reader(Ctx const&) noexcept;
 
     // The reader of the empty handle, which names no device.
-    [[nodiscard]] static PtpClockReader empty_() noexcept { return PtpClockReader{PtpClockHandle{}}; }
+    [[nodiscard]] static PtpClockReader empty_(ClockReadKey key) noexcept {
+        return PtpClockReader{PtpClockHandle{}, key};
+    }
 
     // Opens /dev/ptpN read-only and gives the reader that owns its
     // descriptor, or the error of a failed open.  A node that is no character
     // device gives eftype.
     [[nodiscard]] static ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
-    open_(PtpDeviceIndex index) noexcept {
+    open_(PtpDeviceIndex index, ClockReadKey key) noexcept {
         // "/dev/ptp", a maximum of three digits for an index of 255 or
         // less, and the null at the end: 12 bytes, in a buffer of 16.
         std::array<char, 16> path{'/', 'd', 'e', 'v', '/', 'p', 't', 'p'};
@@ -586,8 +601,8 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::character_device>(
             ::fixy::fs::detail::open_descriptor_(
                 path.data(), ::foundation::os::kOpenReadOnly | ::foundation::os::kOpenCloseOnExec, 0),
-            [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
-                return PtpClockReader{PtpClockHandle{std::move(descriptor)}};
+            [key](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
+                return PtpClockReader{PtpClockHandle{std::move(descriptor)}, key};
             });
     }
 };
@@ -604,9 +619,13 @@ concept IsSleepBound = (MaxNanos > 0) && (MaxNanos <= max_bounded_sleep_nanos);
 // The gate states the bound of the sleeper as well, so the concept is the
 // whole rule of the mint.  A call with a bound out of range is a refused
 // candidate: the return type BoundedSleeper<MaxNanos> fails its own
-// constraint first.
+// constraint first.  The mint also mints the keys of the read of the clock
+// and of the sleep from the context, so the row of the context admits the
+// rows of clock_gettime and clock_nanosleep: Block and Nondet.
 template <typename Ctx, std::uint64_t MaxNanos>
-concept CtxFitsBoundedSleepMint = eff::CtxOwnsCapability<Ctx, eff::Effect::Block> && IsSleepBound<MaxNanos>;
+concept CtxFitsBoundedSleepMint =
+    eff::CtxOwnsCapability<Ctx, eff::Effect::Block> && CtxAdmitsClockRead<Ctx>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::clock_nanosleep, Ctx> && IsSleepBound<MaxNanos>;
 
 // The right to block the calling thread for at most MaxNanos in one call.
 //
@@ -634,15 +653,18 @@ struct BoundedSleeper final {
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     sleep_for(std::uint64_t nanos) const noexcept {
         CRUCIBLE_PRE(nanos <= MaxNanos);
-        return detail::sleep_monotonic_(nanos);
+        return detail::sleep_monotonic_(keys_, nanos);
     }
 
 private:
+    // The keys of the read of the clock and of the sleep, which the mint took
+    // from its context.
+    [[no_unique_address]] ClockWaitKeys keys_;
     // No byte route builds a sleeper, so a thread that owns no Block does
     // not get one.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    constexpr BoundedSleeper() noexcept {}
+    constexpr explicit BoundedSleeper(ClockWaitKeys keys) noexcept : keys_{keys} {}
 
     template <std::uint64_t FriendMaxNanos, eff::IsExecCtx FriendCtx>
         requires CtxFitsBoundedSleepMint<FriendCtx, FriendMaxNanos>
@@ -651,8 +673,8 @@ private:
 
 template <ClockSource_v Source, eff::IsExecCtx Ctx>
     requires CtxFitsClockReaderMint<Ctx, Source>
-[[nodiscard]] constexpr ClockReader<Source> mint_clock_reader(Ctx const&) noexcept {
-    return ClockReader<Source>{};
+[[nodiscard]] constexpr ClockReader<Source> mint_clock_reader(Ctx const& ctx) noexcept {
+    return ClockReader<Source>{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx)};
 }
 
 // Gives a reader that owns the pin, or Errno::eperm when the pin is not in
@@ -670,8 +692,10 @@ mint_tsc_reader(Ctx const&, PinT&& pin) noexcept {
 
 template <std::uint64_t MaxNanos, eff::IsExecCtx Ctx>
     requires CtxFitsBoundedSleepMint<Ctx, MaxNanos>
-[[nodiscard]] constexpr BoundedSleeper<MaxNanos> mint_bounded_sleep(Ctx const&) noexcept {
-    return BoundedSleeper<MaxNanos>{};
+[[nodiscard]] constexpr BoundedSleeper<MaxNanos> mint_bounded_sleep(Ctx const& ctx) noexcept {
+    return BoundedSleeper<MaxNanos>{
+        ClockWaitKeys{.read = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
+                      .sleep = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_nanosleep>(ctx)}};
 }
 
 // Opens /dev/ptpN read-only through PtpDeviceDoor and returns its reader,
@@ -679,8 +703,8 @@ template <std::uint64_t MaxNanos, eff::IsExecCtx Ctx>
 template <eff::IsExecCtx Ctx>
     requires CtxFitsPtpClockReaderMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
-mint_ptp_clock_reader(Ctx const&, PtpDeviceIndex index) noexcept {
-    return PtpDeviceDoor::open_(index);
+mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
+    return PtpDeviceDoor::open_(index, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx));
 }
 
 // The reader of no device.  It is the state of a reader that a move emptied:
@@ -688,8 +712,8 @@ mint_ptp_clock_reader(Ctx const&, PtpDeviceIndex index) noexcept {
 // holds a reader takes it on a host with no /dev/ptpN.
 template <eff::IsExecCtx Ctx>
     requires CtxFitsEmptyPtpClockReaderMint<Ctx>
-[[nodiscard]] PtpClockReader mint_empty_ptp_clock_reader(Ctx const&) noexcept {
-    return PtpDeviceDoor::empty_();
+[[nodiscard]] PtpClockReader mint_empty_ptp_clock_reader(Ctx const& ctx) noexcept {
+    return PtpDeviceDoor::empty_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx));
 }
 
 }  // namespace fixy::time

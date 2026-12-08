@@ -558,7 +558,7 @@ void run_waiting_shards_with_refused_workers() noexcept {
 // Shards that wait on each other cannot run one after another on the calling
 // thread, so a thread door that starts no worker of theirs ends the process.
 [[nodiscard]] int parallel_for_of_waiting_shards_dies_when_no_worker_starts() noexcept {
-    const eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    const fixy::TestRunnerCtx test_ctx{eff::testing::test()};
     ::fixy::check::expect_dies(
         test_ctx, []() noexcept { run_waiting_shards_with_refused_workers<4>(); }, "no worker of the shards started");
     return 0;

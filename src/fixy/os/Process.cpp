@@ -33,6 +33,9 @@
 
 namespace fixy::process::detail {
 
+using ::fixy::time::ClockReadKey;
+using ::fixy::time::ClockWaitKeys;
+
 namespace {
 
 namespace core = ::foundation::core;
@@ -118,8 +121,8 @@ struct OutputRing {
 }
 
 // The time of CLOCK_MONOTONIC in nanoseconds, or the error of the read.
-[[nodiscard]] core::Result<std::uint64_t, os::Errno> monotonic_nanos() noexcept {
-    return ::fixy::time::detail::read_clock_(::fixy::time::ClockId::monotonic)
+[[nodiscard]] core::Result<std::uint64_t, os::Errno> monotonic_nanos(ClockReadKey key) noexcept {
+    return ::fixy::time::detail::read_clock_(key, ::fixy::time::ClockId::monotonic)
         .map([](os::KernelTimespec time) noexcept {
             return static_cast<std::uint64_t>(time.seconds) * kNanosPerSecond
                  + static_cast<std::uint64_t>(time.nanoseconds);
@@ -127,15 +130,15 @@ struct OutputRing {
 }
 
 // The deadline of a wait that starts now and lasts limit.
-[[nodiscard]] core::Result<std::uint64_t, os::Errno> deadline_after(WaitLimit limit) noexcept {
-    return monotonic_nanos().map(
+[[nodiscard]] core::Result<std::uint64_t, os::Errno> deadline_after(ClockReadKey key, WaitLimit limit) noexcept {
+    return monotonic_nanos(key).map(
         [limit](std::uint64_t now) noexcept { return now + static_cast<std::uint64_t>(limit.raw()) * kNanosPerMilli; });
 }
 
 // Waits until the child changes, or until the deadline.  The change running
 // means that the deadline passed.  Complexity: one look at the child in each
 // tick until the change or the deadline.
-[[nodiscard]] core::Result<os::detail::ChildEvent, os::Errno> wait_until(std::int32_t child,
+[[nodiscard]] core::Result<os::detail::ChildEvent, os::Errno> wait_until(ClockWaitKeys clocks, std::int32_t child,
                                                                          std::uint64_t deadline) noexcept {
     using Waited = core::Result<os::detail::ChildEvent, os::Errno>;
     for (;;) {
@@ -147,7 +150,7 @@ struct OutputRing {
         if (seen.change != os::detail::ChildChange::running) {
             return seen;
         }
-        core::Result<std::uint64_t, os::Errno> now = monotonic_nanos();
+        core::Result<std::uint64_t, os::Errno> now = monotonic_nanos(clocks.read);
         if (now.is_err()) {
             return core::err(now.err().value_or(os::Errno::eio));
         }
@@ -157,7 +160,7 @@ struct OutputRing {
         }
         std::uint64_t const left = deadline - time;
         core::Result<core::Unit, os::Errno> slept =
-            ::fixy::time::detail::sleep_monotonic_(left < kTickNanos ? left : kTickNanos);
+            ::fixy::time::detail::sleep_monotonic_(clocks, left < kTickNanos ? left : kTickNanos);
         if (slept.is_err()) {
             return core::err(slept.err().value_or(os::Errno::eio));
         }
@@ -246,7 +249,8 @@ core::Result<ChildReport, os::Errno> collect_child_(ChildParts parts) noexcept {
     return make_report(ring, ended, WaitEnd::by_child);
 }
 
-core::Result<ChildReport, os::Errno> collect_child_within_(ChildParts parts, WaitLimit limit) noexcept {
+core::Result<ChildReport, os::Errno> collect_child_within_(ClockWaitKeys clocks, ChildParts parts,
+                                                           WaitLimit limit) noexcept {
     // A failed read of the clock or a failed wait ends the child and closes
     // its output, and then the error goes up.
     auto const refuse = [&parts](os::Errno error) noexcept {
@@ -254,8 +258,8 @@ core::Result<ChildReport, os::Errno> collect_child_within_(ChildParts parts, Wai
         os::detail::close_child_output_(parts.error_output);
         return error;
     };
-    CRUCIBLE_TRY(deadline, deadline_after(limit).map_err(refuse));
-    CRUCIBLE_TRY(seen, wait_until(parts.child, deadline).map_err(refuse));
+    CRUCIBLE_TRY(deadline, deadline_after(clocks.read, limit).map_err(refuse));
+    CRUCIBLE_TRY(seen, wait_until(clocks, parts.child, deadline).map_err(refuse));
     os::ChildEnd end = seen.end;
     WaitEnd wait_end = WaitEnd::by_child;
     if (seen.change != os::detail::ChildChange::ended) {
@@ -286,7 +290,7 @@ void enter_trace_(PtraceKey key, TracedMemory memory) noexcept {
     ::fixy::signal::detail::stop_self_();
 }
 
-core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ChildParts parts) noexcept {
+core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ClockWaitKeys clocks, ChildParts parts) noexcept {
     core::Result<os::detail::ChildEvent, os::Errno> first =
         os::detail::wait_child_event_(parts.child, os::detail::ChildWait::block);
     if (first.is_err()) {
@@ -307,7 +311,7 @@ core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ChildParts pa
         os::detail::close_child_output_(parts.error_output);
         return core::err(static_cast<os::Errno>(-set));
     }
-    return ChildDoor::make_traced(parts.child, parts.error_output, key);
+    return ChildDoor::make_traced(parts.child, parts.error_output, key, clocks);
 }
 
 void discard_traced_child_(ChildParts parts) noexcept {
@@ -326,10 +330,12 @@ core::Result<std::uint64_t, os::Errno> peek_child_word_(PtraceKey key, std::int3
     return word;
 }
 
-TraceRun begin_trace_(PtraceKey key, ChildParts parts, TraceStops stops, WaitLimit limit) noexcept {
-    TraceRun run{.key = key, .parts = parts, .stops = stops};
-    deadline_after(limit).match([&run](std::uint64_t deadline) noexcept { run.deadline = deadline; },
-                                [&run](os::Errno error) noexcept { fail_run(run, error); });
+TraceRun begin_trace_(PtraceKey key, ClockWaitKeys clocks, ChildParts parts, TraceStops stops,
+                      WaitLimit limit) noexcept {
+    TraceRun run{.key = key, .clocks = clocks, .parts = parts, .stops = stops};
+    deadline_after(clocks.read, limit)
+        .match([&run](std::uint64_t deadline) noexcept { run.deadline = deadline; },
+               [&run](os::Errno error) noexcept { fail_run(run, error); });
     return run;
 }
 
@@ -342,7 +348,7 @@ core::Option<SyscallStop> next_syscall_stop_(TraceRun& run) noexcept {
             fail_run(run, static_cast<os::Errno>(-resumed));
             break;
         }
-        core::Result<os::detail::ChildEvent, os::Errno> event = wait_until(run.parts.child, run.deadline);
+        core::Result<os::detail::ChildEvent, os::Errno> event = wait_until(run.clocks, run.parts.child, run.deadline);
         if (event.is_err()) {
             fail_run(run, event.err().value_or(os::Errno::eio));
             break;

@@ -53,9 +53,9 @@ constexpr long kInterrupted = -static_cast<long>(os::Errno::eintr);
 
 // The second read of a clock after a failed read of the C library.  It gives
 // the error of the kernel, or the reading if the kernel gives one.
-[[nodiscard]] CRUCIBLE_COLD Reading ask_the_kernel(ClockId clock) noexcept {
+[[nodiscard]] CRUCIBLE_COLD Reading ask_the_kernel(ClockReadKey key, ClockId clock) noexcept {
     os::KernelTimespec reading{};
-    long const word = os::raw_syscall(os::Syscall::clock_gettime, std::to_underlying(clock),
+    long const word = os::raw_syscall(::fixy::granted_call(key), std::to_underlying(clock),
                                       os::Word{static_cast<void const*>(&reading)});
     return os::result_of(word).map([&reading](std::uint64_t) noexcept { return reading; });
 }
@@ -78,9 +78,9 @@ constexpr long kInterrupted = -static_cast<long>(os::Errno::eintr);
 // Sleeps to DEADLINE on CLOCK_MONOTONIC.  A signal handler that runs during
 // the sleep ends the call with EINTR, and the sleep then continues to the
 // same deadline.  So the loop ends only at the deadline or at another error.
-[[nodiscard]] Slept sleep_until(os::KernelTimespec const& deadline) noexcept {
+[[nodiscard]] Slept sleep_until(ClockSleepKey key, os::KernelTimespec const& deadline) noexcept {
     for (;;) {
-        long const word = os::raw_syscall(os::Syscall::clock_nanosleep, CLOCK_MONOTONIC, TIMER_ABSTIME,
+        long const word = os::raw_syscall(::fixy::granted_call(key), CLOCK_MONOTONIC, TIMER_ABSTIME,
                                           os::Word{static_cast<void const*>(&deadline)}, os::Word{});
         if (word != kInterrupted) {
             return os::unit_of(word);
@@ -90,18 +90,18 @@ constexpr long kInterrupted = -static_cast<long>(os::Errno::eintr);
 
 }  // namespace
 
-Reading read_clock_(ClockId clock) noexcept {
+Reading read_clock_(ClockReadKey key, ClockId clock) noexcept {
     ::timespec reading{};
     if (::clock_gettime(std::to_underlying(clock), &reading) != 0) [[unlikely]] {
-        return ask_the_kernel(clock);
+        return ask_the_kernel(key, clock);
     }
     return os::KernelTimespec{.seconds = reading.tv_sec, .nanoseconds = reading.tv_nsec};
 }
 
-Slept sleep_monotonic_(std::uint64_t nanos) noexcept {
-    CRUCIBLE_TRY(now, read_clock_(ClockId::monotonic));
+Slept sleep_monotonic_(ClockWaitKeys keys, std::uint64_t nanos) noexcept {
+    CRUCIBLE_TRY(now, read_clock_(keys.read, ClockId::monotonic));
     CRUCIBLE_TRY(deadline, deadline_after(now, nanos));
-    return sleep_until(deadline);
+    return sleep_until(keys.sleep, deadline);
 }
 
 }  // namespace fixy::time::detail

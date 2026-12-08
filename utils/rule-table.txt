@@ -1396,27 +1396,29 @@ witness <fixy/os/NumaPlacement.h> private | fixy::NumaPlacement<fixy::detail::nu
 witness <fixy/os/NumaPlacement.h> private | fixy::NumaPolicyPlacement<fixy::NumaPolicy::interleave, fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy> | fixy::NumaPolicyPlacement<fixy::NumaPolicy::interleave, fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy>{fixy::NumaBindableRegion<fixy::detail::numa_placement_witness::ProbeRegion, fixy::mmap::prot::WriteCopy>{}, fixy::NumaNodeMask{}}
 # A clock read on the replay-bound foreground path makes replay diverge,
 # so the reader's one door is mint_clock_reader, gated on a context that
-# owns Bg, Init or Test.
-witness <fixy/os/Time.h> private | fixy::time::ClockReader<foundation::algebra::lattices::ClockSource::Monotonic> | fixy::time::ClockReader<foundation::algebra::lattices::ClockSource::Monotonic>{}
+# owns Bg, Init or Test.  The reader holds the key of clock_gettime that the
+# mint took from that context.
+witness <fixy/os/Time.h> private | fixy::time::ClockReader<foundation::algebra::lattices::ClockSource::Monotonic> | fixy::time::ClockReader<foundation::algebra::lattices::ClockSource::Monotonic>{forge::rvalue<fixy::time::ClockReadKey>()}
 # A PTP reader stamps what clock_gettime returned on its descriptor.  Its
 # one door is mint_ptp_clock_reader, which opens /dev/ptpN itself, so a
 # forger who holds another descriptor cannot build a reader over it.
-witness <fixy/os/Time.h> private | fixy::time::PtpClockReader | fixy::time::PtpClockReader{forge::rvalue<fixy::time::PtpClockHandle>()}
+witness <fixy/os/Time.h> private | fixy::time::PtpClockReader | fixy::time::PtpClockReader{forge::rvalue<fixy::time::PtpClockHandle>(), forge::rvalue<fixy::time::ClockReadKey>()}
 # A child report claims that a wait read the output and the end of a real
 # child.  Its default constructor is private, and only the child door of
 # src/fixy/os/Process.cpp builds one, after the wait.
 witness <fixy/os/Process.h> private | fixy::process::ChildReport | fixy::process::ChildReport{}
-# A child names a process that the door started, and its read end of the
-# standard error.  The constructor from the id and the read end is private,
-# and only spawn_child calls it, after the fork.  The empty Child of the
-# default constructor names no process.
-witness <fixy/os/Process.h> private | fixy::process::Child | fixy::process::Child{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>()}
+# A child names a process that the door started, its read end of the
+# standard error and the clock keys of its mint.  The constructor from the
+# id, the read end and the keys is private, and only spawn_child calls it,
+# after the fork.  Only a move or a wait leaves the empty Child, which names
+# no process.
+witness <fixy/os/Process.h> private | fixy::process::Child | fixy::process::Child{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
 # A traced child names a process that the calling thread traces, its read end
-# of the standard error and the key of ptrace of its mint.  The constructor
-# from the id, the read end and the key is private, and only
+# of the standard error, the key of ptrace and the clock keys of its mint.
+# The constructor from the id, the read end and the keys is private, and only
 # spawn_traced_child calls it, after the first stop of the child.  Only a move
 # or a wait leaves the empty TracedChild, which names no process.
-witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>()}
+witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
 # A system call stop claims that a traced child stays in that stop, so a read
 # of its memory reads the child of the stop.  Its constructor from the key of
 # ptrace of the run, the child and the call is private, and only trace_within
@@ -1455,8 +1457,9 @@ witness <fixy/check/Check.h> private | fixy::check::Tally | fixy::check::Tally{f
 # calling thread.
 witness <fixy/os/Time.h> private | fixy::time::TscReader<fixy::time::TscMode::Raw, fixy::CpuPinned<foundation::algebra::lattices::AffinityMask::single(0), fixy::PinningPosture::PinnedExplicit, int>> | fixy::time::TscReader<fixy::time::TscMode::Raw, fixy::CpuPinned<foundation::algebra::lattices::AffinityMask::single(0), fixy::PinningPosture::PinnedExplicit, int>>{forge::rvalue<fixy::CpuPinned<foundation::algebra::lattices::AffinityMask::single(0), fixy::PinningPosture::PinnedExplicit, int>>()}
 # A sleeper blocks the calling thread.  Its one door is mint_bounded_sleep,
-# gated on a context that owns Block.
-witness <fixy/os/Time.h> private | fixy::time::BoundedSleeper<1000> | fixy::time::BoundedSleeper<1000>{}
+# gated on a context that owns Block and admits the rows of clock_gettime and
+# clock_nanosleep.  The sleeper holds the two keys of that context.
+witness <fixy/os/Time.h> private | fixy::time::BoundedSleeper<1000> | fixy::time::BoundedSleeper<1000>{forge::rvalue<fixy::time::ClockWaitKeys>()}
 # A scheduling proof claims that the kernel set a policy or a nice value
 # for the calling thread.  Its constructor takes the key of
 # SchedProofDoor, and only the members of the door build the key, after

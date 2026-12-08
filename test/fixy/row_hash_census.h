@@ -2261,6 +2261,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::time::SpinDeadline,
      "the end of one spin as a value of the counter: it gives only has_passed(), it makes no claim, and it is never a "
      "template argument of a kernel signature"},
+    {^^::fixy::time::ClockWaitKeys,
+     "the keys of the read of the clock and of the sleep of a wait: it holds no value, and it is never a template "
+     "argument of a kernel signature"},
     {^^::fixy::sched::SchedProofDoor,
      "a door of the scheduling proof mints: it has static members only, no object of it exists, and it is never a "
      "value"},

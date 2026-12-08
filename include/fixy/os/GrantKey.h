@@ -27,11 +27,14 @@
 //   A key holds no state.  It is a fact about a grant set, and not a
 //   resource, so a copy of it is permitted.  A copy of bytes makes no key.
 //
-//   One source makes a key with no grant set and no context:
-//   OwnerDoorFutexKey of fixy/os/SpinLock.h, a friend of GrantKey.  It makes
-//   only the key of futex, for the door of a blocking Locked at the start or
-//   the end of its owner, which has no context.  The owners row of
-//   StartOrEndOwner in utils/rule-table.txt seals that door and the key.
+//   Two sources make a key with no grant set and no context, each a friend of
+//   GrantKey.  OwnerDoorFutexKey of fixy/os/SpinLock.h makes only the key of
+//   futex, for the door of a blocking Locked at the start or the end of its
+//   owner, which has no context.  The owners row of StartOrEndOwner in
+//   utils/rule-table.txt seals that door and the key.  CalibrationClockKey of
+//   src/fixy/os/SpinBudget.cpp makes only the key of clock_gettime, for the
+//   read of the clock of the start-up hook of the spin budget.  The class is
+//   in that file only, and its one friend is that read.
 
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
@@ -80,6 +83,10 @@ namespace spin::detail {
 class OwnerDoorFutexKey;
 }  // namespace spin::detail
 
+namespace time::detail {
+class CalibrationClockKey;
+}  // namespace time::detail
+
 // Makes the key of the call S from the grant set Grants.  A call that Grants
 // does not hold is a compile error: add the atom per<S> to the grant set of
 // the module, and do not make a second grant set for one call.
@@ -113,6 +120,9 @@ private:
     // The key of futex of the door of a blocking Locked with no context
     // (with_at_owner_start_or_end of fixy/os/SpinLock.h).
     friend class ::fixy::spin::detail::OwnerDoorFutexKey;
+    // The key of clock_gettime of the start-up hook of the spin budget, which
+    // has no context (src/fixy/os/SpinBudget.cpp).
+    friend class ::fixy::time::detail::CalibrationClockKey;
 
     // A copy of bytes builds no key, so each key comes from the mint
     // (foundation/ByteSeal.h).
