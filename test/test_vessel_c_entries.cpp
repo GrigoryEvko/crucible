@@ -371,8 +371,10 @@ void test_out_pairs(CrucibleHandle handle, RegionPhase phase) {
     }
 }
 
-// The file of the exports of the test, in the working directory of the test.
-constexpr ::fixy::CText kExportFile{"crtrace-c-entries.bin"};
+// The file of the exports of the test, under the binary directory of the
+// test, and its name in that directory.
+constexpr ::foundation::os::AbsoluteCText kExportFile{CRUCIBLE_EXPORT_FILE};
+constexpr ::fixy::CText kExportName{"crtrace-c-entries.bin"};
 
 // The hashes of the names of the export case.
 constexpr uint64_t kLongSchema = 0x10E6000000000001ULL;
@@ -413,13 +415,12 @@ template <std::size_t Capacity>
     return ::foundation::os::read_file(kExportFile, file).is_ok();
 }
 
-// Removes the file of the exports from the working directory of the test.
+// Removes the file of the exports from the binary directory of the test.
 void remove_export_file() noexcept {
-    const auto here = ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"."}))
-                          .expect("the working directory passes the path check");
     const ::fixy::fs::DirectoryHandle directory =
-        ::fixy::fs::open_directory(kTest, here).expect("the working directory opens");
-    EXPECT(::fixy::fs::unlink_at(kTest, directory.ref(), kExportFile).is_ok(), "the file of the exports goes");
+        ::fixy::fs::open_root_directory(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_DIRECTORY))
+            .expect("the binary directory opens");
+    EXPECT(::fixy::fs::unlink_at(kTest, directory.ref(), kExportName).is_ok(), "the file of the exports goes");
 }
 
 // The C entry and the export take a name of SCHEMA_NAME_MAX characters, and
@@ -448,12 +449,15 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
                == CRUCIBLE_SCHEMA_NAME_REFUSED,
            "the C entry refuses a name of one character past SCHEMA_NAME_MAX");
 
-    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile)) == 1,
+    // A relative path reads the current directory of the process, so the C
+    // entry refuses it and writes no file.
+    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportName)) == 0,
+           "the export refuses a relative path");
+    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())) == 1,
            "the export writes the longest name");
     EXPECT(export_file_holds(long_name_record()), "the file holds the hash, the length and the longest name");
-    const auto path = ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(kExportFile.view()))
-                          .expect("the file name passes the path check");
-    EXPECT(crucible::load_trace(kTest, path).is_ok(), "the loader reads the file of the export");
+    EXPECT(crucible::load_trace(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok(),
+           "the loader reads the file of the export");
     remove_export_file();
 
     // The tables are process-wide, so the export of the library reads a name
@@ -478,7 +482,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
             [] noexcept { return false; });
         EXPECT(is_stored_empty, "the table keeps the Sanitized name as an empty name");
 
-        EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile)) == 0,
+        EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())) == 0,
                "the export of a test build refuses an empty name");
         EXPECT(!export_file_exists(), "a refused export writes no file");
     }
@@ -503,12 +507,10 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
                    .is_ok(),
                "the late table takes each name");
     }
-    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile)) == 1,
+    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())) == 1,
            "the export writes a table of valid names");
-    const auto many_path =
-        ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(kExportFile.view()))
-            .expect("the file name passes the path check");
-    EXPECT(crucible::load_trace(kTest, many_path).is_ok(), "the loader reads a table of more than 1024 names");
+    EXPECT(crucible::load_trace(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok(),
+           "the loader reads a table of more than 1024 names");
     remove_export_file();
     crucible::late_schema_table().clear(
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});

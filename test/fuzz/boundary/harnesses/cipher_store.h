@@ -20,7 +20,7 @@
 // reopen, because the store loads each line that it writes.
 //
 // The index lines go through the append door of the store itself,
-// mint_durable_append_file of fixy/os/Fs.h.
+// mint_durable_append_file_at of fixy/os/Fs.h.
 
 #include "../harness.h"
 #include "region.h"
@@ -72,22 +72,13 @@ using HexName = ::foundation::os::PathText<16>;
 // attacker does.
 template <class Bytes>
 inline void append_store_file(::fixy::CText path, Bytes const& bytes) noexcept {
-    StorePath absolute{};
-    if (absolute.append(scratch_dir().path()).is_err() || absolute.append('/').is_err()
-        || absolute.append(path).is_err())
-        return;
-    ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(absolute.c_text().view()))
+    ::fixy::fs::mint_durable_append_file_at(kHarnessCtx, scratch_dir().ref(), path)
         .match(
-            [&bytes](::fixy::Path<::fixy::tags::source::Sanitized> sanitized) noexcept {
-                ::fixy::fs::mint_durable_append_file(kHarnessCtx, sanitized)
-                    .match(
-                        [&bytes](auto opened) noexcept {
-                            auto const file = std::move(opened).consume();
-                            static_cast<void>(::fixy::fs::write_full(kHarnessCtx, file.ref(), bytes));
-                        },
-                        [](::foundation::os::Errno) noexcept {});
+            [&bytes](auto opened) noexcept {
+                auto const file = std::move(opened).consume();
+                static_cast<void>(::fixy::fs::write_full(kHarnessCtx, file.ref(), bytes));
             },
-            [](::fixy::PathTraversalError) noexcept {});
+            [](::foundation::os::Errno) noexcept {});
 }
 
 // Byte offsets of the step and the session in a 72-byte event record.
@@ -154,7 +145,9 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
 
     // The root of the store is the absolute path of the store directory.
     detail::StorePath root{};
-    if (root.append(scratch_dir().path()).is_err() || root.append(::fixy::TextView{"/store"}).is_err()) return;
+    if (root.append(scratch_dir().path().c_text()).is_err() || root.append(::fixy::TextView{"/store"}).is_err()) {
+        return;
+    }
     auto cipher = Cipher::open(kHarnessCtx, test_alloc(),
                                ::fixy::mint_tagged<::fixy::tags::source::External>(root.c_text().view()))
                       .expect("the harness opens its store");

@@ -1,12 +1,12 @@
-// The Cipher makes a new root one name at a time: from "/" for an absolute
-// root, and from the current directory for a relative root.
+// The Cipher makes a new root one name at a time, from "/".  A root is an
+// absolute path, because a relative root reads the current directory.
 //
 // The case of an absolute root runs in a current directory that the process
 // can search and cannot read, so an open of "." fails.  The make of an
 // absolute root does not read the current directory, so the Cipher opens.
 // A process of the root user reads each directory, so for it the case
-// passes with no unreadable directory.  The case of a relative root makes
-// the root under a current directory that the process can read.
+// passes with no unreadable directory.  A relative root gives path_refused
+// and makes nothing under the current directory.
 //
 // The open follows the link of a parent of the root, as /var/run is a link
 // to /run.  A root that the open cannot make or open gives its reason, and
@@ -51,13 +51,13 @@ using LinkName = fixy::Side<LinkNameRole, fixy::TextView>;
 [[nodiscard]] bool set_mode(fixy::fs::TemporaryDirectory const& scratch, fixy::TextView name,
                             DirectoryMode mode) noexcept {
     ScratchPath const path = make_scratch_path(scratch, name);
-    return ::chmod(::foundation::core::foreign_c_str(path.c_text()), std::to_underlying(mode)) == 0;
+    return ::chmod(::foundation::core::foreign_c_str(path.c_text().c_text()), std::to_underlying(mode)) == 0;
 }
 
 // Makes the directory name of the scratch directory the current directory.
 [[nodiscard]] bool enter(fixy::fs::TemporaryDirectory const& scratch, fixy::TextView name) noexcept {
     ScratchPath const path = make_scratch_path(scratch, name);
-    return ::chdir(::foundation::core::foreign_c_str(path.c_text())) == 0;
+    return ::chdir(::foundation::core::foreign_c_str(path.c_text().c_text())) == 0;
 }
 
 // Makes the directory name of the scratch directory the current directory,
@@ -82,8 +82,8 @@ using LinkName = fixy::Side<LinkNameRole, fixy::TextView>;
                              LinkName const& name) noexcept {
     ScratchPath const target_path = make_scratch_path(scratch, target.value());
     ScratchPath const link_path = make_scratch_path(scratch, name.value());
-    return ::symlink(::foundation::core::foreign_c_str(target_path.c_text()),
-                     ::foundation::core::foreign_c_str(link_path.c_text()))
+    return ::symlink(::foundation::core::foreign_c_str(target_path.c_text().c_text()),
+                     ::foundation::core::foreign_c_str(link_path.c_text().c_text()))
         == 0;
 }
 
@@ -137,19 +137,29 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // True when the Cipher made the object directory of its root at path.
 [[nodiscard]] bool has_objects(PathBuffer const& root) {
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
-    PathBuffer const objects = joined(root.c_text().view(), "/objects");
-    return fixy::fs::has_entry(ctx, objects.c_text()).value_or(false);
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(root.c_text().view()))
+        .map_err([](fixy::PathTraversalError) noexcept { return foundation::os::Errno::einval; })
+        .and_then([&ctx](fixy::AbsolutePath path) noexcept { return fixy::fs::open_root_directory(ctx, path); })
+        .and_then([&ctx](fixy::fs::DirectoryHandle directory) noexcept {
+            return fixy::fs::has_entry_at(ctx, directory.ref(), "objects");
+        })
+        .value_or(false);
+}
+
+// The directory of the scratch directory, opened by its absolute path.
+[[nodiscard]] fixy::fs::DirectoryHandle open_scratch(fixy::TestRunnerCtx const& ctx,
+                                                     fixy::fs::TemporaryDirectory const& scratch) {
+    return fixy::fs::open_root_directory(
+               ctx, fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(scratch.path().view()))
+                        .expect("the scratch path passes the sanitizer"))
+        .expect("the scratch directory opens");
 }
 
 // A new absolute root of three levels opens in a current directory that
 // does not open.
 [[nodiscard]] int absolute_root_opens_from_an_unreadable_directory(fixy::fs::TemporaryDirectory const& scratch) {
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
-    fixy::Path<fixy::tags::source::Sanitized> const scratch_path =
-        fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(scratch.path().view()))
-            .expect("the scratch path passes the sanitizer");
-    fixy::fs::DirectoryHandle const scratch_dir =
-        fixy::fs::open_directory(ctx, scratch_path).expect("the scratch directory opens");
+    fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
     if (fixy::fs::make_directory_at(ctx, scratch_dir.ref(), "unreadable").is_err()) {
         fixy::report(fixy::Sink::Err, "the unreadable directory was not made\n");
         return 1;
@@ -172,16 +182,20 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     return 0;
 }
 
-// A new relative root of three levels opens under the current directory.
-[[nodiscard]] int relative_root_opens_under_the_current_directory(fixy::fs::TemporaryDirectory const& scratch) {
+// A relative root reads the current directory, so the open refuses it with
+// path_refused and makes nothing under the current directory.
+[[nodiscard]] int relative_root_is_refused(fixy::fs::TemporaryDirectory const& scratch) {
     if (!enter(scratch, ".")) {
         fixy::report(fixy::Sink::Err, "the test did not enter the scratch directory\n");
         return 1;
     }
     crucible::CipherOpenResult const opened = open_cipher("relative/first/./second");
+    crucible::CipherOpenResult const existing = open_cipher("search_only/store");
     bool const is_left = leave(scratch, ".");
-    if (!opens(opened) || !has_objects(joined(scratch.path().view(), "/relative/first/second"))) {
-        fixy::report(fixy::Sink::Err, "the Cipher did not make its new relative root\n");
+    if (!refuses_with(opened, crucible::Cipher::OpenError::path_refused)
+        || !refuses_with(existing, crucible::Cipher::OpenError::path_refused)
+        || has_objects(joined(scratch.path().view(), "/relative/first/second"))) {
+        fixy::report(fixy::Sink::Err, "the Cipher did not refuse a relative root\n");
         return 1;
     }
     if (!is_left) {
@@ -195,11 +209,7 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // opens, and the open makes the root in the target of the link.
 [[nodiscard]] int root_opens_under_a_linked_parent(fixy::fs::TemporaryDirectory const& scratch) {
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
-    fixy::Path<fixy::tags::source::Sanitized> const scratch_path =
-        fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(scratch.path().view()))
-            .expect("the scratch path passes the sanitizer");
-    fixy::fs::DirectoryHandle const scratch_dir =
-        fixy::fs::open_directory(ctx, scratch_path).expect("the scratch directory opens");
+    fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
     if (fixy::fs::make_directory_at(ctx, scratch_dir.ref(), "target").is_err()
         || !make_link(scratch, LinkTarget{"target"}, LinkName{"linked"})) {
         fixy::report(fixy::Sink::Err, "the test did not make the linked parent\n");
@@ -230,36 +240,12 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     return 0;
 }
 
-// A relative root that exists opens in a current directory that the process
-// can search and cannot read.
-[[nodiscard]] int existing_relative_root_opens_in_a_search_only_directory(fixy::fs::TemporaryDirectory const& scratch) {
-    if (!opens(open_below(scratch, "/search_only_cwd/store"))) {
-        fixy::report(fixy::Sink::Err, "the Cipher did not make the root in the search-only directory\n");
-        return 1;
-    }
-    if (!enter_unreadable(scratch, "search_only_cwd")) {
-        fixy::report(fixy::Sink::Err, "the test did not enter the search-only directory\n");
-        return 1;
-    }
-    crucible::CipherOpenResult const opened = open_cipher("store");
-    bool const is_left = leave(scratch, "search_only_cwd");
-    if (!opens(opened) || !is_left) {
-        fixy::report(fixy::Sink::Err, "an existing relative root in a search-only directory does not open\n");
-        return 1;
-    }
-    return 0;
-}
-
 // Each root that the open cannot make or open gives its reason, and the
 // process goes on.
 [[nodiscard]] int refused_roots_give_their_reasons(fixy::fs::TemporaryDirectory const& scratch) {
     using crucible::Cipher;
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
-    fixy::Path<fixy::tags::source::Sanitized> const scratch_path =
-        fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(scratch.path().view()))
-            .expect("the scratch path passes the sanitizer");
-    fixy::fs::DirectoryHandle const scratch_dir =
-        fixy::fs::open_directory(ctx, scratch_path).expect("the scratch directory opens");
+    fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
 
     // A part of the path is a link to a name that does not exist.
     if (!make_link(scratch, LinkTarget{"absent"}, LinkName{"dangling"})) return 1;
@@ -311,11 +297,7 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // directory outside the root takes no object, and the store gives no hash.
 [[nodiscard]] int name_below_the_root_cannot_escape(fixy::fs::TemporaryDirectory const& scratch) {
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
-    fixy::Path<fixy::tags::source::Sanitized> const scratch_path =
-        fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(scratch.path().view()))
-            .expect("the scratch path passes the sanitizer");
-    fixy::fs::DirectoryHandle const scratch_dir =
-        fixy::fs::open_directory(ctx, scratch_path).expect("the scratch directory opens");
+    fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
     if (fixy::fs::make_directory_at(ctx, scratch_dir.ref(), "escape_root").is_err()
         || fixy::fs::make_directory_at(ctx, scratch_dir.ref(), "outside").is_err()
         || !make_link(scratch, LinkTarget{"outside"}, LinkName{"escape_root/objects"})) {
@@ -354,10 +336,9 @@ int main() {
     }
     fixy::fs::TemporaryDirectory const scratch = std::move(made).expect("the scratch directory is made");
     if (int const rc = absolute_root_opens_from_an_unreadable_directory(scratch); rc != 0) return rc;
-    if (int const rc = relative_root_opens_under_the_current_directory(scratch); rc != 0) return rc;
     if (int const rc = root_opens_under_a_linked_parent(scratch); rc != 0) return rc;
     if (int const rc = existing_root_opens_under_a_search_only_parent(scratch); rc != 0) return rc;
-    if (int const rc = existing_relative_root_opens_in_a_search_only_directory(scratch); rc != 0) return rc;
+    if (int const rc = relative_root_is_refused(scratch); rc != 0) return rc;
     if (int const rc = refused_roots_give_their_reasons(scratch); rc != 0) return rc;
     if (int const rc = name_below_the_root_cannot_escape(scratch); rc != 0) return rc;
     return 0;

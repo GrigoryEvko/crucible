@@ -440,8 +440,9 @@ crucible_bench(bench_swmr_session)
 crucible_bench(bench_record_leaf CORES 6)
 # The baseline of the hardware tier of this host (cmake/HostTier.cmake).  A
 # host of a tier with no baseline file measures, prints its numbers and passes.
-# A host with no tier gets an empty path, with the same result.
-set(_record_leaf_baseline "")
+# A host with no tier gets the absolute path of a tier directory that does not
+# exist, with the same result.  The read takes only an absolute path.
+set(_record_leaf_baseline "${CMAKE_CURRENT_SOURCE_DIR}/baselines/no-tier/record_leaf.json")
 if(CRUCIBLE_HOST_TIER)
   set(_record_leaf_baseline "${CMAKE_CURRENT_SOURCE_DIR}/baselines/${CRUCIBLE_HOST_TIER}/record_leaf.json")
 endif()

@@ -7256,7 +7256,7 @@ foundation_neg_compile_test(neg_core_for_each_base_keeps_a_view
   "use of deleted function .void foundation::core::for_each_base\\(const T&, Visit&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name
-  "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::CText, Visitor&&\\)"
+  "use of deleted function .void foundation::os::for_each_entry\\(AbsoluteCText, Visitor&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_kernel_keeps_a_view
   "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "

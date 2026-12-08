@@ -56,8 +56,20 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
     "crucible-18446744073709551616-4194305-1",
 };
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+[[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer");
+}
+
+// True when an entry is at the absolute path: the entry check of its final
+// name under the root directory of its directory part.
+[[nodiscard]] bool holds_path(fixy::CText path) {
+    fs::FinalPath const split = fs::split_final_path(sanitized(path.view())).expect("the path names a final entry");
+    return fs::open_root_directory(kCtx, split.parent)
+        .and_then([&split](fs::DirectoryHandle directory) noexcept {
+            return fs::has_entry_at(kCtx, directory.ref(), split.name.c_text());
+        })
+        .value_or(false);
 }
 
 // The path of the fixture directory, which CMake gives as TMPDIR.
@@ -74,7 +86,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
 // The fixture directory.
 [[nodiscard]] fs::DirectoryHandle open_fixture() {
     Path const host = fixture_path();
-    return fs::open_directory(kCtx, sanitized(host.c_text().view())).expect("the setup test made the fixture");
+    return fs::open_root_directory(kCtx, sanitized(host.c_text().view())).expect("the setup test made the fixture");
 }
 
 // The name of the text before, the decimal digits of the namespace and the
@@ -144,7 +156,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
     fs::TemporaryDirectory const own =
         std::move(fs::mint_temporary_directory(kCtx).expect("the mint makes a tree")).consume();
     Path own_path{};
-    own_path.append(own.path()).expect("the path of the mint fits a path");
+    own_path.append(own.path().c_text()).expect("the path of the mint fits a path");
     // The mint names its tree with the namespace that the door reads, which is
     // the namespace of the names of the setup test.
     Path const own_name = name_with_space(fixy::TextView{"/crucible-"}, space, "-");
@@ -160,7 +172,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
     if (holds_entry(fixture.ref(), ended_tree.c_text())) return 5;
     if (count_missing_kept(fixture.ref(), space) != 0) return 6;
     if (!holds_entry(fixture.ref(), child_tree.c_text())) return 7;
-    if (!fs::has_entry(kCtx, own_path.c_text()).value_or(false)) return 8;
+    if (!holds_path(own_path.c_text())) return 8;
 
     // After the wait the id of the child is gone, so its tree goes.
     fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
@@ -169,7 +181,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
     if (second.removed != 1 || second.failed != 0) return 10;
     if (holds_entry(fixture.ref(), child_tree.c_text())) return 11;
     if (count_missing_kept(fixture.ref(), space) != 0) return 12;
-    if (!fs::has_entry(kCtx, own_path.c_text()).value_or(false)) return 13;
+    if (!holds_path(own_path.c_text())) return 13;
     return 0;
 }
 

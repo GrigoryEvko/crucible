@@ -437,7 +437,7 @@ constexpr bool kGateOnP99 = false;
 // baseline tells if the file opens, so that a missing file and a file with
 // no row differ.  A key is searched from the end of the name of its row
 // onward.  Complexity: linear in the bytes of the file for each row.
-[[nodiscard]] Baseline read_baseline(::fixy::CText path) noexcept {
+[[nodiscard]] Baseline read_baseline(::foundation::os::AbsoluteCText path) noexcept {
     Baseline baseline{};
     ::fixy::FixedText<kBaselineBytes> file{};
     if (::foundation::os::read_file(path, file).is_err()) return baseline;

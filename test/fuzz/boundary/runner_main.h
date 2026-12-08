@@ -173,18 +173,19 @@ template <class Left, class Right>
         copy_seed(::fixy::View<std::byte const>{filled.view()}.window(0, count).expect("a read fits its buffer")));
 }
 
-// The sanitized path of an argument, or no value after a report.
-[[nodiscard]] inline ::fixy::Option<::fixy::Path<::fixy::tags::source::Sanitized>>
-sanitized_argument(::fixy::TextView argument) noexcept {
-    return ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(argument))
+// The sanitized absolute path of an argument, or no value after a report.  A
+// relative path reads the current directory, so the runner refuses it.
+[[nodiscard]] inline ::fixy::Option<::fixy::AbsolutePath> sanitized_argument(::fixy::TextView argument) noexcept {
+    return ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(argument))
         .match(
-            [](::fixy::Path<::fixy::tags::source::Sanitized> path) noexcept {
-                return ::fixy::Option<::fixy::Path<::fixy::tags::source::Sanitized>>::some(std::move(path));
+            [](::fixy::AbsolutePath path) noexcept {
+                return ::fixy::Option<::fixy::AbsolutePath>::some(std::move(path));
             },
-            [argument](
-                ::fixy::PathTraversalError) noexcept -> ::fixy::Option<::fixy::Path<::fixy::tags::source::Sanitized>> {
+            [argument](::fixy::PathTraversalError) noexcept -> ::fixy::Option<::fixy::AbsolutePath> {
                 ::fixy::report(::fixy::Sink::Err,
-                               "fuzz: '{}' is empty, too long, or holds a zero byte or a '..' part\n", argument);
+                               "fuzz: '{}' is empty, too long, relative, or holds a zero byte or a '..' part.  "
+                               "Give an absolute path.\n",
+                               argument);
                 return ::fixy::none;
             });
 }
@@ -195,39 +196,20 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
 }
 
 // Writes each seed to the directory dir, as the file seed-N.  The parent of
-// dir exists, and dir is made when it is missing.
+// dir exists, and dir is made when it is missing.  The last part of dir is
+// the new directory, under the root directory of the part before it.
 [[nodiscard]] inline int write_seeds(::fixy::TextView dir) noexcept {
-    // The last part of dir is the new directory, and the part before it is the
-    // parent.  Slashes at the end name no part.  end is one past the last
-    // character that is no slash, and slash is one past the last slash before
-    // end.
-    std::size_t end = 0;
-    std::size_t counted = 0;
-    for (char const character : dir) {
-        ++counted;
-        if (character != '/') end = counted;
-    }
-    std::size_t slash = 0;
-    counted = 0;
-    for (char const character : dir) {
-        if (counted == end) break;
-        ++counted;
-        if (character == '/') slash = counted;
-    }
-    ::fixy::TextView const name = dir.window(slash, end - slash).expect("the last part is in the path");
-    ::fixy::TextView const parent_text = slash == 0 ? ::fixy::TextView{"."}
-                                       : slash == 1 ? ::fixy::TextView{"/"}
-                                                    : dir.window(0, slash - 1).expect("the parent is in the path");
-    ::fixy::Option<::fixy::Path<::fixy::tags::source::Sanitized>> const parent_path = sanitized_argument(parent_text);
-    if (parent_path.is_none() || name.size() == 0) return 1;
-    ::foundation::os::PathText<::fixy::kPathBytes> name_text{};
-    if (name_text.append(name).is_err()) return 1;
-    ::fixy::Result<fs::DirectoryHandle, Errno> made = parent_path.match(
-        [&name_text](::fixy::Path<::fixy::tags::source::Sanitized> const& path) noexcept {
-            return fs::open_directory(kCtx, path).and_then([&name_text](fs::DirectoryHandle parent) noexcept {
-                fs::make_directory_at(kCtx, parent.ref(), name_text.c_text())
-                    .match([](::fixy::Unit) noexcept {}, [](Errno) noexcept {});
-                return fs::open_directory_at(kCtx, parent.ref(), name_text.c_text());
+    ::fixy::Option<::fixy::AbsolutePath> const dir_path = sanitized_argument(dir);
+    if (dir_path.is_none()) return 1;
+    ::fixy::Result<fs::DirectoryHandle, Errno> made = dir_path.match(
+        [](::fixy::AbsolutePath const& path) noexcept {
+            return fs::split_final_path(path).and_then([](fs::FinalPath split) noexcept {
+                return fs::open_root_directory(kCtx, split.parent)
+                    .and_then([&split](fs::DirectoryHandle parent) noexcept {
+                        fs::make_directory_at(kCtx, parent.ref(), split.name.c_text())
+                            .match([](::fixy::Unit) noexcept {}, [](Errno) noexcept {});
+                        return fs::open_directory_at(kCtx, parent.ref(), split.name.c_text());
+                    });
             });
         },
         [] noexcept -> ::fixy::Result<fs::DirectoryHandle, Errno> { return ::fixy::err(Errno::enoent); });
@@ -303,12 +285,18 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
     return 0;
 }
 
-using SanitizedPath = ::fixy::Path<::fixy::tags::source::Sanitized>;
+using SanitizedPath = ::fixy::AbsolutePath;
 
 // The bytes of the file at path, or no value when it does not open or read.
+// The file opens under the root directory of the directory part of path.
 [[nodiscard]] inline ::fixy::Option<SeedBytes> read_path(SanitizedPath const& path) noexcept {
+    using Minted = ::fixy::Result<::fixy::Linear<fs::FileOf<fs::read_only>>, Errno>;
     ::fixy::Option<SeedBytes> read{};
-    fs::mint_file<fs::read_only>(kCtx, path)
+    fs::split_final_path(path)
+        .and_then([](fs::FinalPath split) noexcept -> Minted {
+            CRUCIBLE_TRY(directory, fs::open_root_directory(kCtx, split.parent));
+            return fs::mint_file_at<fs::read_only>(kCtx, directory.ref(), split.name.c_text());
+        })
         .match(
             [&read](::fixy::Linear<fs::FileOf<fs::read_only>> opened) noexcept {
                 fs::FileOf<fs::read_only> const file = std::move(opened).consume();
@@ -346,7 +334,7 @@ inline void add_directory_seeds(SanitizedPath const& path, fs::DirectoryHandle c
         SanitizedPath const path = std::move(checked).expect("the argument passed the sanitizer");
         bool is_directory = false;
         bool is_other_entry = false;
-        fs::open_directory(kCtx, path)
+        fs::open_root_directory(kCtx, path)
             .match(
                 [&](fs::DirectoryHandle dir) noexcept {
                     is_directory = true;

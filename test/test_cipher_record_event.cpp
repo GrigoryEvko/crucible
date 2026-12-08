@@ -150,9 +150,9 @@ using LogOrders = ::fixy::FixedList<std::uint64_t, kLogLines>;
 // The directory of the root of cipher.
 [[nodiscard]] static ::fixy::fs::DirectoryHandle root_directory_of(Cipher const& cipher) {
     ::fixy::TextView const root = cipher.root();
-    return ::fixy::fs::open_directory(store_ctx(),
-                                      ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
-                                          .expect("the sanitizer passes the root of the test"))
+    return ::fixy::fs::open_root_directory(
+               store_ctx(), ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
+                                .expect("the sanitizer passes the root of the test"))
         .expect("the root of the test opens");
 }
 

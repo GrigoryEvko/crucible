@@ -1310,7 +1310,7 @@ fixy_neg_compile_test(neg_fn_stdio_row_under_block_ctx
 # second regex is the folded row itself, IO and Block from the mode atom
 # and Bg from the with atom, which is the evidence that the fold reached
 # it.
-fixy_neg_compile_test(neg_os_fs_mint_file_with_atom_widens_required_row
+fixy_neg_compile_test(neg_os_fs_mint_file_at_with_atom_widens_required_row
   "required for the satisfaction of .CtxAdmitsAtomRow<Ctx, Atoms ...>."
   "R1 = foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Bg>")
 #   Both refusals are constraints, so the diagnostic names the
@@ -8052,7 +8052,7 @@ fixy_neg_compile_test(neg_owned_mmap_foreign_prot_row
 # whose members are private, and only the gated mints are friends.
 fixy_neg_compile_test(neg_os_fs_file_door_is_private
   "is private within this context"
-  "fixy::fs::FileDoor::open_file_\\(const char\\*, fixy::fs::FileMode\\)")
+  "fixy::fs::FileDoor::open_directory_\\(const char\\*\\)")
 
 fixy_neg_compile_test(neg_os_socket_door_is_private
   "is private within this context"
@@ -8125,15 +8125,9 @@ fixy_neg_compile_test(neg_os_fs_file_size_of_a_character_device
   "no matching function for call to .file_size\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::CharacterDevice"
   "mismatched types .fixy::os::kind::File. and .fixy::os::kind::CharacterDevice.")
 
-# The mints of a character device open a device node, and the open can wait for
-# the device, so each asks for a context that owns IO and Block.  The path is a
-# sanitized path, or a path beneath a directory with the lookup right.
-fixy_neg_compile_test(neg_os_fs_character_device_ctx_lacks_block
-  "no matching function for call to .mint_character_device<fixy::fs::DeviceAccess::read_only>\\(\\{anonymous\\}::IoOnlyCtx&"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
-fixy_neg_compile_test(neg_os_fs_character_device_external_path
-  "no matching function for call to .mint_character_device<fixy::fs::DeviceAccess::read_only>\\("
-  "Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>\\)")
+# The mint of a character device opens a device node, and the open can wait
+# for the device, so it asks for a context that owns IO and Block.  The path
+# is a path beneath a directory with the lookup right.
 fixy_neg_compile_test(neg_os_fs_character_device_at_ctx_lacks_block
   "no matching function for call to .mint_character_device_at<fixy::fs::DeviceAccess::read_only>\\(\\{anonymous\\}::IoOnlyCtx&"
   "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
@@ -8328,9 +8322,6 @@ fixy_neg_compile_test(neg_os_handle_departure_discarded
 # the anonymous-namespace prefix on the context type, the libstdc++
 # inline namespace on the path type, or the deduced call with its `> >`
 # spacing.  So the source echo cannot satisfy its own gate.
-fixy_neg_compile_test(neg_os_fs_mint_file_ctx_lacks_block
-  "no matching function for call"
-  "mint_file<.*>\\(\\{anonymous\\}::IoOnlyCtx&")
 
 # The socket mint.  The first fixture is a context without Block, which
 # the row of the socket syscall atom demands.  The second is a kind tag
@@ -8452,8 +8443,11 @@ set_tests_properties(test_os_environment PROPERTIES ENVIRONMENT_MODIFICATION
   "CRUCIBLE_PERF_QUIET=set:10;CRUCIBLE_PERF_VERBOSE=unset:;CRUCIBLE_WARDEN_QUIET=set:10;CRUCIBLE_WARDEN_FORCE=set:1;CRUCIBLE_PERF_PMU_PERIOD_HW=set:12345;CRUCIBLE_PERF_PMU_PERIOD_IBS=set:0;CRUCIBLE_PERF_PMU_PERIOD_SW=set:-5;CRUCIBLE_TEST_HEAP_PAD=set:4080;TMPDIR=set:/var/tmp/;DEBUGINFOD_URLS=unset:")
 
 # The tree removal under a directory.  The setup test makes the fixture tree
-# with two links in the directory of the test before each run.
+# with two links in the directory of the test before each run.  The test opens
+# the tree by its absolute path.
 fixy_test(test_os_remove_tree)
+target_compile_definitions(test_os_remove_tree PRIVATE
+  CRUCIBLE_REMOVE_TREE_FIXTURE="${CMAKE_CURRENT_BINARY_DIR}/remove_tree_fixture")
 crucible_script_test(NAME test_os_remove_tree_setup
   COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/remove_tree_fixture.cmake
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -8461,21 +8455,20 @@ set_tests_properties(test_os_remove_tree_setup PROPERTIES LABELS "fixy" FIXTURES
 set_tests_properties(test_os_remove_tree PROPERTIES FIXTURES_REQUIRED remove_tree_fixture)
 
 # The durable replace of a file, with a symbolic link to a directory that
-# CMake makes in the directory of the test before each run.
+# CMake makes in the directory of the test before each run.  The test names
+# the fixture by its absolute path.
 fixy_test(test_os_fs_replace)
+target_compile_definitions(test_os_fs_replace PRIVATE
+  CRUCIBLE_REPLACE_FIXTURE="${CMAKE_CURRENT_BINARY_DIR}/replace_fixture")
 crucible_script_test(NAME test_os_fs_replace_setup
   COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/replace_fixture.cmake
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(test_os_fs_replace_setup PROPERTIES LABELS "fixy" FIXTURES_SETUP replace_fixture)
 set_tests_properties(test_os_fs_replace PROPERTIES FIXTURES_REQUIRED replace_fixture)
 
-fixy_neg_compile_test(neg_os_fs_replace_ctx_lacks_block
+fixy_neg_compile_test(neg_os_fs_replace_at_ctx_lacks_block
   "no matching function for call"
-  "replace_file\\(\\{anonymous\\}::IoOnlyCtx&")
-
-fixy_neg_compile_test(neg_os_fs_replace_external_path
-  "no matching function for call"
-  "replace_file\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>")
+  "replace_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoOnlyCtx&")
 
 # The root door takes an AbsolutePath, so a sanitized path that can be
 # relative is refused at its signature.
@@ -8503,8 +8496,8 @@ fixy_neg_compile_test(neg_os_fs_write_fault_scope_copy
   "use of deleted function"
   "a scope is the one write fault of its thread")
 
-# The rename fault of a test: the next rename of commit_atomic and
-# commit_atomic_at on a thread fails, for a context of the test source only.
+# The rename fault of a test: the next rename of commit_atomic_at on a
+# thread fails, for a context of the test source only.
 fixy_neg_compile_test(neg_os_fs_rename_fault_arm_background_ctx
   "no matching function for call"
   "fixy::fs::RenameFaultScope::arm\\(const .*BackgroundCtx&")
@@ -8617,7 +8610,7 @@ fixy_neg_compile_test(neg_library_function_erased_behind_nested_local
   "neg_library_function_erased_behind_nested_local\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
   "holds a borrow that names no object of static storage")
 
-fixy_neg_compile_test(neg_os_fs_mint_file_duplicate_mode
+fixy_neg_compile_test(neg_os_fs_mint_file_at_duplicate_mode
   "no matching function for call"
   "mode<fixy::fs::open_mode::WriteTruncate> >\\(\\{anonymous\\}::IoBlockCtx&")
 # The bits of a flag are a row of a closed table, so a specialization of
@@ -8626,11 +8619,7 @@ fixy_neg_compile_test(neg_os_fs_foreign_flag_row
   "expected initializer before .<. token"
   "neg_os_fs_foreign_flag_row\\.cpp:22:43: error:")
 
-fixy_neg_compile_test(neg_os_fs_mint_file_empty_atoms
-  "no matching function for call"
-  "mint_file<>\\(\\{anonymous\\}::IoBlockCtx&")
-
-# The open under a directory takes the gate of mint_file: a context without
+# The open under a directory takes the gate of its atom pack: a context without
 # Block, and a pack with no mode atom, are refused.
 fixy_neg_compile_test(neg_os_fs_mint_file_at_ctx_lacks_block
   "no matching function for call"
@@ -8639,9 +8628,11 @@ fixy_neg_compile_test(neg_os_fs_mint_file_at_empty_atoms
   "no matching function for call"
   "mint_file_at<>\\(\\{anonymous\\}::IoBlockCtx&")
 
-fixy_neg_compile_test(neg_os_fs_mint_file_external_path
+# The root door takes a sanitized path, so a path of the tag External is
+# refused at its signature.
+fixy_neg_compile_test(neg_os_fs_root_directory_external_path
   "no matching function for call"
-  "Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>\\)")
+  "open_root_directory\\(.*Tagged<foundation::os::AbsolutePathText<4096>, fixy::tags::source::External>\\)")
 
 fixy_neg_compile_test(neg_os_fs_sync_none
   "no matching function for call"
@@ -8686,30 +8677,28 @@ fixy_neg_compile_test(neg_os_fs_read_at_through_an_append_file
   "no matching function for call to .read_full_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::File"
   "the expression .\\(.*\\) == .* \\[with Held = .*Needed = \\(fixy::os::RightSet\\)5\\]. evaluated to .false.")
 
-fixy_neg_compile_test(neg_os_fs_commit_atomic_external_target
-  "no matching function for call"
-  "commit_atomic<fixy::fs::atomicity::Rename>\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>\\)")
-
 # atomicity::None renames nothing, so the commit gate refuses it.
-fixy_neg_compile_test(neg_os_fs_commit_atomic_none
-  "no matching function for call to .commit_atomic<fixy::fs::atomicity::None>\\("
+fixy_neg_compile_test(neg_os_fs_commit_atomic_at_none
+  "no matching function for call to .commit_atomic_at<fixy::fs::atomicity::None>\\("
   "the expression .!\\(is_same_v<Atomicity, fixy::fs::atomicity::None>\\) \\[with Atomicity = fixy::fs::atomicity::None\\]. evaluated to .false.")
 
-fixy_neg_compile_test(neg_os_fs_durable_append_ctx_lacks_block
+# The durable mints under a directory: a context without Block, and the
+# borrow of a directory with the sync right alone.
+fixy_neg_compile_test(neg_os_fs_durable_append_at_ctx_lacks_block
   "no matching function for call"
-  "mint_durable_append_file\\(\\{anonymous\\}::IoOnlyCtx&")
+  "mint_durable_append_file_at\\(\\{anonymous\\}::IoOnlyCtx&")
 
-fixy_neg_compile_test(neg_os_fs_durable_append_external_path
-  "no matching function for call"
-  "mint_durable_append_file\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>\\)")
+fixy_neg_compile_test(neg_os_fs_durable_append_at_lacks_lookup
+  "no matching function for call to .mint_durable_append_file_at\\(\\{anonymous\\}::IoBlockCtx&"
+  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
 
-fixy_neg_compile_test(neg_os_fs_durable_truncate_ctx_lacks_block
+fixy_neg_compile_test(neg_os_fs_durable_truncate_at_ctx_lacks_block
   "no matching function for call"
-  "mint_durable_truncate_file\\(\\{anonymous\\}::IoOnlyCtx&")
+  "mint_durable_truncate_file_at\\(\\{anonymous\\}::IoOnlyCtx&")
 
-fixy_neg_compile_test(neg_os_fs_durable_truncate_external_path
-  "no matching function for call"
-  "mint_durable_truncate_file\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>\\)")
+fixy_neg_compile_test(neg_os_fs_durable_truncate_at_lacks_lookup
+  "no matching function for call to .mint_durable_truncate_file_at\\(\\{anonymous\\}::IoBlockCtx&"
+  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
 
 # ── The witness rows: one fixture for each row ─────────────────────────
 #

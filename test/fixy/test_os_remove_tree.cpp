@@ -27,7 +27,6 @@ namespace {
 
 namespace eff = ::foundation::effects;
 namespace fs = ::fixy::fs;
-namespace src = ::fixy::tags::source;
 using ::foundation::os::Errno;
 
 using Path = ::foundation::os::PathText<::fixy::kPathBytes>;
@@ -36,13 +35,10 @@ using WriteTruncate = ::fixy::atom::fs::mode<fs::open_mode::WriteTruncate>;
 // The context of each door of the test.
 constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
-}
-
 // The directory that the setup test made, which each case builds under.
 [[nodiscard]] fs::DirectoryHandle open_root() {
-    return fs::open_directory(kCtx, sanitized("remove_tree_fixture")).expect("the setup test made the fixture tree");
+    return fs::open_root_directory(kCtx, fixy::absolute_path(CRUCIBLE_REMOVE_TREE_FIXTURE))
+        .expect("the setup test made the fixture tree");
 }
 
 // The path of part under base, with a slash between them.

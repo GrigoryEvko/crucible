@@ -23,7 +23,8 @@ constexpr std::size_t kSmallFileCapacity = 16384;
 using SmallFileText = ::fixy::FixedText<kSmallFileCapacity>;
 
 // The capacity of the path of one file of sysfs.
-using SysfsPath = ::foundation::os::PathText<128>;
+using SysfsPath = ::foundation::os::AbsolutePathText<128>;
+using ::foundation::os::AbsoluteCText;
 
 using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 
@@ -50,7 +51,7 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 // Reads the file at path into text.  True when the read succeeded and the
 // file fits the text.  A file that fills the text has lost its end, so it
 // reads as unreadable.  On a false answer the text holds no character.
-[[nodiscard]] bool read_small_file(::fixy::CText path, SmallFileText& text) noexcept {
+[[nodiscard]] bool read_small_file(AbsoluteCText path, SmallFileText& text) noexcept {
     bool const is_read = ::foundation::os::read_file(path, text).is_ok();
     if (!is_read || text.size() == kSmallFileCapacity) {
         text.clear();
@@ -59,21 +60,20 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
     return true;
 }
 
-// The path "/sys/devices/system/cpu/cpu<cpu>" and the leaf after it, in
+// The id of cpu and the leaf after it, after "/sys/devices/system/cpu/cpu" in
 // path.  False for a negative id and for a path that does not fit.
 [[nodiscard]] bool build_cpu_path(int cpu, ::fixy::TextView leaf, SysfsPath& path) noexcept {
     if (cpu < 0) {
         return false;
     }
-    return path.append(::fixy::TextView{"/sys/devices/system/cpu/cpu"}).is_ok()
-        && path.append_decimal(static_cast<std::uint64_t>(cpu)).is_ok() && path.append(leaf).is_ok();
+    return path.append_decimal(static_cast<std::uint64_t>(cpu)).is_ok() && path.append(leaf).is_ok();
 }
 
 // Reads the file leaf of the sysfs directory of one CPU into text, as
 // read_small_file does.  A negative id reads as unreadable.
 [[nodiscard]] bool read_cpu_file(int cpu, ::fixy::TextView leaf, SmallFileText& text) noexcept {
     text.clear();
-    SysfsPath path{};
+    SysfsPath path{"/sys/devices/system/cpu/cpu"};
     if (!build_cpu_path(cpu, leaf, path)) {
         return false;
     }
@@ -82,7 +82,7 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 
 // The CPU list of the file at path, or the empty set when the file is
 // unreadable or holds no such list.
-[[nodiscard]] CpuSet read_cpulist_file(::fixy::CText path) noexcept {
+[[nodiscard]] CpuSet read_cpulist_file(AbsoluteCText path) noexcept {
     SmallFileText text{};
     if (!read_small_file(path, text)) {
         return CpuSet{};
@@ -148,7 +148,7 @@ bool read_is_p_core(int cpu) noexcept {
     return ::fixy::find(text.view(), ::fixy::TextView{"Core"}).is_some();
 }
 
-int read_numa_node_of_device(::fixy::CText sysfs_numa_node_path) noexcept {
+int read_numa_node_of_device(AbsoluteCText sysfs_numa_node_path) noexcept {
     SmallFileText text{};
     if (!read_small_file(sysfs_numa_node_path, text)) {
         return -1;

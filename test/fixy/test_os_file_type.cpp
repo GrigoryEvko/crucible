@@ -57,7 +57,7 @@ static_assert(std::to_underlying(FileType::symbolic_link) == S_IFLNK);
 // Makes a FIFO at path and keeps it open for reading and writing, so no open of
 // it waits for the other end.  It gives the descriptor, or -1.
 [[nodiscard]] int make_open_fifo(::crucible::test::ScratchPath const& path) noexcept {
-    char const* const text = ::foundation::core::foreign_c_str(path.c_text());
+    char const* const text = ::foundation::core::foreign_c_str(path.c_text().c_text());
     if (::mkfifo(text, 0600) != 0) return -1;
     return ::open(text, O_RDWR | O_CLOEXEC);
 }
@@ -66,7 +66,7 @@ void close_fifo(int descriptor) noexcept { static_cast<void>(::close(descriptor)
 
 // Makes a symbolic link at path to /dev/null.
 [[nodiscard]] bool make_device_link(::crucible::test::ScratchPath const& path) noexcept {
-    return ::symlink("/dev/null", ::foundation::core::foreign_c_str(path.c_text())) == 0;
+    return ::symlink("/dev/null", ::foundation::core::foreign_c_str(path.c_text().c_text())) == 0;
 }
 
 // A pair of a terminal: the descriptor of the side that holds it, and the path
@@ -130,8 +130,38 @@ using WriteTruncate = ::fixy::atom::fs::mode<fs::open_mode::WriteTruncate>;
 using ReadWrite = ::fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
 using WriteExclusive = ::fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+[[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer");
+}
+
+// The root directory of the directory part of the absolute path text, and
+// the final name under it.
+struct RootAndName {
+    fs::DirectoryHandle root;
+    fs::FinalPath split;
+};
+
+[[nodiscard]] RootAndName root_and_name(fixy::TextView text) {
+    fs::FinalPath split = fs::split_final_path(sanitized(text)).expect("each test path names a final entry");
+    fs::DirectoryHandle root = fs::open_root_directory(kTest, split.parent).expect("the directory part opens");
+    return RootAndName{.root = std::move(root), .split = std::move(split)};
+}
+
+// The open with Atoms of the file at the absolute path text, under the root
+// directory of its directory part.
+template <class... Atoms>
+[[nodiscard]] fixy::Result<fixy::Linear<fs::FileOf<Atoms...>>, Errno> mint_at_path(fixy::TextView text) {
+    RootAndName const at = root_and_name(text);
+    return fs::mint_file_at<Atoms...>(kTest, at.root.ref(), at.split.name.c_text());
+}
+
+// The open with Access of the device at the absolute path text, under the root
+// directory of its directory part.
+template <fs::DeviceAccess Access>
+[[nodiscard]] fixy::Result<fixy::Linear<fs::CharacterDevice<Access>>, Errno> device_at_path(fixy::TextView text) {
+    RootAndName const at = root_and_name(text);
+    return fs::mint_character_device_at<Access>(kTest, at.root.ref(), at.split.name.c_text());
 }
 
 // The error of a mint, or the zero error when it gave a handle, which ends
@@ -156,26 +186,31 @@ template <class Owned>
     return count;
 }
 
-// Each mode of mint_file refuses the path, and the refusal leaves no open
-// descriptor.  The read-only mode gives eftype.  Each mode that can make a file
-// gives of_creating, and the exclusive mode gives eexist, because its path
-// names an entry.
-void expect_each_mode_refuses(fixy::TextView text, Errno of_creating = Errno::eftype) {
-    fixy::Path<src::Sanitized> const path = sanitized(text);
+// Each mode of mint_file_at refuses the final name of the path under the root
+// directory of its directory part, and the refusal leaves no open descriptor.
+// The read-only mode gives of_reading.  Each mode that can make a file gives
+// of_creating, and the exclusive mode gives eexist, because its path names an
+// entry.
+void expect_each_mode_refuses(fixy::TextView text, Errno of_creating = Errno::eftype,
+                              Errno of_reading = Errno::eftype) {
+    RootAndName const at = root_and_name(text);
+    fs::DirectoryRef<fs::directory_rights> const root = at.root.ref();
+    fixy::CText const name = at.split.name.c_text();
     std::size_t const before = count_descriptors();
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<fs::read_only>(kTest, path)) == Errno::eftype);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteCreate>(kTest, path)) == of_creating);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteAppend>(kTest, path)) == of_creating);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteTruncate>(kTest, path)) == of_creating);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<ReadWrite>(kTest, path)) == of_creating);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteExclusive>(kTest, path)) == Errno::eexist);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_truncate_file(kTest, path)) == of_creating);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_append_file(kTest, path)) == of_creating);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<fs::read_only>(kTest, root, name)) == of_reading);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteCreate>(kTest, root, name)) == of_creating);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteAppend>(kTest, root, name)) == of_creating);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteTruncate>(kTest, root, name)) == of_creating);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<ReadWrite>(kTest, root, name)) == of_creating);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteExclusive>(kTest, root, name)) == Errno::eexist);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_truncate_file_at(kTest, root, name)) == of_creating);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_append_file_at(kTest, root, name)) == of_creating);
     CRUCIBLE_TEST_ASSERT(kTest, count_descriptors() == before && "a refusal closes the number of its open");
 }
 
 // A path of a device, of a terminal, of a link to a device, of a FIFO or of a
-// directory names no File.
+// directory names no File.  A link at the last part gives eloop, because the
+// doors under a directory follow none.
 void test_no_file_door_opens_another_type() {
     fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
@@ -189,7 +224,7 @@ void test_no_file_door_opens_another_type() {
     expect_each_mode_refuses("/dev/null");
     expect_each_mode_refuses("/dev/zero");
     expect_each_mode_refuses(terminal.path());
-    expect_each_mode_refuses(link_path.c_text().view());
+    expect_each_mode_refuses(link_path.c_text().view(), Errno::eloop, Errno::eloop);
     expect_each_mode_refuses(fifo_path.c_text().view());
     // The kernel itself refuses an open of a directory that can make a file.
     expect_each_mode_refuses(scratch.path().view(), Errno::eisdir);
@@ -200,7 +235,7 @@ void test_no_file_door_opens_another_type() {
 // The doors beneath a directory refuse the same types.  A link at the last part
 // gives eloop, because these doors follow none.
 void test_no_door_beneath_opens_another_type() {
-    fs::DirectoryHandle const devices = fs::open_directory(kTest, sanitized("/dev")).expect("/dev opens");
+    fs::DirectoryHandle const devices = fs::open_root_directory(kTest, sanitized("/dev")).expect("/dev opens");
     fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
     CRUCIBLE_TEST_ASSERT(kTest, make_device_link(make_scratch_path(scratch, "link")));
@@ -224,18 +259,15 @@ void test_no_door_beneath_opens_another_type() {
 void test_regular_files_open() {
     fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
-    ScratchPath const file_path = make_scratch_path(scratch, "file");
-    fixy::Path<src::Sanitized> const path = sanitized(file_path.c_text().view());
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteExclusive>(kTest, path)) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<fs::read_only>(kTest, path)) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteCreate>(kTest, path)) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteAppend>(kTest, path)) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteTruncate>(kTest, path)) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<ReadWrite>(kTest, path)) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<fs::read_only>(kTest, scratch.ref(), "file")) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_temporary_file_at(kTest, scratch.ref())) == Errno{});
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         error_of(fs::mint_file<fs::read_only>(kTest, sanitized("/proc/self/status"))) == Errno{});
+    fs::DirectoryRef<fs::directory_rights> const root = scratch.ref();
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteExclusive>(kTest, root, "file")) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<fs::read_only>(kTest, root, "file")) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteCreate>(kTest, root, "file")) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteAppend>(kTest, root, "file")) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteTruncate>(kTest, root, "file")) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<ReadWrite>(kTest, root, "file")) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_temporary_file_at(kTest, root)) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(mint_at_path<fs::read_only>("/proc/self/status")) == Errno{});
     fixy::check::pass(kTest, "  test_regular_files_open: PASSED\n");
 }
 
@@ -244,15 +276,13 @@ void test_regular_files_open() {
 void test_device_door_opens_devices() {
     using fs::DeviceAccess;
     fs::CharacterDevice<DeviceAccess::read_write> const null =
-        fs::mint_character_device<DeviceAccess::read_write>(kTest, sanitized("/dev/null"))
-            .expect("/dev/null opens")
-            .consume();
+        device_at_path<DeviceAccess::read_write>("/dev/null").expect("/dev/null opens").consume();
     CRUCIBLE_TEST_ASSERT(kTest, fs::write_full(kTest, null.ref(), fixy::TextView{"lost bytes"}).is_ok());
     auto const [read_of_null, no_bytes] = fixy::build_fixed_array<std::byte, 8>(
         [&null](auto run) noexcept { return fs::read_full(kTest, null.ref(), std::move(run)).value_or(99); });
     CRUCIBLE_TEST_ASSERT(kTest, read_of_null == 0 && "/dev/null is at its end at once");
 
-    fs::DirectoryHandle const devices = fs::open_directory(kTest, sanitized("/dev")).expect("/dev opens");
+    fs::DirectoryHandle const devices = fs::open_root_directory(kTest, sanitized("/dev")).expect("/dev opens");
     fs::CharacterDevice<DeviceAccess::read_only> const zero =
         fs::mint_character_device_at<DeviceAccess::read_only>(kTest, devices.ref(), "zero")
             .expect("/dev/zero opens beneath /dev")
@@ -267,8 +297,7 @@ void test_device_door_opens_devices() {
         zeros += value == std::byte{0} ? 1U : 0U;
     }
     CRUCIBLE_TEST_ASSERT(kTest, read_of_zero == 8 && zeros == 8);
-    CRUCIBLE_TEST_ASSERT(
-        kTest, error_of(fs::mint_character_device<DeviceAccess::write_only>(kTest, sanitized("/dev/null"))) == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(device_at_path<DeviceAccess::write_only>("/dev/null")) == Errno{});
     fixy::check::pass(kTest, "  test_device_door_opens_devices: PASSED\n");
 }
 
@@ -283,13 +312,10 @@ void test_device_door_refuses_another_type() {
     ScratchPath const missing_path = make_scratch_path(scratch, "missing");
     int const fifo = make_open_fifo(fifo_path);
     CRUCIBLE_TEST_ASSERT(kTest, fifo >= 0 && make_device_link(make_scratch_path(scratch, "link")));
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file<WriteExclusive>(kTest, sanitized(file_path.c_text().view())))
-                                    == Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteExclusive>(kTest, scratch.ref(), "file")) == Errno{});
 
     std::size_t const before = count_descriptors();
-    auto const refusal_of = [](fixy::TextView path) {
-        return error_of(fs::mint_character_device<DeviceAccess::read_only>(kTest, sanitized(path)));
-    };
+    auto const refusal_of = [](fixy::TextView path) { return error_of(device_at_path<DeviceAccess::read_only>(path)); };
     CRUCIBLE_TEST_ASSERT(kTest, refusal_of(file_path.c_text().view()) == Errno::eftype);
     CRUCIBLE_TEST_ASSERT(kTest, refusal_of(fifo_path.c_text().view()) == Errno::eftype);
     CRUCIBLE_TEST_ASSERT(kTest, refusal_of(scratch.path().view()) == Errno::eftype);
@@ -315,14 +341,12 @@ void open_terminal_in_a_session() noexcept {
     if (!start_a_session() || has_controlling_terminal()) ::fixy::fatal("the child does not start a session");
     Terminal const terminal{};
     if (!terminal.is_open()) ::fixy::fatal("the host makes no terminal");
-    if (error_of(fs::mint_file<ReadWrite>(kTest, sanitized(terminal.path()))) != Errno::eftype) {
+    if (error_of(mint_at_path<ReadWrite>(terminal.path())) != Errno::eftype) {
         ::fixy::fatal("the file door opened a terminal");
     }
     if (has_controlling_terminal()) ::fixy::fatal("the file door made its terminal the controlling terminal");
     fs::CharacterDevice<DeviceAccess::read_write> const device =
-        fs::mint_character_device<DeviceAccess::read_write>(kTest, sanitized(terminal.path()))
-            .expect("the device door opens a terminal")
-            .consume();
+        device_at_path<DeviceAccess::read_write>(terminal.path()).expect("the device door opens a terminal").consume();
     if (has_controlling_terminal()) ::fixy::fatal("the device door made its terminal the controlling terminal");
     if (!device.is_open()) ::fixy::fatal("the device door gave an empty handle");
 }

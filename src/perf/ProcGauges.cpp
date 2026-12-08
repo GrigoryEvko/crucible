@@ -11,19 +11,21 @@ namespace crucible::perf {
 
 namespace {
 
-constexpr ::fixy::CText kSlabinfoPath{"/proc/slabinfo"};
-constexpr ::fixy::CText kInterruptsPath{"/proc/interrupts"};
-constexpr ::fixy::CText kSoftnetStatPath{"/proc/net/softnet_stat"};
-constexpr ::fixy::CText kSnmpPath{"/proc/net/snmp"};
-constexpr ::fixy::CText kProcNetTcpPath{"/proc/net/tcp"};
-constexpr ::fixy::CText kSysBlockPath{"/sys/block"};
+using ::foundation::os::AbsoluteCText;
+
+constexpr AbsoluteCText kSlabinfoPath{"/proc/slabinfo"};
+constexpr AbsoluteCText kInterruptsPath{"/proc/interrupts"};
+constexpr AbsoluteCText kSoftnetStatPath{"/proc/net/softnet_stat"};
+constexpr AbsoluteCText kSnmpPath{"/proc/net/snmp"};
+constexpr AbsoluteCText kProcNetTcpPath{"/proc/net/tcp"};
+constexpr AbsoluteCText kSysBlockPath{"/sys/block"};
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
-constexpr ::fixy::CText kVmstatPath{"/proc/vmstat"};
-constexpr ::fixy::CText kLoadavgPath{"/proc/loadavg"};
-constexpr ::fixy::CText kPressureCpuPath{"/proc/pressure/cpu"};
-constexpr ::fixy::CText kPressureMemoryPath{"/proc/pressure/memory"};
-constexpr ::fixy::CText kPressureIoPath{"/proc/pressure/io"};
+constexpr AbsoluteCText kVmstatPath{"/proc/vmstat"};
+constexpr AbsoluteCText kLoadavgPath{"/proc/loadavg"};
+constexpr AbsoluteCText kPressureCpuPath{"/proc/pressure/cpu"};
+constexpr AbsoluteCText kPressureMemoryPath{"/proc/pressure/memory"};
+constexpr AbsoluteCText kPressureIoPath{"/proc/pressure/io"};
 #endif
 
 // A block statistics file and a pressure file hold one or two short lines.
@@ -121,7 +123,7 @@ void skip_past(::fixy::TextView& text, char stop) noexcept { text = suffix(text,
 #endif
 
 // True when the file at path can be read now.
-[[nodiscard]] bool is_readable(::fixy::CText path) noexcept {
+[[nodiscard]] bool is_readable(AbsoluteCText path) noexcept {
     SmallText probe{};
     return ::foundation::os::read_file(path, probe).is_ok();
 }
@@ -144,9 +146,8 @@ ProcGauges ProcGauges::init(::fixy::InitLoadCtx const& init) noexcept {
     // /sys/block has no block device gauge.
     static_cast<void>(::foundation::os::for_each_entry(
         kSysBlockPath, [&gauges](::fixy::CText name) noexcept -> ::foundation::os::Visit {
-            BlockStatPath path{};
-            if (path.append(kSysBlockPath).is_err() || path.append('/').is_err() || path.append(name).is_err()
-                || path.append(::fixy::TextView{"/stat"}).is_err()) {
+            BlockStatPath path{"/sys/block/"};
+            if (path.append(name).is_err() || path.append(::fixy::TextView{"/stat"}).is_err()) {
                 return ::foundation::os::Visit::proceed;
             }
             if (!is_readable(path.c_text())) return ::foundation::os::Visit::proceed;
@@ -186,7 +187,7 @@ std::size_t ProcGauges::readable_count() const noexcept {
 }
 
 template <class Parse>
-uint64_t ProcGauges::parse_scratch_(::fixy::CText path, Parse parse) noexcept {
+uint64_t ProcGauges::parse_scratch_(::foundation::os::AbsoluteCText path, Parse parse) noexcept {
     auto [reading, scratch] =
         ::fixy::with_mut(std::move(scratch_), [path, &parse](ScratchText& text) noexcept -> uint64_t {
             if (::foundation::os::read_file(path, text).is_err() || text.size() == 0 || text.size() == SCRATCH_BYTES) {
@@ -414,7 +415,7 @@ ProcGauges::LoadAverages ProcGauges::read_loadavg_x100_() const noexcept {
     return averages;
 }
 
-uint64_t ProcGauges::read_pressure_avg10_x100_(bool is_source_readable, ::fixy::CText path,
+uint64_t ProcGauges::read_pressure_avg10_x100_(bool is_source_readable, ::foundation::os::AbsoluteCText path,
                                                ::fixy::TextView kind) const noexcept {
     if (!is_source_readable) return UNAVAILABLE;
     SmallText text{};

@@ -49,7 +49,7 @@
 //     call in the family.
 //
 //  6. The two durable mints carry a requires-clause of their own and do
-//     not rely on the one inside mint_file.  A constraint failure a
+//     not rely on the one inside mint_file_at.  A constraint failure a
 //     layer down is a hard error at the call site.
 
 #include <fixy/os/Path.h>
@@ -247,19 +247,6 @@ sync_data_(::foundation::os::OpenNumber descriptor) noexcept;
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync_all_(::foundation::os::OpenNumber descriptor) noexcept;
 
-// Renames from to to under directory, and replaces a file at to (renameat).
-// The kernel reads an absolute path and a ".." part with no limit, so only
-// commit_atomic, which takes the current directory and full paths, calls
-// this and the rename below.
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-rename_replacing_at_(int directory, char const* from, char const* to) noexcept;
-
-// Renames from to to under directory, and gives eexist when a file is at to
-// (renameat2 with RENAME_NOREPLACE).  A file system with no such rename gives
-// einval, and a kernel older than renameat2 gives enosys.
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-rename_no_replace_at_(int directory, char const* from, char const* to) noexcept;
-
 // Opens path beneath directory with the open flags of
 // foundation/os/OpenFlags.h, and gives the descriptor (openat2 with
 // RESOLVE_BENEATH and RESOLVE_NO_MAGICLINKS).  A path that leaves the
@@ -310,14 +297,6 @@ open_beneath_steps_(Step step) noexcept {
     }
     return descriptor;
 }
-
-// True when path names an entry under directory, and false when no entry has
-// the name (newfstatat with kAtSymlinkNoFollow).  A symbolic link is an
-// entry, and the call does not follow it.  The kernel reads an absolute path
-// and a ".." part with no limit, so only has_entry, which takes the current
-// directory and a full path, calls this.
-[[nodiscard]] ::foundation::core::Result<bool, ::foundation::os::Errno> has_entry_at_(int directory,
-                                                                                      char const* path) noexcept;
 
 // Final name
 //   unlinkat, mkdirat and renameat take no resolve flags.  So the door of
@@ -433,8 +412,8 @@ write_full_test_(::foundation::os::OpenNumber descriptor, void const* first, std
 
 // Gives the error of the rename fault of the calling thread when the fault is
 // due, and spends the fault, or gives Unit (the rename fault of a test).  Only
-// commit_atomic and commit_atomic_at for a context of the test source call
-// it, before their rename.
+// commit_atomic_at for a context of the test source calls it, before its
+// rename.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 take_rename_fault_() noexcept;
 
@@ -714,7 +693,7 @@ concept CtxFitsFileMint = ::fixy::atom_pack::CtxAdmitsAtomRow<Ctx, Atoms...> && 
                        && ::fixy::atom_pack::HasOneAtomOf<^^::fixy::atom::fs::mode, Atoms...>;
 
 // The open of a pack under a directory with the rights Held: the gate of
-// mint_file, and the rights of the open on the directory.
+// the pack (CtxFitsFileMint), and the rights of the open on the directory.
 template <typename Ctx, ::fixy::os::RightSet Held, typename... Atoms>
 concept CtxFitsFileMintAt =
     CtxFitsFileMint<Ctx, Atoms...> && ::fixy::os::HoldsRights<Held, detail::open_at_needs<Atoms...>()>;
@@ -758,43 +737,29 @@ concept CtxFitsDirectorySync = CtxFitsSync<Ctx, SyncOp> && std::is_same_v<SyncOp
 
 // atomicity::None is refused.  It renames nothing, so a success from it
 // would say that a commit was made when none was.  A caller that needs
-// no commit does not call commit_atomic.
+// no commit does not call commit_atomic_at.
 template <typename Ctx, typename Atomicity>
 concept CtxFitsCommitAtomic =
     CtxAdmitsFs<Ctx> && KnownAtomicity<Atomicity> && !std::is_same_v<Atomicity, atomicity::None>;
 
-// Each call below that takes a sanitized path gives the kernel the CText of
-// its PathText, so the kernel reads each character and the zero after them.
-//
-// The Atoms pack precedes Ctx because every explicit template argument
-// fills the pack and Ctx deduces from the first function argument.
-//
-// Declared here and defined below FileDoor, because FileDoor names it as
-// a friend, and a friend must already have been declared.  The default
-// argument belongs to this declaration.
-template <typename... Atoms, eff::IsExecCtx Ctx>
-    requires CtxFitsFileMint<Ctx, Atoms...>
-[[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
-mint_file(Ctx const&, Path<tags::source::Sanitized> const& sanitized_path,
-          FileMode perms = FileMode::owner_read_write_others_read) noexcept;
-
-// Declared here and defined below FileDoor for the same reason.
-template <eff::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
-open_directory(Ctx const&, Path<tags::source::Sanitized> const& dir) noexcept;
-
 // The directory at an absolute path: the one door from a path of the process
 // tree to a directory handle.  The path is absolute by type, so the open reads
-// no current directory.  Each other open goes under the handle that it gives.
-// Declared here and defined below FileDoor for the same reason.
+// no current directory.  Each other open goes under the handle that it gives,
+// with the calls under a directory below.  The kernel reads the CText of the
+// path, each character and the zero after them.
+//
+// Declared here and defined below FileDoor, because FileDoor names it as a
+// friend, and a friend must already have been declared.
 template <eff::IsExecCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
 [[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
 open_root_directory(Ctx const&, AbsolutePath const& root) noexcept;
 
 // The opens of a path under a directory (the calls under a directory below),
-// declared here and defined below FileDoor for the same reason.
+// declared here and defined below FileDoor for the same reason.  The Atoms
+// pack precedes Ctx because every explicit template argument fills the pack
+// and Ctx deduces from the first function argument.  The default argument
+// belongs to this declaration.
 template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsFileMintAt<Ctx, Rights, Atoms...>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
@@ -820,13 +785,8 @@ template <eff::IsExecCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<SealedMemory>, ::foundation::os::Errno>
 mint_sealed_memory(Ctx const&, FileOffset length) noexcept;
 
-// The opens of a character device (below), declared here and defined below
+// The open of a character device (below), declared here and defined below
 // FileDoor for the same reason.
-template <DeviceAccess Access, eff::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] inline ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
-mint_character_device(Ctx const&, Path<tags::source::Sanitized> const& sanitized_path) noexcept;
-
 template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::lookup>
 [[nodiscard]] inline ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
@@ -834,9 +794,9 @@ mint_character_device_at(Ctx const&, DirectoryRef<Rights> dir, ::foundation::cor
 
 // The door to the open of a path and to a new memory file.  No object of it
 // exists.  Its members are private, and its friends are the gated mints that
-// open a path, mint_file, open_directory, mint_file_at, open_directory_at,
-// mint_temporary_file_at, mint_character_device and mint_character_device_at,
-// and the mint of sealed memory.  A Handle befriends this class, so a handle
+// open a path, open_root_directory, mint_file_at, open_directory_at,
+// mint_temporary_file_at and mint_character_device_at, and the mint of
+// sealed memory.  A Handle befriends this class, so a handle
 // over a path or over sealed memory comes only from one of those mints, after
 // their gates.
 //
@@ -848,16 +808,6 @@ mint_character_device_at(Ctx const&, DirectoryRef<Rights> dir, ::foundation::cor
 // The trailing return types are necessary: fixy/os/CpuPinned.h gives the
 // parse reason.
 class FileDoor final : ::foundation::NoObject<FileDoor> {
-    template <typename... FriendAtoms, eff::IsExecCtx FriendCtx>
-        requires CtxFitsFileMint<FriendCtx, FriendAtoms...>
-    friend auto mint_file(FriendCtx const&, Path<tags::source::Sanitized> const&, FileMode) noexcept
-        -> ::foundation::core::Result<Linear<FileOf<FriendAtoms...>>, ::foundation::os::Errno>;
-
-    template <eff::IsExecCtx FriendCtx>
-        requires ::fixy::fs::CtxAdmitsFs<FriendCtx>
-    friend auto open_directory(FriendCtx const&, Path<tags::source::Sanitized> const&) noexcept
-        -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
-
     template <eff::IsExecCtx FriendCtx>
         requires ::fixy::fs::CtxAdmitsFs<FriendCtx>
     friend auto open_root_directory(FriendCtx const&, AbsolutePath const&) noexcept
@@ -882,11 +832,6 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
         requires ::fixy::fs::CtxAdmitsFs<FriendCtx>
     friend auto mint_sealed_memory(FriendCtx const&, FileOffset) noexcept
         -> ::foundation::core::Result<Linear<SealedMemory>, ::foundation::os::Errno>;
-
-    template <DeviceAccess FriendAccess, eff::IsExecCtx FriendCtx>
-        requires ::fixy::fs::CtxAdmitsFs<FriendCtx>
-    friend auto mint_character_device(FriendCtx const&, Path<tags::source::Sanitized> const&) noexcept
-        -> ::foundation::core::Result<Linear<CharacterDevice<FriendAccess>>, ::foundation::os::Errno>;
 
     template <DeviceAccess FriendAccess, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
         requires CtxFitsHandleCall<FriendCtx, FriendRights, ::fixy::os::RightSet::lookup>
@@ -943,15 +888,6 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
         }
     }
 
-    // Opens path with Flags and gives the file Owned.  The open reads perms
-    // only when Flags holds O_CREAT and ignores it otherwise, so it is passed
-    // in each case.
-    template <class Owned, int Flags>
-    [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
-    open_file_(const char* path, FileMode perms) noexcept {
-        return own_file_<Owned, Flags>(detail::open_descriptor_(path, Flags, std::to_underlying(perms)));
-    }
-
     // The descriptor is what a later fsync flushes the entry through.
     [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
     open_directory_(const char* dir_path) noexcept {
@@ -959,7 +895,8 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     }
 
     // Opens path beneath the directory of the descriptor directory with Flags
-    // and gives the file Owned.
+    // and gives the file Owned.  The open reads perms only when Flags holds
+    // O_CREAT and ignores it otherwise, so it is passed in each case.
     template <class Owned, int Flags>
     [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
     open_file_at_(int directory, const char* path, FileMode perms) noexcept {
@@ -971,14 +908,7 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
         return detail::open_beneath_(directory, path, directory_flags_, 0);
     }
 
-    // The opens of a character device of the access Access.
-    template <DeviceAccess Access>
-    [[nodiscard]] static ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
-    open_device_(const char* path) noexcept {
-        return own_linear_<CharacterDevice<Access>>(
-            detail::open_descriptor_(path, detail::device_open_flags<Access>(), 0));
-    }
-
+    // The open of a character device of the access Access.
     template <DeviceAccess Access>
     [[nodiscard]] static ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
     open_device_at_(int directory, const char* path) noexcept {
@@ -986,15 +916,6 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
         return own_linear_<CharacterDevice<Access>>(detail::open_beneath_(directory, path, flags, 0));
     }
 };
-
-template <typename... Atoms, eff::IsExecCtx Ctx>
-    requires CtxFitsFileMint<Ctx, Atoms...>
-[[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
-mint_file(Ctx const&, Path<tags::source::Sanitized> const& sanitized_path, FileMode perms) noexcept {
-    constexpr int flags = detail::fold_open_flags<Atoms...>();
-    return FileDoor::open_file_<FileOf<Atoms...>, flags>(
-        ::foundation::core::detail::c_text_first_(sanitized_path.value().c_text()), perms);
-}
 
 // Fdatasync or Fsync of a file.  The gate refuses FsyncParentDir, which
 // takes a directory, and a file with no sync right.  The door gives EBADF for
@@ -1018,39 +939,6 @@ template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 sync(Ctx const&, DirectoryRef<Rights> dir) noexcept {
     CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
     return detail::sync_all_(directory);
-}
-
-// Rename uses renameat, where the last writer wins.  RenameAt2NoReplace
-// uses renameat2(RENAME_NOREPLACE), which fails with EEXIST when the
-// target exists instead of overwriting it.  A filesystem without that
-// flag reports EINVAL, and that is passed through rather than replaced
-// by a plain rename: the caller chose the no-replace semantics, and a
-// silent fallback would be a commit that overwrote what it promised not
-// to.  The gate refuses None.  A context of the test source takes the
-// rename fault of its thread first (the rename fault of a test).
-//
-// Not a mint: this renames existing paths and synthesizes nothing.
-template <typename Atomicity, eff::IsExecCtx Ctx>
-    requires CtxFitsCommitAtomic<Ctx, Atomicity>
-[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-commit_atomic(Ctx const&, Path<tags::source::Sanitized> const& tmp,
-              Path<tags::source::Sanitized> const& target) noexcept {
-    if constexpr (CtxHasTestSource<Ctx>) {
-        CRUCIBLE_TRY(_, detail::take_rename_fault_());
-    }
-    constexpr int here = ::foundation::os::kAtCurrentDirectory;
-    char const* const source = ::foundation::core::detail::c_text_first_(tmp.value().c_text());
-    char const* const destination = ::foundation::core::detail::c_text_first_(target.value().c_text());
-    return std::is_same_v<Atomicity, atomicity::Rename> ? detail::rename_replacing_at_(here, source, destination)
-                                                        : detail::rename_no_replace_at_(here, source, destination);
-}
-
-template <eff::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
-open_directory(Ctx const&, Path<tags::source::Sanitized> const& dir) noexcept {
-    return FileDoor::own_<DirectoryHandle>(
-        FileDoor::open_directory_(::foundation::core::detail::c_text_first_(dir.value().c_text())));
 }
 
 template <eff::IsExecCtx Ctx>
@@ -1092,8 +980,8 @@ open_root_directory(Ctx const&, AbsolutePath const& root) noexcept {
 //   must not reach it.  Each call reads the descriptor of the borrow one
 //   time, so no close between two reads gives the kernel -1.
 
-// Opens path under dir with the mode and the flags of Atoms, as mint_file
-// does.  The kernel reads perms only for a mode that creates the file.  A path
+// Opens path under dir with the mode and the flags of Atoms.  The kernel reads
+// perms only for a mode that creates the file.  A path
 // that names no regular file gives eftype, or eisdir for a directory and a mode
 // that creates.
 template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
@@ -1166,22 +1054,14 @@ mint_sealed_memory(Ctx const&, FileOffset length) noexcept {
 }
 
 // Character device
-//   mint_character_device opens the device node at a sanitized path, and
-//   mint_character_device_at opens one beneath a directory.  The template
+//   mint_character_device_at opens the device node at a path beneath a
+//   directory, such as "null" under the root directory "/dev".  The template
 //   argument gives the access, and the handle holds the read and the write
 //   rights of the access and no other right.  So read_full and write_full take
 //   the device, and no door of a file, no sync and no map takes it.  A path
 //   that names no character device gives eftype.  No open makes a node, and no
 //   terminal becomes the controlling terminal of the process.  The open runs
 //   the driver of the node and can wait for the device.
-
-// Opens the character device at sanitized_path.
-template <DeviceAccess Access, eff::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] inline ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
-mint_character_device(Ctx const&, Path<tags::source::Sanitized> const& sanitized_path) noexcept {
-    return FileDoor::open_device_<Access>(::foundation::core::detail::c_text_first_(sanitized_path.value().c_text()));
-}
 
 // Opens the character device at path under dir (the calls under a directory).
 template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
@@ -1203,9 +1083,15 @@ concept CtxFitsCommitAtomicAt =
     CtxFitsCommitAtomic<Ctx, Atomicity>
     && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::create | ::fixy::os::RightSet::remove>;
 
-// Renames from to to, the two under dir, with the atomicity of
-// commit_atomic.  A context of the test source takes the rename fault of its
-// thread before the rename (the rename fault of a test).  Not a mint.
+// Renames from to to, the two under dir.  Rename uses renameat, where the
+// last writer wins.  RenameAt2NoReplace uses renameat2(RENAME_NOREPLACE),
+// which fails with EEXIST when the target exists instead of overwriting it.
+// A filesystem without that flag reports EINVAL, and that is passed through
+// rather than replaced by a plain rename: the caller chose the no-replace
+// semantics, and a silent fallback would be a commit that overwrote what it
+// promised not to.  The gate refuses None.  A context of the test source
+// takes the rename fault of its thread before the rename (the rename fault
+// of a test).  Not a mint: this renames entries and synthesizes nothing.
 template <typename Atomicity, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsCommitAtomicAt<Ctx, Atomicity, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1259,19 +1145,6 @@ has_entry_at(Ctx const&, DirectoryRef<Rights> dir, ::foundation::core::CText pat
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
     return detail::has_entry_beneath_(directory, path);
-}
-
-// True when an entry is at path, and false when no entry is there.  The
-// kernel reads a relative path from the current directory.  The status read
-// judges each directory of the path with the effective ids and the
-// capabilities of the process, as an open does.  A symbolic link at the last
-// part of path is an entry, and the call does not follow it.
-template <eff::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] inline ::foundation::core::Result<bool, ::foundation::os::Errno>
-has_entry(Ctx const&, ::foundation::core::CText path) noexcept {
-    return detail::has_entry_at_(::foundation::os::kAtCurrentDirectory,
-                                 ::foundation::core::detail::c_text_first_(path));
 }
 
 // Tree removal
@@ -1532,7 +1405,7 @@ public:
     void ref() const&& = delete("the borrow of a temporary owner dangles at the end of the full expression");
 
     // The absolute path of the directory, for a door that takes a path.
-    [[nodiscard]] ::foundation::core::CText path() const& noexcept { return path_.c_text(); }
+    [[nodiscard]] ::foundation::os::AbsoluteCText path() const& noexcept { return path_.c_text(); }
     void path() const&& = delete("the path of a temporary owner dangles at the end of the full expression");
 
 private:
@@ -1557,7 +1430,7 @@ private:
     DirectoryHandle parent_{};
     DirectoryHandle directory_{};
     // The absolute path of the new directory, and its name under the parent.
-    ::foundation::os::PathText<kPathBytes> path_{};
+    ::foundation::os::AbsolutePathText<kPathBytes> path_{};
     TemporaryName name_{};
 };
 
@@ -1596,12 +1469,10 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
     using ::foundation::os::Errno;
     ::fixy::env::Switches const& switches = *::fixy::env::switches();
     ::foundation::core::TextView const host = detail::host_temporary_text_(switches);
-    CRUCIBLE_TRY(host_path,
-                 sanitize_path(mint_tagged<tags::source::External>(host)).map_err([](PathTraversalError) noexcept {
-                     return Errno::einval;
-                 }));
+    CRUCIBLE_TRY(host_path, sanitize_absolute_path(mint_tagged<tags::source::External>(host))
+                                .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
-    CRUCIBLE_TRY(parent, open_directory(ctx, host_path));
+    CRUCIBLE_TRY(parent, open_root_directory(ctx, host_path));
     ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
     TemporaryDirectory owner{};
     // The state of the tries: a name is made, a name is in use, or the make
@@ -1611,10 +1482,9 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
     for (std::size_t tried = 0; tried < kTemporaryDirectoryTries && !is_made && failure.is_none(); ++tried) {
         std::uint64_t const count = detail::temporary_directory_count.fetch_add_acq_rel(std::uint64_t{1});
         owner.name_ = detail::make_temporary_name_(space, process, TemporaryCount{count});
-        owner.path_ = ::foundation::os::PathText<kPathBytes>{};
+        owner.path_ = host_path.value();
         // The path comes before the make, so a path that does not fit makes no
         // directory.
-        CRUCIBLE_TRY(_, owner.path_.append(host));
         CRUCIBLE_TRY(_, owner.path_.append('/'));
         CRUCIBLE_TRY(_, owner.path_.append(owner.name_.c_text()));
         make_directory_at(ctx, parent.ref(), owner.name_.c_text(), FileMode::owner_all)
@@ -1724,10 +1594,11 @@ template <eff::IsExecCtx Ctx>
 sweep_temporary_directories(Ctx const& ctx) noexcept {
     using ::foundation::os::Errno;
     ::fixy::env::Switches const& switches = *::fixy::env::switches();
-    CRUCIBLE_TRY(host_path, sanitize_path(mint_tagged<tags::source::External>(detail::host_temporary_text_(switches)))
-                                .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
+    CRUCIBLE_TRY(host_path,
+                 sanitize_absolute_path(mint_tagged<tags::source::External>(detail::host_temporary_text_(switches)))
+                     .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
-    CRUCIBLE_TRY(host, open_directory(ctx, host_path));
+    CRUCIBLE_TRY(host, open_root_directory(ctx, host_path));
     detail::SweepCaller const caller{.space = space, .user = ::fixy::process::current_user(ctx)};
     int const listed = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);
     SweepReport report{};
@@ -1795,6 +1666,18 @@ template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_file_size(Ctx const&, FileRef<Rights> file, FileOffset length) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
+    return detail::set_size_(descriptor, length.raw());
+}
+
+// Sets the size of sealed memory to length bytes.  The seal of the shrink
+// lives on the memory, so the kernel refuses a decrease with eperm through
+// each descriptor, this one too.  An increase adds zero bytes.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+set_file_size(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::SealedMemory, Rights> memory,
+              FileOffset length) noexcept {
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(memory));
     return detail::set_size_(descriptor, length.raw());
 }
 
@@ -1922,13 +1805,13 @@ private:
 //   can test the path of a failed rename: the error of a file system with no
 //   RENAME_NOREPLACE, a full disk, or an error of the device.
 //   RenameFaultScope::arm(test, failure) starts the fault on the calling
-//   thread.  The next rename of commit_atomic or commit_atomic_at gives the
+//   thread.  The next rename of commit_atomic_at gives the
 //   errno of failure and makes no system call, and the fault is then spent, so
 //   a rename after it runs as before.  The end of the scope ends a fault that
 //   no rename spent.
 //
 //   Only a context of the test source reaches the fault (CtxHasTestSource), as
-//   for the write fault of a test: the two rename doors read the fault only
+//   for the write fault of a test: the rename door reads the fault only
 //   for such a context, under if constexpr.  The arm takes a context that owns
 //   Test.  A thread holds one rename fault at a time, and a second arm while a
 //   scope lives ends the process.  The scope does not copy or move.  The
@@ -2079,11 +1962,6 @@ concept CtxFitsReplaceAt =
     ReplaceCommit<Commit> && CtxFitsFileMintAt<Ctx, Held, ::fixy::atom::fs::mode<open_mode::WriteExclusive>>
     && CtxFitsCommitAtomicAt<Ctx, Commit, Held> && CtxFitsDirectorySync<Ctx, sync_op::FsyncParentDir, Held>;
 
-// The gate of a replace of a path: a replace that replaces, under the
-// directory of the path.
-template <typename Ctx>
-concept CtxFitsReplace = CtxFitsReplaceAt<Ctx, atomicity::Rename, directory_rights>;
-
 // The result of a durable replace with the commit Commit: Unit for Rename,
 // and the ReplaceOutcome for RenameAt2NoReplace.
 template <ReplaceCommit Commit>
@@ -2205,41 +2083,46 @@ template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
         ctx, dir, name, [&ctx, text](auto file) noexcept { return write_full(ctx, file, text); }));
 }
 
-// Puts bytes in place of the file at path (the durable replace).  The parts of
-// a sanitized path hold no ".." part and no zero, so the directory part passes
-// the check of sanitize_path.
-template <eff::IsExecCtx Ctx>
-    requires CtxFitsReplace<Ctx>
-[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-replace_file(Ctx const& ctx, Path<tags::source::Sanitized> const& path,
-             ::foundation::core::View<std::byte const> bytes) noexcept {
+// The directory part and the final name of an absolute path.  A door that
+// takes the path of a file opens the root directory of parent, and then the
+// door under that directory takes name.
+struct FinalPath {
+    AbsolutePath parent;
+    ::foundation::os::PathText<kPathBytes> name{};
+};
+
+// The split of path (the final name).  A path whose final part is "." or ".."
+// or that ends at its root names no file, and gives eisdir.  The parts of an
+// absolute path hold no ".." part and no zero, so each part passes the checks
+// again, and einval only states the result of a defect.  Complexity: linear in
+// the size of the path.
+[[nodiscard]] inline ::foundation::core::Result<FinalPath, ::foundation::os::Errno>
+split_final_path(AbsolutePath const& path) noexcept {
     namespace core = ::foundation::core;
+    using ::foundation::os::Errno;
     core::TextView const text = path.value().c_text().view();
     detail::FinalSplit const split = detail::split_final_name_(text);
-    if (split.is_whole) return core::err(::foundation::os::Errno::eisdir);
-    core::TextView const parent = split.parent.size() == 0 ? core::TextView{"."} : split.parent;
+    if (split.is_whole) return core::err(Errno::eisdir);
     ::foundation::os::PathText<kPathBytes> name{};
-    name.append(text.window(split.final_at, text.size() - split.final_at).expect("the final name is in the path"))
-        .expect("a part of a path fits a path");
-    CRUCIBLE_TRY(directory,
-                 open_directory(ctx, sanitize_path(mint_tagged<tags::source::External>(parent))
-                                         .expect("the directory part of a sanitized path passes the check")));
-    return replace_file_at<atomicity::Rename>(ctx, directory.ref(), name.c_text(), bytes);
+    CRUCIBLE_TRY(_, name.append(text.suffix_after(split.final_at)));
+    CRUCIBLE_TRY(parent, sanitize_absolute_path(mint_tagged<tags::source::External>(split.parent))
+                             .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
+    return FinalPath{.parent = std::move(parent), .name = name};
 }
 
-// The durable and atomic_write atoms only declare intent.  The mint
-// opens the file.  The caller still calls sync<Fsync> after writing and
-// then commit_atomic<Rename> to move the result into place.
-template <eff::IsExecCtx Ctx>
-    requires CtxFitsFileMint<Ctx, ::fixy::atom::fs::mode<open_mode::WriteTruncate>,
-                             ::fixy::atom::fs::durable<sync_op::Fsync>,
-                             ::fixy::atom::fs::atomic_write<atomicity::Rename>>
+// The durable and atomic_write atoms only declare intent.  The mint opens the
+// file name under dir.  The caller still calls sync<Fsync> after writing and
+// then commit_atomic_at<Rename> to move the result into place.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsFileMintAt<Ctx, Rights, ::fixy::atom::fs::mode<open_mode::WriteTruncate>,
+                               ::fixy::atom::fs::durable<sync_op::Fsync>,
+                               ::fixy::atom::fs::atomic_write<atomicity::Rename>>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<::fixy::atom::fs::mode<open_mode::WriteTruncate>>>,
                                                 ::foundation::os::Errno>
-mint_durable_truncate_file(Ctx const& ctx, Path<tags::source::Sanitized> const& path,
-                           FileMode perms = FileMode::owner_read_write_others_read) noexcept {
-    return mint_file<::fixy::atom::fs::mode<open_mode::WriteTruncate>, ::fixy::atom::fs::durable<sync_op::Fsync>,
-                     ::fixy::atom::fs::atomic_write<atomicity::Rename>>(ctx, path, perms);
+mint_durable_truncate_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                              FileMode perms = FileMode::owner_read_write_others_read) noexcept {
+    return mint_file_at<::fixy::atom::fs::mode<open_mode::WriteTruncate>, ::fixy::atom::fs::durable<sync_op::Fsync>,
+                        ::fixy::atom::fs::atomic_write<atomicity::Rename>>(ctx, dir, name, perms);
 }
 
 // O_DSYNC makes each write(2) return only once the data is on stable
@@ -2248,16 +2131,17 @@ mint_durable_truncate_file(Ctx const& ctx, Path<tags::source::Sanitized> const& 
 // the metadata.
 //
 // There is no atomic_write atom.  An append-only file has no
-// tmp-to-target rename phase.  The file is the target.
-template <eff::IsExecCtx Ctx>
-    requires CtxFitsFileMint<Ctx, ::fixy::atom::fs::mode<open_mode::WriteAppend>,
-                             ::fixy::atom::fs::durable<sync_op::Fdatasync>, ::fixy::atom::fs::with_flag<flag::DataSync>>
+// tmp-to-target rename phase.  The file name under dir is the target.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsFileMintAt<Ctx, Rights, ::fixy::atom::fs::mode<open_mode::WriteAppend>,
+                               ::fixy::atom::fs::durable<sync_op::Fdatasync>,
+                               ::fixy::atom::fs::with_flag<flag::DataSync>>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<::fixy::atom::fs::mode<open_mode::WriteAppend>>>,
                                                 ::foundation::os::Errno>
-mint_durable_append_file(Ctx const& ctx, Path<tags::source::Sanitized> const& path,
-                         FileMode perms = FileMode::owner_read_write_others_read) noexcept {
-    return mint_file<::fixy::atom::fs::mode<open_mode::WriteAppend>, ::fixy::atom::fs::durable<sync_op::Fdatasync>,
-                     ::fixy::atom::fs::with_flag<flag::DataSync>>(ctx, path, perms);
+mint_durable_append_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                            FileMode perms = FileMode::owner_read_write_others_read) noexcept {
+    return mint_file_at<::fixy::atom::fs::mode<open_mode::WriteAppend>, ::fixy::atom::fs::durable<sync_op::Fdatasync>,
+                        ::fixy::atom::fs::with_flag<flag::DataSync>>(ctx, dir, name, perms);
 }
 
 }  // namespace fixy::fs

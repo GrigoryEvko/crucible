@@ -1,4 +1,4 @@
-// mint_file_at takes the atom pack of mint_file, and the gate asks for
+// mint_file_at takes an atom pack, and the gate asks for
 // exactly one mode atom.  An empty pack names no mode, so the open would
 // have no access mode, and the requires-clause refuses it.
 

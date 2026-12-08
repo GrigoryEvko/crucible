@@ -1442,6 +1442,16 @@
       "constructor": "(?<!~)\\bOrderedAppendOnly\\("
     },
     {
+      "name": "neg_witness_os_absolutectext_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bAbsoluteCText\\("
+    },
+    {
+      "name": "neg_witness_os_absolutepathtext_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bAbsolutePathText\\("
+    },
+    {
       "name": "neg_witness_os_args_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bArgs\\("
@@ -2029,6 +2039,14 @@
     {
       "type": "foundation::os::OpenNumber",
       "header": "foundation/os/Errno.h"
+    },
+    {
+      "type": "foundation::os::AbsoluteCText",
+      "header": "foundation/os/PathText.h"
+    },
+    {
+      "type": "foundation::os::AbsolutePathText<8>",
+      "header": "foundation/os/PathText.h"
     },
     {
       "type": "foundation::os::GuardedRegion",

@@ -148,13 +148,13 @@ inline void run_trace_file(::fixy::View<std::byte const> bytes) noexcept {
 
     // The scratch path is absolute and holds no ".." component.
     ::foundation::os::PathText<::fixy::kPathBytes> input{};
-    if (input.append(scratch_dir().path()).is_err() || input.append(::fixy::TextView{"/input.crtrace"}).is_err())
+    if (input.append(scratch_dir().path().c_text()).is_err()
+        || input.append(::fixy::TextView{"/input.crtrace"}).is_err())
         return;
     auto sanitized_path =
-        ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(input.c_text().view()));
+        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(input.c_text().view()));
     if (sanitized_path.is_err()) return;
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path =
-        std::move(sanitized_path).expect("the scratch path passes the check");
+    const ::fixy::AbsolutePath path = std::move(sanitized_path).expect("the scratch path passes the check");
     // The descriptor closes in the write, before the load.
     if (!write_scratch_file("input.crtrace", image)) return;
     // The load registers the names of the trace into the global table, each

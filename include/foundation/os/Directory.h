@@ -3,7 +3,8 @@
 // The door of a directory listing: open one directory, give the name of each
 // entry to a visitor in the order of the kernel, and close the directory.
 //
-// for_each_entry opens the path with O_DIRECTORY, reads the entries with
+// for_each_entry opens the absolute path with O_DIRECTORY, so it reads no
+// current directory.  It reads the entries with
 // getdents64 into a buffer on the stack of the door, and closes the
 // descriptor on each path out of the door.  It gives each name other than
 // "." and ".." to the visitor as a CText, because the kernel writes each
@@ -29,6 +30,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PathText.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -51,7 +53,7 @@ struct EntryVisit {
 };
 
 // The door of the listing (Directory.cpp).
-[[nodiscard]] core::Result<core::Unit, Errno> list_directory_(core::CText path, EntryVisit visit) noexcept;
+[[nodiscard]] core::Result<core::Unit, Errno> list_directory_(AbsoluteCText path, EntryVisit visit) noexcept;
 
 // The door of the listing of the open directory DESCRIPTOR (Directory.cpp).
 // It gives each entry from the offset of the descriptor to the end of the
@@ -87,7 +89,7 @@ template <class Visitor>
     requires(std::is_nothrow_invocable_r_v<Visit, Visitor&, core::CText>
              && !std::is_const_v<std::remove_reference_t<Visitor>>)
          && ::foundation::linear::HoldsNoLinearValue<Visitor> && core::StoresNoBorrowOutside<Visitor>
-[[nodiscard]] core::Result<core::Unit, Errno> for_each_entry(core::CText path, Visitor&& visit) noexcept {
+[[nodiscard]] core::Result<core::Unit, Errno> for_each_entry(AbsoluteCText path, Visitor&& visit) noexcept {
     ::foundation::linear::lend_kept(visit);
     return detail::list_directory_(path, detail::erase_visitor_(visit));
 }
@@ -96,13 +98,13 @@ template <class Visitor>
 // refusal gives its reason.
 template <class Visitor>
     requires std::is_invocable_r_v<Visit, Visitor&, core::CText> && (!::foundation::linear::HoldsNoLinearValue<Visitor>)
-void for_each_entry(core::CText path, Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void for_each_entry(AbsoluteCText path, Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A visitor that can store the name of an entry outside the listing binds to
 // this overload, so the refusal gives its reason.
 template <class Visitor>
     requires std::is_invocable_r_v<Visit, Visitor&, core::CText> && ::foundation::linear::HoldsNoLinearValue<Visitor>
               && (!core::StoresNoBorrowOutside<Visitor>)
-void for_each_entry(core::CText path, Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+void for_each_entry(AbsoluteCText path, Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::os

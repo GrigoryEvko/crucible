@@ -582,7 +582,7 @@ void print_ratios(fixy::TextView name, RowSet const& base, RowSet const& referen
 // count of pages of 4 KiB, or zero when the file does not read.
 [[nodiscard]] std::uint64_t resident_bytes() noexcept {
     core::FixedText<128> text{};
-    if (os::read_file(core::CText{"/proc/self/statm"}, text).is_err()) return 0;
+    if (os::read_file("/proc/self/statm", text).is_err()) return 0;
     core::TextView const all = text.view();
     std::size_t const space = core::find(all, ' ').value_or(all.size());
     if (space + 1 >= all.size()) return 0;

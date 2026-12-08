@@ -35,16 +35,15 @@ namespace {
 using IoBlockCtx =
     eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
-// Every path the surface takes is Path<Sanitized>, and the only way to
-// one is through the sanitizer: tag the text External, then launder it.
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+// The root door takes an AbsolutePath, and the only way to one from a text
+// is through the sanitizer: tag the text External, then launder it.
+[[nodiscard]] fixy::AbsolutePath absolute(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer of an absolute path");
 }
 
 using crucible::test::make_scratch_path;
 using crucible::test::ScratchPath;
-
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(ScratchPath const& path) { return sanitized(path.c_text().view()); }
 
 // The file of a mint, or an empty handle and the error number of the open.
 // The match gives the linear handle to its consumer on each path.
@@ -79,11 +78,13 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     }
 }
 
-// Reads a file back through a second descriptor of the file door, opened
-// for a read, so the write and the read meet at the byte level.
-[[nodiscard]] bool file_holds(ScratchPath const& path, const std::uint8_t (&expected)[kPayloadBytes]) {
+// Reads the file name under the scratch directory back through a second
+// descriptor of the file door, opened for a read, so the write and the read
+// meet at the byte level.
+[[nodiscard]] bool file_holds(fs::TemporaryDirectory const& scratch, fixy::CText name,
+                              const std::uint8_t (&expected)[kPayloadBytes]) {
     IoBlockCtx const ctx{eff::testing::test()};
-    Opened<ReadOnlyFile> in = opened_of(fs::mint_file<fs::read_only>(ctx, sanitized(path)));
+    Opened<ReadOnlyFile> in = opened_of(fs::mint_file_at<fs::read_only>(ctx, scratch.ref(), name));
     if (in.error_number != 0) return false;
     auto [read_count, readback] = fixy::build_fixed_array<std::byte, kPayloadBytes>(
         [&ctx, &in](auto run) noexcept { return fs::read_full(ctx, in.file.ref(), std::move(run)); });
@@ -98,12 +99,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     std::uint8_t pattern[kPayloadBytes];
     fill_pattern(pattern, 1);
 
-    const ScratchPath tmp = make_scratch_path(scratch, "plain.tmp");
-    const ScratchPath target = make_scratch_path(scratch, "plain");
-
-    Opened<fs::FileOf<WriteCreate>> opened = opened_of(fs::mint_file<WriteCreate>(ctx, sanitized(tmp)));
+    Opened<fs::FileOf<WriteCreate>> opened = opened_of(fs::mint_file_at<WriteCreate>(ctx, scratch.ref(), "plain.tmp"));
     if (opened.error_number != 0) {
-        std::fprintf(stderr, "mint_file WriteCreate failed (errno %d)\n", opened.error_number);
+        std::fprintf(stderr, "mint_file_at WriteCreate failed (errno %d)\n", opened.error_number);
         return 1;
     }
     if (!opened.file.is_open()) {
@@ -122,16 +120,16 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     // closed file into place.
     opened.file = fs::FileOf<WriteCreate>{};
 
-    if (auto committed = fs::commit_atomic<fs::atomicity::Rename>(ctx, sanitized(tmp), sanitized(target));
+    if (auto committed = fs::commit_atomic_at<fs::atomicity::Rename>(ctx, scratch.ref(), "plain.tmp", "plain");
         committed.is_err()) {
-        std::fprintf(stderr, "commit_atomic<Rename> failed (errno %d)\n", errno_of(committed));
+        std::fprintf(stderr, "commit_atomic_at<Rename> failed (errno %d)\n", errno_of(committed));
         return 1;
     }
-    if (!file_holds(target, pattern)) {
+    if (!file_holds(scratch, "plain", pattern)) {
         std::fprintf(stderr, "the committed file does not hold the bytes that were written\n");
         return 1;
     }
-    if (fs::has_entry(ctx, tmp.c_text()).value_or(true)) {
+    if (fs::has_entry_at(ctx, scratch.ref(), "plain.tmp").value_or(true)) {
         std::fprintf(stderr, "the temporary name still exists after the commit\n");
         return 1;
     }
@@ -143,15 +141,15 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 [[nodiscard]] int dirfd_opens_and_flushes_the_entry(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
 
-    auto opened_dir = fs::open_directory(ctx, sanitized(scratch.path().view()));
+    auto opened_dir = fs::open_root_directory(ctx, absolute(scratch.path().view()));
     if (opened_dir.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_dir));
         return 1;
     }
     fs::DirectoryHandle const dir = std::move(opened_dir).expect("the scratch directory opened");
     if (!dir.is_open()) {
-        fixy::report(fixy::Sink::Err, "a successful open_directory handed back a closed handle\n");
+        fixy::report(fixy::Sink::Err, "a successful open_root_directory handed back a closed handle\n");
         return 1;
     }
     if (auto flushed = fs::sync<fs::sync_op::FsyncParentDir>(ctx, dir.ref()); flushed.is_err()) {
@@ -161,13 +159,14 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 
     // A regular file is refused by O_DIRECTORY, so the door only opens
     // onto what the type claims.
-    auto not_a_dir = fs::open_directory(ctx, sanitized(make_scratch_path(scratch, "plain")));
+    ScratchPath const plain = make_scratch_path(scratch, "plain");
+    auto not_a_dir = fs::open_root_directory(ctx, absolute(plain.c_text().view()));
     if (not_a_dir.is_ok()) {
-        fixy::report(fixy::Sink::Err, "open_directory opened a regular file as a directory\n");
+        fixy::report(fixy::Sink::Err, "open_root_directory opened a regular file as a directory\n");
         return 1;
     }
     if (errno_of(not_a_dir) != ENOTDIR) {
-        fixy::report(fixy::Sink::Err, "open_directory on a file failed with errno {} rather than ENOTDIR\n",
+        fixy::report(fixy::Sink::Err, "open_root_directory on a file failed with errno {} rather than ENOTDIR\n",
                      errno_of(not_a_dir));
         return 1;
     }
@@ -181,11 +180,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     IoBlockCtx ctx{eff::testing::test()};
     std::uint8_t pattern[kPayloadBytes];
     fill_pattern(pattern, 4);
-    const ScratchPath path = make_scratch_path(scratch, "full");
-
-    Opened<fs::FileOf<WriteTruncate>> writer = opened_of(fs::mint_file<WriteTruncate>(ctx, sanitized(path)));
+    Opened<fs::FileOf<WriteTruncate>> writer = opened_of(fs::mint_file_at<WriteTruncate>(ctx, scratch.ref(), "full"));
     if (writer.error_number != 0) {
-        std::fprintf(stderr, "mint_file WriteTruncate failed (errno %d)\n", writer.error_number);
+        std::fprintf(stderr, "mint_file_at WriteTruncate failed (errno %d)\n", writer.error_number);
         return 1;
     }
     if (auto written = fs::write_full(ctx, writer.file.ref(), foundation::core::bytes(pattern)); written.is_err()) {
@@ -199,9 +196,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     }
     writer.file = fs::FileOf<WriteTruncate>{};
 
-    Opened<ReadOnlyFile> const reader = opened_of(fs::mint_file<fs::read_only>(ctx, sanitized(path)));
+    Opened<ReadOnlyFile> const reader = opened_of(fs::mint_file_at<fs::read_only>(ctx, scratch.ref(), "full"));
     if (reader.error_number != 0) {
-        std::fprintf(stderr, "mint_file ReadOnly failed (errno %d)\n", reader.error_number);
+        std::fprintf(stderr, "mint_file_at ReadOnly failed (errno %d)\n", reader.error_number);
         return 1;
     }
     auto readback = fixy::mint_keyed(fixy::fixed_array_owner<std::byte, kPayloadBytes * 2>);
@@ -250,9 +247,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     namespace core = foundation::core;
     using WriteAppend = fixy::atom::fs::mode<fs::open_mode::WriteAppend>;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_root = fs::open_directory(ctx, sanitized(scratch.path().view()));
+    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -267,7 +264,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     }
     Opened<ReadOnlyFile> const reader = opened_of(fs::mint_file_at<fs::read_only>(ctx, root, "positioned"));
     if (reader.error_number != 0) {
-        fixy::report(fixy::Sink::Err, "mint_file ReadOnly of the positioned file failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "mint_file_at ReadOnly of the positioned file failed (errno {})\n",
                      reader.error_number);
         return 1;
     }
@@ -335,7 +332,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 
     Opened<fs::FileOf<WriteAppend>> appender = opened_of(fs::mint_file_at<WriteAppend>(ctx, root, "positioned"));
     if (appender.error_number != 0) {
-        fixy::report(fixy::Sink::Err, "mint_file WriteAppend failed (errno {})\n", appender.error_number);
+        fixy::report(fixy::Sink::Err, "mint_file_at WriteAppend failed (errno {})\n", appender.error_number);
         return 1;
     }
     if (fs::set_file_size(ctx, appender.file.ref(), fs::FileOffset{5}).is_err()
@@ -388,9 +385,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     namespace core = foundation::core;
     using WriteExclusive = fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_root = fs::open_directory(ctx, sanitized(scratch.path().view()));
+    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -580,9 +577,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     IoBlockCtx ctx{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
 
-    auto opened_root = fs::open_directory(ctx, sanitized(scratch.path().view()));
+    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -682,9 +679,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 // and gives ELOOP.  The link is an entry of its directory.
 [[nodiscard]] int open_under_a_directory_refuses_a_symbolic_link() {
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_proc = fs::open_directory(ctx, sanitized("/proc"));
+    auto opened_proc = fs::open_root_directory(ctx, absolute("/proc"));
     if (opened_proc.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_directory on /proc failed (errno {})\n", errno_of(opened_proc));
+        fixy::report(fixy::Sink::Err, "open_root_directory on /proc failed (errno {})\n", errno_of(opened_proc));
         return 1;
     }
     fs::DirectoryHandle const proc_handle = std::move(opened_proc).expect("/proc opened");
@@ -721,9 +718,9 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     fixy::TestRunnerCtx const test{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
 
-    auto opened_root = fs::open_directory(ctx, sanitized(scratch.path().view()));
+    auto opened_root = fs::open_root_directory(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -761,22 +758,25 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     return 0;
 }
 
-// The entry check of a full path reads the path with no directory handle.
-// It sees an entry that exists, sees no entry for a name that no directory
-// holds, and gives the error of the kernel for a path that does not resolve.
-[[nodiscard]] int has_entry_reads_a_full_path() {
+// The entry check of a path under a root directory follows a symbolic link in
+// a middle part that stays under the root, such as "self" of /proc.  It sees
+// an entry that exists, sees no entry for a name that no directory holds, and
+// gives the error of the kernel for a path that does not resolve.
+[[nodiscard]] int has_entry_reads_a_path_under_a_root() {
     IoBlockCtx ctx{eff::testing::test()};
-    if (!fs::has_entry(ctx, "/proc/self/status").value_or(false)) {
-        fixy::report(fixy::Sink::Err, "has_entry did not see /proc/self/status\n");
+    fs::DirectoryHandle const proc_handle = fs::open_root_directory(ctx, absolute("/proc")).expect("/proc opened");
+    fs::DirectoryRef<fs::directory_rights> const proc = proc_handle.ref();
+    if (!fs::has_entry_at(ctx, proc, "self/status").value_or(false)) {
+        fixy::report(fixy::Sink::Err, "has_entry_at did not see /proc/self/status\n");
         return 1;
     }
-    if (fs::has_entry(ctx, "/proc/self/no-such-entry").value_or(true)) {
-        fixy::report(fixy::Sink::Err, "has_entry saw an entry that does not exist\n");
+    if (fs::has_entry_at(ctx, proc, "self/no-such-entry").value_or(true)) {
+        fixy::report(fixy::Sink::Err, "has_entry_at saw an entry that does not exist\n");
         return 1;
     }
-    if (fs::has_entry(ctx, "/proc/self/status/below-a-file").err().value_or(foundation::os::Errno{})
+    if (fs::has_entry_at(ctx, proc, "self/status/below-a-file").err().value_or(foundation::os::Errno{})
         != foundation::os::Errno::enotdir) {
-        fixy::report(fixy::Sink::Err, "has_entry under a file did not give ENOTDIR\n");
+        fixy::report(fixy::Sink::Err, "has_entry_at under a file did not give ENOTDIR\n");
         return 1;
     }
     return 0;
@@ -841,7 +841,7 @@ int main() {
     if (const int rc = calls_under_a_directory(scratch); rc != 0) return rc;
     if (const int rc = read_past_the_room_gives_enomem(scratch); rc != 0) return rc;
     if (const int rc = open_under_a_directory_refuses_a_symbolic_link(); rc != 0) return rc;
-    if (const int rc = has_entry_reads_a_full_path(); rc != 0) return rc;
+    if (const int rc = has_entry_reads_a_path_under_a_root(); rc != 0) return rc;
     if (const int rc = root_door_takes_only_an_absolute_path(); rc != 0) return rc;
     return 0;
 }

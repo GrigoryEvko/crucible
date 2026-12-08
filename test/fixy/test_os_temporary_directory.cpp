@@ -34,8 +34,9 @@ using WriteTruncate = ::fixy::atom::fs::mode<fs::open_mode::WriteTruncate>;
 // process id.
 constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+[[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer");
 }
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
@@ -87,8 +88,16 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
     return fixy::parse<std::uint64_t>(digits).ok();
 }
 
-// True when an entry is at the absolute path.
-[[nodiscard]] bool holds_path(fixy::CText path) { return fs::has_entry(kCtx, path).value_or(true); }
+// True when an entry is at the absolute path: the entry check of its final
+// name under the root directory of its directory part.
+[[nodiscard]] bool holds_path(fixy::CText path) {
+    fs::FinalPath const split = fs::split_final_path(sanitized(path.view())).expect("the path names a final entry");
+    return fs::open_root_directory(kCtx, split.parent)
+        .and_then([&split](fs::DirectoryHandle directory) noexcept {
+            return fs::has_entry_at(kCtx, directory.ref(), split.name.c_text());
+        })
+        .value_or(true);
+}
 
 // A new directory has the name of the door, and its owner can fill it.  The
 // end of the owner removes the files and the directories below it, and then
@@ -98,7 +107,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
     {
         fs::TemporaryDirectory const owner = make_owner();
         if (!owner.is_open() || count_of(owner).is_none()) return 1;
-        path.append(owner.path()).expect("the path of the owner fits a path");
+        path.append(owner.path().c_text()).expect("the path of the owner fits a path");
         if (!holds_path(path.c_text())) return 2;
         if (fs::make_directory_at(kCtx, owner.ref(), "inner").is_err()) return 3;
         bool const is_written = fs::mint_file_at<WriteTruncate>(kCtx, owner.ref(), "inner/file")
@@ -110,7 +119,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
                                         [](Errno) { return false; });
         if (!is_written) return 4;
         fs::DirectoryHandle const reopened =
-            fs::open_directory(kCtx, sanitized(path.c_text().view())).expect("the path of the owner opens");
+            fs::open_root_directory(kCtx, sanitized(path.c_text().view())).expect("the path of the owner opens");
         if (!fs::has_entry_at(kCtx, reopened.ref(), "inner/file").value_or(false)) return 5;
     }
     if (holds_path(path.c_text())) return 6;
@@ -134,7 +143,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
     taken.append_decimal(count + 1).expect("the name fits a path");
     Path const host_path = host_directory();
     fs::DirectoryHandle const host =
-        fs::open_directory(kCtx, sanitized(host_path.c_text().view())).expect("the host directory opens");
+        fs::open_root_directory(kCtx, sanitized(host_path.c_text().view())).expect("the host directory opens");
     Path name = name_without_count();
     name.append_decimal(count + 1).expect("the name fits");
     if (fs::make_directory_at(kCtx, host.ref(), name.c_text()).is_err()) return 21;
@@ -153,13 +162,13 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 [[nodiscard]] int check_moves_take_the_directory() {
     fs::TemporaryDirectory source = make_owner();
     Path first_path{};
-    first_path.append(source.path()).expect("the path of the owner fits a path");
+    first_path.append(source.path().c_text()).expect("the path of the owner fits a path");
     fs::TemporaryDirectory target = std::move(source);
     if (source.is_open() || !target.is_open()) return 31;
     if (!holds_path(first_path.c_text())) return 32;
     fs::TemporaryDirectory other = make_owner();
     Path second_path{};
-    second_path.append(other.path()).expect("the path of the owner fits a path");
+    second_path.append(other.path().c_text()).expect("the path of the owner fits a path");
     target = std::move(other);
     if (holds_path(first_path.c_text())) return 33;
     if (!holds_path(second_path.c_text()) || other.is_open()) return 34;

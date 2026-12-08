@@ -51,8 +51,9 @@ constexpr ::fixy::TextView kNewText{"the whole new file, which is longer than th
 // The text of the stop of the crash case.
 constexpr ::fixy::TextView kCrashText{"the write of the temporary file stops after half of the bytes"};
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+[[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer");
 }
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
@@ -275,27 +276,31 @@ template <::fixy::os::RightSet Rights>
     return 0;
 }
 
-// replace_file opens the directory part of its path, and a symbolic link at
-// the last part of that part opens as its target.  A path with no directory
-// part takes the current directory, and a path of a directory gives eisdir or
-// einval.
+// The durable replace of the file at an absolute path: the split of the path,
+// the root directory of its directory part, and the replace under it.
+[[nodiscard]] fixy::Result<fixy::Unit, Errno> replace_at_path(fixy::TextView text, fixy::View<std::byte const> bytes) {
+    using Replaced = fixy::Result<fixy::Unit, Errno>;
+    return fs::split_final_path(sanitized(text)).and_then([bytes](fs::FinalPath split) noexcept -> Replaced {
+        CRUCIBLE_TRY(directory, fs::open_root_directory(kCtx, split.parent));
+        return fs::replace_file_at<Rename>(kCtx, directory.ref(), split.name.c_text(), bytes);
+    });
+}
+
+// The directory part of a path keeps the slash after it, so a symbolic link at
+// the last part of that part opens as its target.  A path of a directory gives
+// eisdir or einval.
 [[nodiscard]] int check_replace_of_a_path() {
     Contents const bytes = contents_of(kOldText);
-    if (fs::replace_file(kCtx, sanitized("replace_fixture/link/file"), bytes.view()).is_err()) return 51;
+    if (replace_at_path(CRUCIBLE_REPLACE_FIXTURE "/link/file", bytes.view()).is_err()) return 51;
     fs::DirectoryHandle const target =
-        fs::open_directory(kCtx, sanitized("replace_fixture/target")).expect("the directory of the fixture opens");
+        fs::open_root_directory(kCtx, fixy::absolute_path(CRUCIBLE_REPLACE_FIXTURE "/target"))
+            .expect("the directory of the fixture opens");
     if (!holds_bytes(target.ref(), "file", bytes.view())) return 52;
     if (fs::unlink_at(kCtx, target.ref(), "file").is_err()) return 53;
-    if (fs::replace_file(kCtx, sanitized("replace-bare-file"), bytes.view()).is_err()) return 54;
-    fs::DirectoryHandle const here = fs::open_directory(kCtx, sanitized(".")).expect("the current directory opens");
-    if (!holds_bytes(here.ref(), "replace-bare-file", bytes.view())) return 55;
-    if (fs::unlink_at(kCtx, here.ref(), "replace-bare-file").is_err()) return 56;
-    if (!fs::replace_file(kCtx, sanitized("/"), bytes.view()).is_err_and([](Errno const& error) {
-            return error == Errno::eisdir;
-        })) {
+    if (!replace_at_path("/", bytes.view()).is_err_and([](Errno const& error) { return error == Errno::eisdir; })) {
         return 57;
     }
-    if (!fs::replace_file(kCtx, sanitized("replace_fixture/target/"), bytes.view()).is_err_and([](Errno const& error) {
+    if (!replace_at_path(CRUCIBLE_REPLACE_FIXTURE "/target/", bytes.view()).is_err_and([](Errno const& error) {
             return error == Errno::einval;
         })) {
         return 58;

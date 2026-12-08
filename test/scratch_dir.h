@@ -28,8 +28,8 @@
 
 namespace crucible::test {
 
-// The path of an entry under the scratch directory.
-using ScratchPath = ::foundation::os::PathText<::fixy::kPathBytes>;
+// The absolute path of an entry under the scratch directory.
+using ScratchPath = ::foundation::os::AbsolutePathText<::fixy::kPathBytes>;
 
 // The scratch directory of a test (the comment at the top of this file).  The
 // sweep removes only the trees of other processes, so its error makes no
@@ -47,8 +47,7 @@ make_scratch_directory(Ctx const& ctx) noexcept {
 // and the name.
 [[nodiscard]] inline ScratchPath make_scratch_path(::fixy::fs::TemporaryDirectory const& scratch,
                                                    ::fixy::TextView name) noexcept {
-    ScratchPath path{};
-    path.append(scratch.path()).expect("the path of the scratch directory fits a path");
+    ScratchPath path = ScratchPath::copy_of(scratch.path()).expect("the path of the scratch directory fits a path");
     path.append('/').expect("a path under the scratch directory fits a path");
     path.append(name).expect("a path under the scratch directory fits a path");
     return path;
@@ -62,26 +61,29 @@ make_scratch_directory(Ctx const& ctx) noexcept {
 // the variable cannot be set, and when the value before holds more characters
 // than a path.
 class ScopedCacheHome final {
+    // The value of XDG_CACHE_HOME before, which can be a relative path.
+    using EarlierValue = ::foundation::os::PathText<::fixy::kPathBytes>;
+
 public:
     template <::foundation::effects::IsExecCtx Ctx>
         requires ::fixy::fs::CtxFitsTemporaryDirectoryMint<Ctx>
     explicit ScopedCacheHome(Ctx const& ctx) noexcept
         : scratch_{make_scratch_directory(ctx).expect("the cache root makes its scratch directory")} {
         if (char const* const earlier = ::getenv("XDG_CACHE_HOME"); earlier != nullptr) {
-            ScratchPath value{};
+            EarlierValue value{};
             for (std::size_t index = 0; earlier[index] != '\0'; ++index) {
                 value.append(earlier[index]).expect("the value of XDG_CACHE_HOME before fits a path");
             }
-            earlier_ = ::fixy::Option<ScratchPath>::some(value);
+            earlier_ = ::fixy::Option<EarlierValue>::some(value);
         }
-        if (::setenv("XDG_CACHE_HOME", ::foundation::core::detail::c_text_first_(scratch_.path()), 1) != 0) {
+        if (::setenv("XDG_CACHE_HOME", ::foundation::core::detail::c_text_first_(scratch_.path().c_text()), 1) != 0) {
             ::fixy::fatal("the cache root sets XDG_CACHE_HOME");
         }
     }
 
     ~ScopedCacheHome() {
         earlier_.match(
-            [](ScratchPath const& value) noexcept {
+            [](EarlierValue const& value) noexcept {
                 static_cast<void>(
                     ::setenv("XDG_CACHE_HOME", ::foundation::core::detail::c_text_first_(value.c_text()), 1));
             },
@@ -92,14 +94,14 @@ public:
     ScopedCacheHome& operator=(ScopedCacheHome const&) = delete("one cache root has one owner");
 
     // The path of the scratch directory, the value of XDG_CACHE_HOME.
-    [[nodiscard]] ::fixy::CText path() const& noexcept { return scratch_.path(); }
+    [[nodiscard]] ::fixy::CText path() const& noexcept { return scratch_.path().c_text(); }
     void path() const&& = delete("the path of a temporary cache root dangles at the end of the full expression");
 
 private:
     ::fixy::fs::TemporaryDirectory scratch_{};
     // The value of XDG_CACHE_HOME before, or no value when the variable was
     // absent.
-    ::fixy::Option<ScratchPath> earlier_{};
+    ::fixy::Option<EarlierValue> earlier_{};
 };
 
 }  // namespace crucible::test

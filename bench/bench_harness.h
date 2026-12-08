@@ -776,9 +776,8 @@ private:
     if (!cpu.is_valid()) return crucible::warden::CpuSet{};
     for (std::uint64_t index = 0; index < kCacheIndexes; ++index) {
         const auto read = [&cpu, index](::fixy::TextView leaf, auto& text) noexcept {
-            ::foundation::os::PathText<96> path{};
-            const bool is_built = path.append(::fixy::TextView{"/sys/devices/system/cpu/cpu"}).is_ok()
-                               && path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
+            ::foundation::os::AbsolutePathText<96> path{"/sys/devices/system/cpu/cpu"};
+            const bool is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
                                && path.append(::fixy::TextView{"/cache/index"}).is_ok()
                                && path.append_decimal(index).is_ok() && path.append(leaf).is_ok();
             return is_built && ::foundation::os::read_file(path.c_text(), text).is_ok();
@@ -1259,7 +1258,8 @@ namespace detail {
 // The first line of a small file of procfs or sysfs, or no character when the
 // file does not read.  The text lives in the FixedText of the caller.
 template <std::size_t Capacity>
-[[nodiscard]] ::fixy::TextView read_first_line(::fixy::CText path, ::fixy::FixedText<Capacity>& text) noexcept {
+[[nodiscard]] ::fixy::TextView read_first_line(::foundation::os::AbsoluteCText path,
+                                               ::fixy::FixedText<Capacity>& text) noexcept {
     if (::foundation::os::read_file(path, text).is_err()) return ::fixy::TextView{};
     ::fixy::TextView const all = text.view();
     return crucible::warden::detail::text_prefix(all, ::fixy::find(all, '\n').value_or(all.size()));
@@ -1364,7 +1364,7 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 
 // The run delay and the arrivals of the schedstat file of procfs at path, or
 // none when the file does not read.  The thread id of the result is zero.
-[[nodiscard]] inline ::fixy::Option<ThreadDelay> read_schedstat(::fixy::CText path) noexcept {
+[[nodiscard]] inline ::fixy::Option<ThreadDelay> read_schedstat(::foundation::os::AbsoluteCText path) noexcept {
     ::fixy::FixedText<128> text{};
     if (::foundation::os::read_file(path, text).is_err()) return ::fixy::none;
     return schedstat_of_text(text.view());
@@ -1383,9 +1383,8 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 // read of sysfs.
 [[nodiscard]] inline std::uint64_t read_cpu_freq_hz(CpuId cpu) noexcept {
     if (!cpu.is_valid()) return 0;
-    ::foundation::os::PathText<96> path{};
-    const bool is_built = path.append(::fixy::TextView{"/sys/devices/system/cpu/cpu"}).is_ok()
-                       && path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
+    ::foundation::os::AbsolutePathText<96> path{"/sys/devices/system/cpu/cpu"};
+    const bool is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
                        && path.append(::fixy::TextView{"/cpufreq/scaling_cur_freq"}).is_ok();
     ::fixy::FixedText<32> text{};
     if (!is_built || ::foundation::os::read_file(path.c_text(), text).is_err()) return 0;
@@ -1397,9 +1396,8 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 inline void read_thread_delays(::fixy::FixedList<ThreadDelay, kPauseThreads>& delays) noexcept {
     static_cast<void>(::foundation::os::for_each_entry("/proc/self/task", [&delays](::fixy::CText name) noexcept {
         ::fixy::Option<std::uint64_t> tid = leading_number(name.view());
-        ::foundation::os::PathText<64> path{};
-        const bool is_built = path.append(::fixy::CText{"/proc/self/task/"}).is_ok() && path.append(name).is_ok()
-                           && path.append(::fixy::CText{"/schedstat"}).is_ok();
+        ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
+        const bool is_built = path.append(name).is_ok() && path.append(::fixy::CText{"/schedstat"}).is_ok();
         if (tid.is_none() || !is_built) return ::foundation::os::Visit::proceed;
         ::fixy::Option<ThreadDelay> found = read_schedstat(path.c_text());
         if (found.is_none()) return ::foundation::os::Visit::proceed;
@@ -1441,15 +1439,18 @@ struct PauseFiles {
     ProcFile schedstat{};
 };
 
-// Opens the file of procfs at path for a read, or gives an empty handle when
-// the path or the open fails.
-[[nodiscard]] inline ProcFile open_proc_file(::fixy::TextView path) noexcept {
+// Opens the file of procfs at the absolute path for a read, under the root
+// directory of its directory part, or gives an empty handle when the path or
+// an open fails.  The directory part keeps the slash after it, so a link such
+// as /proc/thread-self opens as its target.
+[[nodiscard]] inline ProcFile open_proc_file(::fixy::AbsolutePath const& path) noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    ::fixy::Result<::fixy::Path<::fixy::tags::source::Sanitized>, ::fixy::PathTraversalError> sanitized =
-        ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(path));
-    if (sanitized.is_err()) return ProcFile{};
-    return ::fixy::fs::mint_file<::fixy::fs::read_only>(startup,
-                                                        std::move(sanitized).expect("the test above found the path"))
+    using Minted = ::fixy::Result<::fixy::Linear<ProcFile>, ::foundation::os::Errno>;
+    return ::fixy::fs::split_final_path(path)
+        .and_then([&startup](::fixy::fs::FinalPath split) noexcept -> Minted {
+            CRUCIBLE_TRY(directory, ::fixy::fs::open_root_directory(startup, split.parent));
+            return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(startup, directory.ref(), split.name.c_text());
+        })
         .match([](::fixy::Linear<ProcFile> opened) noexcept -> ProcFile { return std::move(opened).consume(); },
                [](::foundation::os::Errno) noexcept -> ProcFile { return ProcFile{}; });
 }
@@ -1458,8 +1459,8 @@ struct PauseFiles {
 // of the pause check.  The calling thread is the measuring thread, because
 // /proc/thread-self names the thread that opens it.
 [[nodiscard, gnu::noinline]] inline PauseFiles open_pause_files() noexcept {
-    return PauseFiles{.status = open_proc_file("/proc/thread-self/status"),
-                      .schedstat = open_proc_file("/proc/thread-self/schedstat")};
+    return PauseFiles{.status = open_proc_file(::fixy::absolute_path("/proc/thread-self/status")),
+                      .schedstat = open_proc_file(::fixy::absolute_path("/proc/thread-self/schedstat"))};
 }
 
 // Reads a file of procfs that the caller holds open again, from its start,
@@ -1612,9 +1613,8 @@ lost_between(::fixy::Side<side::ReadingBefore, WindowClock> const& before,
     ::fixy::report(Sink::Out, "     └─ threads of {} (cpu, involuntary switches):", label);
     static_cast<void>(::foundation::os::for_each_entry("/proc/self/task", [](::fixy::CText name) noexcept {
         const auto read = [&name](::fixy::CText leaf, auto& text) noexcept {
-            ::foundation::os::PathText<64> path{};
-            const bool is_built = path.append(::fixy::CText{"/proc/self/task/"}).is_ok() && path.append(name).is_ok()
-                               && path.append(leaf).is_ok();
+            ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
+            const bool is_built = path.append(name).is_ok() && path.append(leaf).is_ok();
             return is_built && ::foundation::os::read_file(path.c_text(), text).is_ok();
         };
         ::fixy::FixedText<1024> stat{};

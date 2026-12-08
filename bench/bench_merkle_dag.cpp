@@ -531,8 +531,10 @@ int run_bench(::fixy::os::Args const& arguments) {
         const ::fixy::CText path = arguments.get(position).expect("a position below the count holds an argument");
         bench::add_report(reports, [path_view = path.view()] {
             auto test = ::foundation::effects::testing::test();
-            // A path that fails the path check counts as a file that does not open.
-            auto sanitized_path = ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(path_view));
+            // A path that fails the path check, such as a relative path, counts
+            // as a file that does not open.
+            auto sanitized_path =
+                ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path_view));
             auto loaded_trace =
                 sanitized_path.is_ok()
                     ? load_trace(::fixy::TestRunnerCtx{test},

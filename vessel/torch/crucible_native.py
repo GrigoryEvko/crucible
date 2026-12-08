@@ -1505,9 +1505,16 @@ class _VesselLib:
         return self._read("crucible_metalog_size", h, ctypes.c_uint32)
 
     def export_crtrace(self, h: int, path: str) -> bool:
-        """Write the active region to one .crtrace file, and give True when the library wrote it."""
+        """Write the active region to one .crtrace file, and give True when the library wrote it.
+
+        The library takes only an absolute path, so a relative path of the
+        user becomes absolute here, from the current directory of the call.
+        os.path.abspath follows no symbolic link, so a link at the final name
+        is replaced as a link.
+        """
         written = ctypes.c_uint32(0)
-        check_handle_status(self._lib.crucible_export_crtrace(h, path.encode(), ctypes.byref(written)),
+        absolute = os.path.abspath(os.fspath(path))
+        check_handle_status(self._lib.crucible_export_crtrace(h, absolute.encode(), ctypes.byref(written)),
                             "crucible_export_crtrace")
         return bool(written.value)
 

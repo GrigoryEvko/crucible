@@ -14,35 +14,30 @@
 // conjunct: the folded row exceeds what the context holds.  The pack is
 // admitted into the fold and then judged on what it actually asks for.
 //
-// The context admits IO and Block, which is everything mint_file's own
+// The context admits IO and Block, which is everything mint_file_at's own
 // atoms lift to, so the mode atom alone would pass.  Only the Bg the
 // with atom contributes is missing.
 
-#include <fixy/os/Path.h>
 #include <fixy/atoms/Os.h>
 #include <fixy/os/Fs.h>
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
 namespace atom_fs = fixy::atom::fs;
-namespace src = fixy::tags::source;
 
 namespace {
 
-// Admits everything mint_file's own atoms lift to, and not Bg.
+// Admits everything mint_file_at's own atoms lift to, and not Bg.
 using IoBlockCtx =
     eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
-
-[[maybe_unused]] fixy::Path<src::Sanitized> sanitized(foundation::core::TextView raw) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(raw)).expect("the path is clean");
-}
 
 }  // namespace
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
+    fs::DirectoryHandle const dir{};
     [[maybe_unused]] auto opened =
-        fs::mint_file<atom_fs::mode<fs::open_mode::ReadOnly>, fixy::atom::with<eff::Effect::Bg>>(
-            ctx, sanitized("/tmp/fixy-neg-fs-with-widens"));
+        fs::mint_file_at<atom_fs::mode<fs::open_mode::ReadOnly>, fixy::atom::with<eff::Effect::Bg>>(
+            ctx, dir.ref(), "fixy-neg-fs-with-widens");
     return 0;
 }

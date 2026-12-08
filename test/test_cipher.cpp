@@ -118,9 +118,10 @@ void root_of(crucible::Cipher const&&) = delete("a temporary store releases its 
 
 // The directory of the root of cipher.
 [[nodiscard]] static ::fixy::fs::DirectoryHandle root_directory_of(crucible::Cipher const& cipher) {
-    return ::fixy::fs::open_directory(
-               store_ctx(), ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root_of(cipher)))
-                                .expect("the sanitizer passes the root of the test"))
+    return ::fixy::fs::open_root_directory(
+               store_ctx(),
+               ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root_of(cipher)))
+                   .expect("the sanitizer passes the root of the test"))
         .expect("the root of the test opens");
 }
 
@@ -193,8 +194,9 @@ static crucible::LoadError reason_of(crucible::Cipher::LoadResult const& loaded)
 static void write_object_file(::fixy::TextView root, crucible::ContentHash hash, ::fixy::View<const std::byte> bytes) {
     const ::fixy::TestRunnerCtx ctx = store_ctx();
     const ::fixy::fs::DirectoryHandle root_dir =
-        ::fixy::fs::open_directory(ctx, ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
-                                            .expect("the root of a store is a sanitized path"))
+        ::fixy::fs::open_root_directory(
+            ctx, ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
+                     .expect("the root of a store is a sanitized path"))
             .expect("the root of the store opens");
     ::foundation::os::PathText<64> object{};
     object.append(::fixy::TextView{"objects/"}).expect("the object path fits its text");
@@ -232,8 +234,9 @@ static void write_object_file(::fixy::TextView root, crucible::ContentHash hash,
 static void write_store_file(::fixy::TextView root, ::fixy::CText name, ::fixy::TextView text) {
     const ::fixy::TestRunnerCtx ctx = store_ctx();
     const ::fixy::fs::DirectoryHandle root_dir =
-        ::fixy::fs::open_directory(ctx, ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
-                                            .expect("the root of a store is a sanitized path"))
+        ::fixy::fs::open_root_directory(
+            ctx, ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
+                     .expect("the root of a store is a sanitized path"))
             .expect("the root of the store opens");
     using WriteTruncate = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteTruncate>;
     const bool is_written = ::fixy::fs::mint_file_at<WriteTruncate>(ctx, root_dir.ref(), name)
@@ -265,8 +268,9 @@ static void write_beside_object(::fixy::TextView root, crucible::ContentHash has
                                 ::fixy::TextView text) {
     const ::fixy::TestRunnerCtx ctx = store_ctx();
     const ::fixy::fs::DirectoryHandle root_dir =
-        ::fixy::fs::open_directory(ctx, ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
-                                            .expect("the root of a store is a sanitized path"))
+        ::fixy::fs::open_root_directory(
+            ctx, ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
+                     .expect("the root of a store is a sanitized path"))
             .expect("the root of the store opens");
     ::foundation::os::PathText<64> shard{};
     shard.append(::fixy::TextView{"objects/"}).expect("the shard path fits its text");
@@ -289,8 +293,9 @@ static void write_beside_object(::fixy::TextView root, crucible::ContentHash has
                                               ::fixy::TextView suffix, ::fixy::TextView text) {
     const ::fixy::TestRunnerCtx ctx = store_ctx();
     const ::fixy::fs::DirectoryHandle root_dir =
-        ::fixy::fs::open_directory(ctx, ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
-                                            .expect("the root of a store is a sanitized path"))
+        ::fixy::fs::open_root_directory(
+            ctx, ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
+                     .expect("the root of a store is a sanitized path"))
             .expect("the root of the store opens");
     const ::foundation::os::PathText<64> path = beside_object_path(hash, suffix);
     ::fixy::GrowText read = ::fixy::mint_grow_text(4096);

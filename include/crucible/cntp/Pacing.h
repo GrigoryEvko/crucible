@@ -113,14 +113,14 @@ constexpr auto NicInterfaceName::from(::fixy::TextView name) noexcept {
 
 namespace detail {
 
-// The directory of the network interfaces in sysfs.
-inline constexpr ::fixy::TextLiteral sysfs_net_root{"/sys/class/net/"};
+// The directory of the network interfaces in sysfs, after the first "/".
+inline constexpr ::fixy::TextLiteral sysfs_net_root{"sys/class/net/"};
 
 // The most characters of a path under the directory of an interface.
 inline constexpr std::size_t interface_leaf_bytes = 32;
 
-using InterfacePath =
-    ::foundation::os::PathText<sysfs_net_root.size() + (NicInterfaceName::max_bytes - 1) + 1 + interface_leaf_bytes>;
+using InterfacePath = ::foundation::os::AbsolutePathText<1 + sysfs_net_root.size() + (NicInterfaceName::max_bytes - 1)
+                                                         + 1 + interface_leaf_bytes>;
 
 // The path of the file leaf under the sysfs directory of iface.  The name
 // is not "." or ".." and holds no '/', so the path stays in the directory
@@ -128,8 +128,8 @@ using InterfacePath =
 // each part.
 [[nodiscard]] constexpr InterfacePath interface_path_of(NicInterfaceName const& iface,
                                                         ::fixy::TextLiteral<interface_leaf_bytes> leaf) noexcept {
-    return ::foundation::os::join_path<InterfacePath::capacity>(sysfs_net_root, iface.path_part(),
-                                                                ::fixy::TextLiteral{"/"}, leaf);
+    return ::foundation::os::join_absolute_path<InterfacePath::capacity>(sysfs_net_root, iface.path_part(),
+                                                                         ::fixy::TextLiteral{"/"}, leaf);
 }
 
 // The index of the interface iface, from the file ifindex of its sysfs

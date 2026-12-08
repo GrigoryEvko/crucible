@@ -273,7 +273,8 @@ using ProcFileReadMode = ::fixy::atom::fs::mode<::fixy::fs::open_mode::ReadOnly>
 
 namespace detail {
 
-inline constexpr ::fixy::CText available_cc_path = "/proc/sys/net/ipv4/tcp_available_congestion_control";
+inline constexpr ::foundation::os::AbsoluteCText available_cc_path =
+    "/proc/sys/net/ipv4/tcp_available_congestion_control";
 
 // The list is one short line.  A longer file is read up to this bound, and
 // the parse then refuses the cut name.

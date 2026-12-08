@@ -205,9 +205,9 @@ that the axis does not apply to the row.
 | `mint_secret_from_call` | `include/fixy/Secret.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_sequence_source` | `include/fixy/Stale.h` | Y | Y | Y | Y | ctx | Y | HS14: 5 |
 | `mint_split` | `include/fixy/OwnedRegion.h` | Y | - | Y | Y | token | · | HS14: 6 |
-| `mint_tagged(T0_1)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 36 |
-| `mint_tagged(foundation::core::ForeignText)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 36 |
-| `mint_tagged(std::remove_reference_t<T0_1>&)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 36 |
+| `mint_tagged(T0_1)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 23 |
+| `mint_tagged(foundation::core::ForeignText)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 23 |
+| `mint_tagged(std::remove_reference_t<T0_1>&)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 23 |
 | `mint_trusted_refinement_key` | `include/fixy/Refined.h` | Y | Y | Y | · | token | · | HS14: 11 |
 | `mint_version_source` | `include/fixy/EpochVersioned.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 10 |
@@ -270,15 +270,13 @@ that the axis does not apply to the row.
 | `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, std::size_t)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_affinity` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bounded_sleep` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
-| `mint_character_device` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_character_device_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_clock_reader` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 8 |
 | `mint_duplicate` | `include/fixy/os/Handle.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
-| `mint_durable_append_file` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_durable_truncate_file` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_durable_append_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_durable_truncate_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_empty_ptp_clock_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_file` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
-| `mint_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_file_copy` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
@@ -432,6 +430,12 @@ that the axis does not apply to the row.
 |---|---|---|---|---|---|---|---|---|
 | `mint_heap_scope` | `include/foundation/heap/HeapScope.h` | Y | - | Y | Y | token | · | HS14: 8 |
 
+## include/foundation/os/
+
+| mint | site | nd | cx | ne | rq | cb | fit | HS14 |
+|---|---|---|---|---|---|---|---|---|
+| `mint_absolute_path_text` | `include/foundation/os/PathText.h` | Y | Y | Y | Y | token | · | HS14: 2 |
+
 ## include/foundation/permissions/
 
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
@@ -452,4 +456,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 84 | 47 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 209 | 74 | 131 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 208 | 72 | 132 | 4 | 0 | 0 |

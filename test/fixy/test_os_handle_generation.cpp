@@ -38,7 +38,6 @@
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
-namespace src = fixy::tags::source;
 
 namespace {
 
@@ -50,10 +49,6 @@ using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effe
 using FileRef = fs::FileRef<fs::temporary_file_rights>;
 using TcpSocket = fixy::net::SocketHandle<fixy::net::socket_kind::TcpStream>;
 using SharedTcp = fixy::net::ForeignSocketRef<fixy::net::socket_kind::TcpStream, fixy::net::socket_rights>;
-
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
-}
 
 // A file with no name under the directory, or an empty handle when the open
 // failed.
@@ -240,7 +235,7 @@ template <typename T>
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened = fs::open_directory(ctx, sanitized("/tmp"));
+    auto opened = fs::open_root_directory(ctx, fixy::absolute_path("/tmp"));
     if (opened.is_err()) {
         fixy::report(fixy::Sink::Err, "the open of /tmp failed\n");
         return 1;

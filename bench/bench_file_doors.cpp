@@ -32,11 +32,7 @@ constexpr std::size_t kRowWallMs = 2000;
 int main() {
     bench::elevate_priority();
     FileCtx const ctx{eff::testing::bg()};
-    fs::DirectoryHandle const tmp =
-        fs::open_directory(ctx,
-                           fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/tmp"}))
-                               .expect("/tmp passes the sanitizer"))
-            .expect("/tmp opens");
+    fs::DirectoryHandle const tmp = fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     fs::TemporaryFile const file = fs::mint_temporary_file_at(ctx, tmp.ref()).expect("a file of /tmp").consume();
     fixy::FixedArray<std::byte, 1> const byte{};
 

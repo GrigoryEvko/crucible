@@ -749,12 +749,15 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
         ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::mint_foreign_text(path, path_len));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-    // The path checks of the base refuse a ".." part, as each other open of
-    // a path that a caller gives.
-    using Sanitized = ::fixy::Path<::fixy::tags::source::Sanitized>;
-    const ::fixy::Option<Sanitized> sanitized = ::fixy::sanitize_path(path_text).match(
-        [](Sanitized checked) noexcept { return ::fixy::Option<Sanitized>::some(std::move(checked)); },
-        [](::fixy::PathTraversalError) noexcept { return ::fixy::Option<Sanitized>{::fixy::none}; });
+    // The path checks of the base refuse a ".." part and a relative path, as
+    // each other open of a path that a caller gives.  The Python side makes a
+    // relative path of a user absolute before it calls this entry.
+    using Sanitized = ::fixy::fs::FinalPath;
+    const ::fixy::Option<Sanitized> sanitized =
+        ::fixy::sanitize_absolute_path(path_text)
+            .map_err([](::fixy::PathTraversalError) noexcept { return ::foundation::os::Errno::einval; })
+            .and_then([](::fixy::AbsolutePath checked) noexcept { return ::fixy::fs::split_final_path(checked); })
+            .ok();
     if (sanitized.is_none()) return 0;
 
     // A background that stopped before the flush leaves the region unsure,
@@ -774,14 +777,20 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
                           .match([](Image built) noexcept { return built; }, [] noexcept { return Image{}; }),
                       0);
 
-    // The door writes a temporary file beside the target, syncs it, renames
-    // it onto the target and syncs the directory (the durable replace of
-    // fixy/os/Fs.h).  So a crash or a full disk leaves the old trace whole, and
-    // each error of a step gives 0.
+    // The door opens the root directory of the directory part, writes a
+    // temporary file beside the target, syncs it, renames it onto the target
+    // and syncs the directory (the durable replace of fixy/os/Fs.h).  So a
+    // crash or a full disk leaves the old trace whole, and each error of a
+    // step gives 0.
     const ::fixy::View<std::byte const> file_image = written.view();
     const bool is_written = sanitized.match(
         [&io, file_image](const Sanitized& checked) noexcept {
-            return ::fixy::fs::replace_file(io, checked, file_image).is_ok();
+            return ::fixy::fs::open_root_directory(io, checked.parent)
+                .and_then([&io, &checked, file_image](::fixy::fs::DirectoryHandle directory) noexcept {
+                    return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(
+                        io, directory.ref(), checked.name.c_text(), file_image);
+                })
+                .is_ok();
         },
         [] noexcept { return false; });
     return is_written ? 1U : 0U;

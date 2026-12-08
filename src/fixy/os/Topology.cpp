@@ -229,7 +229,7 @@ constexpr std::size_t kAffinityWords = 16;
 // The page size when the auxiliary vector does not give it.
 constexpr std::size_t kFallbackPageSize = 4096;
 
-using Path = os_door::PathText<kPathCapacity>;
+using Path = os_door::AbsolutePathText<kPathCapacity>;
 
 // The characters of a TextView of the base, for the parsers above.
 [[nodiscard]] std::string_view view_of(base_core::TextView text) noexcept {
@@ -248,10 +248,20 @@ using Path = os_door::PathText<kPathCapacity>;
 // there.
 class PathBuilder {
 public:
+    // The path starts as "/", so the first character of root must be that
+    // slash.  A relative root reads the current directory, so the path of
+    // such a root is not whole.
     explicit PathBuilder(std::string_view root) noexcept {
+        bool is_first = true;
         for (char const character : root) {
+            if (is_first) {
+                is_whole_ = character == '/';
+                is_first = false;
+                continue;
+            }
             is_whole_ = is_whole_ && path_.append(character).is_ok();
         }
+        is_whole_ = is_whole_ && !is_first;
     }
 
     // Appends a string literal of the probe, or the name of an entry that a
@@ -288,7 +298,7 @@ public:
 
     // Reads the file at path into the value.  Complexity: linear in the
     // bytes of the file.
-    void read(base_core::CText path) noexcept {
+    void read(os_door::AbsoluteCText path) noexcept {
         if (os_door::read_file(path, bytes_).is_err()) return;
         char* const bytes = base_core::detail::text_bytes_(bytes_);
         std::size_t const count = bytes_.size();

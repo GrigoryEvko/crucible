@@ -2150,6 +2150,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::TemporaryDirectory, kDescriptor},
     {^^::fixy::fs::TemporaryDirectoryDoor, kDescriptorDoor},
     {^^::fixy::fs::SweepReport, kPayload},
+    {^^::fixy::fs::FinalPath,
+     "the directory part and the final name of an absolute path: two parts that the split gives, and the "
+     "directory part keeps the claim of its own tag"},
     {^^::fixy::fs::WriteFaultScope,
      "the scope of the write fault of a test: it holds nothing, its end ends the fault of its thread, and it is "
      "never a value in a signature"},

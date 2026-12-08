@@ -295,7 +295,7 @@ int main() {
     }
     fixy::fs::TemporaryDirectory const scratch = std::move(made).expect("the scratch directory is made");
     PathBuffer root{};
-    root.append(scratch.path()).expect("the root fits its buffer");
+    root.append(scratch.path().c_text()).expect("the root fits its buffer");
     root.append(fixy::TextView{"/store"}).expect("the root fits its buffer");
 
     auto body = [&root]() { return store_into(root); };

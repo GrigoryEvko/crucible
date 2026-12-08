@@ -339,6 +339,9 @@ using NodeFileText = ::fixy::Side<NodeFileTextRole, ::fixy::TextView>;
 // when the object goes out of scope.  It holds only the files the NUMA probe
 // reads.  Each make and each write of the tree is a check of the test.
 class FakeSysfsTree {
+    // The path of an entry relative to the root of the tree.
+    using TreePath = ::foundation::os::PathText<::fixy::kPathBytes>;
+
 public:
     FakeSysfsTree()
         : scratch_{crucible::test::make_scratch_directory(kTest).expect("the test makes a scratch directory")} {
@@ -353,7 +356,7 @@ public:
 
     void add_cpus(CpuCount count) const {
         for (std::uint32_t cpu = 0; cpu < std::to_underlying(count); ++cpu) {
-            crucible::test::ScratchPath path{};
+            TreePath path{};
             path.append(::fixy::TextView{"devices/system/cpu/cpu"}).expect("the path of a CPU fits a path");
             path.append_decimal(cpu).expect("the path of a CPU fits a path");
             make_directory(path.c_text());
@@ -361,14 +364,14 @@ public:
     }
 
     void add_node(NodeNumber node, CpuList const& cpulist, DistanceRow const& distance) const {
-        crucible::test::ScratchPath directory{};
+        TreePath directory{};
         directory.append(::fixy::TextView{"devices/system/node/node"}).expect("the path of a node fits a path");
         directory.append_decimal(std::to_underlying(node)).expect("the path of a node fits a path");
         make_directory(directory.c_text());
-        crucible::test::ScratchPath cpulist_path = directory;
+        TreePath cpulist_path = directory;
         cpulist_path.append(::fixy::TextView{"/cpulist"}).expect("the path of a node file fits a path");
         write(cpulist_path.c_text(), cpulist.value());
-        crucible::test::ScratchPath distance_path = directory;
+        TreePath distance_path = directory;
         distance_path.append(::fixy::TextView{"/distance"}).expect("the path of a node file fits a path");
         write(distance_path.c_text(), distance.value());
     }
@@ -376,7 +379,7 @@ public:
     // A file beside the node directories, as the kernel writes "online"
     // and "possible" there.  The probe must not read it as a node.
     void add_node_dir_file(NodeFileName const& name, NodeFileText const& contents) const {
-        crucible::test::ScratchPath path{};
+        TreePath path{};
         path.append(::fixy::TextView{"devices/system/node/"}).expect("the path of a node file fits a path");
         path.append(name.value()).expect("the path of a node file fits a path");
         write(path.c_text(), contents.value());
@@ -384,7 +387,8 @@ public:
 
     // The root of the tree, for the probe.  The text borrows the tree.
     [[nodiscard]] std::string_view root() const {
-        return std::string_view{::foundation::core::foreign_c_str(scratch_.path()), scratch_.path().size()};
+        return std::string_view{::foundation::core::foreign_c_str(scratch_.path().c_text()),
+                                scratch_.path().view().size()};
     }
 
 private:

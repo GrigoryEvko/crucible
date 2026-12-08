@@ -77,11 +77,7 @@ namespace {
 // An unnamed regular file of /tmp.
 template <class Ctx>
 [[nodiscard]] fs::TemporaryFile make_file(Ctx const& ctx) noexcept {
-    fs::DirectoryHandle const tmp =
-        fs::open_directory(ctx,
-                           fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/tmp"}))
-                               .expect("/tmp passes the sanitizer"))
-            .expect("/tmp opens");
+    fs::DirectoryHandle const tmp = fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     return fs::mint_temporary_file_at(ctx, tmp.ref()).expect("a file of /tmp").consume();
 }
 

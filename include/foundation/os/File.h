@@ -20,20 +20,22 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PathText.h>
 
 #include <cstddef>
 
 namespace foundation::os {
 
 // Reads the file PATH from its start into BUFFER, until the end of the file
-// or a full buffer.  The value is the count of the characters read.
-[[nodiscard]] core::Result<std::size_t, Errno> read_file(core::CText path, core::View<char> buffer) noexcept;
+// or a full buffer.  The value is the count of the characters read.  The path
+// is absolute, so the open reads no current directory.
+[[nodiscard]] core::Result<std::size_t, Errno> read_file(AbsoluteCText path, core::View<char> buffer) noexcept;
 
 // Reads the file PATH from its start into TEXT, until the end of the file or
 // Capacity characters.  The text then holds the characters read.  On an
 // error, the text holds no character.
 template <std::size_t Capacity>
-[[nodiscard]] core::Result<core::Unit, Errno> read_file(core::CText path, core::FixedText<Capacity>& text) noexcept {
+[[nodiscard]] core::Result<core::Unit, Errno> read_file(AbsoluteCText path, core::FixedText<Capacity>& text) noexcept {
     core::detail::text_resize_(text, 0);
     core::View<char> const buffer = core::detail::buffer_of_text_(text);
     // The arm of the count writes the size of the text of the caller, so the

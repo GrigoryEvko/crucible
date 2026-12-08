@@ -1,4 +1,4 @@
-// mint_file_at opens a path under a directory with the gate of mint_file.
+// mint_file_at opens a path under a directory with the gate of its pack.
 // The open can park until the disk answers, so the gate asks for a context
 // that admits Block as well as IO.  A context that holds IO alone is
 // refused at the requires-clause.

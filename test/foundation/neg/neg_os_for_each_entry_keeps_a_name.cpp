@@ -15,6 +15,6 @@ int main() {
         static_cast<void>(kept.is_some());
         return ::foundation::os::Visit::proceed;
     };
-    auto const listed = ::foundation::os::for_each_entry(::foundation::core::CText{"/proc/self"}, visit);
+    auto const listed = ::foundation::os::for_each_entry("/proc/self", visit);
     return static_cast<int>(listed.is_ok());
 }

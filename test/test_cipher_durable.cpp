@@ -34,21 +34,11 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
 namespace durable = crucible::cipher::durable;
-namespace src = fixy::tags::source;
 
 namespace {
 
 using IoBlockCtx =
     eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
-
-using crucible::test::ScratchPath;
-
-// Every path the surface takes is Path<Sanitized>, and the only way to
-// one is through the sanitizer: tag the text External, then launder it.
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(ScratchPath const& path) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(path.c_text().view()))
-        .expect("each test path passes the sanitizer");
-}
 
 inline constexpr std::size_t kPayloadBytes = 4096;
 
@@ -89,9 +79,9 @@ template <typename T>
 
 // Reads a file back through the file door of fixy/os/Fs.h, and compares
 // each byte with the bytes that a writer put.
-[[nodiscard]] bool file_holds(ScratchPath const& path, const Payload& expected) {
+[[nodiscard]] bool file_holds(fs::TemporaryDirectory const& scratch, fixy::CText name, const Payload& expected) {
     IoBlockCtx ctx{eff::testing::test()};
-    auto reader = opened(fs::mint_file<fs::read_only>(ctx, sanitized(path)));
+    auto reader = opened(fs::mint_file_at<fs::read_only>(ctx, scratch.ref(), name));
     if (reader.is_err()) return false;
     fs::FileOf<fs::read_only> const file = std::move(reader).expect("the reader opened");
     // A failed read gives the count zero, so it returns false too.
@@ -109,10 +99,7 @@ template <typename T>
     IoBlockCtx ctx{eff::testing::test()};
     const Payload pattern = pattern_of(2);
 
-    const ScratchPath tmp = crucible::test::make_scratch_path(scratch, "cold.tmp");
-    const ScratchPath target = crucible::test::make_scratch_path(scratch, "cold");
-
-    auto opened_writer = opened(durable::mint_cold_writer<>(ctx, sanitized(tmp)));
+    auto opened_writer = opened(durable::mint_cold_writer<>(ctx, scratch.ref(), "cold.tmp"));
     if (opened_writer.is_err()) {
         ::fixy::report(::fixy::Sink::Err, "mint_cold_writer failed (errno {})\n", errno_of(opened_writer));
         return 1;
@@ -126,7 +113,7 @@ template <typename T>
         ::fixy::report(::fixy::Sink::Err, "the fsync of the cold writer failed (errno {})\n", errno_of(synced));
         return 1;
     }
-    const auto committed = writer.commit_atomic(ctx, sanitized(tmp), sanitized(target));
+    const auto committed = writer.commit_atomic(ctx, scratch.ref(), "cold.tmp", "cold");
     if (committed.is_err()) {
         if (error_of(committed) == foundation::os::Errno::enosys) {
             ::fixy::report(::fixy::Sink::Err,
@@ -136,7 +123,7 @@ template <typename T>
         }
         return 1;
     }
-    if (!file_holds(target, pattern)) {
+    if (!file_holds(scratch, "cold", pattern)) {
         ::fixy::report(::fixy::Sink::Err, "the cold-committed file does not hold the bytes that were written\n");
         return 1;
     }
@@ -153,22 +140,18 @@ template <typename T>
     IoBlockCtx ctx{eff::testing::test()};
     const Payload pattern = pattern_of(3);
 
-    const ScratchPath tmp = crucible::test::make_scratch_path(scratch, "warm.tmp");
-    const ScratchPath occupied = crucible::test::make_scratch_path(scratch, "occupied");
-    const ScratchPath fresh = crucible::test::make_scratch_path(scratch, "warm");
-
     // The occupied target exists before the commit.  The descriptor closes
     // at the end of the block.
     {
         auto const occupant =
-            opened(fs::mint_file<fixy::atom::fs::mode<fs::open_mode::WriteCreate>>(ctx, sanitized(occupied)));
+            opened(fs::mint_file_at<fixy::atom::fs::mode<fs::open_mode::WriteCreate>>(ctx, scratch.ref(), "occupied"));
         if (occupant.is_err()) {
             ::fixy::report(::fixy::Sink::Err, "the occupied target could not be made\n");
             return 1;
         }
     }
 
-    auto opened_writer = opened(durable::mint_warm_writer<>(ctx, sanitized(tmp)));
+    auto opened_writer = opened(durable::mint_warm_writer<>(ctx, scratch.ref(), "warm.tmp"));
     if (opened_writer.is_err()) {
         ::fixy::report(::fixy::Sink::Err, "mint_warm_writer failed (errno {})\n", errno_of(opened_writer));
         return 1;
@@ -183,7 +166,7 @@ template <typename T>
         return 1;
     }
 
-    const auto refused = writer.commit_atomic(ctx, sanitized(tmp), sanitized(occupied));
+    const auto refused = writer.commit_atomic(ctx, scratch.ref(), "warm.tmp", "occupied");
     if (refused.is_ok()) {
         ::fixy::report(::fixy::Sink::Err, "a no-replace commit overwrote an existing target\n");
         return 1;
@@ -200,12 +183,12 @@ template <typename T>
         return 1;
     }
 
-    if (auto committed = writer.commit_atomic(ctx, sanitized(tmp), sanitized(fresh)); committed.is_err()) {
+    if (auto committed = writer.commit_atomic(ctx, scratch.ref(), "warm.tmp", "warm"); committed.is_err()) {
         ::fixy::report(::fixy::Sink::Err, "a no-replace commit onto a fresh target failed (errno {})\n",
                        errno_of(committed));
         return 1;
     }
-    if (!file_holds(fresh, pattern)) {
+    if (!file_holds(scratch, "warm", pattern)) {
         ::fixy::report(::fixy::Sink::Err, "the warm-committed file does not hold the bytes that were written\n");
         return 1;
     }

@@ -22,15 +22,12 @@ using IoBlockCtx =
     eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 // Admits IO but NOT Block: the row of the cold init context.
 using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
-
-[[maybe_unused]] fixy::Path<src::Sanitized> sanitized(foundation::core::TextView raw) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(raw)).expect("the path is clean");
-}
 }  // namespace
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    [[maybe_unused]] auto r = durable::mint_head_advancer<atom_fs::atomic_write<fs::atomicity::Rename>>(
-        ctx, sanitized("/tmp/cipher-neg-head"));
+    fs::DirectoryHandle const dir{};
+    [[maybe_unused]] auto r =
+        durable::mint_head_advancer<atom_fs::atomic_write<fs::atomicity::Rename>>(ctx, dir.ref(), "cipher-neg-head");
     return 0;
 }

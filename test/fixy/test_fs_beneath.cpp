@@ -35,7 +35,6 @@
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
-namespace src = fixy::tags::source;
 
 namespace {
 
@@ -55,14 +54,10 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     return path;
 }
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
-}
-
-// The handle of the directory at path, which must open.
-[[nodiscard]] fs::DirectoryHandle directory_at(fixy::TextView path) {
+// The handle of the directory at the absolute path, which must open.
+[[nodiscard]] fs::DirectoryHandle directory_at(fixy::AbsolutePath const& path) {
     IoBlockCtx const ctx{eff::testing::test()};
-    return fs::open_directory(ctx, sanitized(path)).expect("each directory of the test opens");
+    return fs::open_root_directory(ctx, path).expect("each directory of the test opens");
 }
 
 // The error of a result, or the zero Errno for a result that holds a value.
@@ -117,10 +112,10 @@ template <class File>
 // names each door that did not refuse an escape.  The absolute link goes
 // through /dev/fd to the descriptor of the handle of /proc/sys.
 [[nodiscard]] int each_open_refuses_each_escape() {
-    fs::DirectoryHandle const proc_sys = directory_at("/proc/sys");
-    fs::DirectoryHandle const proc = directory_at("/proc");
-    fs::DirectoryHandle const net = directory_at("/sys/class/net");
-    fs::DirectoryHandle const dev = directory_at("/dev");
+    fs::DirectoryHandle const proc_sys = directory_at(fixy::absolute_path("/proc/sys"));
+    fs::DirectoryHandle const proc = directory_at(fixy::absolute_path("/proc"));
+    fs::DirectoryHandle const net = directory_at(fixy::absolute_path("/sys/class/net"));
+    fs::DirectoryHandle const dev = directory_at(fixy::absolute_path("/dev"));
     PathBuffer descriptor{};
     fixy::os::append_descriptor_number(descriptor, proc_sys.ref()).expect("a number fits the buffer");
     fixy::TextView const number = descriptor.c_text().view();
@@ -183,10 +178,10 @@ template <class File>
 // directory.  /proc of the last form is a mount point, so a rename of it
 // gives ebusy, and no door changes it.
 [[nodiscard]] int each_entry_door_refuses_each_escape() {
-    fs::DirectoryHandle const proc_sys = directory_at("/proc/sys");
-    fs::DirectoryHandle const proc = directory_at("/proc");
-    fs::DirectoryHandle const net = directory_at("/sys/class/net");
-    fs::DirectoryHandle const root = directory_at("/");
+    fs::DirectoryHandle const proc_sys = directory_at(fixy::absolute_path("/proc/sys"));
+    fs::DirectoryHandle const proc = directory_at(fixy::absolute_path("/proc"));
+    fs::DirectoryHandle const net = directory_at(fixy::absolute_path("/sys/class/net"));
+    fs::DirectoryHandle const root = directory_at(fixy::absolute_path("/"));
 
     int failed = entry_doors_refuse("absolute", proc_sys, joined("/proc/sys/kernel/no-entry"),
                                     joined("/proc/sys/kernel/ostype"), Errno::exdev);
@@ -207,8 +202,8 @@ template <class File>
 // /proc/self is a link to the directory of the process, in /proc.
 [[nodiscard]] int each_open_permits_a_path_inside() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle const proc_sys_handle = directory_at("/proc/sys");
-    fs::DirectoryHandle const proc_handle = directory_at("/proc");
+    fs::DirectoryHandle const proc_sys_handle = directory_at(fixy::absolute_path("/proc/sys"));
+    fs::DirectoryHandle const proc_handle = directory_at(fixy::absolute_path("/proc"));
     fs::DirectoryRef<fs::directory_rights> const proc_sys = proc_sys_handle.ref();
     fs::DirectoryRef<fs::directory_rights> const proc = proc_handle.ref();
     if (Errno const given = open_error_of(fs::mint_file_at<fs::read_only>(ctx, proc_sys, "kernel/../kernel/ostype"));
@@ -236,8 +231,8 @@ template <class File>
 // of a missing entry reach the kernel, which gives enoent.
 [[nodiscard]] int each_entry_door_permits_a_path_inside() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle const proc_sys_handle = directory_at("/proc/sys");
-    fs::DirectoryHandle const proc_handle = directory_at("/proc");
+    fs::DirectoryHandle const proc_sys_handle = directory_at(fixy::absolute_path("/proc/sys"));
+    fs::DirectoryHandle const proc_handle = directory_at(fixy::absolute_path("/proc"));
     fs::DirectoryRef<fs::directory_rights> const proc_sys = proc_sys_handle.ref();
     fs::DirectoryRef<fs::directory_rights> const proc = proc_handle.ref();
     bool const has_seen = fs::has_entry_at(ctx, proc_sys, "kernel/../kernel/ostype").value_or(false)

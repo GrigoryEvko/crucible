@@ -78,7 +78,7 @@ constexpr fp::WaitLimit kLongLimit{60000};
 
 // The path that the traced child reads, and the capacity of a text that holds
 // each path of an open: the bound of the kernel, PATH_MAX.
-constexpr ::fixy::CText kStatusPath{"/proc/self/status"};
+constexpr ::foundation::os::AbsoluteCText kStatusPath{"/proc/self/status"};
 constexpr std::size_t kPathCapacity = 4096;
 
 // The largest count of the bytes of /proc/self/status that the test reads.
@@ -217,8 +217,7 @@ std::uint64_t check_counted_report(::fixy::TestRunnerCtx const& test, fp::ChildR
 // letter of a process that is gone.  Complexity: linear in the bytes of the
 // file.
 [[nodiscard]] char process_state_of(fp::ProcessId process) noexcept {
-    ::foundation::os::PathText<::fixy::kPathBytes> path{};
-    path.append(::fixy::TextView{"/proc/"}).expect("the path of the process fits a path");
+    ::foundation::os::AbsolutePathText<::fixy::kPathBytes> path{"/proc/"};
     path.append_decimal(std::to_underlying(process)).expect("the path of the process fits a path");
     path.append(::fixy::TextView{"/stat"}).expect("the path of the process fits a path");
     ::fixy::FixedText<kPathCapacity> stat{};
@@ -564,13 +563,13 @@ void probe_judges_each_error(::fixy::TestRunnerCtx const& test) {
 // ids, each after a tab.  The open of a directory follows no symbolic link, so
 // the path names the process by its id and not by the link /proc/self.
 [[nodiscard]] ::fixy::Option<std::uint32_t> status_effective_user(::fixy::TestRunnerCtx const& test) {
-    ::foundation::os::PathText<::fixy::kPathBytes> path{};
-    path.append(::fixy::TextView{"/proc/"}).expect("the path of the process fits a path");
+    ::foundation::os::AbsolutePathText<::fixy::kPathBytes> path{"/proc/"};
     path.append_decimal(std::to_underlying(fp::current_process(test))).expect("the path of the process fits a path");
     ::fixy::fs::DirectoryHandle const self =
-        ::fixy::fs::open_directory(
-            test, ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
-                      .expect("the path of the process passes the sanitizer"))
+        ::fixy::fs::open_root_directory(
+            test,
+            ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
+                .expect("the path of the process passes the sanitizer"))
             .expect("the directory of the process opens");
     ::fixy::GrowText status = ::fixy::mint_grow_text(kStatusBytes);
     if (::fixy::fs::read_whole_at(test, ::foundation::effects::testing::test().alloc, self.ref(), "status", status)

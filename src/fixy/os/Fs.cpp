@@ -159,14 +159,6 @@ template <class T, class Act>
 
 }  // namespace
 
-UnitResult rename_replacing_at_(int directory, char const* from, char const* to) noexcept {
-    return rename_entry(directory, from, directory, to, RenameKind::replacing);
-}
-
-UnitResult rename_no_replace_at_(int directory, char const* from, char const* to) noexcept {
-    return rename_entry(directory, from, directory, to, RenameKind::no_replace);
-}
-
 UnitResult rename_replacing_beneath_(int directory, core::CText from, core::CText to) noexcept {
     return rename_beneath(directory, from, to, RenameKind::replacing);
 }
@@ -400,19 +392,6 @@ core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_() n
         .map([&status](std::uint64_t) noexcept { return static_cast<::fixy::process::PidNamespaceId>(status.st_ino); });
 }
 
-core::Result<bool, os::Errno> has_entry_at_(int directory, char const* path) noexcept {
-    ::stat status{};
-    return os::result_of_restarted([directory, path, &status] {
-               return os::raw_syscall(os::Syscall::newfstatat, directory, path, static_cast<void const*>(&status),
-                                      os::kAtSymlinkNoFollow);
-           })
-        .match([](std::uint64_t) -> core::Result<bool, os::Errno> { return true; },
-               [](os::Errno error) -> core::Result<bool, os::Errno> {
-                   if (error == os::Errno::enoent) return false;
-                   return core::err(error);
-               });
-}
-
 // Complexity: one read for each chunk of the file, and one more read at its
 // end, and one copy of each byte into the text.
 core::Result<std::size_t, os::Errno> read_all_into_(os::OpenNumber descriptor, core::Alloc allocation,
@@ -556,8 +535,8 @@ struct RenameFaultCell {
 };
 
 // The rename fault of the calling thread.  Only the test source reaches the
-// cell.  take_rename_fault_ reads it, and only commit_atomic and
-// commit_atomic_at for a context of the test source call take_rename_fault_.
+// cell.  take_rename_fault_ reads it, and only commit_atomic_at for a context
+// of the test source calls take_rename_fault_.
 // Only RenameFaultScope::arm, which takes a context that owns Test, starts a
 // fault.  The cell is one for each thread of the process, also across shared
 // libraries, as the cell of the write fault is.

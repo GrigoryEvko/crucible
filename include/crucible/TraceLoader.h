@@ -1114,21 +1114,28 @@ enum class TraceNameUse : uint8_t {
 // one search of the reserve for each name.
 template <CtxFitsTraceLoad Ctx>
 [[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
-load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& path,
+load_trace_(Ctx const& io, ::fixy::AbsolutePath const& path,
             ::fixy::Option<SchemaTable::MutableView> const& schema_table_view, TraceNameUse name_use,
             SchemaNameReserve const& reserve) {
     // A report names no path, because a report writes no raw text.  Each
-    // caller knows the path that it gave.
+    // caller knows the path that it gave.  The file opens under the root
+    // directory of its directory part, so the open reads no current directory.
     using Opened = ::fixy::Result<detail::TraceFile, TraceLoadError>;
+    using Minted = ::fixy::Result<::fixy::Linear<detail::TraceFile>, ::foundation::os::Errno>;
     CRUCIBLE_TRY(
         trace_file,
-        ::fixy::fs::mint_file<::fixy::fs::read_only>(io, path).match(
-            [](::fixy::Linear<detail::TraceFile> opened) noexcept -> Opened { return std::move(opened).consume(); },
-            [](::foundation::os::Errno error) noexcept -> Opened {
-                ::fixy::report(::fixy::Sink::Err, "load_trace: cannot open the trace file (error {})\n",
-                               ::foundation::os::error_number(error));
-                return ::fixy::err(TraceLoadError::OpenFailed);
-            }));
+        ::fixy::fs::split_final_path(path)
+            .and_then([&io](::fixy::fs::FinalPath split) noexcept -> Minted {
+                CRUCIBLE_TRY(directory, ::fixy::fs::open_root_directory(io, split.parent));
+                return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(io, directory.ref(), split.name.c_text());
+            })
+            .match(
+                [](::fixy::Linear<detail::TraceFile> opened) noexcept -> Opened { return std::move(opened).consume(); },
+                [](::foundation::os::Errno error) noexcept -> Opened {
+                    ::fixy::report(::fixy::Sink::Err, "load_trace: cannot open the trace file (error {})\n",
+                                   ::foundation::os::error_number(error));
+                    return ::fixy::err(TraceLoadError::OpenFailed);
+                }));
     const detail::TraceFileRef source = trace_file.ref();
 
     // The size of the file bounds every count in it, so it is read first.
@@ -1269,14 +1276,14 @@ load_trace_(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& 
     return ::fixy::err(error);
 }
 
-// Loads the trace at path.  The open and the reads can wait on the file
-// system, so the context must own IO and Block.  The foreground context of
-// a Vigil owns neither.  The schema names of the trace stay out of the
-// global table, because only a thread that holds a Vigil's producer claim
+// Loads the trace at the absolute path.  The open and the reads can wait on
+// the file system, so the context must own IO and Block.  The foreground
+// context of a Vigil owns neither.  The schema names of the trace stay out of
+// the global table, because only a thread that holds a Vigil's producer claim
 // writes there.
 template <CtxFitsTraceLoad Ctx>
-[[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
-load_trace(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& path) {
+[[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError> load_trace(Ctx const& io,
+                                                                            ::fixy::AbsolutePath const& path) {
     return load_trace_(io, path, ::fixy::none, TraceNameUse::skip, SchemaNameReserve::none());
 }
 
@@ -1289,8 +1296,7 @@ load_trace(Ctx const& io, ::fixy::Path<::fixy::tags::source::Sanitized> const& p
 // name of the trace takes such a hash with a different name.
 template <CtxFitsTraceLoad Ctx>
 [[nodiscard]] inline ::fixy::Result<LoadedTrace, TraceLoadError>
-load_trace(Ctx const& io, VigilFgCtx const& fg, ::fixy::Path<::fixy::tags::source::Sanitized> const& path,
-           SchemaNameReserve const& reserve) {
+load_trace(Ctx const& io, VigilFgCtx const& fg, ::fixy::AbsolutePath const& path, SchemaNameReserve const& reserve) {
     return load_trace_(io, path, global_schema_table().mint_mutable_view(fg), TraceNameUse::register_names, reserve);
 }
 

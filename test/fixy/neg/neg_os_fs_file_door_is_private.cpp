@@ -6,10 +6,7 @@
 
 #include <fixy/os/Fs.h>
 
-#include <fcntl.h>
-
 int main() {
-    [[maybe_unused]] auto opened = fixy::fs::FileDoor::open_file_<fixy::fs::FileOf<fixy::fs::read_only>, O_RDONLY>(
-        "/etc/hostname", fixy::fs::FileMode::owner_read);
+    [[maybe_unused]] auto opened = fixy::fs::FileDoor::open_directory_("/etc");
     return 0;
 }

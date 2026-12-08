@@ -1,12 +1,11 @@
-// replace_file takes Path<Sanitized>, so a path that no sanitizer checked is
-// refused at its signature.
+// open_root_directory takes an AbsolutePath, a path of the tag Sanitized.  A
+// path minted at the trust boundary carries tags::source::External until it
+// has been through the sanitizer, and there is no conversion between the two
+// tags: the laundering is the only edge.
 
-#include <fixy/os/Path.h>
 #include <fixy/os/Fs.h>
-
+#include <fixy/os/Path.h>
 #include <foundation/os/PathText.h>
-
-#include <cstddef>
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
@@ -20,8 +19,7 @@ using IoBlockCtx =
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    [[maybe_unused]] auto r =
-        fs::replace_file(ctx, fixy::mint_tagged<src::External>(foundation::os::PathText<fixy::kPathBytes>{}),
-                         foundation::core::View<std::byte const>{});
+    [[maybe_unused]] auto opened =
+        fs::open_root_directory(ctx, fixy::mint_tagged<src::External>(foundation::os::AbsolutePathText<4096>{}));
     return 0;
 }

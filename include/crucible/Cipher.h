@@ -157,8 +157,8 @@ public:
     // that the sanitizer passes fits RootPath.
     static constexpr std::size_t MAX_ROOT_PATH_BYTES = ::fixy::kPathBytes;
 
-    // The path of the root, with a zero after its last character.
-    using RootPath = ::foundation::os::PathText<MAX_ROOT_PATH_BYTES>;
+    // The absolute path of the root, with a zero after its last character.
+    using RootPath = ::foundation::os::AbsolutePathText<MAX_ROOT_PATH_BYTES>;
 
     // HEAD holds sixteen hexadecimal digits and a newline.  A longer HEAD is
     // corrupt, so the open reads at most this many bytes of it.
@@ -272,6 +272,10 @@ public:
     // of the log takes the allocation capability.  A root that the open
     // cannot make or open gives its reason.
     //
+    // The root is an absolute path: a relative root reads the current
+    // directory of the process, so it gives path_refused.  The caller makes
+    // a relative root of a user absolute at its own boundary.
+    //
     // The path check here is string-level only.  The operator trusts the
     // links of the root path, so the open follows the link of each parent,
     // as mkdir -p does.  The open of the root itself folds in O_NOFOLLOW, so
@@ -288,10 +292,10 @@ public:
         requires ::crucible::CtxFitsCipherPersistence<Ctx>
     [[gnu::cold]] static auto open(Ctx const& ctx, ::foundation::effects::Alloc allocation, RootText root_text) {
         using Opened = ::fixy::Result<Cipher, OpenError>;
-        const ::fixy::Result<::fixy::Path<::fixy::tags::source::Sanitized>, ::fixy::PathTraversalError> root =
-            ::fixy::sanitize_path(root_text);
+        const ::fixy::Result<::fixy::AbsolutePath, ::fixy::PathTraversalError> root =
+            ::fixy::sanitize_absolute_path(root_text);
         return root.match(
-            [&](::fixy::Path<::fixy::tags::source::Sanitized> const& sanitized_root) -> Opened {
+            [&](::fixy::AbsolutePath const& sanitized_root) -> Opened {
                 CRUCIBLE_TRY(directory, open_root_directory_(file_ctx_(ctx), sanitized_root));
                 Cipher c{allocation, sanitized_root, std::move(directory)};
                 CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
@@ -704,19 +708,18 @@ private:
 
     // The store on a root directory that opened.  Only open calls it, so
     // each Cipher has a root.
-    Cipher(::foundation::effects::Alloc allocation, ::fixy::Path<::fixy::tags::source::Sanitized> const& root,
+    Cipher(::foundation::effects::Alloc allocation, ::fixy::AbsolutePath const& root,
            ::fixy::fs::DirectoryHandle&& root_directory) noexcept
         : root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(RootPath{root.value()})},
           root_directory_{std::move(root_directory)},
           allocation_{allocation} {}
 
-    // Makes the root and opens it.  The make starts at "/" for an absolute
-    // root, and at the current directory for a relative root, and it makes
-    // one name at a time.  So an absolute root does not read the current
-    // directory.  A root that the make cannot make, or that does not open as
-    // a directory, gives its reason.
+    // Makes the root and opens it.  The root is absolute, so the make starts
+    // at "/" and reads no current directory.  It makes one name at a time.  A
+    // root that the make cannot make, or that does not open as a directory,
+    // gives its reason.
     [[nodiscard]] static ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>
-    open_root_directory_(FileCtx const& file_ctx, ::fixy::Path<::fixy::tags::source::Sanitized> const& root);
+    open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const& root);
 
     // Makes the object directory under the root, and reads the log and HEAD.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> read_root_state_(FileCtx const& file_ctx,

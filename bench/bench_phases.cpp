@@ -954,8 +954,10 @@ int run_bench(::fixy::os::Args const& arguments) {
 
     bench::print("TSC ratio: {} ns/cycle\n", ::fixy::Fixed<4>{bench::Timer::ns_per_cycle()});
 
-    // A path that fails the path check counts as a file that does not open.
-    auto sanitized_path = ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(trace_path));
+    // A path that fails the path check, such as a relative path, counts as a
+    // file that does not open.
+    auto sanitized_path =
+        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(trace_path));
     auto loaded = sanitized_path.is_ok()
                     ? load_trace(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
                                  std::move(sanitized_path).expect("the path passed the check"))

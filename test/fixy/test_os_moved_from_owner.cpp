@@ -45,8 +45,9 @@ using foundation::os::Errno;
 using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO,
                                                     eff::Effect::Block, eff::Effect::Nondet>>;
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+[[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer");
 }
 
 // The handle of a mint, or an empty handle when the open failed.
@@ -90,7 +91,7 @@ template <typename T>
     using CopyFileRange = fixy::atom::io::zerocopy<fixy::io::zerocopy::CopyFileRange>;
     fixy::TextView const name{"file"};
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened = fs::open_directory(ctx, sanitized("/tmp"));
+    auto opened = fs::open_root_directory(ctx, sanitized("/tmp"));
     if (opened.is_err()) return answered(name, "nothing: the open of /tmp failed");
     fs::DirectoryHandle const temporary = std::move(opened).expect("/tmp opened");
     fs::TemporaryFile source = descriptor_of(fs::mint_temporary_file_at(ctx, temporary.ref()));
@@ -173,7 +174,7 @@ template <typename T>
     fixy::TextView const name{"directory"};
     IoBlockCtx ctx{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
-    auto opened = fs::open_directory(ctx, sanitized("/proc"));
+    auto opened = fs::open_root_directory(ctx, sanitized("/proc"));
     if (opened.is_err()) return answered(name, "nothing: the open of /proc failed");
     fs::DirectoryHandle source_handle = std::move(opened).expect("/proc opened");
     fs::DirectoryHandle const live = std::move(source_handle);

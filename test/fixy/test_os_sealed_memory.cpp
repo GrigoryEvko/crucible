@@ -3,9 +3,12 @@
 //
 // A shared map of sealed memory never faults past an end:
 //   - a map whose range is not inside the memory gives enxio
-//   - a second open of the memory, through /proc/self/fd, is a regular file
-//     to this process, as it is to each other one.  A decrease of its size
-//     gives eperm, an increase is admitted, and the maps read and write on.
+//   - a second open of the memory through its magic link in /proc/self/fd
+//     gives eloop, because each door of a path follows no link at its last
+//     part, and the maps read and write on.
+//   - the seal of the shrink lives on the memory, so a decrease of its size
+//     through the descriptor of the mint gives eperm, an increase is
+//     admitted, and the maps read and write on.
 //
 // The mint takes the pages of the memory, and an error of the mint closes the
 // descriptor that it made.  The proof of the close is the number of the next
@@ -49,7 +52,6 @@ using IoBlockCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effe
 using ReadWrite = fixy::atom::mmap::with_prot<mm::prot::ReadWrite>;
 using Shared = fixy::atom::mmap::with_share<mm::share::Shared>;
 using Faults = fixy::atom::mmap::faults_on_truncate;
-using OpenReadWrite = fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
 
 struct SealedRegion {
     using permission_row = eff::Row<>;
@@ -85,19 +87,6 @@ struct Minted {
     return fs::mint_sealed_memory(ctx, fs::FileOffset{length})
         .match([](fixy::Linear<fs::SealedMemory> made) { return Minted{.memory = std::move(made).consume()}; },
                [](Errno error) { return Minted{.error = error}; });
-}
-
-// A second open of the memory of a path as a regular file, or an empty handle
-// with the error.
-struct Opened {
-    fs::FileOf<OpenReadWrite> file{};
-    Errno error{};
-};
-
-[[nodiscard]] Opened open_again(IoBlockCtx const& ctx, fixy::Path<fixy::tags::source::Sanitized> const& path) {
-    return fs::mint_file<OpenReadWrite>(ctx, path).match(
-        [](fixy::Linear<fs::FileOf<OpenReadWrite>> opened) { return Opened{.file = std::move(opened).consume()}; },
-        [](Errno error) { return Opened{.error = error}; });
 }
 
 // The number of a descriptor, in decimal.
@@ -175,11 +164,12 @@ void refuses_a_map_past_the_end(IoBlockCtx const& ctx, perm::Permission<SealedRe
     fixy::check::pass(kTest, "  refuses_a_map_past_the_end: PASSED\n");
 }
 
-// A second open of the memory as a regular file cannot make it shorter, and
-// it can make it longer.  The map of before the change reads and writes each
-// page on, and the map of the new page is admitted after the increase.
+// Two maps of the memory share each page.  A second open of the memory goes
+// through the magic link of /proc/self/fd, and each door of a path opens
+// under a root and follows no link at its last part, so the door refuses that
+// open with eloop.
 template <class Brand>
-void keeps_its_size_for_each_open(IoBlockCtx const& ctx, perm::Permission<SealedRegion, Brand> const& owner) {
+void refuses_a_second_open_through_its_link(IoBlockCtx const& ctx, perm::Permission<SealedRegion, Brand> const& owner) {
     Minted const minted = mint_memory(ctx, kMemoryBytes);
     CRUCIBLE_TEST_ASSERT(kTest, minted.memory.is_open());
     auto first = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
@@ -188,41 +178,48 @@ void keeps_its_size_for_each_open(IoBlockCtx const& ctx, perm::Permission<Sealed
                       .expect("the second map of the memory");
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 11) && shares_a_word(second, first, 1, 13));
 
-    NumberText path{};
-    path.append(fixy::TextView{"/proc/self/fd/"}).expect("the path fits the text");
-    fixy::os::append_descriptor_number(path, minted.memory.ref()).expect("the number fits the text");
-    auto const sanitized = fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(path.c_text().view()))
-                               .expect("the path passes the check");
-    Opened const again = open_again(ctx, sanitized);
-    if (!again.file.is_open()) {
-        fixy::report(fixy::Sink::Out, "[skipped] the memory does not open again through /proc/self/fd (errno {})\n",
-                     foundation::os::error_number(again.error));
-        return;
-    }
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         fs::file_size(ctx, again.file.ref()).value_or(fs::FileOffset{-1}).raw() == kMemoryBytes);
+    fs::DirectoryHandle const descriptors =
+        fs::open_root_directory(ctx, fixy::absolute_path("/proc/self/fd/")).expect("/proc/self/fd opens");
+    NumberText const name = number_of(minted.memory);
+    using OpenReadWrite = fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<OpenReadWrite>(ctx, descriptors.ref(), name.c_text()))
+                                    == Errno::eloop);
+    CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 17) && shares_a_word(second, first, 1, 19));
+    fixy::check::pass(kTest, "  refuses_a_second_open_through_its_link: PASSED\n");
+}
+
+// The seal of the shrink lives on the memory, so the descriptor of the mint
+// cannot make it shorter, and it can make it longer.  The map of before the
+// change reads and writes each page on, and the map of the new page is
+// admitted after the increase.
+template <class Brand>
+void keeps_its_size_for_each_descriptor(IoBlockCtx const& ctx, perm::Permission<SealedRegion, Brand> const& owner) {
+    Minted const minted = mint_memory(ctx, kMemoryBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, minted.memory.is_open());
+    auto first = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
+                     .expect("the map of the memory");
+    auto second = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
+                      .expect("the second map of the memory");
     for (std::int64_t const shorter : fixy::FixedArray<std::int64_t, 3>{0, 1, kMemoryBytes - 1}) {
-        Errno const refused = fs::set_file_size(ctx, again.file.ref(), fs::FileOffset{shorter}).err().value_or(Errno{});
+        Errno const refused =
+            fs::set_file_size(ctx, minted.memory.ref(), fs::FileOffset{shorter}).err().value_or(Errno{});
         CRUCIBLE_TEST_ASSERT(kTest, refused == Errno::eperm);
     }
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         fs::file_size(ctx, again.file.ref()).value_or(fs::FileOffset{-1}).raw() == kMemoryBytes);
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 17) && shares_a_word(second, first, 1, 19));
-
-    CRUCIBLE_TEST_ASSERT(kTest, fs::set_file_size(ctx, again.file.ref(), fs::FileOffset{kMemoryBytes + 4096}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         fs::set_file_size(ctx, minted.memory.ref(), fs::FileOffset{kMemoryBytes + 4096}).is_ok());
     auto longer = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 3 * kPageBytes))
                       .expect("the map of the longer memory");
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(longer, first, 1, 23) && shares_a_word(longer, longer, 2, 29));
-    fixy::check::pass(kTest, "  keeps_its_size_for_each_open: PASSED\n");
+    fixy::check::pass(kTest, "  keeps_its_size_for_each_descriptor: PASSED\n");
 }
 
 // The control: a shared map of a regular file, which the licence admits, ends
 // the process with SIGBUS when the file gets shorter.
 template <class Brand>
 void shows_the_risk_of_the_licence(IoBlockCtx const& ctx, perm::Permission<FileRegion, Brand> const& owner) {
-    auto const tmp = fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/tmp"}))
-                         .expect("/tmp passes the check");
-    fs::DirectoryHandle const directory = fs::open_directory(ctx, tmp).expect("/tmp opens");
+    fs::DirectoryHandle const directory =
+        fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     fs::TemporaryFile const file =
         fs::mint_temporary_file_at(ctx, directory.ref())
             .match([](fixy::Linear<fs::TemporaryFile> opened) { return std::move(opened).consume(); },
@@ -257,7 +254,8 @@ int main() {
     refuses_a_length_and_keeps_no_descriptor(ctx);
     auto sealed_owner = perm::mint_permission_root<SealedRegion>();
     refuses_a_map_past_the_end(ctx, sealed_owner);
-    keeps_its_size_for_each_open(ctx, sealed_owner);
+    refuses_a_second_open_through_its_link(ctx, sealed_owner);
+    keeps_its_size_for_each_descriptor(ctx, sealed_owner);
     foundation::linear::drop(std::move(sealed_owner));
     auto file_owner = perm::mint_permission_root<FileRegion>();
     shows_the_risk_of_the_licence(ctx, file_owner);

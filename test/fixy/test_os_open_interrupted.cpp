@@ -133,10 +133,17 @@ void read_the_fifo() noexcept {
     using ::foundation::os::Errno;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     if (!start_the_timer()) ::fixy::fatal("the reader does not start the timer");
+    using Minted = ::fixy::Result<::fixy::Linear<::fixy::fs::FileOf<::fixy::fs::read_only>>, Errno>;
+    const ::fixy::fs::FinalPath split =
+        ::fixy::fs::split_final_path(
+            ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(fifo_text()))
+                .expect("the path of the FIFO passes the sanitizer"))
+            .expect("the path of the FIFO names a file");
     const Errno refusal =
-        ::fixy::fs::mint_file<::fixy::fs::read_only>(
-            ctx, ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(fifo_text()))
-                     .expect("the path of the FIFO passes the sanitizer"))
+        ::fixy::fs::open_root_directory(ctx, split.parent)
+            .and_then([&ctx, &split](::fixy::fs::DirectoryHandle directory) noexcept -> Minted {
+                return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(ctx, directory.ref(), split.name.c_text());
+            })
             .match(
                 [](::fixy::Linear<::fixy::fs::FileOf<::fixy::fs::read_only>> opened) {
                     static_cast<void>(std::move(opened).consume());

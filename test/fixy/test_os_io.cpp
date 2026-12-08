@@ -42,7 +42,6 @@
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
-namespace src = fixy::tags::source;
 
 namespace {
 
@@ -56,13 +55,6 @@ using Sendfile = fixy::atom::io::zerocopy<fixy::io::zerocopy::Sendfile>;
 using CopyFileRange = fixy::atom::io::zerocopy<fixy::io::zerocopy::CopyFileRange>;
 
 inline constexpr std::size_t kPayloadBytes = 4096;
-
-// Every path the file surface takes is Path<Sanitized>, and the only way
-// to one is through the sanitizer.
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(crucible::test::ScratchPath const& path) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(path.c_text().view()))
-        .expect("each test path passes the sanitizer");
-}
 
 using ReadWriteFile = fs::FileOf<fixy::atom::fs::mode<fs::open_mode::ReadWrite>>;
 using ReadOnlyFile = fs::FileOf<fs::read_only>;
@@ -98,10 +90,8 @@ descriptor_of(fixy::Result<fixy::Linear<File>, foundation::os::Errno> minted) {
 [[nodiscard]] MadeFiles make_transfer_files(IoBlockCtx const& ctx, fs::TemporaryDirectory const& scratch,
                                             const std::uint8_t (&pattern)[kPayloadBytes]) {
     using ReadWrite = fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
-    CRUCIBLE_TRY(source, descriptor_of(fs::mint_file<ReadWrite>(
-                             ctx, sanitized(crucible::test::make_scratch_path(scratch, "src")))));
-    CRUCIBLE_TRY(destination, descriptor_of(fs::mint_file<ReadWrite>(
-                                  ctx, sanitized(crucible::test::make_scratch_path(scratch, "dst")))));
+    CRUCIBLE_TRY(source, descriptor_of(fs::mint_file_at<ReadWrite>(ctx, scratch.ref(), "src")));
+    CRUCIBLE_TRY(destination, descriptor_of(fs::mint_file_at<ReadWrite>(ctx, scratch.ref(), "dst")));
     CRUCIBLE_TRY(_, fs::write_full(ctx, source.ref(), fixy::bytes(pattern)));
     return TransferFiles{std::move(source), std::move(destination)};
 }
@@ -111,7 +101,7 @@ descriptor_of(fixy::Result<fixy::Linear<File>, foundation::os::Errno> minted) {
 [[nodiscard]] bool destination_holds_at(IoBlockCtx const& ctx, fs::TemporaryDirectory const& scratch,
                                         std::size_t offset, fixy::View<std::byte const> expected) {
     fixy::Result<ReadOnlyFile, foundation::os::Errno> opened =
-        descriptor_of(fs::mint_file<fs::read_only>(ctx, sanitized(crucible::test::make_scratch_path(scratch, "dst"))));
+        descriptor_of(fs::mint_file_at<fs::read_only>(ctx, scratch.ref(), "dst"));
     if (opened.is_err()) return false;
     ReadOnlyFile const reader = std::move(opened).expect("the destination opened for a read");
     auto const [count, whole] = fixy::build_fixed_array<std::byte, 5 * kPayloadBytes>(
@@ -390,10 +380,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                     if (!use_default_pipe_action()) fixy::fatal("the child does not set the default SIGPIPE action");
                     SocketCtx const ctx{eff::testing::test()};
                     fs::DirectoryHandle const tmp =
-                        fs::open_directory(ctx,
-                                           fixy::sanitize_path(fixy::mint_tagged<src::External>(fixy::TextView{"/tmp"}))
-                                               .expect("/tmp passes the sanitizer"))
-                            .expect("/tmp opens");
+                        fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
                     fs::TemporaryFile const source =
                         fs::mint_temporary_file_at(ctx, tmp.ref()).expect("the file of the source opens").consume();
                     fixy::FixedArray<std::byte, 64> bytes{};

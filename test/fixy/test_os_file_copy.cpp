@@ -128,9 +128,8 @@ template <class Region>
 
 // A file with no name under /tmp, or an empty handle when the open failed.
 [[nodiscard]] fs::TemporaryFile temporary_file(IoBlockCtx const& ctx) {
-    auto const tmp = fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/tmp"}))
-                         .expect("/tmp passes the check");
-    fs::DirectoryHandle const directory = fs::open_directory(ctx, tmp).expect("/tmp opens");
+    fs::DirectoryHandle const directory =
+        fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     return fs::mint_temporary_file_at(ctx, directory.ref())
         .match([](fixy::Linear<fs::TemporaryFile> opened) { return std::move(opened).consume(); },
                [](Errno) { return fs::TemporaryFile{}; });
@@ -185,7 +184,7 @@ void test_a_copy_refuses_a_range_outside_the_file(IoBlockCtx const& ctx,
 // when the file does not read.
 [[nodiscard]] std::uint64_t mapped_pages() {
     fixy::FixedText<128> text{};
-    if (foundation::os::read_file(foundation::core::CText{"/proc/self/statm"}, text).is_err()) return 0;
+    if (foundation::os::read_file("/proc/self/statm", text).is_err()) return 0;
     fixy::TextView const all = text.view();
     std::size_t const space = foundation::core::find(all, ' ').value_or(0);
     return foundation::core::parse<std::uint64_t>(all.window(0, space).value_or(fixy::TextView{})).value_or(0);

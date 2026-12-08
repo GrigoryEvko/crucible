@@ -315,8 +315,10 @@ crucible_test(test_trace_graph)
 crucible_test(test_trace_loader)
 # The recorded trace of the tree in the first format, which bench_phases reads
 # by default.  The test loads it whole.
+# The test writes its images under its binary directory, by its absolute path.
 target_compile_definitions(test_trace_loader PRIVATE
-  CRUCIBLE_TEST_FIRST_FORMAT_TRACE="${CMAKE_SOURCE_DIR}/test/data/minigpt_cpu.crtrace")
+  CRUCIBLE_TEST_FIRST_FORMAT_TRACE="${CMAKE_SOURCE_DIR}/test/data/minigpt_cpu.crtrace"
+  CRUCIBLE_TEST_WORK_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}")
 crucible_test(test_schema_table)
 crucible_test(test_iteration_detector)
 crucible_test(test_iteration_detector_window)
@@ -748,6 +750,11 @@ crucible_test(test_vessel_api_typed)
 # its entry, and the process lives.
 crucible_test(test_vessel_c_entries)
 target_link_libraries(test_vessel_c_entries PRIVATE crucible_vessel)
+# The export takes an absolute path, so the test writes its file under the
+# binary directory by its absolute path.
+target_compile_definitions(test_vessel_c_entries PRIVATE
+  CRUCIBLE_EXPORT_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}"
+  CRUCIBLE_EXPORT_FILE="${CMAKE_CURRENT_BINARY_DIR}/crtrace-c-entries.bin")
 crucible_test(test_vessel_entry_slots)
 # The bits of the packed words of the record path: the generation of a
 # storage, the words of a recipe and of a numerics policy, the word of a

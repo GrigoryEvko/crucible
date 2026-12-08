@@ -134,9 +134,8 @@ region_of(fixy::Result<fixy::Linear<Region>, foundation::os::Errno> minted) {
 
     // A file with no name under /tmp, which the kernel removes at its last
     // close.
-    auto const tmp = fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/tmp"}))
-                         .expect("/tmp passes the check");
-    fixy::fs::DirectoryHandle const directory = fixy::fs::open_directory(ctx, tmp).expect("/tmp opens");
+    fixy::fs::DirectoryHandle const directory =
+        fixy::fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     fixy::fs::TemporaryFile file =
         fixy::fs::mint_temporary_file_at(ctx, directory.ref())
             .match([](fixy::Linear<fixy::fs::TemporaryFile> opened) { return std::move(opened).consume(); },
@@ -204,9 +203,8 @@ region_of(fixy::Result<fixy::Linear<Region>, foundation::os::Errno> minted) {
 template <class Brand>
 [[nodiscard]] int check_shared_words_of_the_file(perm::Permission<WordRegion, Brand> const& owner) {
     IoBlockCtx ctx{eff::testing::test()};
-    auto const tmp = fixy::sanitize_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/tmp"}))
-                         .expect("/tmp passes the check");
-    fixy::fs::DirectoryHandle const directory = fixy::fs::open_directory(ctx, tmp).expect("/tmp opens");
+    fixy::fs::DirectoryHandle const directory =
+        fixy::fs::open_root_directory(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
     fixy::fs::TemporaryFile file =
         fixy::fs::mint_temporary_file_at(ctx, directory.ref())
             .match([](fixy::Linear<fixy::fs::TemporaryFile> opened) { return std::move(opened).consume(); },

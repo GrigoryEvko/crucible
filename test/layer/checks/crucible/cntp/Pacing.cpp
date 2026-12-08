@@ -16,9 +16,9 @@ static_assert(std::is_trivially_copy_constructible_v<QdiscConfig> && std::is_tri
 // must stay the only writer of the characters.
 static_assert(!std::is_aggregate_v<NicInterfaceName>,
               "NicInterfaceName must not be an aggregate: from() is the only path that may set the characters");
-// The path of the longest leaf under the directory of the longest name fits
-// its capacity.
+// The path of the longest leaf under the directory of the longest name, after
+// the first "/", fits its capacity.
 static_assert(detail::InterfacePath::capacity
-              == detail::sysfs_net_root.size() + NicInterfaceName::max_bytes + detail::interface_leaf_bytes);
+              == 1 + detail::sysfs_net_root.size() + NicInterfaceName::max_bytes + detail::interface_leaf_bytes);
 
 }  // namespace crucible::cntp

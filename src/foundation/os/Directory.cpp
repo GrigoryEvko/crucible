@@ -138,8 +138,8 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
 
 }  // namespace
 
-core::Result<core::Unit, Errno> list_directory_(core::CText path, EntryVisit visit) noexcept {
-    char const* const first = core::detail::c_text_first_(path);
+core::Result<core::Unit, Errno> list_directory_(AbsoluteCText path, EntryVisit visit) noexcept {
+    char const* const first = core::detail::c_text_first_(path.c_text());
     return result_of_restarted(
                [first] { return raw_syscall(Syscall::openat, kAtCurrentDirectory, first, kDirectoryFlags); })
         .and_then(

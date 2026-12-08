@@ -45,6 +45,7 @@
 #include <fixy/os/Sched.h>
 #include <fixy/os/Topology.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/os/PathText.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -393,7 +394,7 @@ namespace detail {
 [[nodiscard]] CpuSet read_isolated_cpus() noexcept;
 [[nodiscard]] CpuSet read_smt_siblings(int cpu) noexcept;
 [[nodiscard]] bool read_is_p_core(int cpu) noexcept;
-[[nodiscard]] int read_numa_node_of_device(::fixy::CText sysfs_numa_node_path) noexcept;
+[[nodiscard]] int read_numa_node_of_device(::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept;
 [[nodiscard]] std::uint64_t read_cpu_cur_freq_khz(int cpu) noexcept;
 [[nodiscard]] std::uint64_t read_cpu_max_freq_khz(int cpu) noexcept;
 [[nodiscard]] int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, TopologyRef topology,
@@ -472,7 +473,8 @@ template <::fixy::fs::CtxAdmitsFs Ctx>
 // The NUMA node nearest a device. The caller passes the sysfs path of
 // that device's numa_node file. -1 when it cannot be read.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline int numa_node_of_device(Ctx const&, ::fixy::CText sysfs_numa_node_path) noexcept {
+[[nodiscard]] inline int numa_node_of_device(Ctx const&,
+                                             ::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept {
     return detail::read_numa_node_of_device(sysfs_numa_node_path);
 }
 

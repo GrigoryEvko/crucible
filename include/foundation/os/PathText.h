@@ -258,8 +258,9 @@ void join_path(Parts const&...) = delete("a part of a path has a bound in its ty
 //                     AbsolutePathText
 //   AbsolutePathText  a PathText whose first character is "/": a literal that
 //                     the consteval constructor checks, or a PathText that
-//                     mint_absolute_path_text checks at run time.  An append
-//                     keeps the first character, so it keeps the proof.
+//                     mint_absolute_path_text checks at run time, or the
+//                     join_absolute_path of "/" and parts.  An append keeps
+//                     the first character, so it keeps the proof.
 
 namespace detail {
 
@@ -286,6 +287,9 @@ class AbsoluteCText final {
     constexpr explicit AbsoluteCText(core::CText text) noexcept : text_{text} {}
 
 public:
+    // The root directory "/", so a record can hold a default text.
+    consteval AbsoluteCText() noexcept : text_{"/"} {}
+
     // The characters of a string literal that starts with "/".  The CText
     // constructor checks the zero, and this one checks the slash.
     template <std::size_t Length>
@@ -314,8 +318,15 @@ class AbsolutePathText final {
     friend constexpr auto mint_absolute_path_text(Path path) noexcept
         -> core::Result<AbsolutePathText<Path::capacity>, Errno>;
 
+    template <std::size_t JoinCapacity, PathPart... Parts>
+        requires((core::detail::TextBoundSum{1} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(JoinCapacity))
+    friend constexpr auto join_absolute_path(Parts const&... parts) noexcept -> AbsolutePathText<JoinCapacity>;
+
 public:
     static constexpr std::size_t capacity = Capacity;
+
+    // The root directory "/", so a list of paths can hold a default element.
+    constexpr AbsolutePathText() noexcept : path_{join_path<Capacity>(core::TextLiteral{"/"})} {}
 
     // The characters of a string literal that starts with "/" and fits
     // Capacity.  The build checks the slash, the zero and the room.
@@ -324,6 +335,16 @@ public:
     consteval AbsolutePathText(char const (&literal)[Length]) noexcept {
         if (literal[0] != '/') detail::absolute_path_literal_does_not_start_with_a_slash();
         if (path_.append(core::CText{literal}).is_err()) detail::absolute_path_literal_does_not_start_with_a_slash();
+    }
+
+    // The path of the characters of text, which is absolute by its type, or
+    // enametoolong when they do not fit Capacity.  The return type is
+    // deduced, so the Result is named only where this class is complete.
+    [[nodiscard]] static constexpr auto copy_of(AbsoluteCText text) noexcept {
+        using Copied = core::Result<AbsolutePathText, Errno>;
+        PathText<Capacity> path{};
+        if (path.append(text.c_text()).is_err()) return Copied{core::err(Errno::enametoolong)};
+        return Copied{AbsolutePathText{static_cast<PathText<Capacity>&&>(path)}};
     }
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return path_.size(); }
@@ -369,6 +390,15 @@ template <class Path>
     }
     if (!is_absolute) return Absolute{core::err(Errno::einval)};
     return Absolute{AbsolutePathText<Path::capacity>{static_cast<Path&&>(path)}};
+}
+
+// The absolute path "/" and the characters of each part after it, as
+// join_path gives them.  The slash comes first by construction, so the join
+// has no check and no Result.  Complexity: one store for each character.
+template <std::size_t Capacity, PathPart... Parts>
+    requires((core::detail::TextBoundSum{1} + ... + core::detail::TextBoundSum{Parts::capacity}).fits(Capacity))
+[[nodiscard]] constexpr auto join_absolute_path(Parts const&... parts) noexcept -> AbsolutePathText<Capacity> {
+    return AbsolutePathText<Capacity>{join_path<Capacity>(core::TextLiteral{"/"}, parts...)};
 }
 
 }  // namespace foundation::os

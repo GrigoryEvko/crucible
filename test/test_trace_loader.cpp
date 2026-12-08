@@ -73,24 +73,24 @@ constexpr ::fixy::TestRunnerCtx kTestIo{::foundation::effects::testing::test()};
 // reserve no hash, other than the cases of the reserve.
 constexpr SchemaNameReserve kNoReservedNames = SchemaNameReserve::none();
 
-// The sanitized form of the path of a test file.  No path of these tests
-// holds a ".." component, so each one passes the check.
-static ::fixy::Path<::fixy::tags::source::Sanitized> sanitized(::fixy::TextView raw) {
-    return ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(raw))
+// The sanitized form of the absolute path of a test file.  No path of these
+// tests holds a ".." component, so each one passes the check.
+static ::fixy::AbsolutePath sanitized(::fixy::TextView raw) {
+    return ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(raw))
         .expect("each path of these tests passes the check");
 }
 
 // The working directory of the test.  It is in the build directory of the
 // test, so two builds on one host write two files.
 static ::fixy::fs::DirectoryHandle open_working_directory() {
-    return ::fixy::fs::open_directory(kTestIo, sanitized(::fixy::TextView{"."})).expect("the working directory opens");
+    return ::fixy::fs::open_root_directory(kTestIo, ::fixy::absolute_path(CRUCIBLE_TEST_WORK_DIRECTORY))
+        .expect("the working directory opens");
 }
 
 // Writes the bytes of image to the file file_name in the working directory of
 // the test, and gives the path that a load takes.  The caller removes the
 // file with remove_image.
-static ::fixy::Path<::fixy::tags::source::Sanitized> write_image(::fixy::View<std::byte const> image,
-                                                                 ::fixy::CText const& file_name) {
+static ::fixy::AbsolutePath write_image(::fixy::View<std::byte const> image, ::fixy::CText const& file_name) {
     using WriteTruncate = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteTruncate>;
     using TraceFile = ::fixy::fs::FileOf<WriteTruncate>;
     const ::fixy::fs::DirectoryHandle here = open_working_directory();
@@ -102,7 +102,9 @@ static ::fixy::Path<::fixy::tags::source::Sanitized> write_image(::fixy::View<st
                                     },
                                     [](::foundation::os::Errno) noexcept { return false; });
     CRUCIBLE_TEST_ASSERT(kTest, is_written);
-    return sanitized(file_name.view());
+    ::foundation::os::AbsolutePathText<::fixy::kPathBytes> path{CRUCIBLE_TEST_WORK_DIRECTORY "/"};
+    path.append(file_name).expect("the path of an image fits a path");
+    return sanitized(path.c_text().view());
 }
 
 // Removes the file file_name from the working directory of the test.
@@ -115,7 +117,7 @@ static void remove_image(::fixy::CText const& file_name) {
 // the test under the name file_name and removed after the load.
 static ::fixy::Result<LoadedTrace, TraceLoadError> load_image(::fixy::View<std::byte const> image,
                                                               ::fixy::CText const& file_name) {
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path = write_image(image, file_name);
+    const ::fixy::AbsolutePath path = write_image(image, file_name);
     ::fixy::Result<LoadedTrace, TraceLoadError> loaded = load_trace(kTestIo, path);
     remove_image(file_name);
     return loaded;
@@ -603,8 +605,7 @@ static TraceImage make_zero_op_header() {
 // the process lives.  The load runs in a child, so the test reads the report
 // on the standard error of the child.  The old load registered aten::add and
 // gave the trace.
-static void
-test_schema_name_table_collision_is_refused(::fixy::Path<::fixy::tags::source::Sanitized> const& trace_path) {
+static void test_schema_name_table_collision_is_refused(::fixy::AbsolutePath const& trace_path) {
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaHash kFirstHash{0xAAAA111122223333ULL};
     constexpr SchemaHash kHeldHash{0xBBBB444455556666ULL};
@@ -679,7 +680,7 @@ static void register_outside_fillers(::fixy::ElementCount count) {
 // registers no name of it, it reports the reason, and the process lives.  The
 // load runs in a child, so the test reads the report on the standard error of
 // the child.  The old load put aten::add in the last place and gave the trace.
-static void test_schema_name_table_full_is_refused(::fixy::Path<::fixy::tags::source::Sanitized> const& trace_path) {
+static void test_schema_name_table_full_is_refused(::fixy::AbsolutePath const& trace_path) {
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaHash kFirstHash{0xAAAA111122223333ULL};
     constexpr SchemaHash kRefusedHash{0xBBBB444455556666ULL};
@@ -746,8 +747,7 @@ static constexpr ::fixy::Option<SchemaNameParts> find_mul_name_on_mul_hash(Schem
 // process lives.  A reserve of the same name loads the trace.  The old load
 // took no reserve, registered aten::mul, and the later internal name then
 // ended the process.
-static void
-test_schema_name_reserved_for_other_name_is_refused(::fixy::Path<::fixy::tags::source::Sanitized> const& trace_path) {
+static void test_schema_name_reserved_for_other_name_is_refused(::fixy::AbsolutePath const& trace_path) {
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr SchemaNameReserve kOtherName{SchemaNameSearchOf<&find_other_name_on_mul_hash>{}};
     constexpr SchemaNameReserve kSameName{SchemaNameSearchOf<&find_mul_name_on_mul_hash>{}};
@@ -777,7 +777,7 @@ static void test_schema_name_table_round_trip() {
     append_entry(SchemaHash{0xCCCC777788889999ULL}, "aten::matmul");
 
     constexpr ::fixy::CText kFileName{"crtrace-names.bin"};
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path = write_image(buf.view(), kFileName);
+    const ::fixy::AbsolutePath path = write_image(buf.view(), kFileName);
 
     // A load with no producer context reads the names and registers none.
     CRUCIBLE_TEST_ASSERT(kTest, load_trace(kTestIo, path).is_ok());
@@ -818,7 +818,7 @@ static void test_schema_name_table_corrupt_zero_len() {
     append_le<uint16_t>(buf, 0);  // Corrupt name_len
 
     constexpr ::fixy::CText kFileName{"crtrace-zero-len.bin"};
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path = write_image(buf.view(), kFileName);
+    const ::fixy::AbsolutePath path = write_image(buf.view(), kFileName);
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_trace(kTestIo, kVigilForeground, path, kNoReservedNames),
                                               TraceLoadError::NameLengthPastLimit));
     remove_image(kFileName);
@@ -851,7 +851,7 @@ static void test_schema_name_table_corrupt_oversize_len() {
 static bool is_refused_whole(TraceImage const& image, TraceLoadError error) {
     global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
     constexpr ::fixy::CText kFileName{"crtrace-refused-name.bin"};
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path = write_image(image.view(), kFileName);
+    const ::fixy::AbsolutePath path = write_image(image.view(), kFileName);
     const bool is_load_refused = is_refused_as(load_trace(kTestIo, kVigilForeground, path, kNoReservedNames), error);
     remove_image(kFileName);
     return CheckedTraceImage::check(image.view(), kTest.cap().alloc).err() == ::fixy::some(error) && is_load_refused
@@ -1057,7 +1057,7 @@ static void test_cut_files_at_the_section_boundaries_are_refused() {
     constexpr ::fixy::CText kFileName{"crtrace-cut.bin"};
     for (const std::size_t length : boundaries) {
         global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
-        const ::fixy::Path<::fixy::tags::source::Sanitized> path =
+        const ::fixy::AbsolutePath path =
             write_image(image.view().window(0, length).expect("a cut is a prefix of the image"), kFileName);
         const ::fixy::Result<LoadedTrace, TraceLoadError> loaded =
             load_trace(kTestIo, kVigilForeground, path, kNoReservedNames);
@@ -1067,7 +1067,7 @@ static void test_cut_files_at_the_section_boundaries_are_refused() {
         CRUCIBLE_TEST_ASSERT(kTest, global_schema_table().count() == 0);
     }
     // The whole file loads, with each of its names.
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path = write_image(image.view(), kFileName);
+    const ::fixy::AbsolutePath path = write_image(image.view(), kFileName);
     const LoadedTrace trace =
         load_trace(kTestIo, kVigilForeground, path, kNoReservedNames).expect("the written file loads");
     remove_image(kFileName);
@@ -1119,7 +1119,7 @@ static void test_the_writer_maxima_pass_the_check() {
         CRUCIBLE_TEST_ASSERT(kTest, longest_name.append('n').is_ok());
     }
     constexpr ::fixy::CText kLongestFile{"crtrace-longest-name-registered.bin"};
-    const ::fixy::Path<::fixy::tags::source::Sanitized> longest_path = write_image(longest.view(), kLongestFile);
+    const ::fixy::AbsolutePath longest_path = write_image(longest.view(), kLongestFile);
     const bool is_registered = load_trace(kTestIo, kVigilForeground, longest_path, kNoReservedNames).is_ok();
     remove_image(kLongestFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_registered);
@@ -1373,7 +1373,7 @@ static void test_names_on_a_sealed_table_refuse_the_load() {
     append_text(buf, name);
 
     constexpr ::fixy::CText kFileName{"crtrace-sealed.bin"};
-    const ::fixy::Path<::fixy::tags::source::Sanitized> path = write_image(buf.view(), kFileName);
+    const ::fixy::AbsolutePath path = write_image(buf.view(), kFileName);
     const bool is_refused =
         is_refused_as(load_trace(kTestIo, kVigilForeground, path, kNoReservedNames), TraceLoadError::NameTableSealed);
     const bool is_skipped = load_trace(kTestIo, path).is_ok();
@@ -1388,7 +1388,7 @@ static void test_names_on_a_sealed_table_refuse_the_load() {
     auto nameless = make_zero_op_header();
     append_le<uint32_t>(nameless, 0);
     constexpr ::fixy::CText kNamelessFile{"crtrace-sealed-nameless.bin"};
-    const ::fixy::Path<::fixy::tags::source::Sanitized> nameless_path = write_image(nameless.view(), kNamelessFile);
+    const ::fixy::AbsolutePath nameless_path = write_image(nameless.view(), kNamelessFile);
     const bool is_nameless_loaded = load_trace(kTestIo, kVigilForeground, nameless_path, kNoReservedNames).is_ok();
     remove_image(kNamelessFile);
     CRUCIBLE_TEST_ASSERT(kTest, is_nameless_loaded);

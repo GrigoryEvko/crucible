@@ -57,7 +57,7 @@ private:
 
     // "/sys/block/" + the longest name of a directory entry + "/stat".
     static constexpr std::size_t BLOCK_STAT_PATH_BYTES = 11 + 255 + 5;
-    using BlockStatPath = ::foundation::os::PathText<BLOCK_STAT_PATH_BYTES>;
+    using BlockStatPath = ::foundation::os::AbsolutePathText<BLOCK_STAT_PATH_BYTES>;
 
     explicit ProcGauges(::fixy::Box<ScratchText> scratch) noexcept;
 
@@ -92,7 +92,7 @@ private:
     // buffer and a sum over part of it is wrong.  parse takes a TextView and
     // gives a uint64_t.
     template <class Parse>
-    [[nodiscard]] uint64_t parse_scratch_(::fixy::CText path, Parse parse) noexcept;
+    [[nodiscard]] uint64_t parse_scratch_(::foundation::os::AbsoluteCText path, Parse parse) noexcept;
 
     // A reader that cannot read its file or cannot parse it returns
     // UNAVAILABLE.
@@ -117,7 +117,7 @@ private:
         uint64_t fifteen_minutes_x100 = UNAVAILABLE;
     };
     [[nodiscard]] LoadAverages read_loadavg_x100_() const noexcept;
-    [[nodiscard]] uint64_t read_pressure_avg10_x100_(bool is_source_readable, ::fixy::CText path,
+    [[nodiscard]] uint64_t read_pressure_avg10_x100_(bool is_source_readable, ::foundation::os::AbsoluteCText path,
                                                      ::fixy::TextView kind) const noexcept;
 #endif
 };

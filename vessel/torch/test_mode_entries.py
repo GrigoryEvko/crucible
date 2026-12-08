@@ -212,8 +212,12 @@ def region_of(kind: str, rule: Rule, directory: Path, label: str) -> Region | No
                 rule.step()
                 ctx.flush()
                 if ctx.is_compiled():
-                    if not ctx.export_trace(str(path)):
-                        return None
+                    # The native session exports to a path relative to the
+                    # current directory.  The library takes only an absolute
+                    # path, so the Python side makes it absolute.
+                    with contextlib.chdir(directory):
+                        if not ctx.export_trace(path.name):
+                            return None
                     return Region(read_trace(path), ctx.active_content_hash())
     return None
 

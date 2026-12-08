@@ -105,7 +105,6 @@ namespace {
 namespace eff = ::foundation::effects;
 namespace fs = ::fixy::fs;
 namespace os = ::foundation::os;
-namespace src = ::fixy::tags::source;
 using ::fixy::thread::ThreadOptions;
 
 using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
@@ -115,10 +114,6 @@ void wait_for(RelaxedWord const& word) noexcept {
     while (word.read_relaxed() == 0U) {
         CRUCIBLE_SPIN_PAUSE;
     }
-}
-
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
 }
 
 // The device /dev/null under devices, which must open.
@@ -150,7 +145,7 @@ constexpr std::size_t kOpenTries = 64;
 // reports no race.
 [[nodiscard]] int check_reused_number_keeps_no_state() {
     BgCtx const ctx{eff::testing::bg()};
-    fs::DirectoryHandle const devices = fs::open_directory(ctx, sanitized("/dev")).expect("/dev opens");
+    fs::DirectoryHandle const devices = fs::open_root_directory(ctx, fixy::absolute_path("/dev")).expect("/dev opens");
     RelaxedWord closed{};
     // Only the thread of a body writes its result, and the main thread reads
     // it after the join, so the result gives the two bodies no edge.

@@ -330,10 +330,10 @@ open_durable_directory_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& di
 template <class Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::fs::DirectoryHandle, Cipher::OpenError>
 open_prefix_(Ctx const& ctx, Cipher::RootPath const& prefix) noexcept {
-    return ::fixy::sanitize_path(::fixy::mint_tagged<::fixy::tags::source::External>(prefix.c_text().view()))
+    return ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(prefix.c_text().view()))
         .map_err([](::fixy::PathTraversalError) noexcept { return Cipher::OpenError::path_refused; })
-        .and_then([&](::fixy::Path<::fixy::tags::source::Sanitized> path) noexcept {
-            return ::fixy::fs::open_directory(ctx, path).map_err(open_error_of_);
+        .and_then([&](::fixy::AbsolutePath path) noexcept {
+            return ::fixy::fs::open_root_directory(ctx, path).map_err(open_error_of_);
         });
 }
 
@@ -394,16 +394,14 @@ open_part_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& parent, Cipher::Ro
 // mkdir -p does.  The path of the root is configuration that an operator
 // gives, and the operator trusts the links of that path.  So the walk opens
 // each part by its full path with a slash at its end, and the open follows
-// a link at the part, such as /var/run.  The walk starts at "/" for an
-// absolute root, and at the current directory for a relative root, so an
-// absolute root does not read the current directory.  open_part_ makes a
+// a link at the part, such as /var/run.  The root is absolute, so the walk
+// starts at "/" and reads no current directory.  open_part_ makes a
 // missing part under the handle of the part before it, and it gives an empty
 // handle for a part that opens only for search.  The open of the root after
 // the walk gives the reason of a root that does not open.  The sanitizer of
 // the root refused each ".." part.  Each name below the root still opens
-// beneath the handle of the root.  The prefix adds "./" and a slash to the
-// root, so a root within three bytes of MAX_ROOT_PATH_BYTES gives
-// path_refused.  Complexity: one or two opens of a full path for each part,
+// beneath the handle of the root.  The prefix adds a slash to the root, so
+// a root of MAX_ROOT_PATH_BYTES characters gives path_refused.  Complexity: one or two opens of a full path for each part,
 // one make and one sync for each part that the walk makes, and one copy of
 // each character.
 template <class Ctx>
@@ -411,9 +409,6 @@ template <class Ctx>
                                                                                      ::fixy::TextView root) noexcept {
     using OpenError = Cipher::OpenError;
     Cipher::RootPath prefix{};
-    const ::fixy::TextView start = ::fixy::starts_with(root, "/") ? ::fixy::TextView{"/"} : ::fixy::TextView{"./"};
-    CRUCIBLE_TRY(
-        _, prefix.append(start).map_err([](::foundation::os::Errno) noexcept { return OpenError::path_refused; }));
     CRUCIBLE_TRY(start_dir, open_searchable_(ctx, prefix));
     ::fixy::fs::DirectoryHandle level = std::move(start_dir);
     ::fixy::TextView rest = root;
@@ -424,7 +419,7 @@ template <class Ctx>
         // last part.
         rest = rest.suffix_after(length + 1);
         if (part.size() == 0 || part == ::fixy::TextView{"."}) continue;
-        Cipher::RootPath name{};
+        ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> name{};
         const bool is_named = name.append(part).is_ok() && prefix.append(part).is_ok() && prefix.append('/').is_ok();
         if (!is_named) return ::fixy::err(OpenError::path_refused);
         const ::fixy::Option<OpenError> refusal =
@@ -1342,14 +1337,14 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
 }
 
 ::fixy::Result<::fixy::fs::DirectoryHandle, Cipher::OpenError>
-Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::Path<::fixy::tags::source::Sanitized> const& root) {
+Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const& root) {
     // The root opens with O_NOFOLLOW, so a root that is a link gives
     // not_a_directory: the durable-on-return contract needs a root directory
     // whose identity is stable for the life of this instance.
     using Opened = ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>;
     return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Opened {
         CRUCIBLE_TRY(_, make_root_directories_(ctx, root.value().c_text().view()));
-        return ::fixy::fs::open_directory(ctx, root).map_err(open_error_of_);
+        return ::fixy::fs::open_root_directory(ctx, root).map_err(open_error_of_);
     });
 }
 

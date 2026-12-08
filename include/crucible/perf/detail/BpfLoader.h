@@ -199,13 +199,20 @@ inline void install_libbpf_log_cb_once(Ctx const& ctx) noexcept {
 // The longest path of a probe: the debugfs root, the event and "/id".
 inline constexpr std::size_t kTracepointPathBytes = 512;
 
+// The probe opens the events directory root, and checks the id file of the
+// event beneath it.
 template <::foundation::effects::IsExecCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
-[[nodiscard]] bool has_tracepoint_id(Ctx const& ctx, ::fixy::CText root, ::fixy::TextView event) noexcept {
+[[nodiscard]] bool has_tracepoint_id(Ctx const& ctx, ::fixy::AbsolutePath const& root,
+                                     ::fixy::TextView event) noexcept {
     ::foundation::os::PathText<kTracepointPathBytes> path{};
-    bool const is_built =
-        path.append(root).is_ok() && path.append(event).is_ok() && path.append(::fixy::CText{"/id"}).is_ok();
-    return is_built && ::fixy::fs::has_entry(ctx, path.c_text()).value_or(false);
+    bool const is_built = path.append(event).is_ok() && path.append(::fixy::CText{"/id"}).is_ok();
+    if (!is_built) return false;
+    return ::fixy::fs::open_root_directory(ctx, root)
+        .and_then([&ctx, &path](::fixy::fs::DirectoryHandle events) noexcept {
+            return ::fixy::fs::has_entry_at(ctx, events.ref(), path.c_text());
+        })
+        .value_or(false);
 }
 
 // True when the kernel carries the tracepoint category_slash_event, at the
@@ -214,8 +221,8 @@ template <::foundation::effects::IsExecCtx Ctx>
 template <::foundation::effects::IsExecCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
 [[nodiscard]] bool tracepoint_exists(Ctx const& ctx, ::fixy::TextView category_slash_event) noexcept {
-    return has_tracepoint_id(ctx, "/sys/kernel/tracing/events/", category_slash_event)
-        || has_tracepoint_id(ctx, "/sys/kernel/debug/tracing/events/", category_slash_event);
+    return has_tracepoint_id(ctx, ::fixy::absolute_path("/sys/kernel/tracing/events"), category_slash_event)
+        || has_tracepoint_id(ctx, ::fixy::absolute_path("/sys/kernel/debug/tracing/events"), category_slash_event);
 }
 
 // A load fails for the whole object when any one program names a

@@ -22,7 +22,7 @@
 //  3. A DurableStance concept constrains the handle and the mints.  A
 //     stance names all four types, and each is a tag the file surface
 //     knows.  The warm stance and the HEAD stance name
-//     flag::CloseOnExec, which mint_file folds in unconditionally, so
+//     flag::CloseOnExec, which mint_file_at folds in unconditionally, so
 //     naming it changes no bit.
 //
 //  4. The handle wraps the file handle of fixy/os/Fs.h with the rights of
@@ -52,10 +52,6 @@ namespace flag = ::fixy::fs::flag;
 namespace sync_op = ::fixy::fs::sync_op;
 namespace atomicity = ::fixy::fs::atomicity;
 namespace atom_fs = ::fixy::atom::fs;
-namespace source = ::fixy::tags::source;
-
-template <typename Source>
-using Path = ::fixy::Path<Source>;
 
 struct warm_writer_stance final {
     using mode_type = open_mode::WriteTruncate;
@@ -102,31 +98,39 @@ concept CtxFitsDurableMint = DurableStance<Stance>
                           && !(::fixy::atom_pack::IsAtomOf<Extras, ^^::fixy::atom::fs::durable> || ...)
                           && !(::fixy::atom_pack::IsAtomOf<Extras, ^^::fixy::atom::fs::atomic_write> || ...);
 
+// The gate of a mint of the stance Stance under a directory with the rights
+// Held: the gate of the stance, and the rights of the open on the directory.
+template <typename Ctx, ::fixy::os::RightSet Held, typename Stance, typename... Extras>
+concept CtxFitsDurableMintAt = CtxFitsDurableMint<Ctx, Stance, Extras...>
+                            && ::fixy::fs::CtxFitsFileMintAt<Ctx, Held, atom_fs::mode<typename Stance::mode_type>,
+                                                             atom_fs::with_flag<typename Stance::flag_type>, Extras...>;
+
 template <DurableStance Stance>
 class CipherDurableHandle;
 
 // Declared before the handle so it can name them as the sole friends of
-// its only constructor; defined after it.  The default argument belongs
-// to these declarations and is absent from the friend declarations and
-// the definitions.  Each mint gives a ::fixy::Result of the
+// its only constructor; defined after it.  Each mint opens the file name
+// under the directory dir, so it reads no current directory.  The default
+// argument belongs to these declarations and is absent from the friend
+// declarations and the definitions.  Each mint gives a ::fixy::Result of the
 // Linear handle or the error of the open.  The return type is deduced,
 // because a Result of the handle needs the complete class.
-template <typename... Extras, eff::IsExecCtx Ctx>
-    requires ::crucible::cipher::durable::CtxFitsDurableMint<Ctx, warm_writer_stance, Extras...>
+template <typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires ::crucible::cipher::durable::CtxFitsDurableMintAt<Ctx, Rights, warm_writer_stance, Extras...>
 [[nodiscard]] auto
-mint_warm_writer(Ctx const&, Path<source::Sanitized> const&,
+mint_warm_writer(Ctx const&, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
                  ::fixy::fs::FileMode perms = ::fixy::fs::FileMode::owner_read_write_others_read) noexcept;
 
-template <typename... Extras, eff::IsExecCtx Ctx>
-    requires ::crucible::cipher::durable::CtxFitsDurableMint<Ctx, cold_writer_stance, Extras...>
+template <typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires ::crucible::cipher::durable::CtxFitsDurableMintAt<Ctx, Rights, cold_writer_stance, Extras...>
 [[nodiscard]] auto
-mint_cold_writer(Ctx const&, Path<source::Sanitized> const&,
+mint_cold_writer(Ctx const&, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
                  ::fixy::fs::FileMode perms = ::fixy::fs::FileMode::owner_read_write_others_read) noexcept;
 
-template <typename... Extras, eff::IsExecCtx Ctx>
-    requires ::crucible::cipher::durable::CtxFitsDurableMint<Ctx, head_advance_stance, Extras...>
+template <typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires ::crucible::cipher::durable::CtxFitsDurableMintAt<Ctx, Rights, head_advance_stance, Extras...>
 [[nodiscard]] auto
-mint_head_advancer(Ctx const&, Path<source::Sanitized> const&,
+mint_head_advancer(Ctx const&, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
                    ::fixy::fs::FileMode perms = ::fixy::fs::FileMode::owner_read_write_others_read) noexcept;
 
 // The file handle that an open with the stance Stance gives: the rights of
@@ -142,17 +146,23 @@ class [[nodiscard]] CipherDurableHandle final {
 
     // Each mint is a friend of every stance's handle, and each builds only
     // the one its return type names.
-    template <typename... FriendExtras, eff::IsExecCtx FriendCtx>
-        requires ::crucible::cipher::durable::CtxFitsDurableMint<FriendCtx, warm_writer_stance, FriendExtras...>
-    friend auto mint_warm_writer(FriendCtx const&, Path<source::Sanitized> const&, ::fixy::fs::FileMode) noexcept;
+    template <typename... FriendExtras, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+        requires ::crucible::cipher::durable::CtxFitsDurableMintAt<FriendCtx, FriendRights, warm_writer_stance,
+                                                                   FriendExtras...>
+    friend auto mint_warm_writer(FriendCtx const&, ::fixy::fs::DirectoryRef<FriendRights>, ::fixy::CText,
+                                 ::fixy::fs::FileMode) noexcept;
 
-    template <typename... FriendExtras, eff::IsExecCtx FriendCtx>
-        requires ::crucible::cipher::durable::CtxFitsDurableMint<FriendCtx, cold_writer_stance, FriendExtras...>
-    friend auto mint_cold_writer(FriendCtx const&, Path<source::Sanitized> const&, ::fixy::fs::FileMode) noexcept;
+    template <typename... FriendExtras, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+        requires ::crucible::cipher::durable::CtxFitsDurableMintAt<FriendCtx, FriendRights, cold_writer_stance,
+                                                                   FriendExtras...>
+    friend auto mint_cold_writer(FriendCtx const&, ::fixy::fs::DirectoryRef<FriendRights>, ::fixy::CText,
+                                 ::fixy::fs::FileMode) noexcept;
 
-    template <typename... FriendExtras, eff::IsExecCtx FriendCtx>
-        requires ::crucible::cipher::durable::CtxFitsDurableMint<FriendCtx, head_advance_stance, FriendExtras...>
-    friend auto mint_head_advancer(FriendCtx const&, Path<source::Sanitized> const&, ::fixy::fs::FileMode) noexcept;
+    template <typename... FriendExtras, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+        requires ::crucible::cipher::durable::CtxFitsDurableMintAt<FriendCtx, FriendRights, head_advance_stance,
+                                                                   FriendExtras...>
+    friend auto mint_head_advancer(FriendCtx const&, ::fixy::fs::DirectoryRef<FriendRights>, ::fixy::CText,
+                                   ::fixy::fs::FileMode) noexcept;
 
 public:
     using stance_type = Stance;
@@ -188,12 +198,14 @@ public:
         return ::fixy::fs::sync<typename Stance::sync_op_type>(ctx, handle_.ref());
     }
 
-    template <eff::IsExecCtx Ctx>
-        requires ::fixy::fs::CtxFitsCommitAtomic<Ctx, typename Stance::atomicity_type>
+    // Renames the entry from to the entry to, the two under dir, with the
+    // atomicity of the stance.
+    template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+        requires ::fixy::fs::CtxFitsCommitAtomicAt<Ctx, typename Stance::atomicity_type, Rights>
     [[nodiscard]] ::fixy::Result<::fixy::Unit, ::foundation::os::Errno>
-    commit_atomic(Ctx const& ctx, Path<source::Sanitized> const& tmp_path,
-                  Path<source::Sanitized> const& target_path) const noexcept {
-        return ::fixy::fs::commit_atomic<typename Stance::atomicity_type>(ctx, tmp_path, target_path);
+    commit_atomic(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText from,
+                  ::fixy::CText to) const noexcept {
+        return ::fixy::fs::commit_atomic_at<typename Stance::atomicity_type>(ctx, dir, from, to);
     }
 };
 
@@ -202,49 +214,49 @@ namespace detail {
 // One body for the three mints.  It is not a friend of anything: it
 // receives the handle the calling mint built, which is the only place
 // the private constructor is reachable, and wraps it.  The transform
-// takes the result of mint_file as an rvalue, so the linear descriptor
+// takes the result of mint_file_at as an rvalue, so the linear descriptor
 // reaches its consumer on the value path and no local holds it.
-template <DurableStance Stance, typename... Extras, eff::IsExecCtx Ctx>
+template <DurableStance Stance, typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 [[nodiscard]] inline ::fixy::Result<StanceFile<Stance>, ::foundation::os::Errno>
-open_with_stance_(Ctx const& ctx, Path<source::Sanitized> const& path, ::fixy::fs::FileMode perms) noexcept {
-    return ::fixy::fs::mint_file<atom_fs::mode<typename Stance::mode_type>,
-                                 atom_fs::with_flag<typename Stance::flag_type>, Extras...>(ctx, path, perms)
+open_with_stance_(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
+                  ::fixy::fs::FileMode perms) noexcept {
+    return ::fixy::fs::mint_file_at<atom_fs::mode<typename Stance::mode_type>,
+                                    atom_fs::with_flag<typename Stance::flag_type>, Extras...>(ctx, dir, name, perms)
         .map([](::fixy::Linear<StanceFile<Stance>> opened) noexcept { return std::move(opened).consume(); });
 }
 
 }  // namespace detail
 
-template <typename... Extras, eff::IsExecCtx Ctx>
-    requires ::crucible::cipher::durable::CtxFitsDurableMint<Ctx, warm_writer_stance, Extras...>
-[[nodiscard]] auto mint_warm_writer(Ctx const& ctx, Path<source::Sanitized> const& path,
+template <typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires ::crucible::cipher::durable::CtxFitsDurableMintAt<Ctx, Rights, warm_writer_stance, Extras...>
+[[nodiscard]] auto mint_warm_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
                                     ::fixy::fs::FileMode perms) noexcept {
-    return detail::open_with_stance_<warm_writer_stance, Extras...>(ctx, path, perms)
+    return detail::open_with_stance_<warm_writer_stance, Extras...>(ctx, dir, name, perms)
         .map([](StanceFile<warm_writer_stance> file) noexcept {
             return ::fixy::mint_linear<CipherDurableHandle<warm_writer_stance>>(
                 CipherDurableHandle<warm_writer_stance>{std::move(file)});
         });
 }
 
-template <typename... Extras, eff::IsExecCtx Ctx>
-    requires ::crucible::cipher::durable::CtxFitsDurableMint<Ctx, cold_writer_stance, Extras...>
-[[nodiscard]] auto mint_cold_writer(Ctx const& ctx, Path<source::Sanitized> const& path,
+template <typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires ::crucible::cipher::durable::CtxFitsDurableMintAt<Ctx, Rights, cold_writer_stance, Extras...>
+[[nodiscard]] auto mint_cold_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
                                     ::fixy::fs::FileMode perms) noexcept {
-    return detail::open_with_stance_<cold_writer_stance, Extras...>(ctx, path, perms)
+    return detail::open_with_stance_<cold_writer_stance, Extras...>(ctx, dir, name, perms)
         .map([](StanceFile<cold_writer_stance> file) noexcept {
             return ::fixy::mint_linear<CipherDurableHandle<cold_writer_stance>>(
                 CipherDurableHandle<cold_writer_stance>{std::move(file)});
         });
 }
 
-// This mint opens only the temporary file that becomes the new HEAD.
-// The caller opens the parent directory separately with open_directory and
-// calls sync on that, which is what flushes the directory entry after the
-// rename.
-template <typename... Extras, eff::IsExecCtx Ctx>
-    requires ::crucible::cipher::durable::CtxFitsDurableMint<Ctx, head_advance_stance, Extras...>
-[[nodiscard]] auto mint_head_advancer(Ctx const& ctx, Path<source::Sanitized> const& path,
+// This mint opens only the temporary file that becomes the new HEAD.  The
+// caller calls sync on the directory dir, which is what flushes the directory
+// entry after the rename.
+template <typename... Extras, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires ::crucible::cipher::durable::CtxFitsDurableMintAt<Ctx, Rights, head_advance_stance, Extras...>
+[[nodiscard]] auto mint_head_advancer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir, ::fixy::CText name,
                                       ::fixy::fs::FileMode perms) noexcept {
-    return detail::open_with_stance_<head_advance_stance, Extras...>(ctx, path, perms)
+    return detail::open_with_stance_<head_advance_stance, Extras...>(ctx, dir, name, perms)
         .map([](StanceFile<head_advance_stance> file) noexcept {
             return ::fixy::mint_linear<CipherDurableHandle<head_advance_stance>>(
                 CipherDurableHandle<head_advance_stance>{std::move(file)});

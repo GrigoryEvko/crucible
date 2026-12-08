@@ -8,7 +8,7 @@
 // the background source, and end the process at a second arm.
 //
 // The rename fault of a test: RenameFaultScope::arm makes the next rename of
-// commit_atomic or commit_atomic_at on the calling thread fail with a stated
+// commit_atomic_at on the calling thread fail with a stated
 // errno.  The cases spend the fault on one rename, rename through a live scope
 // with a context of the background source, and end the process at a second
 // arm.

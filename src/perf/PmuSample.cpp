@@ -65,7 +65,7 @@ enum class PeriodClass : uint8_t {
 // An IBS event carries a dynamic PMU type id that the kernel allocates at
 // boot when the driver registers, and publishes through sysfs.  A system
 // without that driver has no such file, and the type then has no value.
-[[nodiscard]] ::fixy::Option<uint32_t> read_dynamic_pmu_type(::fixy::CText path) noexcept {
+[[nodiscard]] ::fixy::Option<uint32_t> read_dynamic_pmu_type(::foundation::os::AbsoluteCText path) noexcept {
     ::fixy::FixedText<32> text{};
     if (::foundation::os::read_file(path, text).is_err()) return ::fixy::none;
     return ::fixy::parse<uint32_t>(first_line(text.view())).ok();
@@ -80,7 +80,7 @@ struct PmuEventSpec {
     uint64_t sample_period = 0;
     bool is_dynamic = false;
     // The sysfs file of the type id of a dynamic PMU, for a dynamic event.
-    ::fixy::CText dynamic_path{};
+    ::foundation::os::AbsoluteCText dynamic_path{};
     ::fixy::TextView friendly_name{};
 };
 

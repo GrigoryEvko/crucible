@@ -14,7 +14,7 @@
 // the stated with<Es...> and the bare Row the strict pole leaves behind,
 // and fixy/Fn.h's CtxAdmitsBinding reads it.  The role names IO once, in
 // the binding.  The neg_os_*_ctx_lacks_* fixtures cover the same lift on
-// the syscall atoms, and neg_os_fs_mint_file_with_atom_widens_required_row
+// the syscall atoms, and neg_os_fs_mint_file_at_with_atom_widens_required_row
 // covers the other direction.
 
 #include <fixy/Ctx.h>

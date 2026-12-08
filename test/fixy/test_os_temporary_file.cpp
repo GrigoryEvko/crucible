@@ -25,8 +25,9 @@ using ::foundation::os::Errno;
 using IoBlockCtx =
     eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
-[[nodiscard]] fixy::Path<src::Sanitized> sanitized(fixy::TextView text) {
-    return fixy::sanitize_path(fixy::mint_tagged<src::External>(text)).expect("each test path passes the sanitizer");
+[[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
+    return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+        .expect("each test path passes the sanitizer");
 }
 
 // The file of a mint, or the Errno of the open that failed.
@@ -48,7 +49,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 // its own size.
 [[nodiscard]] int check_temporary_file_takes_bytes() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle const temporary = fs::open_directory(ctx, sanitized("/tmp")).expect("/tmp opens");
+    fs::DirectoryHandle const temporary = fs::open_root_directory(ctx, sanitized("/tmp")).expect("/tmp opens");
     Opened first = descriptor_of(fs::mint_temporary_file_at(ctx, temporary.ref()));
     if (first.is_err()) {
         fixy::report(fixy::Sink::Err, "the temporary file under /tmp did not open (errno {})\n",
@@ -70,7 +71,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 // system call.
 [[nodiscard]] int check_empty_directory_gives_ebadf() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle emptied = fs::open_directory(ctx, sanitized("/tmp")).expect("/tmp opens");
+    fs::DirectoryHandle emptied = fs::open_root_directory(ctx, sanitized("/tmp")).expect("/tmp opens");
     fs::DirectoryHandle const taken = std::move(emptied);
     Opened opened = descriptor_of(fs::mint_temporary_file_at(ctx, emptied.ref()));
     if (opened.err().value_or(Errno{}) != Errno::ebadf) return 11;
@@ -82,7 +83,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 // descriptor.
 [[nodiscard]] int check_procfs_refuses_the_file() {
     IoBlockCtx const ctx{eff::testing::test()};
-    fs::DirectoryHandle const proc = fs::open_directory(ctx, sanitized("/proc")).expect("/proc opens");
+    fs::DirectoryHandle const proc = fs::open_root_directory(ctx, sanitized("/proc")).expect("/proc opens");
     Opened opened = descriptor_of(fs::mint_temporary_file_at(ctx, proc.ref()));
     if (opened.is_ok()) return 21;
     return 0;
