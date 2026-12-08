@@ -129,28 +129,49 @@ static_assert(!fed::CtxFitsFederationAdmission<IoCtx, FederationOtherOrg, TestPo
 
 // ── The replay window ───────────────────────────────────────────────
 
+// Records a nonce that the window admits as fresh.
+constexpr void record_fresh(fed::ReplayWindow& window, fed::Nonce nonce) noexcept {
+    window.record(window.admit(nonce).expect("the window admits the nonce as fresh"));
+}
+
+// A nonce that the window does not admit gives the verdict that refuses it.
+[[nodiscard]] constexpr bool window_admits_only_a_fresh_nonce() noexcept {
+    fed::ReplayWindow window{};
+    record_fresh(window, fed::Nonce{5});
+    bool const is_replay_refused =
+        window.admit(fed::Nonce{5})
+            .match([](fed::FreshNonce) noexcept { return false; },
+                   [](fed::NonceVerdict refused) noexcept { return refused == fed::NonceVerdict::Replayed; });
+    bool const is_missing_refused =
+        window.admit(fed::Nonce{0})
+            .match([](fed::FreshNonce) noexcept { return false; },
+                   [](fed::NonceVerdict refused) noexcept { return refused == fed::NonceVerdict::Missing; });
+    return is_replay_refused && is_missing_refused;
+}
+static_assert(window_admits_only_a_fresh_nonce());
+
 [[nodiscard]] constexpr bool window_follows_its_eviction_rule() noexcept {
     fed::ReplayWindow window{};
     if (window.verdict(fed::Nonce{0}) != fed::NonceVerdict::Missing) return false;
     if (window.verdict(fed::Nonce{5}) != fed::NonceVerdict::Fresh) return false;
-    window.record(fed::Nonce{5});
+    record_fresh(window, fed::Nonce{5});
     if (window.verdict(fed::Nonce{5}) != fed::NonceVerdict::Replayed) return false;
     // A nonce below the highest and inside the window is fresh once.
     if (window.verdict(fed::Nonce{3}) != fed::NonceVerdict::Fresh) return false;
-    window.record(fed::Nonce{3});
+    record_fresh(window, fed::Nonce{3});
     if (window.verdict(fed::Nonce{3}) != fed::NonceVerdict::Replayed) return false;
     // A move up by less than the width keeps the record of 3 and of 5.
-    window.record(fed::Nonce{60});
+    record_fresh(window, fed::Nonce{60});
     if (window.verdict(fed::Nonce{5}) != fed::NonceVerdict::Replayed) return false;
     if (window.verdict(fed::Nonce{3}) != fed::NonceVerdict::Replayed) return false;
     if (window.verdict(fed::Nonce{4}) != fed::NonceVerdict::Fresh) return false;
     // At an offset of 64 the nonce is out of the window and too old.
-    window.record(fed::Nonce{67});
+    record_fresh(window, fed::Nonce{67});
     if (window.verdict(fed::Nonce{3}) != fed::NonceVerdict::TooOld) return false;
     if (window.verdict(fed::Nonce{4}) != fed::NonceVerdict::Fresh) return false;
     if (window.verdict(fed::Nonce{5}) != fed::NonceVerdict::Replayed) return false;
     // A jump of the full width or more forgets everything below.
-    window.record(fed::Nonce{1000});
+    record_fresh(window, fed::Nonce{1000});
     if (window.verdict(fed::Nonce{67}) != fed::NonceVerdict::TooOld) return false;
     if (window.verdict(fed::Nonce{1000}) != fed::NonceVerdict::Replayed) return false;
     if (window.verdict(fed::Nonce{999}) != fed::NonceVerdict::Fresh) return false;

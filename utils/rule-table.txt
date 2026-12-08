@@ -809,6 +809,9 @@ witness <foundation/permissions/PermissionFork.h> private | foundation::permissi
 # Only an admission builds the key of a federation peer token, after a
 # handshake verifies.
 witness <foundation/permissions/FederationDoor.h> private | foundation::permissions::federation_admission_key | foundation::permissions::federation_admission_key{}
+# Only admit of a replay window builds a fresh nonce, after its verdict, so a
+# record takes no nonce that no verdict read.
+witness <fixy/Federation.h> private | fixy::federation::FreshNonce | fixy::federation::FreshNonce{fixy::federation::Nonce{5}}
 witness <fixy/concurrent/PermissionFork.h> deleted | fixy::concurrent::PermissionForkThreads | fixy::concurrent::PermissionForkThreads{}
 witness <fixy/concurrent/Spawn.h> deleted | fixy::spawn::ParallelForRunner | fixy::spawn::ParallelForRunner{}
 # Only the runner of mint_parallel_for builds the place of a shard, from the

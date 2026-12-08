@@ -1272,6 +1272,11 @@
       "constructor": "(?<!~)\\brelation_cells\\("
     },
     {
+      "name": "neg_witness_federation_freshnonce_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFreshNonce\\("
+    },
+    {
       "name": "neg_witness_fn_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bfn\\("
@@ -2256,6 +2261,10 @@
     {
       "type": "foundation::permissions::federation_admission_key",
       "header": "foundation/permissions/FederationDoor.h"
+    },
+    {
+      "type": "fixy::federation::FreshNonce",
+      "header": "fixy/Federation.h"
     },
     {
       "type": "fixy::concurrent::PermissionForkThreads",

@@ -1800,6 +1800,13 @@ fixy_test(test_federation)
 # The admission of a federation peer needs a context whose row holds the
 # IO row of the local cipher and of the peer token.  A foreground
 # context holds no effect.
+# A replay window records only the fresh nonce of its admit, which has no copy.
+fixy_neg_compile_test(neg_federation_window_records_a_raw_nonce
+  "cannot convert .fixy::federation::Nonce. .aka .fixy::federation::HandshakeWord<"
+  "to .fixy::federation::FreshNonce.")
+fixy_neg_compile_test(neg_federation_fresh_nonce_copy
+  "use of deleted function"
+  "a fresh nonce is recorded one time")
 fixy_neg_compile_test(neg_federation_admission_foreground_ctx
   "no matching function for call to .foundation::permissions::FederationAdmission<NegFederationOrg>::mint_federation_admission<fixy::federation::policy::admit_orgs<NegFederationOrg> >\\(const \\{anonymous\\}::ForegroundCtx&"
   "required for the satisfaction of .CtxFitsFederationAdmission<Ctx, Org, Policy>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >"

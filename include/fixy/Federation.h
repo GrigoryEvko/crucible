@@ -21,6 +21,7 @@
 #include <fixy/SipHash.h>
 #include <fixy/Secret.h>
 #include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Pinned.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/effects/Ctx.h>
@@ -236,6 +237,31 @@ enum class NonceVerdict : std::uint8_t {
     TooOld,
 };
 
+class ReplayWindow;
+
+// A nonce that the verdict of a window found fresh.  Only admit of a window
+// builds one, so the window records no nonce that no verdict read.  It has a
+// move and no copy, so one admit gives one record.
+class [[nodiscard]] FreshNonce final {
+public:
+    FreshNonce(FreshNonce const&) = delete("a fresh nonce is recorded one time");
+    FreshNonce& operator=(FreshNonce const&) = delete("a fresh nonce is recorded one time");
+    constexpr FreshNonce(FreshNonce&&) noexcept = default;
+    FreshNonce& operator=(FreshNonce&&) = delete("a fresh nonce names the one nonce of its admit");
+    constexpr ~FreshNonce() = default;
+
+    [[nodiscard]] constexpr Nonce nonce() const noexcept { return nonce_; }
+
+private:
+    constexpr explicit FreshNonce(Nonce nonce) noexcept : nonce_{nonce} {}
+
+    friend class ReplayWindow;
+
+    Nonce nonce_{};
+    // No byte route builds a fresh nonce, so each one comes from admit.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
 class ReplayWindow {
 public:
     static constexpr std::uint64_t width = 64;
@@ -248,10 +274,20 @@ public:
         return ((seen_ >> offset) & std::uint64_t{1}) != 0 ? NonceVerdict::Replayed : NonceVerdict::Fresh;
     }
 
+    // The nonce as a fresh nonce, or the verdict that refuses it.
+    [[nodiscard]] constexpr ::foundation::core::Result<FreshNonce, NonceVerdict> admit(Nonce nonce) const noexcept {
+        NonceVerdict const found = verdict(nonce);
+        if (found != NonceVerdict::Fresh) return ::foundation::core::err(found);
+        return FreshNonce{nonce};
+    }
+
     // Records one accepted nonce.  Call it only after the message that
     // carried the nonce verified, so that a forged message cannot move
-    // the window and push out the nonces of honest ones.
-    constexpr void record(Nonce nonce) noexcept {
+    // the window and push out the nonces of honest ones.  The window can
+    // record the same nonce through a second admit between the admit of
+    // the token and this call, so the check of the verdict stays.
+    constexpr void record(FreshNonce fresh) noexcept {
+        Nonce const nonce = fresh.nonce();
         CRUCIBLE_PRE(verdict(nonce) == NonceVerdict::Fresh);
         if (nonce.raw() > highest_) {
             std::uint64_t const shift = nonce.raw() - highest_;
@@ -352,29 +388,35 @@ private:
         if (!handshake.peer_key_fingerprint.is_set()) {
             return ::fixy::err(AdmittanceError::MissingPeerKey);
         }
-        switch (admission_window_.verdict(handshake.nonce)) {
-            case NonceVerdict::Missing:
-                return ::fixy::err(AdmittanceError::MissingNonce);
-            case NonceVerdict::Replayed:
-                return ::fixy::err(AdmittanceError::Replayed);
-            case NonceVerdict::TooOld:
-                return ::fixy::err(AdmittanceError::NonceTooOld);
-            case NonceVerdict::Fresh:
-                break;
-            default:
-                ::fixy::unreachable();
-        }
-        ::fixy::federation::HandshakeMessage const message =
-            ::fixy::federation::handshake_message(handshake.org_id, handshake.peer_key_fingerprint, handshake.nonce);
-        auto [kept, verified] = ::fixy::siphash::verify(std::move(admission_key_),
-                                                        ::foundation::core::View<std::byte const>{message.view()},
-                                                        ::fixy::federation::tag_of(handshake.mac));
-        admission_key_ = std::move(kept);
-        if (!verified) {
-            return ::fixy::err(AdmittanceError::BadMac);
-        }
-        admission_window_.record(handshake.nonce);
-        return ::fixy::Unit{};
+        return admission_window_.admit(handshake.nonce)
+            .match(
+                [this, &handshake](
+                    ::fixy::federation::FreshNonce fresh) noexcept -> ::fixy::Result<::fixy::Unit, AdmittanceError> {
+                    ::fixy::federation::HandshakeMessage const message = ::fixy::federation::handshake_message(
+                        handshake.org_id, handshake.peer_key_fingerprint, handshake.nonce);
+                    auto [kept, verified] = ::fixy::siphash::verify(
+                        std::move(admission_key_), ::foundation::core::View<std::byte const>{message.view()},
+                        ::fixy::federation::tag_of(handshake.mac));
+                    admission_key_ = std::move(kept);
+                    if (!verified) {
+                        return ::fixy::err(AdmittanceError::BadMac);
+                    }
+                    admission_window_.record(std::move(fresh));
+                    return ::fixy::Unit{};
+                },
+                [](NonceVerdict refused) noexcept -> ::fixy::Result<::fixy::Unit, AdmittanceError> {
+                    switch (refused) {
+                        case NonceVerdict::Missing:
+                            return ::fixy::err(AdmittanceError::MissingNonce);
+                        case NonceVerdict::Replayed:
+                            return ::fixy::err(AdmittanceError::Replayed);
+                        case NonceVerdict::TooOld:
+                            return ::fixy::err(AdmittanceError::NonceTooOld);
+                        case NonceVerdict::Fresh:
+                        default:
+                            ::fixy::unreachable();
+                    }
+                });
     }
 
     ::fixy::Secret<::foundation::core::SipKeyBytes> admission_key_;
