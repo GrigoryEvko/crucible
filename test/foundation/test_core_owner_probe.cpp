@@ -197,6 +197,7 @@ struct BoxNode {
     int label = 0;
 
     explicit BoxNode(int value) noexcept;
+    BoxNode(int value, NextLink link) noexcept;
     BoxNode(BoxNode const&) = delete("a node of the probe has one identity");
     BoxNode& operator=(BoxNode const&) = delete("a node of the probe has one identity");
     ~BoxNode();
@@ -204,19 +205,20 @@ struct BoxNode {
 
 BoxNode::BoxNode(int value) noexcept : label{value} { ++live_nodes; }
 
+BoxNode::BoxNode(int value, NextLink link) noexcept : next{::foundation::core::some(std::move(link))}, label{value} {
+    ++live_nodes;
+}
+
 BoxNode::~BoxNode() { --live_nodes; }
 
 // The chain of the nodes from first to last, each node with the label of
-// its place.  Complexity: O(last - first).
+// its place.  Each node gets its link when it is made, so no frame arm writes
+// a Box of a node.  Complexity: O(last - first).
 Box<BoxNode> make_chain(int first, int last) {
-    Box<BoxNode> head = ::foundation::core::mint_box<BoxNode>(kAlloc, first);
     if (first < last) {
-        NextLink next{make_chain(first + 1, last)};
-        head = ::foundation::core::with_mut(std::move(head), [&next](BoxNode& node) noexcept {
-            node.next = ::foundation::core::some(std::move(next));
-        });
+        return ::foundation::core::mint_box<BoxNode>(kAlloc, first, NextLink{make_chain(first + 1, last)});
     }
-    return head;
+    return ::foundation::core::mint_box<BoxNode>(kAlloc, first);
 }
 
 // The label of the node of a Box, in the read frame of the Box.

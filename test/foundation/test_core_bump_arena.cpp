@@ -261,11 +261,11 @@ void test_position_names_its_object_in_its_arena() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     ::foundation::core::Box<BumpArena<TestFamily>> held =
         ::foundation::core::mint_box<BumpArena<TestFamily>>(alloc, Bytes{4096});
-    ::foundation::core::Box<BumpArena<TestFamily>> other =
-        ::foundation::core::mint_box<BumpArena<TestFamily>>(alloc, Bytes{4096});
+    BumpArena<TestFamily> other = ::foundation::core::mint_bump_arena<TestFamily>(Bytes{4096});
 
-    // The two arenas make their objects in their frames.  The frames give the
-    // positions and the addresses of the objects.
+    // The boxed arena makes its objects in its frame.  The frame gives the
+    // positions and the addresses of the objects.  The second arena is no Box,
+    // so the arm reaches no writer of a Box of the type of the frame.
     using Position = ::foundation::core::ArenaPosition<Pair, TestFamily>;
     using Made = ::foundation::core::Record<Position, Position, Address, Address>;
     auto [made, made_in] =
@@ -273,14 +273,8 @@ void test_position_names_its_object_in_its_arena() {
             Ref<Pair, TestFamily> const first = arena.make<Pair>(alloc, Pair{.key = 7, .count = 3, .flags = 1});
             static_cast<void>(take(arena, 20000));
             Ref<Pair, TestFamily> const later = arena.make<Pair>(alloc, Pair{.key = 9, .count = 4, .flags = 2});
-            auto [is_stranger_refused, stranger_in] =
-                ::foundation::core::with_mut(std::move(other), [alloc, &arena](BumpArena<TestFamily>& second) noexcept {
-                    Ref<Pair, TestFamily> const stranger =
-                        second.make<Pair>(alloc, Pair{.key = 5, .count = 1, .flags = 0});
-                    return arena.position_of(stranger).is_none();
-                });
-            other = std::move(stranger_in);
-            CRUCIBLE_FATAL_INVARIANT(is_stranger_refused);
+            Ref<Pair, TestFamily> const stranger = other.make<Pair>(alloc, Pair{.key = 5, .count = 1, .flags = 0});
+            CRUCIBLE_FATAL_INVARIANT(arena.position_of(stranger).is_none());
             return Made{arena.position_of(first).expect("the arena made the first object"),
                         arena.position_of(later).expect("the arena made the later object"), address_of(first),
                         address_of(later)};
@@ -300,9 +294,7 @@ void test_position_names_its_object_in_its_arena() {
                 && address_of(later_again) == later_address && later_again->key == 9;
         });
     CRUCIBLE_FATAL_INVARIANT(is_found);
-    [[maybe_unused]] auto [is_foreign_refused, other_in] = ::foundation::core::with_mut(
-        std::move(other), [&first_at](BumpArena<TestFamily>& arena) noexcept { return arena.at(first_at).is_none(); });
-    CRUCIBLE_FATAL_INVARIANT(is_foreign_refused);
+    CRUCIBLE_FATAL_INVARIANT(other.at(first_at).is_none());
 }
 
 // An object of an arena that holds a run and a link of the arena.
