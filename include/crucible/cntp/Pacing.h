@@ -134,7 +134,10 @@ using InterfacePath = ::foundation::os::AbsolutePathText<1 + sysfs_net_root.size
 
 // The index of the interface iface, from the file ifindex of its sysfs
 // directory.  An interface that has no such file gives InterfaceNotFound.
-[[nodiscard]] ::fixy::Result<std::int32_t, PacingError> read_interface_index(NicInterfaceName iface) noexcept;
+// The file door takes the tags io and block of the context of the caller.
+[[nodiscard]] ::fixy::Result<std::int32_t, PacingError> read_interface_index(::foundation::effects::cap::IO io,
+                                                                             ::foundation::effects::cap::Block block,
+                                                                             NicInterfaceName iface) noexcept;
 
 }  // namespace detail
 
@@ -309,7 +312,10 @@ scan_qdisc_reply(::fixy::View<std::byte const> part, std::int32_t interface_inde
 template <::foundation::effects::IsExecCtx Ctx>
     requires ::fixy::net::CtxFitsSocketMint<Ctx, ::fixy::net::socket_kind::NetlinkRoute>
 [[nodiscard]] ::fixy::Result<Qdisc, PacingError> query_active_qdisc(Ctx const& ctx, NicInterfaceName iface) noexcept {
-    CRUCIBLE_TRY(interface_index, detail::read_interface_index(iface));
+    CRUCIBLE_TRY(interface_index,
+                 detail::read_interface_index(
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), iface));
     using NetlinkSocket = ::fixy::net::SocketHandle<::fixy::net::socket_kind::NetlinkRoute>;
     const NetlinkSocket socket = ::fixy::net::mint_socket<::fixy::net::socket_kind::NetlinkRoute>(ctx).match(
         [](::fixy::Linear<NetlinkSocket> opened) -> NetlinkSocket { return std::move(opened).consume(); },

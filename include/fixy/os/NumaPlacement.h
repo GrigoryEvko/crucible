@@ -651,8 +651,10 @@ namespace detail {
 
 // Reads /proc/self/status, and gives the nodes of its line
 // Mems_allowed_list, or the step that failed.  The body is in
-// src/fixy/os/NumaPlacement.cpp.  read_allowed_numa_nodes is its caller.
-[[nodiscard]] Result<NumaNodeMask, numa::NumaQueryError> read_allowed_numa_nodes_() noexcept;
+// src/fixy/os/NumaPlacement.cpp.  read_allowed_numa_nodes is its caller, and
+// it gives the tags of its context to the file door.
+[[nodiscard]] Result<NumaNodeMask, numa::NumaQueryError>
+read_allowed_numa_nodes_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block) noexcept;
 
 }  // namespace detail
 
@@ -664,8 +666,10 @@ namespace numa {
 // and synthesizes no authority.  The gate is the gate of the other queries.
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsNumaQuery<Ctx>
-[[nodiscard]] Result<NumaNodeMask, NumaQueryError> read_allowed_numa_nodes(Ctx const&) noexcept {
-    return ::fixy::detail::read_allowed_numa_nodes_();
+[[nodiscard]] Result<NumaNodeMask, NumaQueryError> read_allowed_numa_nodes(Ctx const& ctx) noexcept {
+    return ::fixy::detail::read_allowed_numa_nodes_(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx));
 }
 
 // Thread policy

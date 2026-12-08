@@ -94,7 +94,7 @@ namespace {
 // A budget past the L3 of this host, so the parallelism rule chooses the
 // spawning arm.
 [[nodiscard]] fixy::concurrent::WorkBudget dram_bound_budget() noexcept {
-    return fixy::concurrent::WorkBudget{.read_bytes = fixy::topology::Topology::instance().l3_instance_bytes() * 2};
+    return fixy::concurrent::WorkBudget{.read_bytes = fixy::concurrent::ParallelismRule::host_facts().l3_bytes * 2};
 }
 
 [[nodiscard]] int spawn_runs_every_child_and_returns_the_parent() {
@@ -218,8 +218,8 @@ template <class Spawn>
 // The budgets of the exchange: one in L1 of each host, one between L2 and L3
 // of this host, and one past L3 of this host.
 [[nodiscard]] fixy::concurrent::WorkBudget l3_resident_budget() noexcept {
-    const auto& topo = fixy::topology::Topology::instance();
-    return fixy::concurrent::WorkBudget{.read_bytes = (topo.l2_per_core_bytes() + topo.l3_instance_bytes()) / 2};
+    const fixy::concurrent::HostFacts host = fixy::concurrent::ParallelismRule::host_facts();
+    return fixy::concurrent::WorkBudget{.read_bytes = (host.l2_bytes + host.l3_bytes) / 2};
 }
 
 constexpr std::size_t KiB = 1024;
@@ -714,8 +714,8 @@ void run_waiting_shards_with_refused_workers() noexcept {
 // Inside the shared L3 the rule caps the factor below the shard count, so
 // sixteen shards share a few threads.
 [[nodiscard]] int parallel_for_l3_resident_shares_threads() {
-    const auto& topo = fixy::topology::Topology::instance();
-    const fixy::concurrent::WorkBudget budget{.read_bytes = (topo.l2_per_core_bytes() + topo.l3_instance_bytes()) / 2};
+    const fixy::concurrent::HostFacts host = fixy::concurrent::ParallelismRule::host_facts();
+    const fixy::concurrent::WorkBudget budget{.read_bytes = (host.l2_bytes + host.l3_bytes) / 2};
     const auto decision = fixy::concurrent::ParallelismRule::recommend(budget);
     ShardThreads<16> record{};
     record.run(budget);
@@ -738,6 +738,9 @@ void run_waiting_shards_with_refused_workers() noexcept {
 
 int main() {
     is_main_thread = true;
+    // The cases read the host facts of this host, so the start loads them.
+    const fixy::InitLoadCtx startup{eff::testing::init()};
+    static_cast<void>(fixy::concurrent::ParallelismRule::load_host_facts(startup));
     if (const int rc = spawn_runs_every_child_and_returns_the_parent(); rc != 0) return rc;
     if (const int rc = spawn_arm_follows_the_budget(); rc != 0) return rc;
     if (const int rc = spawn_exchange_ends_under_each_budget(); rc != 0) return rc;

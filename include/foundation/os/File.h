@@ -9,6 +9,11 @@
 // the error of the Result.  The door is for a small file, such as a file of
 // /proc or /sys, which the kernel makes at the read.
 //
+// The door takes the tags IO and Block of foundation/core/IoTag.h, because
+// the read goes outside the process and the read can wait in the kernel.
+// Only a context gives the tags, so a body whose context row has no IO reads
+// no file through this door.
+//
 // The two forms take a mutable region of the Region family.  The View form
 // gives the count of the characters that it read, and the FixedText form sets
 // the count of the text.
@@ -17,6 +22,7 @@
 // is src/foundation/os/File.cpp, which issues raw_syscall.
 
 #include <foundation/core/Choice.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
@@ -26,28 +32,51 @@
 
 namespace foundation::os {
 
-// Reads the file PATH from its start into BUFFER, until the end of the file
-// or a full buffer.  The value is the count of the characters read.  The path
-// is absolute, so the open reads no current directory.
-[[nodiscard]] core::Result<std::size_t, Errno> read_file(AbsoluteCText path, core::View<char> buffer) noexcept;
+namespace detail {
 
-// Reads the file PATH from its start into TEXT, until the end of the file or
-// Capacity characters.  The text then holds the characters read.  On an
-// error, the text holds no character.
+// The read with no tag, which the door read_file below calls.  The base also
+// calls it with no tag where no context exists:
+// the start-up hook of src/foundation/os/Auxiliary.cpp, the check of a
+// debugger on the fatal path of src/foundation/Platform.cpp, and the read of
+// the limit in a child before its exec in src/foundation/os/ChildProcess.cpp.
+[[nodiscard]] core::Result<std::size_t, Errno> read_file_floor_(AbsoluteCText path, core::View<char> buffer) noexcept;
+
+// The read with no tag into TEXT.  The text then holds the characters read.
+// On an error, the text holds no character.
 template <std::size_t Capacity>
-[[nodiscard]] core::Result<core::Unit, Errno> read_file(AbsoluteCText path, core::FixedText<Capacity>& text) noexcept {
+[[nodiscard]] core::Result<core::Unit, Errno> read_file_floor_(AbsoluteCText path,
+                                                               core::FixedText<Capacity>& text) noexcept {
     core::detail::text_resize_(text, 0);
     core::View<char> const buffer = core::detail::buffer_of_text_(text);
     // The arm of the count writes the size of the text of the caller, so the
     // read is a match and not a map.
     using Read = core::Result<core::Unit, Errno>;
-    return read_file(path, buffer)
+    return read_file_floor_(path, buffer)
         .match(
             [&text](std::size_t count) noexcept -> Read {
                 core::detail::text_resize_(text, count);
                 return core::Unit{};
             },
             [](Errno error) noexcept -> Read { return core::err(error); });
+}
+
+}  // namespace detail
+
+// Reads the file PATH from its start into BUFFER, until the end of the file
+// or a full buffer.  The value is the count of the characters read.  The path
+// is absolute, so the open reads no current directory.
+[[nodiscard]] inline core::Result<std::size_t, Errno> read_file(core::IO, core::Block, AbsoluteCText path,
+                                                                core::View<char> buffer) noexcept {
+    return detail::read_file_floor_(path, buffer);
+}
+
+// Reads the file PATH from its start into TEXT, until the end of the file or
+// Capacity characters.  The text then holds the characters read.  On an
+// error, the text holds no character.
+template <std::size_t Capacity>
+[[nodiscard]] core::Result<core::Unit, Errno> read_file(core::IO, core::Block, AbsoluteCText path,
+                                                        core::FixedText<Capacity>& text) noexcept {
+    return detail::read_file_floor_(path, text);
 }
 
 }  // namespace foundation::os

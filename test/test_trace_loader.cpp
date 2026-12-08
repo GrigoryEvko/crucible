@@ -1263,7 +1263,8 @@ static void test_refused_decode_leaves_no_row_in_the_trace() {
 // value that the read did not give.
 static uint64_t peak_resident_kb() {
     ::fixy::FixedText<8192> status{};
-    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::os::read_file("/proc/self/status", status).is_ok());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::foundation::os::read_file(kTest.cap().io, kTest.cap().block, "/proc/self/status", status).is_ok());
     constexpr ::fixy::TextView kField{"VmHWM:"};
     const std::size_t value_at =
         ::fixy::find(status.view(), kField).expect("the status file holds the field VmHWM") + kField.size();

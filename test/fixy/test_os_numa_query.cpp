@@ -17,6 +17,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Auxiliary.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -51,7 +52,11 @@ template <class Owner>
         .consume();
 }
 
-[[nodiscard]] std::size_t page_bytes() noexcept { return fixy::topology::Topology::instance().page_size_bytes(); }
+// The size of a page that the kernel gives the process in the auxiliary
+// vector, as the topology reads it.
+[[nodiscard]] std::size_t page_bytes() noexcept {
+    return foundation::os::read_auxiliary(foundation::os::AuxiliaryEntry::page_size).value_or(4096);
+}
 
 // True when the test runs under the emulator of a cross build, qemu user mode
 // (test/fixy/CMakeLists.txt sets the definition).
@@ -188,7 +193,9 @@ void test_census_of_empty_and_unaligned_ranges() {
 // back between two reads.
 void test_counters_of_a_node_of_this_host() {
     IoBlockCtx const ctx{eff::testing::test()};
-    int const first_node = fixy::topology::Topology::instance().numa_node_of_cpu(0).value_or(0);
+    fixy::InitLoadCtx const startup{eff::testing::init()};
+    fixy::topology::Topology const host = fixy::topology::Topology::load(startup);
+    int const first_node = host.numa_node_of_cpu(0).value_or(0);
     fixy::NumaNodeId const node = fixy::numa::concrete_numa_node(first_node).expect("the topology names a node");
     auto first_read = fixy::numa::read_allocation_counters(ctx, node);
     if (first_read.is_err()) {

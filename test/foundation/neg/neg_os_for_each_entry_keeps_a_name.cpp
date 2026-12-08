@@ -6,15 +6,17 @@
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
 
 int main() {
+    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
     ::foundation::core::Option<::foundation::core::TextView> kept{::foundation::core::none};
     auto visit = [&kept](::foundation::core::CText name) noexcept {
         static_cast<void>(name);
         static_cast<void>(kept.is_some());
         return ::foundation::os::Visit::proceed;
     };
-    auto const listed = ::foundation::os::for_each_entry("/proc/self", visit);
+    auto const listed = ::foundation::os::for_each_entry(test.io, test.block, "/proc/self", visit);
     return static_cast<int>(listed.is_ok());
 }

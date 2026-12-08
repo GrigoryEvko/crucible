@@ -202,10 +202,14 @@ int main() {
     fill_inputs();
     bench::print_system_info();
 
+    // The load of the host facts lets the dispatch of each pipeline read the
+    // host.
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const ::fixy::concurrent::HostFacts host = ::fixy::concurrent::ParallelismRule::load_host_facts(startup);
     bench::print("pipeline dispatch facts: small={}B inline={} large={}B inline={} cpus={}\n",
                  SmallPipeline::aggregate_per_call_working_set, SmallPipeline::will_run_inline() ? 1 : 0,
                  LargePipeline::aggregate_per_call_working_set, LargePipeline::will_run_inline() ? 1 : 0,
-                 ::fixy::topology::Topology::instance().process_cpu_count());
+                 host.process_cpus);
 
     using Small = SmallStages;
     using Large = LargeStages;

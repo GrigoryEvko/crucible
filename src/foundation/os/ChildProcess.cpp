@@ -201,10 +201,13 @@ core::Result<ChildEvent, Errno> wait_child_event_(std::int32_t child, ChildWait 
 
 void exit_child_(std::uint8_t code) noexcept { exit_process(code); }
 
+// The child runs the limit before its exec, and the child holds no context.
+// The gate CtxFitsChildProcess of fixy/os/Process.h checks the context of the
+// parent.  So the read goes through the floor with no tag.
 core::Result<core::Unit, Errno> limit_address_space_(core::ByteCount margin) noexcept {
     using Limited = core::Result<core::Unit, Errno>;
     core::FixedText<kStatusBytes> status{};
-    return read_file("/proc/self/status", status).and_then([&status, margin](core::Unit) noexcept -> Limited {
+    return read_file_floor_("/proc/self/status", status).and_then([&status, margin](core::Unit) noexcept -> Limited {
         return address_space_bytes_of(status.view())
             .match(
                 [margin](core::ByteCount size) noexcept -> Limited {

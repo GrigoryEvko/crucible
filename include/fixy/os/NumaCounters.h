@@ -44,8 +44,11 @@ struct NodeAllocationCounters {
 
 namespace detail {
 
-// The counters in the numastat file of a concrete node.
-[[nodiscard]] Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters_(NumaNodeId node) noexcept;
+// The counters in the numastat file of a concrete node.  The file door takes
+// the tags of the context of the caller.
+[[nodiscard]] Result<NodeAllocationCounters, NumaQueryError>
+read_allocation_counters_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                          NumaNodeId node) noexcept;
 
 }  // namespace detail
 
@@ -56,12 +59,14 @@ namespace detail {
 // Not a mint: the read synthesizes no authority.
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsNumaQuery<Ctx>
-[[nodiscard]] Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters(Ctx const&,
+[[nodiscard]] Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters(Ctx const& ctx,
                                                                                       NumaNodeId node) noexcept {
     if (!is_concrete_numa_node(node)) {
         return err(NumaQueryError{NumaQueryStep::NodeNotConcrete, 0});
     }
-    return detail::read_allocation_counters_(node);
+    return detail::read_allocation_counters_(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), node);
 }
 
 }  // namespace fixy::numa

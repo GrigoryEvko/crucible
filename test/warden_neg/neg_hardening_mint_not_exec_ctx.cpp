@@ -11,8 +11,9 @@ struct NotAnExecCtx {};
 
 int main() {
     crucible::warden::Policy p{};
-    crucible::warden::TopologyRef const topology =
-        ::fixy::erase_brand(::fixy::to(::fixy::topology::Topology::instance()));
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::fixy::topology::Topology const host = ::fixy::topology::Topology::load(startup);
+    crucible::warden::TopologyRef const topology = ::fixy::erase_brand(::fixy::to(host));
     auto applied = crucible::warden::mint_hardening(NotAnExecCtx{}, topology, p);
     (void)applied;
     return 0;

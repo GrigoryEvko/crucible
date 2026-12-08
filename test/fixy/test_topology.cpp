@@ -4,6 +4,7 @@
 // may come from, and never pins the number itself.
 
 #include <fixy/Core.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
@@ -37,6 +38,10 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 using namespace fixy::topology;
 
 namespace eff = foundation::effects;
+
+// The context of a probe of a planted tree: Test, and IO and Block for the
+// reads of the files of the tree.
+using TreeCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
 namespace {
 
@@ -106,14 +111,24 @@ void test_parse_int_list(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, parse_int_list_("").empty());
 }
 
+// The topology of this host that the host facts of the process keep.  The
+// first call loads the facts, and each other call reads the cell.
+[[nodiscard]] Topology const& host() noexcept {
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    return *::fixy::concurrent::ParallelismRule::load_host_topology(startup);
+}
+
+// Two loads of the host facts give one topology: the second load probes
+// nothing.
 void test_singleton_identity(::fixy::TestRunnerCtx const& test) {
-    auto& a = Topology::instance();
-    auto& b = Topology::instance();
+    auto& a = host();
+    auto& b = host();
     CRUCIBLE_TEST_ASSERT(test, &a == &b);
+    CRUCIBLE_TEST_ASSERT(test, ::fixy::concurrent::ParallelismRule::are_host_facts_loaded());
 }
 
 void test_basic_positive_values(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     CRUCIBLE_TEST_ASSERT(test, t.l1d_per_core_bytes() > 0);
     CRUCIBLE_TEST_ASSERT(test, t.l1i_per_core_bytes() > 0);
     CRUCIBLE_TEST_ASSERT(test, t.l2_per_core_bytes() > 0);
@@ -127,7 +142,7 @@ void test_basic_positive_values(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_process_cpu_count_sane(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     // A control group can only take cpus away, never add them, so the
     // count available to this process cannot exceed the machine's.
     CRUCIBLE_TEST_ASSERT(test, t.process_cpu_count() <= t.num_smt_threads());
@@ -143,7 +158,7 @@ void test_process_cpu_count_sane(::fixy::TestRunnerCtx const& test) {
 void test_process_cpu_count_ignores_the_pin_of_the_reader(::fixy::TestRunnerCtx const& test) {
     using ::foundation::algebra::lattices::AffinityMask;
     eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
-    std::size_t const main_count = Topology::instance().process_cpu_count();
+    std::size_t const main_count = host().process_cpu_count();
     AffinityMask const allowed =
         ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
             .expect("the kernel gives the mask of the thread");
@@ -153,7 +168,11 @@ void test_process_cpu_count_ignores_the_pin_of_the_reader(::fixy::TestRunnerCtx 
     }
     CRUCIBLE_TEST_ASSERT(test, allowed.contains(cpu));
     std::size_t pinned_count = 0;
-    auto reader = [&pinned_count]() noexcept { pinned_count = Topology::reprobe_snapshot().process_cpu_count; };
+    auto reader = [&pinned_count]() noexcept {
+        ::fixy::InitLoadCtx const startup{eff::testing::init()};
+        Topology const fresh = Topology::load(startup);
+        pinned_count = fresh.process_cpu_count();
+    };
     ::fixy::thread::ThreadOptions const options{.affinity = AffinityMask::single(cpu)};
     CRUCIBLE_TEST_ASSERT(test, ::fixy::thread::run_joined(ctx, options, std::move(reader)).is_ok());
     CRUCIBLE_TEST_ASSERT(test, pinned_count == main_count);
@@ -163,7 +182,7 @@ void test_process_cpu_count_ignores_the_pin_of_the_reader(::fixy::TestRunnerCtx 
 }
 
 void test_page_size_typical(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     const auto ps = t.page_size_bytes();
     // Four kilobytes is the usual page on both supported
     // architectures, sixteen appears on some ARM configurations, and
@@ -173,7 +192,7 @@ void test_page_size_typical(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_cache_clusters_alias(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     // The two names describe the same grouping in different vendor
     // vocabulary, so only the shape can differ if one drifts.
     CRUCIBLE_TEST_ASSERT(test, t.cache_clusters().size() == t.l3_groups().size());
@@ -182,7 +201,7 @@ void test_cache_clusters_alias(::fixy::TestRunnerCtx const& test) {
 // The summary fits its capacity and holds text, and the log writes it to
 // standard error and returns.
 void test_log_summary_emits(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     ::fixy::FixedText<Topology::summary_capacity> text{};
     CRUCIBLE_TEST_ASSERT(test, t.format_summary(text).is_ok());
     CRUCIBLE_TEST_ASSERT(test, text.size() > 0 && text.size() < Topology::summary_capacity);
@@ -190,7 +209,7 @@ void test_log_summary_emits(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_cache_hierarchy_monotonic(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     CRUCIBLE_TEST_ASSERT(test, t.l1d_per_core_bytes() <= t.l2_per_core_bytes());
     CRUCIBLE_TEST_ASSERT(test, t.l2_per_core_bytes() <= t.l3_instance_bytes());
 
@@ -201,7 +220,7 @@ void test_cache_hierarchy_monotonic(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_smt_factor_sane(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     CRUCIBLE_TEST_ASSERT(test, t.num_smt_threads() >= t.num_cores());
     const auto smt = t.smt_factor();
     // One thread per core where the feature is absent or disabled, two
@@ -210,7 +229,7 @@ void test_smt_factor_sane(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_l3_groups_cover_threads(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     if (t.source() == Topology::Source::Fallback) {
         // Nothing was probed, so there are no groups to check and only
         // the defaulted values remain.
@@ -236,7 +255,7 @@ void test_l3_groups_cover_threads(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_numa_self_distance_is_ten(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     CRUCIBLE_TEST_ASSERT(test, t.numa_node_ids().size() == t.numa_nodes());
     for (const int node : t.numa_node_ids()) {
         // The kernel expresses distances relative to a self-distance
@@ -247,7 +266,7 @@ void test_numa_self_distance_is_ten(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_numa_distance_symmetric(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     // The distance matrix comes from firmware tables that are defined
     // to be symmetric, so an asymmetric pair means the parse went
     // wrong rather than that the machine is unusual.
@@ -261,7 +280,7 @@ void test_numa_distance_symmetric(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_cores_on_node_nonempty(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     std::set<int> all_cpus;
     for (const int node : t.numa_node_ids()) {
         const auto on_node = t.cores_on_node(node);
@@ -279,7 +298,7 @@ void test_cores_on_node_nonempty(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_source_consistency(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     // Every getter answers under either source.  One reports what was
     // probed and the other reports defaults, and no caller has to know
     // which it got.
@@ -303,7 +322,7 @@ void test_source_consistency(::fixy::TestRunnerCtx const& test) {
 // than the self-distance, so a caller cannot read an unknown node as
 // local, and nothing indexes past the matrix.
 void test_numa_distance_out_of_range(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     const int first = t.numa_node_ids().front();
     CRUCIBLE_TEST_ASSERT(test, !t.numa_distance(-1, first).has_value());
     CRUCIBLE_TEST_ASSERT(test, !t.numa_distance(first, -1).has_value());
@@ -312,7 +331,7 @@ void test_numa_distance_out_of_range(::fixy::TestRunnerCtx const& test) {
 }
 
 void test_cores_on_node_out_of_range(::fixy::TestRunnerCtx const& test) {
-    auto& t = Topology::instance();
+    auto& t = host();
     CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(-1).empty());
     CRUCIBLE_TEST_ASSERT(test, t.cores_on_node(99999).empty());
 }
@@ -431,7 +450,7 @@ void test_sparse_numa_node_ids(::fixy::TestRunnerCtx const& test) {
     tree.add_node_dir_file(NodeFileName{"online"}, NodeFileText{"0,2"});
     tree.add_node_dir_file(NodeFileName{"possible"}, NodeFileText{"0-3"});
 
-    const auto ctx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>{eff::testing::test()};
+    const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
 
     CRUCIBLE_TEST_ASSERT(test, topo.source() == Topology::Source::Sysfs);
@@ -471,7 +490,7 @@ void test_malformed_distance_row_reads_conventional(::fixy::TestRunnerCtx const&
     tree.add_node(NodeNumber{0}, CpuList{"0"}, DistanceRow{"10 20"});
     tree.add_node(NodeNumber{2}, CpuList{"1"}, DistanceRow{"10"});
 
-    const auto ctx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>{eff::testing::test()};
+    const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
 
     CRUCIBLE_TEST_ASSERT(test, topo.numa_distance(2, 2) == 10);
@@ -488,7 +507,7 @@ void test_missing_cache_directory_still_reads_nodes(::fixy::TestRunnerCtx const&
     tree.add_cpus(CpuCount{2});
     tree.add_node(NodeNumber{0}, CpuList{"0-1"}, DistanceRow{"10"});
 
-    const auto ctx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>{eff::testing::test()};
+    const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
 
     CRUCIBLE_TEST_ASSERT(test, topo.source() == Topology::Source::Sysfs);
@@ -501,7 +520,7 @@ void test_missing_cache_directory_still_reads_nodes(::fixy::TestRunnerCtx const&
 // each core of the host one time, and each package holds a thread and a core.
 // The count of the packages is not fixed.
 void test_packages_cover_the_host() {
-    auto& t = Topology::instance();
+    auto& t = host();
     std::size_t threads = 0;
     std::size_t cores = 0;
     for (Topology::Package const& package : t.packages()) {
@@ -525,7 +544,7 @@ void test_packages_cover_the_host() {
 // threads on two cores, one L3 group and one node.  The core ids of the
 // package 2 number from 0 again, and they are not the cores of the package 0.
 void test_packages_of_two_sockets() {
-    const auto ctx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>{eff::testing::test()};
+    const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, TWO_PACKAGE_SYSFS_ROOT);
 
     CRUCIBLE_TEST_ASSERT(kTest, topo.num_cores() == 4 && topo.num_smt_threads() == 6);
@@ -542,7 +561,7 @@ void test_packages_of_two_sockets() {
 // probe refuses (test/fixy/CMakeLists.txt plants the tree).  The topology
 // then gives no package, and its other facts stay.
 void test_split_l3_group_refuses_the_packages() {
-    const auto ctx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>{eff::testing::test()};
+    const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, SPLIT_L3_SYSFS_ROOT);
 
     CRUCIBLE_TEST_ASSERT(kTest, topo.source() == Topology::Source::Sysfs);
@@ -556,7 +575,7 @@ void test_split_l3_group_refuses_the_packages() {
 void test_node_cpu_mask_of_two_sockets() {
     using ::foundation::algebra::lattices::AffinityMask;
     using ::foundation::algebra::lattices::NumaNodeId;
-    const auto ctx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test>>{eff::testing::test()};
+    const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, TWO_PACKAGE_SYSFS_ROOT);
     AffinityMask const every_cpu = AffinityMask::range(0, 7);
 

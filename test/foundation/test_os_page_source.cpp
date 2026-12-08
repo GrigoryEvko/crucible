@@ -510,7 +510,7 @@ void test_old_name_of_a_reservation_holds_no_range(::fixy::TestRunnerCtx const& 
 // The resident pages of the process: the second field of /proc/self/statm.
 [[nodiscard]] std::uint64_t resident_pages(::fixy::TestRunnerCtx const& test) noexcept {
     ::foundation::core::FixedText<256> text{};
-    CRUCIBLE_TEST_ASSERT(test, os::read_file("/proc/self/statm", text).is_ok());
+    CRUCIBLE_TEST_ASSERT(test, os::read_file(test.cap().io, test.cap().block, "/proc/self/statm", text).is_ok());
     std::uint64_t resident = 0;
     std::uint32_t field = 0;
     for (char const character : text.view()) {

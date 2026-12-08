@@ -105,8 +105,8 @@ void test_interface_path() {
     // The index of a missing interface is refused.  The name holds the
     // characters that the type admits, and no interface has it.
     cntp::NicInterfaceName const missing = take(cntp::NicInterfaceName::from("no-such-nic.0"));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         error_of(cntp::detail::read_interface_index(missing)) == cntp::PacingError::InterfaceNotFound);
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(cntp::detail::read_interface_index(kTest.cap().io, kTest.cap().block, missing))
+                                    == cntp::PacingError::InterfaceNotFound);
 
     ::fixy::check::pass(kTest, "  test_interface_path:           PASSED\n");
 }
@@ -247,8 +247,8 @@ void test_live_loopback_qdisc_query_if_available() {
 
     // The index from sysfs is the index that the kernel gives for the name.
     cntp::NicInterfaceName const lo = take(cntp::NicInterfaceName::from("lo"));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         take(cntp::detail::read_interface_index(lo)) == static_cast<std::int32_t>(kernel_index));
+    CRUCIBLE_TEST_ASSERT(kTest, take(cntp::detail::read_interface_index(kTest.cap().io, kTest.cap().block, lo))
+                                    == static_cast<std::int32_t>(kernel_index));
     // The socket door wants IO and Block, and the test runner context
     // carries both.
     ::fixy::TestRunnerCtx test_ctx{::foundation::effects::testing::test()};

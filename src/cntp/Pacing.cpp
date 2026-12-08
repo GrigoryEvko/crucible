@@ -184,12 +184,15 @@ qdisc_of_attributes(::fixy::View<std::byte const> attributes) noexcept {
 
 // The file holds the decimal index and a newline.  The largest index has
 // ten digits.
-::fixy::Result<std::int32_t, PacingError> detail::read_interface_index(NicInterfaceName iface) noexcept {
+::fixy::Result<std::int32_t, PacingError> detail::read_interface_index(::foundation::effects::cap::IO io,
+                                                                       ::foundation::effects::cap::Block block,
+                                                                       NicInterfaceName iface) noexcept {
     InterfacePath const path = interface_path_of(iface, "ifindex");
     ::fixy::FixedText<16> text{};
-    CRUCIBLE_TRY(_, ::foundation::os::read_file(path.c_text(), text).map_err([](::foundation::os::Errno) noexcept {
-        return PacingError::InterfaceNotFound;
-    }));
+    CRUCIBLE_TRY(
+        _, ::foundation::os::read_file(io, block, path.c_text(), text).map_err([](::foundation::os::Errno) noexcept {
+            return PacingError::InterfaceNotFound;
+        }));
     ::fixy::TextView digits = text.view();
     if (::fixy::ends_with(digits, "\n")) {
         digits = digits.window(0, digits.size() - 1).expect("a text that ends with a newline holds it");

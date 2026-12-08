@@ -9,8 +9,10 @@
 // and returns from its case, because nothing in this tree throws.
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/Topology.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -32,12 +34,41 @@ namespace {
 
 int total_failed = 0;
 
+// The topology of this host that the host facts of the process keep.  The
+// first call loads the facts, and each other call reads the cell.
+[[nodiscard]] Topology const& loaded_topology() noexcept {
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    return *ParallelismRule::load_host_topology(startup);
+}
+
+// Before the load, the rule reads the fallback facts: one CPU, so each
+// decision is sequential, and the clusters of the cell are empty.  The case
+// runs first, before each other case loads the facts.
+void test_fallback_before_the_load() {
+    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::are_host_facts_loaded());
+    HostFacts const facts = ParallelismRule::host_facts();
+    CRUCIBLE_TEST_REQUIRE(facts.process_cpus == 1);
+    CRUCIBLE_TEST_REQUIRE(facts.l1d_bytes == Topology::kFallbackL1d);
+    CRUCIBLE_TEST_REQUIRE(facts.l3_bytes == Topology::kFallbackL3);
+    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::with_host_topology([](Topology const&) noexcept { return true; },
+                                                               []() noexcept { return false; }));
+    WorkBudget const huge{.read_bytes = Topology::kFallbackL3 * 100, .write_bytes = 0, .item_count = 1};
+    CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend(huge).is_parallel());
+    // The load ends the fallback, and a second load gives the same facts.
+    HostFacts const loaded =
+        ParallelismRule::load_host_facts(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::are_host_facts_loaded());
+    HostFacts const again = ParallelismRule::host_facts();
+    CRUCIBLE_TEST_REQUIRE(again.process_cpus == loaded.process_cpus && again.l3_bytes == loaded.l3_bytes
+                          && again.l2_bytes == loaded.l2_bytes && again.l1d_bytes == loaded.l1d_bytes);
+}
+
 [[nodiscard]] constexpr bool on_factor_ladder_(std::size_t factor) noexcept {
     return factor == 1 || factor == 2 || factor == 4 || factor == 8 || factor == 16;
 }
 
 void test_classify_boundaries() {
-    const auto& topo = Topology::instance();
+    const auto& topo = loaded_topology();
     const std::size_t l1d = topo.l1d_per_core_bytes();
     const std::size_t l2 = topo.l2_per_core_bytes();
     const std::size_t l3 = topo.l3_instance_bytes();
@@ -58,7 +89,7 @@ void test_classify_boundaries() {
 // The one question Spawn and Pipeline ask answers yes up to and including
 // L2, and no one byte past it.
 void test_core_resident_boundary() {
-    const std::size_t l2 = Topology::instance().l2_per_core_bytes();
+    const std::size_t l2 = loaded_topology().l2_per_core_bytes();
     CRUCIBLE_TEST_REQUIRE(ParallelismRule::is_core_resident(0));
     CRUCIBLE_TEST_REQUIRE(ParallelismRule::is_core_resident(l2));
     CRUCIBLE_TEST_REQUIRE(!ParallelismRule::is_core_resident(l2 + 1));
@@ -78,7 +109,7 @@ void test_sequential_when_l1_resident() {
 }
 
 void test_sequential_when_l2_resident() {
-    const std::size_t l1d = Topology::instance().l1d_per_core_bytes();
+    const std::size_t l1d = loaded_topology().l1d_per_core_bytes();
     // Twice L1 is past L1 and still inside L2 on any supported host.
     const std::size_t ws_total = (l1d * 2);
 
@@ -114,7 +145,7 @@ void test_parallel_when_dram_bound() {
     CRUCIBLE_TEST_REQUIRE(dec.factor >= 2);
     CRUCIBLE_TEST_REQUIRE(dec.tier == Tier::DRAMBound);
 
-    const std::size_t local_ws = Topology::instance().l3_instance_bytes() * 2;
+    const std::size_t local_ws = loaded_topology().l3_instance_bytes() * 2;
     const auto local = ParallelismRule::recommend(WorkBudget{.read_bytes = local_ws / 2, .write_bytes = local_ws / 2});
     CRUCIBLE_TEST_REQUIRE(on_factor_ladder_(local.factor));
     CRUCIBLE_TEST_REQUIRE(local.tier == Tier::DRAMBound);
@@ -179,7 +210,7 @@ void test_factor_ladder() {
 }
 
 void test_kind_matches_factor() {
-    const std::size_t l3 = Topology::instance().l3_instance_bytes();
+    const std::size_t l3 = loaded_topology().l3_instance_bytes();
     const WorkBudget budgets[] = {
         {.read_bytes = 128, .write_bytes = 128, .item_count = 32},
         {.read_bytes = 4096, .write_bytes = 4096, .item_count = 1024},
@@ -200,7 +231,7 @@ void test_kind_matches_factor() {
 void test_numa_policy_l3_resident() {
     // The CPUs of one L3 instance share it, so a set that fits one
     // instance stays on one NUMA node.
-    const auto& topo = Topology::instance();
+    const auto& topo = loaded_topology();
     const std::size_t l2 = topo.l2_per_core_bytes();
     const std::size_t l3 = topo.l3_instance_bytes();
     if (l3 <= l2 * 2) return;  // no room between the tiers on this host
@@ -220,7 +251,7 @@ void test_numa_policy_l3_resident() {
 }
 
 void test_numa_policy_dram_bound() {
-    const auto& topo = Topology::instance();
+    const auto& topo = loaded_topology();
     const std::size_t ws = topo.l3_instance_bytes() * 2;
     WorkBudget budget{
         .read_bytes = ws,
@@ -254,7 +285,7 @@ void test_determinism() {
 }
 
 void test_container_cap() {
-    const auto& topo = Topology::instance();
+    const auto& topo = loaded_topology();
     const std::size_t allowed = topo.process_cpu_count();
 
     // The budget is made far larger than L3 so the factor is driven to its
@@ -292,7 +323,7 @@ void test_saturated_budget_is_not_small() {
 // budget across cores costs more in cache traffic than the extra cores
 // return, so a parallel answer here is a regression at some call site.
 void test_no_regression_invariant() {
-    const std::size_t l2 = Topology::instance().l2_per_core_bytes();
+    const std::size_t l2 = loaded_topology().l2_per_core_bytes();
 
     for (std::size_t ws : {std::size_t{0}, std::size_t{256}, std::size_t{4096}, l2 / 2, l2}) {
         for (std::size_t items : {std::size_t{1}, std::size_t{100}, std::size_t{10000}}) {
@@ -389,9 +420,11 @@ void run_test(const char* name, void (*body)()) {
 int main() {
     std::fprintf(stderr, "test_parallelism_rule:\n");
 
+    run_test("fallback facts before the load", test_fallback_before_the_load);
+
     // The summary comes first because every result below depends on the
     // host topology and cannot be read without it.
-    Topology::instance().log_summary();
+    loaded_topology().log_summary();
 
     run_test("classify boundaries", test_classify_boundaries);
     run_test("core-resident boundary", test_core_resident_boundary);

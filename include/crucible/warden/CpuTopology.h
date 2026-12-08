@@ -385,20 +385,39 @@ namespace detail {
     return CpuSet{};
 }
 
+// The tags of the context of a gate, which the file door takes.
+using IO = ::foundation::effects::cap::IO;
+using Block = ::foundation::effects::cap::Block;
+
+// The tag IO of the context of a gate.
+template <class Ctx>
+[[nodiscard]] constexpr IO io_of(Ctx const& ctx) noexcept {
+    return ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx);
+}
+
+// The tag Block of the context of a gate.
+template <class Ctx>
+[[nodiscard]] constexpr Block block_of(Ctx const& ctx) noexcept {
+    return ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx);
+}
+
 // The bodies of the queries below, in src/warden/CpuTopology.cpp.  Each
-// reads sysfs or procfs, so only a gate of this header calls one.  A read
-// that fails gives the answer that its query documents.
-[[nodiscard]] int read_online_cpu_count() noexcept;
-[[nodiscard]] CpuSet read_allowed_cpus_of_thread() noexcept;
-[[nodiscard]] CpuSet cpus_of_affinity(::fixy::Option<::foundation::algebra::lattices::AffinityMask> mask) noexcept;
-[[nodiscard]] CpuSet read_isolated_cpus() noexcept;
-[[nodiscard]] CpuSet read_smt_siblings(int cpu) noexcept;
-[[nodiscard]] bool read_is_p_core(int cpu) noexcept;
-[[nodiscard]] int read_numa_node_of_device(::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept;
-[[nodiscard]] std::uint64_t read_cpu_cur_freq_khz(int cpu) noexcept;
-[[nodiscard]] std::uint64_t read_cpu_max_freq_khz(int cpu) noexcept;
-[[nodiscard]] int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, TopologyRef topology,
-                                    CoreSelector const& sel,
+// reads sysfs or procfs with the tags of the context of its gate, so only a
+// gate of this header calls one.  A read that fails gives the answer that its
+// query documents.
+[[nodiscard]] int read_online_cpu_count(IO io, Block block) noexcept;
+[[nodiscard]] CpuSet read_allowed_cpus_of_thread(IO io, Block block) noexcept;
+[[nodiscard]] CpuSet cpus_of_affinity(IO io, Block block,
+                                      ::fixy::Option<::foundation::algebra::lattices::AffinityMask> mask) noexcept;
+[[nodiscard]] CpuSet read_isolated_cpus(IO io, Block block) noexcept;
+[[nodiscard]] CpuSet read_smt_siblings(IO io, Block block, int cpu) noexcept;
+[[nodiscard]] bool read_is_p_core(IO io, Block block, int cpu) noexcept;
+[[nodiscard]] int read_numa_node_of_device(IO io, Block block,
+                                           ::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept;
+[[nodiscard]] std::uint64_t read_cpu_cur_freq_khz(IO io, Block block, int cpu) noexcept;
+[[nodiscard]] std::uint64_t read_cpu_max_freq_khz(IO io, Block block, int cpu) noexcept;
+[[nodiscard]] int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet> const& allowed,
+                                    TopologyRef topology, CoreSelector const& sel,
                                     ::fixy::Side<side::ExcludedCpus, CpuSet> const& exclude) noexcept;
 [[nodiscard]] CpuSet select_warm_cpus_of(CpuSet const& allowed, TopologyRef topology, ::fixy::Option<CpuId> hot_cpu,
                                          ::fixy::ElementCount count) noexcept;
@@ -409,8 +428,8 @@ namespace detail {
 // /sys/devices/system/cpu/online, and this query reads the same file.
 // One on failure, which is the conservative answer.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline int num_online_cpus(Ctx const&) noexcept {
-    return detail::read_online_cpu_count();
+[[nodiscard]] inline int num_online_cpus(Ctx const& ctx) noexcept {
+    return detail::read_online_cpu_count(detail::io_of(ctx), detail::block_of(ctx));
 }
 
 namespace detail {
@@ -427,6 +446,7 @@ template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
 [[nodiscard, gnu::cold]] inline CpuSet allowed_cpus_fallback(Ctx const& ctx) noexcept {
     return cpus_of_affinity(
+        io_of(ctx), block_of(ctx),
         ::fixy::sched::read_affinity(
             ctx, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, affinity_query_atoms>())
             .ok());
@@ -442,7 +462,7 @@ template <class Ctx>
 template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
 [[nodiscard]] inline CpuSet allowed_cpus(Ctx const& ctx) noexcept {
-    CpuSet allowed = detail::read_allowed_cpus_of_thread();
+    CpuSet allowed = detail::read_allowed_cpus_of_thread(detail::io_of(ctx), detail::block_of(ctx));
     if (!allowed.is_empty()) {
         return allowed;
     }
@@ -452,13 +472,13 @@ template <class Ctx>
 // The CPUs the kernel command line has withheld from the scheduler.
 // Empty when no such argument was given.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline CpuSet isolated_cpus(Ctx const&) noexcept {
-    return detail::read_isolated_cpus();
+[[nodiscard]] inline CpuSet isolated_cpus(Ctx const& ctx) noexcept {
+    return detail::read_isolated_cpus(detail::io_of(ctx), detail::block_of(ctx));
 }
 
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline CpuSet smt_siblings(Ctx const&, int cpu) noexcept {
-    return detail::read_smt_siblings(cpu);
+[[nodiscard]] inline CpuSet smt_siblings(Ctx const& ctx, int cpu) noexcept {
+    return detail::read_smt_siblings(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
 // On a hybrid part the core-type file reads "Core" for a performance
@@ -466,28 +486,28 @@ template <::fixy::fs::CtxAdmitsFs Ctx>
 // publish the file at all, and its absence counts as a performance
 // core so that every CPU on such a host answers the same way.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline bool is_p_core(Ctx const&, int cpu) noexcept {
-    return detail::read_is_p_core(cpu);
+[[nodiscard]] inline bool is_p_core(Ctx const& ctx, int cpu) noexcept {
+    return detail::read_is_p_core(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
 // The NUMA node nearest a device. The caller passes the sysfs path of
 // that device's numa_node file. -1 when it cannot be read.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline int numa_node_of_device(Ctx const&,
+[[nodiscard]] inline int numa_node_of_device(Ctx const& ctx,
                                              ::foundation::os::AbsoluteCText sysfs_numa_node_path) noexcept {
-    return detail::read_numa_node_of_device(sysfs_numa_node_path);
+    return detail::read_numa_node_of_device(detail::io_of(ctx), detail::block_of(ctx), sysfs_numa_node_path);
 }
 
 // Zero when the frequency driver publishes nothing for this CPU.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline std::uint64_t cpu_cur_freq_khz(Ctx const&, int cpu) noexcept {
-    return detail::read_cpu_cur_freq_khz(cpu);
+[[nodiscard]] inline std::uint64_t cpu_cur_freq_khz(Ctx const& ctx, int cpu) noexcept {
+    return detail::read_cpu_cur_freq_khz(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
 // Zero when the frequency driver publishes nothing for this CPU.
 template <::fixy::fs::CtxAdmitsFs Ctx>
-[[nodiscard]] inline std::uint64_t cpu_max_freq_khz(Ctx const&, int cpu) noexcept {
-    return detail::read_cpu_max_freq_khz(cpu);
+[[nodiscard]] inline std::uint64_t cpu_max_freq_khz(Ctx const& ctx, int cpu) noexcept {
+    return detail::read_cpu_max_freq_khz(detail::io_of(ctx), detail::block_of(ctx), cpu);
 }
 
 // Returns -1 only when this task is allowed no CPU at all, which is
@@ -497,7 +517,8 @@ template <class Ctx>
     requires CtxFitsAffinityQuery<Ctx>
 [[nodiscard]] inline int select_hot_cpu(Ctx const& ctx, TopologyRef topology, const CoreSelector& sel,
                                         CpuSet const& exclude = CpuSet{}) noexcept {
-    return detail::select_hot_cpu_of(::fixy::side_as<side::AllowedCpus>(allowed_cpus(ctx)), topology, sel,
+    return detail::select_hot_cpu_of(detail::io_of(ctx), detail::block_of(ctx),
+                                     ::fixy::side_as<side::AllowedCpus>(allowed_cpus(ctx)), topology, sel,
                                      ::fixy::side_as<side::ExcludedCpus>(exclude));
 }
 

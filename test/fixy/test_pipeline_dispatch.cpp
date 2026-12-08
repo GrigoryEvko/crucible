@@ -250,7 +250,8 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
 
     // The CPUs that a table which ignores the mask gives the two stages.
     std::vector<int> mask_blind;
-    for (auto const& cluster : ::fixy::topology::Topology::instance().cache_clusters()) {
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    for (auto const& cluster : ::fixy::concurrent::ParallelismRule::load_host_topology(startup)->cache_clusters()) {
         if (cluster.size() > mask_blind.size()) mask_blind = cluster;
     }
     mask_blind.resize(std::min(mask_blind.size(), kPinnedStages));
@@ -291,6 +292,10 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
 }  // namespace pipeline_dispatch_test
 
 int main() {
+    // The dispatch and the CPUs of the stages read the host facts, so the
+    // start loads them.
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
     pipeline_dispatch_test::test_small_pipeline_runs_inline();
     pipeline_dispatch_test::test_holder_stages_build_their_holders();
     pipeline_dispatch_test::test_large_pipeline_spawns_threads();

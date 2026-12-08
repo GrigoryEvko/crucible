@@ -50,6 +50,7 @@
 #include <fixy/Stale.h>
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/session/VigilModeCell.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
@@ -2084,6 +2085,10 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil(Ctx const& startup, Vigil::Config&& config) noexcept -> Vigil {
+    // The record path reads the host facts of fixy/concurrent/ParallelismRule.h
+    // for the dispatch of its pipeline, so the start loads them.  A second
+    // Vigil probes nothing.
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
     return Vigil{std::move(config), startup, ::fixy::Option<warden::Policy>{::fixy::none}};
 }
 
@@ -2100,6 +2105,8 @@ template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Vigil::Config&& config,
                                                      warden::Policy policy) noexcept -> Vigil {
+    // The start loads the host facts, as mint_vigil does.
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
     return Vigil{std::move(config), startup, ::fixy::Option<warden::Policy>::some(policy)};
 }
 

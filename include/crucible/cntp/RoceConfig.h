@@ -159,17 +159,22 @@ inline constexpr ::fixy::TextLiteral tx_pause_leaf{"statistics/tx_pause_frames"}
 inline constexpr std::size_t counter_read_bytes = 64;
 
 // Reads one statistics counter of the interface through the file door of
-// the base.  The door takes no context, so the gate of this function holds
-// the row of the read.  The path stays in the sysfs directory of the
-// interface, because a NicInterfaceName is not "." or "..".
+// the base, with the tags IO and Block of the context.  The gate of this
+// function holds the row of the read.  The path stays in the sysfs directory
+// of the interface, because a NicInterfaceName is not "." or "..".
 template <::foundation::effects::IsExecCtx Ctx>
     requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
 [[nodiscard]] ::fixy::Result<std::uint64_t, RoceError>
-read_counter(Ctx const&, NicInterfaceName iface,
+read_counter(Ctx const& ctx, NicInterfaceName iface,
              ::fixy::TextLiteral<::crucible::cntp::detail::interface_leaf_bytes> leaf) noexcept {
     ::crucible::cntp::detail::InterfacePath const path = ::crucible::cntp::detail::interface_path_of(iface, leaf);
     ::fixy::FixedText<counter_read_bytes> text{};
-    if (::foundation::os::read_file(path.c_text(), text).is_err() || text.size() == 0) {
+    if (::foundation::os::read_file(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), path.c_text(),
+            text)
+            .is_err()
+        || text.size() == 0) {
         return ::fixy::err(RoceError::CounterUnavailable);
     }
     if (text.size() == counter_read_bytes) {

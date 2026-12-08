@@ -8929,6 +8929,9 @@ fixy_test(test_shared_locked)
 # arm, and that a recombined region still describes the storage it started
 # with.
 fixy_test(test_concurrent_spawn)
+# The same parallel_for and pipeline work gives the same bits on the fallback
+# facts before the load of the host facts and on the facts of this host.
+fixy_test(test_host_facts_bits)
 
 # test_concurrent_parallel_reads gives a parallel loop an input of each family
 # of reads(), and it shows that an input that shares a byte with the region of

@@ -639,10 +639,12 @@ int main() {
     bench::elevate_priority();
 
     // The count of the usable CPUs is the count of the process when the
-    // library loads, so the placement pin below does not change it.
-    const auto& topo = ::fixy::topology::Topology::instance();
+    // library loads, so the placement pin below does not change it.  The
+    // load of the host facts lets each decision of the bench read the host.
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const ::fixy::concurrent::HostFacts host = ::fixy::concurrent::ParallelismRule::load_host_facts(startup);
     const std::size_t default_forced_workers =
-        ::fixy::max(std::size_t{2}, ::fixy::min(std::size_t{1024}, std::size_t{topo.process_cpu_count()} * 32));
+        ::fixy::max(std::size_t{2}, ::fixy::min(std::size_t{1024}, host.process_cpus * 32));
     const std::size_t forced_workers = env_usize("CRUCIBLE_NO_REGRESSION_FORCED_WORKERS", default_forced_workers);
     const std::size_t samples = ::fixy::max(std::size_t{10}, env_usize("CRUCIBLE_NO_REGRESSION_SAMPLES", 12));
 

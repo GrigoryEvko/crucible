@@ -65,6 +65,7 @@
 #include <crucible/warden/Policy.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Process.h>
@@ -408,6 +409,10 @@ inline constexpr auto affinity_set_key =
 inline constexpr auto priority_key =
     ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::setpriority, bench_syscall_atoms>();
 
+// The context of the reads of /proc and /sys of the harness.  The file door
+// and the directory door take its tags IO and Block.
+inline constexpr ::foundation::effects::Test file_reads = ::foundation::effects::testing::test();
+
 // The time of the monotonic clock in nanoseconds, through the clock door of
 // fixy/os/Time.h.  Each caller times a loop with it, so a clock that does not
 // read ends the process.  The read is not inline, so a loop that a template
@@ -509,7 +514,9 @@ struct StartEnvironment {
 [[nodiscard]] inline StartEnvironment const& start_environment() noexcept {
     static StartEnvironment const environment = []() noexcept {
         StartEnvironment read{};
-        read.is_read = ::foundation::os::read_file("/proc/self/environ", read.text).is_ok();
+        read.is_read = ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                                   "/proc/self/environ", read.text)
+                           .is_ok();
         if (read.is_read && read.text.size() == kEnvironBytes) {
             ::fixy::fatal("the environment of the process holds {} bytes or more, so the harness cannot read its "
                           "variables in it",
@@ -780,7 +787,10 @@ private:
             const bool is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
                                && path.append(::fixy::TextView{"/cache/index"}).is_ok()
                                && path.append_decimal(index).is_ok() && path.append(leaf).is_ok();
-            return is_built && ::foundation::os::read_file(path.c_text(), text).is_ok();
+            return is_built
+                && ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                               path.c_text(), text)
+                       .is_ok();
         };
         ::fixy::FixedText<16> level{};
         if (!read("/level", level)) return crucible::warden::CpuSet{};
@@ -912,9 +922,12 @@ private:
 namespace detail {
 
 // The topology of the host that the harness lends to each choice of a CPU of
-// the warden.  A bench process probes it one time, at its first use.
+// the warden: the topology that the host facts of the process keep.  The
+// first call loads them with the start-up context of the bench, and each
+// other call reads the cell.
 [[nodiscard]] inline crucible::warden::TopologyRef harness_topology() noexcept {
-    return ::fixy::erase_brand(::fixy::to(::fixy::topology::Topology::instance()));
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    return ::fixy::concurrent::ParallelismRule::load_host_topology(startup);
 }
 
 // The core of a run in the affinity allowed of the process: the asked core
@@ -932,8 +945,8 @@ namespace detail {
         if (allowed.contains(core.raw())) return core;
     }
     return CpuId{crucible::warden::detail::select_hot_cpu_of(
-        ::fixy::side_as<crucible::warden::side::AllowedCpus>(allowed), harness_topology(),
-        crucible::warden::CoreSelector{},
+        file_reads.io, file_reads.block, ::fixy::side_as<crucible::warden::side::AllowedCpus>(allowed),
+        harness_topology(), crucible::warden::CoreSelector{},
         ::fixy::side_as<crucible::warden::side::ExcludedCpus>(crucible::warden::CpuSet{}))};
 }
 
@@ -1260,7 +1273,9 @@ namespace detail {
 template <std::size_t Capacity>
 [[nodiscard]] ::fixy::TextView read_first_line(::foundation::os::AbsoluteCText path,
                                                ::fixy::FixedText<Capacity>& text) noexcept {
-    if (::foundation::os::read_file(path, text).is_err()) return ::fixy::TextView{};
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, path, text)
+            .is_err())
+        return ::fixy::TextView{};
     ::fixy::TextView const all = text.view();
     return crucible::warden::detail::text_prefix(all, ::fixy::find(all, '\n').value_or(all.size()));
 }
@@ -1366,7 +1381,9 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
 // none when the file does not read.  The thread id of the result is zero.
 [[nodiscard]] inline ::fixy::Option<ThreadDelay> read_schedstat(::foundation::os::AbsoluteCText path) noexcept {
     ::fixy::FixedText<128> text{};
-    if (::foundation::os::read_file(path, text).is_err()) return ::fixy::none;
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, path, text)
+            .is_err())
+        return ::fixy::none;
     return schedstat_of_text(text.view());
 }
 
@@ -1387,24 +1404,31 @@ with_planted_switches(::fixy::Side<Role, PauseReading> const& reading_side, Volu
     const bool is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
                        && path.append(::fixy::TextView{"/cpufreq/scaling_cur_freq"}).is_ok();
     ::fixy::FixedText<32> text{};
-    if (!is_built || ::foundation::os::read_file(path.c_text(), text).is_err()) return 0;
+    if (!is_built
+        || ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, path.c_text(),
+                                       text)
+               .is_err())
+        return 0;
     return freq_hz_of_text(text.view());
 }
 
 // The run delay of each thread of the process, at most kPauseThreads of them.
 // Complexity: one listing of /proc/self/task and one read for each thread.
 inline void read_thread_delays(::fixy::FixedList<ThreadDelay, kPauseThreads>& delays) noexcept {
-    static_cast<void>(::foundation::os::for_each_entry("/proc/self/task", [&delays](::fixy::CText name) noexcept {
-        ::fixy::Option<std::uint64_t> tid = leading_number(name.view());
-        ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
-        const bool is_built = path.append(name).is_ok() && path.append(::fixy::CText{"/schedstat"}).is_ok();
-        if (tid.is_none() || !is_built) return ::foundation::os::Visit::proceed;
-        ::fixy::Option<ThreadDelay> found = read_schedstat(path.c_text());
-        if (found.is_none()) return ::foundation::os::Visit::proceed;
-        ThreadDelay delay = std::move(found).value_or(ThreadDelay{});
-        delay.tid = ::fixy::process::ThreadId{::fixy::narrow<std::uint32_t>(std::move(tid).value_or(0)).value_or(0)};
-        return delays.append(delay).is_ok() ? ::foundation::os::Visit::proceed : ::foundation::os::Visit::stop;
-    }));
+    static_cast<void>(::foundation::os::for_each_entry(
+        ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, "/proc/self/task",
+        [&delays](::fixy::CText name) noexcept {
+            ::fixy::Option<std::uint64_t> tid = leading_number(name.view());
+            ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
+            const bool is_built = path.append(name).is_ok() && path.append(::fixy::CText{"/schedstat"}).is_ok();
+            if (tid.is_none() || !is_built) return ::foundation::os::Visit::proceed;
+            ::fixy::Option<ThreadDelay> found = read_schedstat(path.c_text());
+            if (found.is_none()) return ::foundation::os::Visit::proceed;
+            ThreadDelay delay = std::move(found).value_or(ThreadDelay{});
+            delay.tid =
+                ::fixy::process::ThreadId{::fixy::narrow<std::uint32_t>(std::move(tid).value_or(0)).value_or(0)};
+            return delays.append(delay).is_ok() ? ::foundation::os::Visit::proceed : ::foundation::os::Visit::stop;
+        }));
 }
 
 // Reads the two clocks of the calling thread for the check of a window (the
@@ -1611,24 +1635,29 @@ lost_between(::fixy::Side<side::ReadingBefore, WindowClock> const& before,
 [[gnu::noipa]] inline void print_thread_cpus(::fixy::TextView label) noexcept {
     using ::fixy::Sink;
     ::fixy::report(Sink::Out, "     └─ threads of {} (cpu, involuntary switches):", label);
-    static_cast<void>(::foundation::os::for_each_entry("/proc/self/task", [](::fixy::CText name) noexcept {
-        const auto read = [&name](::fixy::CText leaf, auto& text) noexcept {
-            ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
-            const bool is_built = path.append(name).is_ok() && path.append(leaf).is_ok();
-            return is_built && ::foundation::os::read_file(path.c_text(), text).is_ok();
-        };
-        ::fixy::FixedText<1024> stat{};
-        ::fixy::FixedText<4096> status{};
-        if (!read("/stat", stat) || !read("/status", status)) return ::foundation::os::Visit::proceed;
-        ::fixy::Option<std::uint64_t> cpu = detail::processor_of_stat(stat.view());
-        ::fixy::Option<std::uint64_t> switches =
-            detail::leading_number(detail::value_of_line(status.view(), "nonvoluntary_ctxt_switches"));
-        if (cpu.is_some()) {
-            ::fixy::report(Sink::Out, " {} cpu{} {},", name.view(), std::move(cpu).value_or(0),
-                           std::move(switches).value_or(0));
-        }
-        return ::foundation::os::Visit::proceed;
-    }));
+    static_cast<void>(::foundation::os::for_each_entry(
+        ::bench::detail::file_reads.io, ::bench::detail::file_reads.block, "/proc/self/task",
+        [](::fixy::CText name) noexcept {
+            const auto read = [&name](::fixy::CText leaf, auto& text) noexcept {
+                ::foundation::os::AbsolutePathText<64> path{"/proc/self/task/"};
+                const bool is_built = path.append(name).is_ok() && path.append(leaf).is_ok();
+                return is_built
+                    && ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                                   path.c_text(), text)
+                           .is_ok();
+            };
+            ::fixy::FixedText<1024> stat{};
+            ::fixy::FixedText<4096> status{};
+            if (!read("/stat", stat) || !read("/status", status)) return ::foundation::os::Visit::proceed;
+            ::fixy::Option<std::uint64_t> cpu = detail::processor_of_stat(stat.view());
+            ::fixy::Option<std::uint64_t> switches =
+                detail::leading_number(detail::value_of_line(status.view(), "nonvoluntary_ctxt_switches"));
+            if (cpu.is_some()) {
+                ::fixy::report(Sink::Out, " {} cpu{} {},", name.view(), std::move(cpu).value_or(0),
+                               std::move(switches).value_or(0));
+            }
+            return ::foundation::os::Visit::proceed;
+        }));
     ::fixy::report(Sink::Out, "\n");
 }
 
@@ -3847,7 +3876,9 @@ private:
 
     // The first 4 KiB of /proc/cpuinfo hold the block of the first CPU.
     ::fixy::FixedText<4096> cpuinfo{};
-    if (::foundation::os::read_file("/proc/cpuinfo", cpuinfo).is_ok()) {
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, "/proc/cpuinfo",
+                                    cpuinfo)
+            .is_ok()) {
         ::fixy::report(Sink::Out, "  cpu:       {}\n", detail::value_of_line(cpuinfo.view(), "model name"));
     }
     ::fixy::FixedText<64> governor_text{};

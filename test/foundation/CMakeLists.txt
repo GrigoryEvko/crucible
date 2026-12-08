@@ -7270,8 +7270,17 @@ foundation_neg_compile_test(neg_core_for_each_base_keeps_a_view
   "use of deleted function .void foundation::core::for_each_base\\(const T&, Visit&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name
-  "use of deleted function .void foundation::os::for_each_entry\\(AbsoluteCText, Visitor&&\\)"
+  "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::IO, foundation::core::Block, AbsoluteCText, Visitor&&\\)"
   "a body of a frame door stores no borrow outside the frame")
+# The file door takes the tags IO and Block, and only a context gives them.  A
+# call with no tag finds no door, and a context whose row has no IO gives no
+# tag IO.
+foundation_neg_compile_test(neg_os_read_file_without_tags
+  "no matching function for call to .read_file\\(const char \\[18\\], foundation::core::FixedText<64>&\\)."
+  "foundation::os::read_file\\(foundation::core::IO, foundation::core::Block, AbsoluteCText, foundation::core::View<char>\\)")
+foundation_neg_compile_test(neg_os_read_file_from_a_context_without_io
+  "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::IO>\\(const \\{anonymous\\}::RecordCtx&\\)."
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, E>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >; E = foundation::effects::Effect::IO\\]")
 foundation_neg_compile_test(neg_kernel_keeps_a_view
   "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
   "a body of a frame door stores no borrow outside the frame")

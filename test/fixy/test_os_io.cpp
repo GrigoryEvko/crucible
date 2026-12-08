@@ -119,7 +119,8 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
 // The count of the lines of /proc/self/maps that map a ring of io_uring.
 // Complexity: O(n) in the bytes of the file.
 [[nodiscard]] std::size_t count_ring_maps() noexcept {
-    foundation::os::read_file("/proc/self/maps", maps_text).expect("/proc/self/maps reads");
+    eff::Test const test = eff::testing::test();
+    foundation::os::read_file(test.io, test.block, "/proc/self/maps", maps_text).expect("/proc/self/maps reads");
     constexpr fixy::TextView kRingName{"[io_uring]"};
     std::size_t lines = 0;
     fixy::TextView rest = maps_text.view();

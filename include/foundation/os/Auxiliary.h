@@ -3,15 +3,16 @@
 // The auxiliary vector door of the base: a read of one entry of the vector
 // that the kernel gives each process at its start.
 //
-// read_auxiliary reads /proc/self/auxv through the file door, and it gives
-// the value of one entry.  The vector holds pairs of two words: the type and
-// the value.  The type AT_NULL ends it.  The door names each entry that the
-// base reads with an enumerator, so no caller gives the door a number.
+// A start-up hook of src/foundation/os/Auxiliary.cpp reads /proc/self/auxv
+// one time, before main, and keeps the entries that the base reads.
+// read_auxiliary gives the kept value of one entry, so it issues no call of
+// the kernel and takes no tag.  The vector holds pairs of two words: the type
+// and the value.  The type AT_NULL ends it.  The door names each entry that
+// the base reads with an enumerator, so no caller gives the door a number.
 //
 // The door does not call getauxval of the C library.  <sys/auxv.h> declares
-// getauxval, and a quarantined file includes that header.  So the door reads
-// the file of the kernel, and a caller that reads an entry often keeps the
-// value.
+// getauxval, and a quarantined file includes that header.  So the hook reads
+// the file of the kernel.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door file
 // is src/foundation/os/Auxiliary.cpp, which includes <linux/auxvec.h>.
@@ -35,8 +36,10 @@ enum class AuxiliaryEntry : std::uint8_t {
     hardware_caps2,
 };
 
-// The value of ENTRY.  The Option is empty when the file cannot be read, and
-// when the vector does not hold the entry or holds the value zero for it.
+// The value of ENTRY that the start-up hook kept.  The Option is empty when
+// the hook could not read the file, when the vector does not hold the entry
+// or holds the value zero for it, and in a start-up hook that runs before
+// the hook of the vector.
 [[nodiscard]] core::Option<std::uint64_t> read_auxiliary(AuxiliaryEntry entry) noexcept;
 
 }  // namespace foundation::os

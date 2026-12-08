@@ -1589,7 +1589,10 @@ using Pair = ProducerConsumer<A, RowKind::pair>;
 // row).
 [[nodiscard]] inline ByteCount read_resident() noexcept {
     ::fixy::FixedText<128> text{};
-    if (::foundation::os::read_file("/proc/self/statm", text).is_err()) return ByteCount{0};
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                    "/proc/self/statm", text)
+            .is_err())
+        return ByteCount{0};
     ::fixy::TextView const all = text.view();
     ::fixy::TextView const rest = topology::text_suffix(all, ::fixy::find(all, ' ').value_or(all.size()) + 1);
     return ByteCount{bench::detail::leading_number(rest).value_or(0) * kPageBytes};
@@ -1734,7 +1737,11 @@ inline void add_tally(Tally& total, Tally const& part) noexcept {
     bool const is_built = path.append_decimal(static_cast<std::uint64_t>(cpu.raw())).is_ok()
                        && path.append(::fixy::TextView{"/topology/physical_package_id"}).is_ok();
     ::fixy::FixedText<32> text{};
-    if (!is_built || ::foundation::os::read_file(path.c_text(), text).is_err()) return ::fixy::none;
+    if (!is_built
+        || ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, path.c_text(),
+                                       text)
+               .is_err())
+        return ::fixy::none;
     return bench::detail::leading_number(text.view());
 }
 
@@ -1838,7 +1845,10 @@ struct CpuSteal {
     // in the frame of its Box.
     ::fixy::Box<::fixy::FixedText<kStatBytes>> stat = ::fixy::mint_box<::fixy::FixedText<kStatBytes>>(bench_alloc());
     stat = ::fixy::with_mut(std::move(stat), [&places, threads, &steal](::fixy::FixedText<kStatBytes>& read) noexcept {
-        if (::foundation::os::read_file("/proc/stat", read).is_err()) return;
+        if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, "/proc/stat",
+                                        read)
+                .is_err())
+            return;
         ::fixy::TextView rest = read.view();
         while (rest.size() > 0) {
             ::fixy::Option<CpuSteal> const line = cpu_steal_of(text::take_line(rest));

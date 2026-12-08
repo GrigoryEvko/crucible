@@ -35,9 +35,14 @@ public:
     // read UNAVAILABLE for the lifetime of the instance.
     [[nodiscard]] static ProcGauges init(::fixy::InitLoadCtx const& init) noexcept;
 
+    // The tags of the context of a caller, which the file door takes.
+    using IO = ::foundation::effects::cap::IO;
+    using Block = ::foundation::effects::cap::Block;
+
     // Writes each gauge into its slot of gauges.  A gauge whose slot is past
-    // the end of gauges is not written.
-    void populate(::fixy::View<uint64_t> gauges) noexcept;
+    // the end of gauges is not written.  The reads take the tags io and block
+    // of the context of the caller.
+    void populate(IO io, Block block, ::fixy::View<uint64_t> gauges) noexcept;
 
     // The count of the sources that were readable at init.
     [[nodiscard]] std::size_t readable_count() const noexcept;
@@ -92,23 +97,24 @@ private:
     // buffer and a sum over part of it is wrong.  parse takes a TextView and
     // gives a uint64_t.
     template <class Parse>
-    [[nodiscard]] uint64_t parse_scratch_(::foundation::os::AbsoluteCText path, Parse parse) noexcept;
+    [[nodiscard]] uint64_t parse_scratch_(IO io, Block block, ::foundation::os::AbsoluteCText path,
+                                          Parse parse) noexcept;
 
     // A reader that cannot read its file or cannot parse it returns
     // UNAVAILABLE.
-    [[nodiscard]] uint64_t read_slab_total_bytes_() noexcept;
-    [[nodiscard]] uint64_t read_hardirq_total_count_() noexcept;
-    [[nodiscard]] uint64_t read_napi_poll_total_() noexcept;
-    [[nodiscard]] uint64_t read_skb_drop_reason_total_() noexcept;
-    [[nodiscard]] uint64_t read_tcp_recv_buffer_max_() noexcept;
-    [[nodiscard]] uint64_t read_block_queue_depth_max_() const noexcept;
+    [[nodiscard]] uint64_t read_slab_total_bytes_(IO io, Block block) noexcept;
+    [[nodiscard]] uint64_t read_hardirq_total_count_(IO io, Block block) noexcept;
+    [[nodiscard]] uint64_t read_napi_poll_total_(IO io, Block block) noexcept;
+    [[nodiscard]] uint64_t read_skb_drop_reason_total_(IO io, Block block) noexcept;
+    [[nodiscard]] uint64_t read_tcp_recv_buffer_max_(IO io, Block block) noexcept;
+    [[nodiscard]] uint64_t read_block_queue_depth_max_(IO io, Block block) const noexcept;
     [[nodiscard]] uint64_t read_printk_ring_bytes_free_() const noexcept;
 
-    [[nodiscard]] uint64_t read_thp_split_total_() noexcept;
+    [[nodiscard]] uint64_t read_thp_split_total_(IO io, Block block) noexcept;
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
-    [[nodiscard]] uint64_t read_numa_hit_ratio_x100_() noexcept;
-    [[nodiscard]] uint64_t read_tcp_established_current_() noexcept;
+    [[nodiscard]] uint64_t read_numa_hit_ratio_x100_(IO io, Block block) noexcept;
+    [[nodiscard]] uint64_t read_tcp_established_current_(IO io, Block block) noexcept;
 
     // The load averages of /proc/loadavg, in hundredths.
     struct LoadAverages {
@@ -116,8 +122,9 @@ private:
         uint64_t five_minutes_x100 = UNAVAILABLE;
         uint64_t fifteen_minutes_x100 = UNAVAILABLE;
     };
-    [[nodiscard]] LoadAverages read_loadavg_x100_() const noexcept;
-    [[nodiscard]] uint64_t read_pressure_avg10_x100_(bool is_source_readable, ::foundation::os::AbsoluteCText path,
+    [[nodiscard]] LoadAverages read_loadavg_x100_(IO io, Block block) const noexcept;
+    [[nodiscard]] uint64_t read_pressure_avg10_x100_(IO io, Block block, bool is_source_readable,
+                                                     ::foundation::os::AbsoluteCText path,
                                                      ::fixy::TextView kind) const noexcept;
 #endif
 };

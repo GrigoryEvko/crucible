@@ -123,9 +123,9 @@ void skip_past(::fixy::TextView& text, char stop) noexcept { text = suffix(text,
 #endif
 
 // True when the file at path can be read now.
-[[nodiscard]] bool is_readable(AbsoluteCText path) noexcept {
+[[nodiscard]] bool is_readable(ProcGauges::IO io, ProcGauges::Block block, AbsoluteCText path) noexcept {
     SmallText probe{};
-    return ::foundation::os::read_file(path, probe).is_ok();
+    return ::foundation::os::read_file(io, block, path, probe).is_ok();
 }
 
 }  // anonymous namespace
@@ -134,23 +134,25 @@ ProcGauges::ProcGauges(::fixy::Box<ScratchText> scratch) noexcept : scratch_{std
 
 ProcGauges ProcGauges::init(::fixy::InitLoadCtx const& init) noexcept {
     ProcGauges gauges{::fixy::mint_box<ScratchText>(init.cap().alloc)};
+    IO const io = init.cap().io;
+    Block const block = init.cap().block;
 
-    gauges.is_slabinfo_readable_ = is_readable(kSlabinfoPath);
-    gauges.is_interrupts_readable_ = is_readable(kInterruptsPath);
-    gauges.is_softnet_stat_readable_ = is_readable(kSoftnetStatPath);
-    gauges.is_snmp_readable_ = is_readable(kSnmpPath);
-    gauges.is_proc_net_tcp_readable_ = is_readable(kProcNetTcpPath);
+    gauges.is_slabinfo_readable_ = is_readable(io, block, kSlabinfoPath);
+    gauges.is_interrupts_readable_ = is_readable(io, block, kInterruptsPath);
+    gauges.is_softnet_stat_readable_ = is_readable(io, block, kSoftnetStatPath);
+    gauges.is_snmp_readable_ = is_readable(io, block, kSnmpPath);
+    gauges.is_proc_net_tcp_readable_ = is_readable(io, block, kProcNetTcpPath);
 
     // Every block device present now gets one path.  A device hot-plugged
     // afterwards is picked up only by a fresh init.  A host with no
     // /sys/block has no block device gauge.
     static_cast<void>(::foundation::os::for_each_entry(
-        kSysBlockPath, [&gauges](::fixy::CText name) noexcept -> ::foundation::os::Visit {
+        io, block, kSysBlockPath, [&gauges, io, block](::fixy::CText name) noexcept -> ::foundation::os::Visit {
             BlockStatPath path{"/sys/block/"};
             if (path.append(name).is_err() || path.append(::fixy::TextView{"/stat"}).is_err()) {
                 return ::foundation::os::Visit::proceed;
             }
-            if (!is_readable(path.c_text())) return ::foundation::os::Visit::proceed;
+            if (!is_readable(io, block, path.c_text())) return ::foundation::os::Visit::proceed;
             // A full list keeps the paths of the first devices, and the walk
             // stops.
             return gauges.block_stat_paths_.append(path).is_ok() ? ::foundation::os::Visit::proceed
@@ -158,11 +160,11 @@ ProcGauges ProcGauges::init(::fixy::InitLoadCtx const& init) noexcept {
         }));
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
-    gauges.is_vmstat_readable_ = is_readable(kVmstatPath);
-    gauges.is_loadavg_readable_ = is_readable(kLoadavgPath);
-    gauges.is_pressure_cpu_readable_ = is_readable(kPressureCpuPath);
-    gauges.is_pressure_memory_readable_ = is_readable(kPressureMemoryPath);
-    gauges.is_pressure_io_readable_ = is_readable(kPressureIoPath);
+    gauges.is_vmstat_readable_ = is_readable(io, block, kVmstatPath);
+    gauges.is_loadavg_readable_ = is_readable(io, block, kLoadavgPath);
+    gauges.is_pressure_cpu_readable_ = is_readable(io, block, kPressureCpuPath);
+    gauges.is_pressure_memory_readable_ = is_readable(io, block, kPressureMemoryPath);
+    gauges.is_pressure_io_readable_ = is_readable(io, block, kPressureIoPath);
 #endif
 
     return gauges;
@@ -187,10 +189,11 @@ std::size_t ProcGauges::readable_count() const noexcept {
 }
 
 template <class Parse>
-uint64_t ProcGauges::parse_scratch_(::foundation::os::AbsoluteCText path, Parse parse) noexcept {
+uint64_t ProcGauges::parse_scratch_(IO io, Block block, ::foundation::os::AbsoluteCText path, Parse parse) noexcept {
     auto [reading, scratch] =
-        ::fixy::with_mut(std::move(scratch_), [path, &parse](ScratchText& text) noexcept -> uint64_t {
-            if (::foundation::os::read_file(path, text).is_err() || text.size() == 0 || text.size() == SCRATCH_BYTES) {
+        ::fixy::with_mut(std::move(scratch_), [io, block, path, &parse](ScratchText& text) noexcept -> uint64_t {
+            if (::foundation::os::read_file(io, block, path, text).is_err() || text.size() == 0
+                || text.size() == SCRATCH_BYTES) {
                 return UNAVAILABLE;
             }
             return parse(::fixy::TextView{text.view()});
@@ -199,9 +202,9 @@ uint64_t ProcGauges::parse_scratch_(::foundation::os::AbsoluteCText path, Parse 
     return reading;
 }
 
-uint64_t ProcGauges::read_slab_total_bytes_() noexcept {
+uint64_t ProcGauges::read_slab_total_bytes_(IO io, Block block) noexcept {
     if (!is_slabinfo_readable_) return UNAVAILABLE;
-    return parse_scratch_(kSlabinfoPath, [](::fixy::TextView text) noexcept {
+    return parse_scratch_(io, block, kSlabinfoPath, [](::fixy::TextView text) noexcept {
         // The file opens with a version line and a column-name comment line,
         // then carries one line per cache:
         //   "<name> <active_objs> <num_objs> <objsize> ..."
@@ -222,9 +225,9 @@ uint64_t ProcGauges::read_slab_total_bytes_() noexcept {
     });
 }
 
-uint64_t ProcGauges::read_hardirq_total_count_() noexcept {
+uint64_t ProcGauges::read_hardirq_total_count_(IO io, Block block) noexcept {
     if (!is_interrupts_readable_) return UNAVAILABLE;
-    return parse_scratch_(kInterruptsPath, [](::fixy::TextView text) noexcept {
+    return parse_scratch_(io, block, kInterruptsPath, [](::fixy::TextView text) noexcept {
         // A header line of CPU names comes first, then one line per
         // interrupt:
         //   "  <N>:  <count_cpu0>  <count_cpu1>  ...  <handler_name>"
@@ -244,9 +247,9 @@ uint64_t ProcGauges::read_hardirq_total_count_() noexcept {
     });
 }
 
-uint64_t ProcGauges::read_napi_poll_total_() noexcept {
+uint64_t ProcGauges::read_napi_poll_total_(IO io, Block block) noexcept {
     if (!is_softnet_stat_readable_) return UNAVAILABLE;
-    return parse_scratch_(kSoftnetStatPath, [](::fixy::TextView rest) noexcept {
+    return parse_scratch_(io, block, kSoftnetStatPath, [](::fixy::TextView rest) noexcept {
         // One hex-formatted line per CPU.  Column 0 is packets_processed.
         // The last line counts also when no newline ends it.
         Read total = ::fixy::some(uint64_t{0});
@@ -261,9 +264,9 @@ uint64_t ProcGauges::read_napi_poll_total_() noexcept {
     });
 }
 
-uint64_t ProcGauges::read_skb_drop_reason_total_() noexcept {
+uint64_t ProcGauges::read_skb_drop_reason_total_(IO io, Block block) noexcept {
     if (!is_snmp_readable_) return UNAVAILABLE;
-    return parse_scratch_(kSnmpPath, [](::fixy::TextView text) noexcept -> uint64_t {
+    return parse_scratch_(io, block, kSnmpPath, [](::fixy::TextView text) noexcept -> uint64_t {
         // The file pairs a header line of column names with a value line, per
         // protocol, and both lines open with the same protocol prefix.  The
         // second "Ip: " is therefore the value line.
@@ -292,9 +295,9 @@ uint64_t ProcGauges::read_skb_drop_reason_total_() noexcept {
     });
 }
 
-uint64_t ProcGauges::read_tcp_recv_buffer_max_() noexcept {
+uint64_t ProcGauges::read_tcp_recv_buffer_max_(IO io, Block block) noexcept {
     if (!is_proc_net_tcp_readable_) return UNAVAILABLE;
-    return parse_scratch_(kProcNetTcpPath, [](::fixy::TextView text) noexcept {
+    return parse_scratch_(io, block, kProcNetTcpPath, [](::fixy::TextView text) noexcept {
         // A header line comes first, then one line per socket:
         //   "  sl  local_address rem_address st tx_queue rx_queue tr ..."
         // The queue pair is one hex field of the form "XXXXXXXX:XXXXXXXX".
@@ -318,13 +321,13 @@ uint64_t ProcGauges::read_tcp_recv_buffer_max_() noexcept {
     });
 }
 
-uint64_t ProcGauges::read_block_queue_depth_max_() const noexcept {
+uint64_t ProcGauges::read_block_queue_depth_max_(IO io, Block block) const noexcept {
     if (block_stat_paths_.size() == 0) return UNAVAILABLE;
     uint64_t max_depth = 0;
     bool is_any_read = false;
     for (BlockStatPath const& path : block_stat_paths_) {
         SmallText stat{};
-        if (::foundation::os::read_file(path.c_text(), stat).is_err() || stat.size() == 0) continue;
+        if (::foundation::os::read_file(io, block, path.c_text(), stat).is_err() || stat.size() == 0) continue;
         // The columns run: <read_ios> <read_merges> <read_sectors>
         // <read_ticks> <write_ios> <write_merges> <write_sectors>
         // <write_ticks> <in_flight> <io_ticks> <time_in_queue> ...
@@ -348,10 +351,10 @@ uint64_t ProcGauges::read_printk_ring_bytes_free_() const noexcept {
     return UNAVAILABLE;
 }
 
-uint64_t ProcGauges::read_thp_split_total_() noexcept {
+uint64_t ProcGauges::read_thp_split_total_([[maybe_unused]] IO io, [[maybe_unused]] Block block) noexcept {
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
     if (!is_vmstat_readable_) return UNAVAILABLE;
-    return parse_scratch_(kVmstatPath, [](::fixy::TextView text) noexcept {
+    return parse_scratch_(io, block, kVmstatPath, [](::fixy::TextView text) noexcept {
         // Every line of the file has the form "<name> <value>".
         return add_read(add_read(value_after_key(text, ::fixy::TextView{"thp_split_page "}),
                                  value_after_key(text, ::fixy::TextView{"thp_split_pmd "})),
@@ -366,9 +369,9 @@ uint64_t ProcGauges::read_thp_split_total_() noexcept {
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
 
-uint64_t ProcGauges::read_numa_hit_ratio_x100_() noexcept {
+uint64_t ProcGauges::read_numa_hit_ratio_x100_(IO io, Block block) noexcept {
     if (!is_vmstat_readable_) return UNAVAILABLE;
-    return parse_scratch_(kVmstatPath, [](::fixy::TextView text) noexcept {
+    return parse_scratch_(io, block, kVmstatPath, [](::fixy::TextView text) noexcept {
         Read hit = value_after_key(text, ::fixy::TextView{"numa_hit "});
         Read miss = value_after_key(text, ::fixy::TextView{"numa_miss "});
         return std::move(hit)
@@ -381,9 +384,9 @@ uint64_t ProcGauges::read_numa_hit_ratio_x100_() noexcept {
     });
 }
 
-uint64_t ProcGauges::read_tcp_established_current_() noexcept {
+uint64_t ProcGauges::read_tcp_established_current_(IO io, Block block) noexcept {
     if (!is_snmp_readable_) return UNAVAILABLE;
-    return parse_scratch_(kSnmpPath, [](::fixy::TextView text) noexcept -> uint64_t {
+    return parse_scratch_(io, block, kSnmpPath, [](::fixy::TextView text) noexcept -> uint64_t {
         // The second "Tcp: " line carries the values.  CurrEstab is column 8,
         // counting from zero.
         std::size_t const header = position_of(text, ::fixy::TextView{"Tcp: "});
@@ -403,10 +406,10 @@ uint64_t ProcGauges::read_tcp_established_current_() noexcept {
     });
 }
 
-ProcGauges::LoadAverages ProcGauges::read_loadavg_x100_() const noexcept {
+ProcGauges::LoadAverages ProcGauges::read_loadavg_x100_(IO io, Block block) const noexcept {
     if (!is_loadavg_readable_) return LoadAverages{};
     ::fixy::FixedText<256> text{};
-    if (::foundation::os::read_file(kLoadavgPath, text).is_err() || text.size() == 0) return LoadAverages{};
+    if (::foundation::os::read_file(io, block, kLoadavgPath, text).is_err() || text.size() == 0) return LoadAverages{};
     ::fixy::TextView rest = text.view();
     LoadAverages averages{};
     averages.one_minute_x100 = take_fixed_x100(rest).value_or(UNAVAILABLE);
@@ -415,11 +418,12 @@ ProcGauges::LoadAverages ProcGauges::read_loadavg_x100_() const noexcept {
     return averages;
 }
 
-uint64_t ProcGauges::read_pressure_avg10_x100_(bool is_source_readable, ::foundation::os::AbsoluteCText path,
+uint64_t ProcGauges::read_pressure_avg10_x100_(IO io, Block block, bool is_source_readable,
+                                               ::foundation::os::AbsoluteCText path,
                                                ::fixy::TextView kind) const noexcept {
     if (!is_source_readable) return UNAVAILABLE;
     SmallText text{};
-    if (::foundation::os::read_file(path, text).is_err() || text.size() == 0) return UNAVAILABLE;
+    if (::foundation::os::read_file(io, block, path, text).is_err() || text.size() == 0) return UNAVAILABLE;
     // A pressure file carries two lines:
     //   "some avg10=<f> avg60=<f> avg300=<f> total=<u64>"
     //   "full avg10=<f> avg60=<f> avg300=<f> total=<u64>"
@@ -437,7 +441,7 @@ uint64_t ProcGauges::read_pressure_avg10_x100_(bool is_source_readable, ::founda
 
 #endif  // CRUCIBLE_SENSE_HUB_EXTENDED
 
-void ProcGauges::populate(::fixy::View<uint64_t> gauges) noexcept {
+void ProcGauges::populate(IO io, Block block, ::fixy::View<uint64_t> gauges) noexcept {
     using v2::Gauge;
     auto const write = [&gauges](Gauge gauge, uint64_t value) noexcept {
         for (auto const& slot : gauges.get(static_cast<std::size_t>(gauge))) {
@@ -445,30 +449,30 @@ void ProcGauges::populate(::fixy::View<uint64_t> gauges) noexcept {
         }
     };
 
-    write(Gauge::SLAB_TOTAL_BYTES, read_slab_total_bytes_());
-    write(Gauge::HARDIRQ_TOTAL_COUNT, read_hardirq_total_count_());
-    write(Gauge::NAPI_POLL_TOTAL, read_napi_poll_total_());
-    write(Gauge::SKB_DROP_REASON_TOTAL, read_skb_drop_reason_total_());
-    write(Gauge::TCP_RECV_BUFFER_MAX, read_tcp_recv_buffer_max_());
-    write(Gauge::BLOCK_QUEUE_DEPTH_MAX, read_block_queue_depth_max_());
+    write(Gauge::SLAB_TOTAL_BYTES, read_slab_total_bytes_(io, block));
+    write(Gauge::HARDIRQ_TOTAL_COUNT, read_hardirq_total_count_(io, block));
+    write(Gauge::NAPI_POLL_TOTAL, read_napi_poll_total_(io, block));
+    write(Gauge::SKB_DROP_REASON_TOTAL, read_skb_drop_reason_total_(io, block));
+    write(Gauge::TCP_RECV_BUFFER_MAX, read_tcp_recv_buffer_max_(io, block));
+    write(Gauge::BLOCK_QUEUE_DEPTH_MAX, read_block_queue_depth_max_(io, block));
     write(Gauge::PRINTK_RING_BYTES_FREE, read_printk_ring_bytes_free_());
-    write(Gauge::THP_SPLIT, read_thp_split_total_());
+    write(Gauge::THP_SPLIT, read_thp_split_total_(io, block));
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
-    write(Gauge::NUMA_HIT_RATIO_X100, read_numa_hit_ratio_x100_());
-    write(Gauge::TCP_ESTABLISHED_CURRENT, read_tcp_established_current_());
+    write(Gauge::NUMA_HIT_RATIO_X100, read_numa_hit_ratio_x100_(io, block));
+    write(Gauge::TCP_ESTABLISHED_CURRENT, read_tcp_established_current_(io, block));
 
-    LoadAverages const averages = read_loadavg_x100_();
+    LoadAverages const averages = read_loadavg_x100_(io, block);
     write(Gauge::LOAD_AVG_1M_X100, averages.one_minute_x100);
     write(Gauge::LOAD_AVG_5M_X100, averages.five_minutes_x100);
     write(Gauge::LOAD_AVG_15M_X100, averages.fifteen_minutes_x100);
 
     write(Gauge::PSI_CPU_SOME_AVG10_X100,
-          read_pressure_avg10_x100_(is_pressure_cpu_readable_, kPressureCpuPath, ::fixy::TextView{"some"}));
-    write(Gauge::PSI_MEM_SOME_AVG10_X100,
-          read_pressure_avg10_x100_(is_pressure_memory_readable_, kPressureMemoryPath, ::fixy::TextView{"some"}));
+          read_pressure_avg10_x100_(io, block, is_pressure_cpu_readable_, kPressureCpuPath, ::fixy::TextView{"some"}));
+    write(Gauge::PSI_MEM_SOME_AVG10_X100, read_pressure_avg10_x100_(io, block, is_pressure_memory_readable_,
+                                                                    kPressureMemoryPath, ::fixy::TextView{"some"}));
     write(Gauge::PSI_IO_SOME_AVG10_X100,
-          read_pressure_avg10_x100_(is_pressure_io_readable_, kPressureIoPath, ::fixy::TextView{"some"}));
+          read_pressure_avg10_x100_(io, block, is_pressure_io_readable_, kPressureIoPath, ::fixy::TextView{"some"}));
 #endif
 }
 

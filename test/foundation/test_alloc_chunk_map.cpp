@@ -89,7 +89,7 @@ constinit ::foundation::core::FixedText<kMapsBytes> maps_text{};
 // each time, so the lines of other mappings do not count.  Complexity: O(n)
 // in the bytes of the file.
 [[nodiscard]] std::size_t count_window_mappings(TestRunnerCtx const& test, alloc::WindowRecord record) noexcept {
-    CRUCIBLE_TEST_ASSERT(test, os::read_file("/proc/self/maps", maps_text).is_ok());
+    CRUCIBLE_TEST_ASSERT(test, os::read_file(test.cap().io, test.cap().block, "/proc/self/maps", maps_text).is_ok());
     std::uint64_t const window_base = static_cast<std::uint64_t>(record.base());
     std::uint64_t const region_base = static_cast<std::uint64_t>(record.region_base());
     std::size_t lines = 0;

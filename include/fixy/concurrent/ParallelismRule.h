@@ -68,12 +68,16 @@
 //     gives the measure kThreadStartBytes of this tree, and a test gives a
 //     host of its own.
 
+#include <fixy/handle/Once.h>
 #include <fixy/os/Topology.h>
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/effects/Ctx.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace fixy::concurrent {
 
@@ -167,7 +171,7 @@ inline constexpr std::size_t kThreadStartBytes = std::size_t{3} << 20;
 }  // namespace parallelism_rule_detail
 
 // The facts of a host that the rule reads.  recommend and classify read them
-// from the topology of this host.  A test gives a host of its own, such as a
+// from the cell that load_host_facts fills.  A test gives a host of its own, such as a
 // host of one CPU, to recommend_for and classify_for.
 struct HostFacts {
     std::size_t l1d_bytes = 0;
@@ -184,8 +188,56 @@ struct HostFacts {
     std::size_t thread_start_bytes = 0;
 };
 
-// Stateless.  The cache sizes are read at decision time, by which point
-// the topology has already probed them.
+namespace parallelism_rule_detail {
+
+// The facts of the host before the load: the fallback figures of the
+// topology of fixy/os/Topology.h, and one CPU.  Each decision on one CPU is
+// sequential, and a parallel door gives the same bits for each count of
+// threads.  So the facts before the load change the speed of a door, and
+// never its result.
+inline constexpr HostFacts kFallbackHostFacts{
+    .l1d_bytes = ::fixy::topology::Topology::kFallbackL1d,
+    .l2_bytes = ::fixy::topology::Topology::kFallbackL2,
+    .l3_bytes = ::fixy::topology::Topology::kFallbackL3,
+    .process_cpus = 1,
+    .largest_l3_group_cpus = 1,
+    .numa_nodes = 1,
+    .thread_start_bytes = kThreadStartBytes,
+};
+
+// The topology of the host, which ParallelismRule::load_host_facts probes one
+// time for the process.  The cell is one object for the process
+// (CRUCIBLE_PROCESS_WIDE), so each library reads the probe of the first load.
+// The gate of the Lazy publishes the topology with a release store, and each
+// read of the facts takes an acquire load of the gate and no lock.  Two loads
+// that race give one probe: the second load waits for the end of the first.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::Topology> host_topology{};
+
+// The facts of a topology.  Complexity: linear in the L3 groups.
+[[nodiscard]] inline HostFacts host_facts_of(::fixy::topology::Topology const& topo) noexcept {
+    return HostFacts{
+        .l1d_bytes = topo.l1d_per_core_bytes(),
+        .l2_bytes = topo.l2_per_core_bytes(),
+        .l3_bytes = topo.l3_instance_bytes(),
+        .process_cpus = topo.process_cpu_count(),
+        .largest_l3_group_cpus = topo.largest_l3_group_cpus(),
+        .numa_nodes = topo.numa_nodes(),
+        .thread_start_bytes = kThreadStartBytes,
+    };
+}
+
+}  // namespace parallelism_rule_detail
+
+// The load of the host facts reads sysfs, which can wait on the file system,
+// and the gate of the load spins while a second load probes.  So the context
+// owns Init, IO and Block for the probe, and Div for the spin.
+template <typename Ctx>
+concept CtxFitsHostFactsLoad = ::fixy::topology::CtxFitsTopologyLoad<Ctx>
+                            && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
+
+// The rule reads the facts of the host from the cell that load_host_facts
+// fills, and it reads no file.  Before the load, it reads the fallback facts
+// above.
 //
 // No object of the rule exists.  foundation/NoObject.h tells why no
 // constructor and no byte route (std::bit_cast, std::start_lifetime_as)
@@ -193,6 +245,46 @@ struct HostFacts {
 
 class ParallelismRule final : ::foundation::NoObject<ParallelismRule> {
 public:
+    // Probes the topology of the host one time for the process, keeps it in
+    // the cell, and gives its facts.  A second load probes nothing and gives
+    // the facts of the first.  The probe reads sysfs with the tags of the
+    // context, so only a context with IO reads the files of the host.
+    template <typename Ctx>
+        requires CtxFitsHostFactsLoad<Ctx>
+    [[gnu::cold]] static HostFacts load_host_facts(Ctx const& ctx) noexcept {
+        return parallelism_rule_detail::host_facts_of(*load_host_topology(ctx));
+    }
+
+    // Probes the topology of the host one time for the process, as
+    // load_host_facts does, and gives the kept topology as a Ref of the erased
+    // brand.  The cell lives to the end of the process, so the Ref does too.
+    template <typename Ctx>
+        requires CtxFitsHostFactsLoad<Ctx>
+    [[nodiscard, gnu::cold]] static auto load_host_topology(Ctx const& ctx) noexcept {
+        static_cast<void>(parallelism_rule_detail::host_topology.get_or_init(
+            ctx, [&ctx]() noexcept { return ::fixy::topology::Topology::load(ctx); }));
+        return ::foundation::core::erase_brand(
+            std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
+    }
+
+    // True after the end of a load of the host facts.  One acquire load.
+    [[nodiscard]] static bool are_host_facts_loaded() noexcept {
+        return parallelism_rule_detail::host_topology.initialized();
+    }
+
+    // Gives the value of visit on the topology that a load keeps, or the value
+    // of before_the_load before the end of the load.  The read probes nothing.
+    // The door calls each body through the lent door of foundation/Linear.h,
+    // so no body holds a linear value by value.  One acquire load.
+    template <class Visit, class BeforeTheLoad>
+        requires ::foundation::linear::HoldsNoLinearValue<Visit>
+              && ::foundation::linear::HoldsNoLinearValue<BeforeTheLoad>
+    [[nodiscard]] static auto with_host_topology(Visit&& visit, BeforeTheLoad&& before_the_load) noexcept {
+        return parallelism_rule_detail::host_topology.get().match(
+            [&visit](auto topology) noexcept { return ::foundation::linear::call_lent(visit, *topology); },
+            [&before_the_load]() noexcept { return ::foundation::linear::call_lent(before_the_load); });
+    }
+
     // The boundaries come from the host, so one byte count classifies
     // differently on two machines.
     [[nodiscard]] static constexpr Tier classify_for(HostFacts const& host, std::size_t ws_bytes) noexcept {
@@ -202,20 +294,13 @@ public:
         return Tier::DRAMBound;
     }
 
-    // The facts of this host, from its topology.  Not gnu::pure: the first
-    // call probes the topology, and each call reads the guard of
-    // Topology::instance().
+    // The facts of this host from the cell, or the fallback facts before the
+    // load.  The read probes nothing.  Not gnu::pure: each call reads the
+    // gate of the cell, and a load can end between two calls.
     [[nodiscard]] static HostFacts host_facts() noexcept {
-        const auto& topo = ::fixy::topology::Topology::instance();
-        return HostFacts{
-            .l1d_bytes = topo.l1d_per_core_bytes(),
-            .l2_bytes = topo.l2_per_core_bytes(),
-            .l3_bytes = topo.l3_instance_bytes(),
-            .process_cpus = topo.process_cpu_count(),
-            .largest_l3_group_cpus = topo.largest_l3_group_cpus(),
-            .numa_nodes = topo.numa_nodes(),
-            .thread_start_bytes = parallelism_rule_detail::kThreadStartBytes,
-        };
+        return parallelism_rule_detail::host_topology.get().match(
+            [](auto topology) noexcept { return parallelism_rule_detail::host_facts_of(*topology); },
+            []() noexcept { return parallelism_rule_detail::kFallbackHostFacts; });
     }
 
     [[nodiscard]] static Tier classify(std::size_t ws_bytes) noexcept { return classify_for(host_facts(), ws_bytes); }

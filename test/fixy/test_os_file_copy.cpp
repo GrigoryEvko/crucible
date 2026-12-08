@@ -184,7 +184,7 @@ void test_a_copy_refuses_a_range_outside_the_file(IoBlockCtx const& ctx,
 // when the file does not read.
 [[nodiscard]] std::uint64_t mapped_pages() {
     fixy::FixedText<128> text{};
-    if (foundation::os::read_file("/proc/self/statm", text).is_err()) return 0;
+    if (foundation::os::read_file(kTest.cap().io, kTest.cap().block, "/proc/self/statm", text).is_err()) return 0;
     fixy::TextView const all = text.view();
     std::size_t const space = foundation::core::find(all, ' ').value_or(0);
     return foundation::core::parse<std::uint64_t>(all.window(0, space).value_or(fixy::TextView{})).value_or(0);

@@ -50,7 +50,7 @@ constexpr int kReadOnly = kOpenReadOnly | kOpenCloseOnExec;
 
 }  // namespace
 
-core::Result<std::size_t, Errno> read_file(AbsoluteCText path, core::View<char> buffer) noexcept {
+core::Result<std::size_t, Errno> detail::read_file_floor_(AbsoluteCText path, core::View<char> buffer) noexcept {
     char const* const first = core::detail::c_text_first_(path.c_text());
     return result_of_restarted([first] { return raw_syscall(Syscall::openat, kAtCurrentDirectory, first, kReadOnly); })
         .and_then([&buffer](std::uint64_t descriptor) noexcept {

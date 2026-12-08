@@ -282,13 +282,18 @@ inline constexpr std::size_t available_cc_capacity = 512;
 
 }  // namespace detail
 
-// The file door of the base reads the list.  It takes no context, so the
-// gate of this function holds the row of the read.
+// The file door of the base reads the list with the tags IO and Block of the
+// context, and the gate of this function holds the row of the read.
 template <::foundation::effects::IsExecCtx Ctx>
     requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
-[[nodiscard]] ::fixy::Result<CcAvailability, CcError> read_available_congestion_control(Ctx const&) noexcept {
+[[nodiscard]] ::fixy::Result<CcAvailability, CcError> read_available_congestion_control(Ctx const& ctx) noexcept {
     ::fixy::FixedText<detail::available_cc_capacity> listed{};
-    if (::foundation::os::read_file(detail::available_cc_path, listed).is_err() || listed.size() == 0) {
+    if (::foundation::os::read_file(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+            detail::available_cc_path, listed)
+            .is_err()
+        || listed.size() == 0) {
         return ::fixy::err(CcError::SysctlUnavailable);
     }
     return parse_available_congestion_control(listed.view());

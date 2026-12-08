@@ -221,7 +221,8 @@ std::uint64_t check_counted_report(::fixy::TestRunnerCtx const& test, fp::ChildR
     path.append_decimal(std::to_underlying(process)).expect("the path of the process fits a path");
     path.append(::fixy::TextView{"/stat"}).expect("the path of the process fits a path");
     ::fixy::FixedText<kPathCapacity> stat{};
-    if (::foundation::os::read_file(path.c_text(), stat).is_err()) return 'X';
+    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
+    if (::foundation::os::read_file(test.io, test.block, path.c_text(), stat).is_err()) return 'X';
     // The letter is the second character after a ')', and the last ')' wins.
     char state = 'X';
     std::size_t since_parenthesis = 0;
@@ -420,7 +421,8 @@ struct PathReads {
                                                                   fp::TracedMemory memory) {
     ::fixy::Option<fp::TracedChild> started = start_traced(test, memory, [] noexcept {
         ::fixy::FixedText<4096> status{};
-        static_cast<void>(::foundation::os::read_file(kStatusPath, status));
+        ::foundation::effects::Test const child = ::foundation::effects::testing::test();
+        static_cast<void>(::foundation::os::read_file(child.io, child.block, kStatusPath, status));
     });
     if (started.is_none()) return ::fixy::none;
     PathReads reads{};

@@ -440,7 +440,9 @@ constexpr bool kGateOnP99 = false;
 [[nodiscard]] Baseline read_baseline(::foundation::os::AbsoluteCText path) noexcept {
     Baseline baseline{};
     ::fixy::FixedText<kBaselineBytes> file{};
-    if (::foundation::os::read_file(path, file).is_err()) return baseline;
+    if (::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block, path, file)
+            .is_err())
+        return baseline;
     baseline.file = BaselineFile::Present;
     if (file.size() == kBaselineBytes) {
         ::fixy::fatal("the baseline {} holds {} bytes or more, and the reader holds fewer", path.view(),

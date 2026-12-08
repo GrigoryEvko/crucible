@@ -7,6 +7,7 @@
 // that links the raw system call primitive, so this test runs only on a
 // kernel that the check admits.
 
+#include <foundation/os/Auxiliary.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
 #include <foundation/os/KernelFallbacks.h>
@@ -15,6 +16,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Algorithms.h>
+#include <foundation/effects/Effect.h>
 
 #include <foundation/reflect/EnumName.h>
 
@@ -26,10 +28,13 @@ namespace {
 namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 
+// The context of the test, whose tags IO and Block the doors take.
+constexpr ::foundation::effects::Test kTest = ::foundation::effects::testing::test();
+
 // /proc/sys/kernel/ostype holds the name of the kernel and a newline.
 void test_reads_a_whole_file() {
     core::FixedText<64> text;
-    bool const has_read = os::read_file("/proc/sys/kernel/ostype", text).is_ok();
+    bool const has_read = os::read_file(kTest.io, kTest.block, "/proc/sys/kernel/ostype", text).is_ok();
     CRUCIBLE_FATAL_INVARIANT(has_read);
     CRUCIBLE_FATAL_INVARIANT(text.view() == core::TextView{"Linux\n"});
 }
@@ -37,7 +42,7 @@ void test_reads_a_whole_file() {
 // A buffer that is full before the end of the file ends the read.
 void test_stops_at_a_full_buffer() {
     core::FixedText<2> text;
-    bool const has_read = os::read_file("/proc/sys/kernel/ostype", text).is_ok();
+    bool const has_read = os::read_file(kTest.io, kTest.block, "/proc/sys/kernel/ostype", text).is_ok();
     CRUCIBLE_FATAL_INVARIANT(has_read);
     CRUCIBLE_FATAL_INVARIANT(text.view() == core::TextView{"Li"});
 }
@@ -47,7 +52,7 @@ void test_stops_at_a_full_buffer() {
 void test_gives_the_error_of_the_open() {
     core::FixedText<8> text;
     bool const is_missing =
-        os::read_file("/proc/sys/kernel/the-floor-test-names-no-file", text)
+        os::read_file(kTest.io, kTest.block, "/proc/sys/kernel/the-floor-test-names-no-file", text)
             .match([](core::Unit) { return false; }, [](os::Errno error) { return error == os::Errno::enoent; });
     CRUCIBLE_FATAL_INVARIANT(is_missing);
     CRUCIBLE_FATAL_INVARIANT(text.size() == 0);
@@ -58,7 +63,7 @@ void test_gives_the_error_of_the_open() {
 void test_gives_the_error_of_the_read() {
     core::FixedText<8> text;
     bool const is_directory =
-        os::read_file("/proc", text)
+        os::read_file(kTest.io, kTest.block, "/proc", text)
             .match([](core::Unit) { return false; }, [](os::Errno error) { return error == os::Errno::eisdir; });
     CRUCIBLE_FATAL_INVARIANT(is_directory);
     CRUCIBLE_FATAL_INVARIANT(text.size() == 0);
@@ -70,9 +75,42 @@ void test_gives_the_error_of_the_read() {
 void test_closes_each_descriptor() {
     for (int read = 0; read < 70000; ++read) {
         core::FixedText<8> text;
-        bool const has_read = os::read_file("/proc/sys/kernel/ostype", text).is_ok();
+        bool const has_read = os::read_file(kTest.io, kTest.block, "/proc/sys/kernel/ostype", text).is_ok();
         CRUCIBLE_FATAL_INVARIANT(has_read);
     }
+}
+
+// The start-up hook keeps the auxiliary vector before main, so the door gives
+// the page size that a read of the file after main gives.  The type 6 is
+// AT_PAGESZ of <linux/auxvec.h>.  An entry is two words of 8 bytes, and the
+// platform is little-endian.  Complexity: linear in the bytes of the vector.
+void test_keeps_the_auxiliary_vector() {
+    constexpr std::uint64_t kPageSizeType = 6;
+    constexpr std::size_t kEntryBytes = 16;
+    constexpr std::size_t kWordBytes = 8;
+    core::FixedText<4096> auxiliary;
+    CRUCIBLE_FATAL_INVARIANT(os::read_file(kTest.io, kTest.block, "/proc/self/auxv", auxiliary).is_ok());
+    std::uint64_t page_size = 0;
+    std::uint64_t type = 0;
+    std::uint64_t value = 0;
+    std::size_t position = 0;
+    for (char const character : auxiliary.view()) {
+        std::size_t const in_entry = position % kEntryBytes;
+        std::uint64_t const byte = core::bit_cast<unsigned char>(character);
+        if (in_entry < kWordBytes) {
+            type |= byte << (8 * in_entry);
+        } else {
+            value |= byte << (8 * (in_entry - kWordBytes));
+        }
+        if (in_entry == kEntryBytes - 1) {
+            if (type == kPageSizeType) page_size = value;
+            type = 0;
+            value = 0;
+        }
+        ++position;
+    }
+    CRUCIBLE_FATAL_INVARIANT(page_size > 0);
+    CRUCIBLE_FATAL_INVARIANT(os::read_auxiliary(os::AuxiliaryEntry::page_size).value_or(0) == page_size);
 }
 
 // A path holds each piece in order, and its CText reads the same characters.
@@ -136,7 +174,7 @@ void test_lists_a_directory() {
     bool has_status = false;
     bool has_dot_entry = false;
     bool const is_listed =
-        os::for_each_entry("/proc/self", [&](core::CText name) noexcept {
+        os::for_each_entry(kTest.io, kTest.block, "/proc/self", [&](core::CText name) noexcept {
             ++entries;
             has_status = has_status || name.view() == core::TextView{"status"};
             has_dot_entry = has_dot_entry || name.view() == core::TextView{"."} || name.view() == core::TextView{".."};
@@ -151,7 +189,7 @@ void test_lists_a_directory() {
 // A visitor that answers stop gets no more names.
 void test_stops_a_listing() {
     int entries = 0;
-    bool const is_listed = os::for_each_entry("/proc/self", [&entries](core::CText) noexcept {
+    bool const is_listed = os::for_each_entry(kTest.io, kTest.block, "/proc/self", [&entries](core::CText) noexcept {
                                ++entries;
                                return os::Visit::stop;
                            }).is_ok();
@@ -164,11 +202,11 @@ void test_stops_a_listing() {
 void test_gives_the_error_of_a_listing() {
     auto visit_none = [](core::CText) noexcept { return os::Visit::proceed; };
     bool const is_missing =
-        os::for_each_entry("/proc/the-floor-test-names-no-directory", visit_none)
+        os::for_each_entry(kTest.io, kTest.block, "/proc/the-floor-test-names-no-directory", visit_none)
             .match([](core::Unit) { return false; }, [](os::Errno error) { return error == os::Errno::enoent; });
     CRUCIBLE_FATAL_INVARIANT(is_missing);
     bool const is_file =
-        os::for_each_entry("/proc/self/status", visit_none)
+        os::for_each_entry(kTest.io, kTest.block, "/proc/self/status", visit_none)
             .match([](core::Unit) { return false; }, [](os::Errno error) { return error == os::Errno::enotdir; });
     CRUCIBLE_FATAL_INVARIANT(is_file);
 }
@@ -177,8 +215,9 @@ void test_gives_the_error_of_a_listing() {
 // open.
 void test_closes_each_listing_descriptor() {
     for (int listing = 0; listing < 70000; ++listing) {
-        bool const is_listed =
-            os::for_each_entry("/proc/sys", [](core::CText) noexcept { return os::Visit::stop; }).is_ok();
+        bool const is_listed = os::for_each_entry(kTest.io, kTest.block, "/proc/sys", [](core::CText) noexcept {
+                                   return os::Visit::stop;
+                               }).is_ok();
         CRUCIBLE_FATAL_INVARIANT(is_listed);
     }
 }
@@ -361,6 +400,7 @@ int main() {
     test_gives_the_error_of_the_open();
     test_gives_the_error_of_the_read();
     test_closes_each_descriptor();
+    test_keeps_the_auxiliary_vector();
     test_builds_a_path();
     test_refuses_an_append_that_does_not_fit();
     test_appends_hex_digits();

@@ -118,7 +118,9 @@ namespace detail {
 // The path goes into a PathText of the base, and the file door of the base
 // reads the file.  So the read builds no path type of the library, and it
 // throws nothing.
-Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters_(NumaNodeId node) noexcept {
+Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters_(::foundation::effects::cap::IO io,
+                                                                         ::foundation::effects::cap::Block block,
+                                                                         NumaNodeId node) noexcept {
     ::foundation::os::AbsolutePathText<counter_path_capacity> path{"/sys/devices/system/node/node"};
     for (::foundation::os::Errno const error : path.append_decimal(std::to_underlying(node)).err()) {
         return err(kernel_error(NumaQueryStep::CounterPath, error));
@@ -127,7 +129,7 @@ Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters_(NumaNod
         return err(kernel_error(NumaQueryStep::CounterPath, error));
     }
     FixedText<counter_file_bytes> text{};
-    for (::foundation::os::Errno const error : ::foundation::os::read_file(path.c_text(), text).err()) {
+    for (::foundation::os::Errno const error : ::foundation::os::read_file(io, block, path.c_text(), text).err()) {
         return err(kernel_error(NumaQueryStep::CounterRead, error));
     }
     return parse_allocation_counters(text.view());

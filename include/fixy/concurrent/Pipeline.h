@@ -718,10 +718,10 @@ public:
     StageRunner(StageRunner&&) noexcept = default;
     StageRunner& operator=(StageRunner&&) noexcept = default;
 
-    [[nodiscard]] static PipelineDispatchKind dispatch_kind() noexcept {
-        static const PipelineDispatchKind kind = compute_dispatch_kind_();
-        return kind;
-    }
+    // The kind of the dispatch from the host facts of the cell of
+    // fixy/concurrent/ParallelismRule.h, at each call.  The read probes
+    // nothing, and before the load of the facts it reads the fallback facts.
+    [[nodiscard]] static PipelineDispatchKind dispatch_kind() noexcept { return compute_dispatch_kind_(); }
 
     [[nodiscard]] static bool will_run_inline() noexcept { return dispatch_kind() == PipelineDispatchKind::Inline; }
 
@@ -820,9 +820,19 @@ private:
     template <class Ctx, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_threaded_(Ctx const& ctx, std::index_sequence<Is...>) && noexcept {
-        StageCpuClaim<sizeof...(Is)> affinity_cpus =
-            claim_stage_cpus<sizeof...(Is)>(*process_stage_cpu_claims(), caller_affinity_(ctx),
-                                            ::fixy::topology::Topology::instance().cache_clusters());
+        // The cache clusters come from the topology that the load of the host
+        // facts keeps.  Before the load no cluster orders the CPUs, and the
+        // stages take the CPUs of the mask in their order.
+        ::foundation::algebra::lattices::AffinityMask const allowed = caller_affinity_(ctx);
+        StageCpuClaim<sizeof...(Is)> affinity_cpus = ParallelismRule::with_host_topology(
+            [&allowed](::fixy::topology::Topology const& host) noexcept {
+                return claim_stage_cpus<sizeof...(Is)>(*process_stage_cpu_claims(), allowed, host.cache_clusters());
+            },
+            [&allowed]() noexcept {
+                return claim_stage_cpus<sizeof...(Is)>(
+                    *process_stage_cpu_claims(), allowed,
+                    ::foundation::core::View<::foundation::core::View<int const> const>{});
+            });
         (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);
         ::foundation::core::Record<stage_frame_<Stages>...> frames{stage_frame_<Stages>{
             &stages_.at(::foundation::core::index<Is>()), affinity_cpus.cpu_of(::foundation::core::index<Is>())}...};

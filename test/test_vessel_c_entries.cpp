@@ -404,7 +404,7 @@ constexpr uint64_t kEmptyStoredSchema = 0x10E6000000000003ULL;
 template <std::size_t Capacity>
 [[nodiscard, gnu::noinline]] bool export_file_holds(::fixy::FixedText<Capacity> const& record) noexcept {
     ::fixy::FixedText<4 * crucible::SCHEMA_NAME_MAX> file{};
-    if (::foundation::os::read_file(kExportFile, file).is_err()) return false;
+    if (::foundation::os::read_file(kTest.cap().io, kTest.cap().block, kExportFile, file).is_err()) return false;
     return ::fixy::find(file.view(), record.view()).is_some();
 }
 
@@ -412,7 +412,7 @@ template <std::size_t Capacity>
 // own frame, as export_file_holds does.
 [[nodiscard, gnu::noinline]] bool export_file_exists() noexcept {
     ::fixy::FixedText<4 * crucible::SCHEMA_NAME_MAX> file{};
-    return ::foundation::os::read_file(kExportFile, file).is_ok();
+    return ::foundation::os::read_file(kTest.cap().io, kTest.cap().block, kExportFile, file).is_ok();
 }
 
 // Removes the file of the exports from the binary directory of the test.

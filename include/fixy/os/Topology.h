@@ -11,10 +11,13 @@
 // host can have node0 and node2 and no node1.  Every NUMA accessor takes
 // a node id and never uses it as a position.
 //
-// The probe runs one time for each process.  Its body, with the sysfs
-// reads and the three parsers below, is in src/fixy/os/Topology.cpp
-// in the library fixy, so an includer compiles none of it.  The probe
-// reads through the file door and the directory door of foundation/os.
+// Each probe takes a context with IO and Block, because it reads files.
+// The load of the host facts of fixy/concurrent/ParallelismRule.h probes
+// one time for each process and keeps the topology.  The body of the probe,
+// with the sysfs reads and the three parsers below, is in
+// src/fixy/os/Topology.cpp in the library fixy, so an includer compiles none
+// of it.  The probe reads through the file door and the directory door of
+// foundation/os, with the tags of the context.
 
 #include <fixy/Core.h>
 #include <foundation/Pinned.h>
@@ -82,34 +85,46 @@ public:
         Source source = Source::Fallback;
     };
 
-    [[nodiscard]] static const Topology& instance() noexcept {
-        static const Topology inst{kSysfsRoot};
-        return inst;
-    }
-
-    [[nodiscard]] static Snapshot reprobe_snapshot() noexcept {
-        const Topology fresh{kSysfsRoot};
-        return fresh.snapshot();
-    }
+    // These stand in for a measurement the probe could not take.  They
+    // are not the conservative floors in WorkingSet.h and must not be
+    // replaced by them: a floor is a lower bound, so using one here
+    // would make every unmeasured machine look like the smallest
+    // supported one, and a workload would read as larger than the cache
+    // whenever it is not.  That biases the cost model toward splitting
+    // work that did not need splitting, which is the regression the
+    // no-regression rule forbids.  Each figure is therefore deliberately
+    // above the matching floor, and the ordering below is what keeps it
+    // that way.  The facts of fixy/concurrent/ParallelismRule.h before the
+    // load of the host read them too.
+    static constexpr std::size_t kFallbackL1d = 32 * 1024;
+    static constexpr std::size_t kFallbackL2 = 1024 * 1024;
+    static constexpr std::size_t kFallbackL3 = 32ULL * 1024 * 1024;
+    static constexpr std::size_t kFallbackLine = 64;
 
     // The topology of this host, read from sysfs, for an owner that holds it
     // and lends it to the code that reads it, such as the warden.  Each call
     // reads sysfs again, so the owner calls it one time, at start-up.  The
-    // topology lives in the frame of its owner, so no static object, guard or
-    // exit handler holds it.
+    // reads take the tags IO and Block of the context.
     template <typename Ctx>
         requires CtxFitsTopologyLoad<Ctx>
-    [[nodiscard, gnu::cold]] static Topology load(Ctx const&) noexcept {
-        return Topology{kSysfsRoot};
+    [[nodiscard, gnu::cold]] static Topology load(Ctx const& ctx) noexcept {
+        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                        kSysfsRoot};
     }
 
     // A topology read from a sysfs tree under another root, for a test
     // that builds the tree it wants, for example one with sparse node
-    // ids.  Only a context that owns the Test capability reaches it.
+    // ids.  Only a context that owns the Test capability, IO and Block
+    // reaches it.
     template <typename Ctx>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
-    [[nodiscard]] static Topology probe_tree(Ctx const&, std::string_view sysfs_root) noexcept {
-        return Topology{sysfs_root};
+              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
+              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
+    [[nodiscard]] static Topology probe_tree(Ctx const& ctx, std::string_view sysfs_root) noexcept {
+        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                        sysfs_root};
     }
 
     [[nodiscard]] Snapshot snapshot() const noexcept {
@@ -276,21 +291,7 @@ public:
     void log_summary() const noexcept;
 
 private:
-    // These stand in for a measurement the probe could not take.  They
-    // are not the conservative floors in WorkingSet.h and must not be
-    // replaced by them: a floor is a lower bound, so using one here
-    // would make every unmeasured machine look like the smallest
-    // supported one, and a workload would read as larger than the cache
-    // whenever it is not.  That biases the cost model toward splitting
-    // work that did not need splitting, which is the regression the
-    // no-regression rule forbids.  Each figure is therefore deliberately
-    // above the matching floor, and the ordering below is what keeps it
-    // that way.
-    static constexpr std::size_t kFallbackL1d = 32 * 1024;
-    static constexpr std::size_t kFallbackL2 = 1024 * 1024;
-    static constexpr std::size_t kFallbackL3 = 32ULL * 1024 * 1024;
     static_assert(kFallbackL1d < kFallbackL2 && kFallbackL2 < kFallbackL3);
-    static constexpr std::size_t kFallbackLine = 64;
 
     static constexpr std::string_view kSysfsRoot = "/sys";
 
@@ -343,10 +344,13 @@ private:
     }
 
     // Noexcept and total: any failure to read sysfs, however malformed, leaves
-    // the defaults in place rather than propagating out.
-    explicit Topology(std::string_view sysfs_root) noexcept;
+    // the defaults in place rather than propagating out.  Each read takes the
+    // tags io and block of the context of the load.
+    Topology(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+             std::string_view sysfs_root) noexcept;
 
-    void probe_linux_(std::string_view sysfs_root) noexcept;
+    void probe_linux_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                      std::string_view sysfs_root) noexcept;
 };
 
 // The CPUs of the given node of the topology that the affinity mask allowed

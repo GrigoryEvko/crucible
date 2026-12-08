@@ -16,6 +16,7 @@
 
 #include <fixy/Core.h>
 #include <foundation/core/Parse.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/File.h>
 
 #include <cstddef>
@@ -53,8 +54,9 @@ inline constexpr std::uint64_t kLoadSet = kDacReadSearch | kPerfmon | kBpf;
 // The effective capability set of the calling process, or zero when the
 // status file cannot be read.
 [[nodiscard]] inline std::uint64_t effective_capabilities() noexcept {
+    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
     ::fixy::FixedText<8192> status{};
-    if (::foundation::os::read_file("/proc/self/status", status).is_err()) return 0;
+    if (::foundation::os::read_file(test.io, test.block, "/proc/self/status", status).is_err()) return 0;
     return perf_capabilities_detail::value_of_line(status.view(), "CapEff:\t")
         .match(
             [](::fixy::TextView digits) noexcept {

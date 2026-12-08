@@ -343,6 +343,8 @@ set_tests_properties(test_background_thread_flush PROPERTIES TIMEOUT 120)
 # copied slot and stops the test.
 crucible_test(test_background_thread_copy_before_release)
 crucible_test(test_vigil_record_count)
+# The start of a Vigil loads the host facts that its pipeline reads.
+crucible_test(test_vigil_loads_host_facts)
 crucible_test(test_region_hash_wiring)
 crucible_test(test_build_address_reuse)
 crucible_test(test_op_record_stack)

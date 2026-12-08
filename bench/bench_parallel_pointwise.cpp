@@ -256,7 +256,10 @@ void print_shard_cores(Placement const& placement) noexcept {
                 [&cpus](auto shard, auto place) noexcept {
                     static_cast<void>(shard);
                     ::fixy::FixedText<1024> stat{};
-                    bool const is_read = ::foundation::os::read_file("/proc/thread-self/stat", stat).is_ok();
+                    bool const is_read =
+                        ::foundation::os::read_file(::bench::detail::file_reads.io, ::bench::detail::file_reads.block,
+                                                    "/proc/thread-self/stat", stat)
+                            .is_ok();
                     std::uint64_t const cpu =
                         is_read ? bench::detail::processor_of_stat(stat.view()).value_or(kNoCpu) : kNoCpu;
                     // Each shard writes only the Atomic of its own index, and the main thread reads it after the

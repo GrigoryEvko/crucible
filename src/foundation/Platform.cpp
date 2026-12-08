@@ -90,9 +90,11 @@ constexpr std::size_t text_bound = 4096;
 
 }  // namespace
 
+// The probe runs on the path of a failure, where no context exists, so it
+// reads the file through the floor with no tag.
 bool is_debugger_present() noexcept {
     core::FixedText<status_bytes> status;
-    if (os::read_file("/proc/self/status", status).is_err()) return false;
+    if (os::detail::read_file_floor_("/proc/self/status", status).is_err()) return false;
     return names_a_tracer(status.view());
 }
 

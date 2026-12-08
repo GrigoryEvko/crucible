@@ -26,7 +26,9 @@
 // Reads
 //   The probe reads each file of sysfs and of /proc through the file door
 //   foundation::os::read_file, and it lists each directory through the
-//   directory door foundation::os::for_each_entry.  It reads the affinity of
+//   directory door foundation::os::for_each_entry.  The two doors take the
+//   tags IO and Block of the context of the load, and each path of the probe
+//   holds the two tags, so each read gives them.  It reads the affinity of
 //   the process with the raw system call primitive.  Each read gives a Result,
 //   and an error keeps the fallback of the fact that the read gives.  No read
 //   throws, so the probe has no handler of an exception.  A failed allocation
@@ -231,6 +233,11 @@ constexpr std::size_t kFallbackPageSize = 4096;
 
 using Path = os_door::AbsolutePathText<kPathCapacity>;
 
+// The tags of the context of the load, which each read of the probe gives to
+// the file door and the directory door.
+using IO = ::foundation::effects::cap::IO;
+using Block = ::foundation::effects::cap::Block;
+
 // The characters of a TextView of the base, for the parsers above.
 [[nodiscard]] std::string_view view_of(base_core::TextView text) noexcept {
     return {base_core::detail::text_first_(text), text.size()};
@@ -243,15 +250,17 @@ using Path = os_door::AbsolutePathText<kPathCapacity>;
     return base_core::mint_foreign_text(text.data(), text.size()).characters();
 }
 
-// A path that the probe builds piece by piece.  A piece that does not fit
-// makes the path partial, and a partial path reads as a file that is not
-// there.
+// A path that the probe builds piece by piece, with the tags of the context
+// of the load that a read of the path gives to the doors.  A copy keeps the
+// tags, so each path under a root reads with the tags of the root.  A piece
+// that does not fit makes the path partial, and a partial path reads as a
+// file that is not there.
 class PathBuilder {
 public:
     // The path starts as "/", so the first character of root must be that
     // slash.  A relative root reads the current directory, so the path of
     // such a root is not whole.
-    explicit PathBuilder(std::string_view root) noexcept {
+    PathBuilder(IO io, Block block, std::string_view root) noexcept : io_{io}, block_{block} {
         bool is_first = true;
         for (char const character : root) {
             if (is_first) {
@@ -278,8 +287,12 @@ public:
 
     [[nodiscard]] bool is_whole() const noexcept { return is_whole_; }
     [[nodiscard]] Path const& path() const noexcept { return path_; }
+    [[nodiscard]] IO io() const noexcept { return io_; }
+    [[nodiscard]] Block block() const noexcept { return block_; }
 
 private:
+    [[no_unique_address]] IO io_;
+    [[no_unique_address]] Block block_;
     Path path_{};
     bool is_whole_ = true;
 };
@@ -296,10 +309,10 @@ public:
     std::string_view text() const&& = delete("the text of a temporary Value points into an object that the full "
                                              "expression ends");
 
-    // Reads the file at path into the value.  Complexity: linear in the
-    // bytes of the file.
-    void read(os_door::AbsoluteCText path) noexcept {
-        if (os_door::read_file(path, bytes_).is_err()) return;
+    // Reads the file at the whole path file into the value, with the tags of
+    // the path.  Complexity: linear in the bytes of the file.
+    void read(PathBuilder const& file) noexcept {
+        if (os_door::read_file(file.io(), file.block(), file.path().c_text(), bytes_).is_err()) return;
         char* const bytes = base_core::detail::text_bytes_(bytes_);
         std::size_t const count = bytes_.size();
         std::size_t joined = 0;
@@ -334,7 +347,7 @@ private:
 
 [[nodiscard]] Value read_value(PathBuilder const& builder) noexcept {
     Value value{};
-    if (builder.is_whole()) value.read(builder.path().c_text());
+    if (builder.is_whole()) value.read(builder);
     return value;
 }
 
@@ -363,11 +376,12 @@ private:
     // (for_each_entry), so it keeps the ids in a list of the base.
     base_core::FixedList<int, ::foundation::algebra::lattices::AffinityMask::kBits> found{};
     bool is_full = false;
+    auto visit_entry = [&found, &is_full, prefix](base_core::CText name) noexcept {
+        id_of_entry(name, prefix).match([&found, &is_full](int id) { is_full = found.append(id).is_err(); }, [] {});
+        return is_full ? os_door::Visit::stop : os_door::Visit::proceed;
+    };
     bool const is_listed =
-        os_door::for_each_entry(directory.path().c_text(), [&found, &is_full, prefix](base_core::CText name) noexcept {
-            id_of_entry(name, prefix).match([&found, &is_full](int id) { is_full = found.append(id).is_err(); }, [] {});
-            return is_full ? os_door::Visit::stop : os_door::Visit::proceed;
-        }).is_ok();
+        os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
     if (!is_listed || is_full) return {};
     for (int const id : found.view())
         ids.push_back(id);
@@ -397,12 +411,12 @@ private:
 // offlined, and a kernel built without CPU hotplug ships none at all.  A file
 // that the probe cannot read therefore reads as online.  That is the
 // fail-open direction, and it keeps this probe working on those kernels.
-[[nodiscard]] std::vector<int> enumerate_cpus_(std::string_view sysfs_root) noexcept {
-    std::vector<int> const listed = numbered_entries(PathBuilder{sysfs_root}.add("/devices/system/cpu"), "cpu");
+[[nodiscard]] std::vector<int> enumerate_cpus_(PathBuilder const& root) noexcept {
+    std::vector<int> const listed = numbered_entries(PathBuilder{root}.add("/devices/system/cpu"), "cpu");
     std::vector<int> cpus;
     for (int const cpu : listed) {
         Value const online =
-            read_value(PathBuilder{sysfs_root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/online"));
+            read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/online"));
         if (online.text() == "0") continue;
         cpus.push_back(cpu);
     }
@@ -455,9 +469,8 @@ constinit std::size_t process_cpu_count_at_load = 0;
 // get_nprocs(3) of the C library reads it.  It reads /sys of the host and not
 // the tree of a test, as the count of the standard library that the probe
 // read before.  Zero when the list cannot be read.
-[[nodiscard]] std::size_t probe_online_cpu_count_() noexcept {
-    Value online{};
-    online.read("/sys/devices/system/cpu/online");
+[[nodiscard]] std::size_t probe_online_cpu_count_(IO io, Block block) noexcept {
+    Value const online = read_value(PathBuilder{io, block, "/sys/devices/system/cpu/online"});
     return parse_cpu_list_(online.text()).size();
 }
 
@@ -471,8 +484,8 @@ constinit std::size_t process_cpu_count_at_load = 0;
 // The kernel writes all three settings and brackets the active one, as in
 // "always [madvise] never".  Either "always" or "madvise" counts as
 // available, the second one when the allocation asks for it.
-[[nodiscard]] bool probe_hugepage_2mb_available_(std::string_view sysfs_root) noexcept {
-    Value const contents = read_value(PathBuilder{sysfs_root}.add("/kernel/mm/transparent_hugepage/enabled"));
+[[nodiscard]] bool probe_hugepage_2mb_available_(PathBuilder const& root) noexcept {
+    Value const contents = read_value(PathBuilder{root}.add("/kernel/mm/transparent_hugepage/enabled"));
     base_core::TextView const text = text_of(contents.text());
     return base_core::find(text, "[always]").is_some() || base_core::find(text, "[madvise]").is_some();
 }
@@ -489,11 +502,11 @@ constinit std::size_t process_cpu_count_at_load = 0;
 // Only the first entry is read.  This assumes that each CPU of the machine
 // is the same model.  A line that the buffer cuts is not read, so a cut
 // model name never reads as the model.
-[[nodiscard]] std::pair<std::string, std::string> probe_cpu_vendor_and_model_() noexcept {
+[[nodiscard]] std::pair<std::string, std::string> probe_cpu_vendor_and_model_(IO io, Block block) noexcept {
     std::string vendor;
     std::string model;
     base_core::FixedText<kCpuInfoCapacity> info{};
-    if (os_door::read_file("/proc/cpuinfo", info).is_err()) return {vendor, model};
+    if (os_door::read_file(io, block, "/proc/cpuinfo", info).is_err()) return {vendor, model};
     std::string_view text = view_of(info.view());
     if (info.size() == kCpuInfoCapacity) {
         std::size_t const last_break = text.rfind('\n');
@@ -533,10 +546,10 @@ struct CacheGeometry {
 // Reads the cache directory of one CPU into geometry.  A CPU with no cache
 // directory keeps the fallback sizes.  An entry of the directory is an index
 // directory when its name is "index" and at least one more character.
-[[gnu::noinline]] void probe_cache_geometry_(std::string_view sysfs_root, int cpu, CacheGeometry& geometry) noexcept {
-    PathBuilder const cache_dir = PathBuilder{sysfs_root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
+[[gnu::noinline]] void probe_cache_geometry_(PathBuilder const& root, int cpu, CacheGeometry& geometry) noexcept {
+    PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
     if (!cache_dir.is_whole()) return;
-    static_cast<void>(os_door::for_each_entry(cache_dir.path().c_text(), [&](base_core::CText name) noexcept {
+    auto visit_index = [&](base_core::CText name) noexcept {
         std::string_view const entry = view_of(name.view());
         if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
         PathBuilder index_dir = cache_dir;
@@ -573,7 +586,9 @@ struct CacheGeometry {
             geometry.l3 = size;
         }
         return os_door::Visit::proceed;
-    }));
+    };
+    static_cast<void>(
+        os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
 }
 
 // The packages that the probe fills, in ascending order of id (the packages).
@@ -624,12 +639,12 @@ struct PackageTable {
 // cores (the packages).  Zero when no CPU gives a core id.  Complexity: n
 // log n in the CPUs.
 [[nodiscard, gnu::noinline]] std::size_t
-count_cores_and_packages_(std::string_view sysfs_root, std::vector<int> const& cpus, PackageTable& table) noexcept {
+count_cores_and_packages_(PathBuilder const& root, std::vector<int> const& cpus, PackageTable& table) noexcept {
     std::vector<std::uint64_t> keys;
     for (std::size_t index = 0; index < cpus.size(); ++index) {
         int const cpu = cpus[index];
         Value const core_text =
-            read_value(PathBuilder{sysfs_root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/topology/core_id"));
+            read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/topology/core_id"));
         ParsedInt const core = parse_leading_int(core_text.text());
         if (!core.is_number || core.value < 0) {
             table.is_refused = true;
@@ -685,31 +700,31 @@ void place_l3_group_(int cpu, int first_cpu, bool is_new, PackageTable& table) n
 // No group when no CPU gives an L3.  Each CPU also places its group in a
 // package (the packages).  Complexity: linear in the CPUs times the groups.
 [[nodiscard, gnu::noinline]] std::vector<std::vector<int>>
-probe_l3_groups_(std::string_view sysfs_root, std::vector<int> const& cpus, PackageTable& table) noexcept {
+probe_l3_groups_(PathBuilder const& root, std::vector<int> const& cpus, PackageTable& table) noexcept {
     std::vector<std::vector<int>> all_groups;
     for (int const cpu : cpus) {
-        PathBuilder const cache_dir =
-            PathBuilder{sysfs_root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
+        PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu).add("/cache");
         if (!cache_dir.is_whole()) continue;
         // The listing keeps the CPU list of the first L3 of the CPU, and the
         // group comes from that list after the listing.  A visitor of the
         // listing stores no borrow outside it (for_each_entry).
         Value shared_text{};
         bool is_l3_found = false;
-        static_cast<void>(os_door::for_each_entry(
-            cache_dir.path().c_text(), [&cache_dir, &shared_text, &is_l3_found](base_core::CText name) noexcept {
-                std::string_view const entry = view_of(name.view());
-                if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
-                PathBuilder index_dir = cache_dir;
-                index_dir.add("/").add(name);
-                Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
-                ParsedInt const level = parse_leading_int(level_text.text());
-                if (!level.is_number || level.value != 3) return os_door::Visit::proceed;
+        auto visit_index = [&cache_dir, &shared_text, &is_l3_found](base_core::CText name) noexcept {
+            std::string_view const entry = view_of(name.view());
+            if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
+            PathBuilder index_dir = cache_dir;
+            index_dir.add("/").add(name);
+            Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
+            ParsedInt const level = parse_leading_int(level_text.text());
+            if (!level.is_number || level.value != 3) return os_door::Visit::proceed;
 
-                shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
-                is_l3_found = true;
-                return os_door::Visit::stop;  // one L3 for each CPU
-            }));
+            shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
+            is_l3_found = true;
+            return os_door::Visit::stop;  // one L3 for each CPU
+        };
+        static_cast<void>(
+            os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
         if (!is_l3_found) continue;
         std::vector<int> group = parse_cpu_list_(shared_text.text());
         std::sort(group.begin(), group.end());
@@ -732,17 +747,16 @@ struct NumaTables {
 // The node ids in ascending order.  They are ids, not positions: a host with
 // node0 and node2 gives {0, 2}.  No node when sysfs names none.  Each node
 // also counts for its packages (the packages).
-[[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(std::string_view sysfs_root, PackageTable& table) noexcept {
+[[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(PathBuilder const& root, PackageTable& table) noexcept {
     NumaTables tables{};
-    std::vector<int> nodes = numbered_entries(PathBuilder{sysfs_root}.add("/devices/system/node"), "node");
+    std::vector<int> nodes = numbered_entries(PathBuilder{root}.add("/devices/system/node"), "node");
     if (nodes.empty()) return tables;
 
     std::vector<std::vector<int>> new_cores_on_node(nodes.size());
     std::vector<std::vector<int>> new_numa_distance(nodes.size());
 
     for (std::size_t position = 0; position < nodes.size(); ++position) {
-        PathBuilder const node_dir =
-            PathBuilder{sysfs_root}.add("/devices/system/node/node").add_number(nodes[position]);
+        PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(nodes[position]);
         Value const cpulist_text = read_value(PathBuilder{node_dir}.add("/cpulist"));
         std::vector<int> cpus_on_node = parse_cpu_list_(cpulist_text.text());
         std::sort(cpus_on_node.begin(), cpus_on_node.end());
@@ -784,10 +798,12 @@ struct NumaTables {
 
 }  // namespace topology_detail
 
-Topology::Topology(std::string_view sysfs_root) noexcept {
+Topology::Topology(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                   std::string_view sysfs_root) noexcept {
+    topology_detail::PathBuilder const root{io, block, sysfs_root};
     // The online CPUs of the host, then the CPUs of the process, then one
     // CPU, as the count of the standard library falls back.
-    std::size_t const online = topology_detail::probe_online_cpu_count_();
+    std::size_t const online = topology_detail::probe_online_cpu_count_(io, block);
     std::size_t const allowed = topology_detail::process_cpu_count_at_load;
     cores_ = online != 0 ? online : allowed != 0 ? allowed : 1;
     threads_ = cores_;
@@ -796,9 +812,9 @@ Topology::Topology(std::string_view sysfs_root) noexcept {
 
     page_size_ = topology_detail::probe_page_size_();
 
-    hugepage_2mb_ = topology_detail::probe_hugepage_2mb_available_(sysfs_root);
+    hugepage_2mb_ = topology_detail::probe_hugepage_2mb_available_(root);
 
-    auto [vendor, model] = topology_detail::probe_cpu_vendor_and_model_();
+    auto [vendor, model] = topology_detail::probe_cpu_vendor_and_model_(io, block);
     cpu_vendor_ = std::move(vendor);
     cpu_model_ = std::move(model);
 
@@ -811,7 +827,7 @@ Topology::Topology(std::string_view sysfs_root) noexcept {
         cores_on_node_[0].push_back(static_cast<int>(i));
     }
 
-    probe_linux_(sysfs_root);
+    probe_linux_(io, block, sysfs_root);
 }
 
 namespace {
@@ -852,10 +868,12 @@ void Topology::log_summary() const noexcept {
     report(Sink::Err, "{}", text.view());
 }
 
-void Topology::probe_linux_(std::string_view sysfs_root) noexcept {
+void Topology::probe_linux_(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                            std::string_view sysfs_root) noexcept {
     using namespace topology_detail;
 
-    const auto cpus = enumerate_cpus_(sysfs_root);
+    PathBuilder const root{io, block, sysfs_root};
+    const auto cpus = enumerate_cpus_(root);
     if (cpus.empty()) return;  // no sysfs: keep the fallback values
 
     // Sysfs beats the count of the online CPUs when CPUs have been unplugged,
@@ -870,26 +888,25 @@ void Topology::probe_linux_(std::string_view sysfs_root) noexcept {
     // A CPU with no cache directory keeps the fallback sizes, and the probe
     // goes on to the cores, the L3 groups and the NUMA nodes.
     CacheGeometry geometry{.l1d = l1d_, .l1i = l1i_, .l2 = l2_, .l3 = l3_, .line = line_};
-    probe_cache_geometry_(sysfs_root, cpus[0], geometry);
+    probe_cache_geometry_(root, cpus[0], geometry);
     l1d_ = geometry.l1d;
     l1i_ = geometry.l1i;
     l2_ = geometry.l2;
     l3_ = geometry.l3;
     line_ = geometry.line;
 
-    PathBuilder const root{sysfs_root};
     PackageTable table{.slots = packages_, .root = root};
-    const std::size_t physical_cores = count_cores_and_packages_(sysfs_root, cpus, table);
+    const std::size_t physical_cores = count_cores_and_packages_(root, cpus, table);
     if (physical_cores != 0) {
         cores_ = physical_cores;
     }
 
-    auto all_groups = probe_l3_groups_(sysfs_root, cpus, table);
+    auto all_groups = probe_l3_groups_(root, cpus, table);
     if (!all_groups.empty()) {
         l3_groups_ = std::move(all_groups);
     }
 
-    NumaTables numa = probe_numa_tables_(sysfs_root, table);
+    NumaTables numa = probe_numa_tables_(root, table);
     if (!numa.node_ids.empty()) {
         numa_node_ids_ = std::move(numa.node_ids);
         cores_on_node_ = std::move(numa.cores_on_node);

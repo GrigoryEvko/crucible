@@ -225,10 +225,12 @@ census_page_nodes_(void const* first, std::size_t bytes, numa::PageNodeCensus& c
 // The status of a process holds about 1.5 KB, and the masks of the CPUs grow
 // with the count of the CPUs that the kernel can have.  16 KB hold the
 // status of a kernel of 8192 CPUs.
-Result<NumaNodeMask, numa::NumaQueryError> read_allowed_numa_nodes_() noexcept {
+Result<NumaNodeMask, numa::NumaQueryError> read_allowed_numa_nodes_(::foundation::effects::cap::IO io,
+                                                                    ::foundation::effects::cap::Block block) noexcept {
     constexpr std::size_t status_bytes = 16384;
     FixedText<status_bytes> status{};
-    for (::foundation::os::Errno const error : ::foundation::os::read_file("/proc/self/status", status).err()) {
+    for (::foundation::os::Errno const error :
+         ::foundation::os::read_file(io, block, "/proc/self/status", status).err()) {
         return err(numa::NumaQueryError{numa::NumaQueryStep::AllowedRead, ::foundation::os::error_number(error)});
     }
     return numa::allowed_numa_nodes_of_status(status.view())

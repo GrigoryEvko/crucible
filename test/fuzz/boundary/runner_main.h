@@ -310,8 +310,8 @@ using SanitizedPath = ::fixy::AbsolutePath;
 // order of the kernel.  An entry that does not open or read as a file, such as
 // a directory or a symbolic link, gives no seed.
 inline void add_directory_seeds(SanitizedPath const& path, fs::DirectoryHandle const& dir, SeedList& seeds) noexcept {
-    static_cast<void>(
-        ::foundation::os::for_each_entry(path.value().c_text(), [&dir, &seeds](::fixy::CText name) noexcept {
+    static_cast<void>(::foundation::os::for_each_entry(
+        kCtx.cap().io, kCtx.cap().block, path.value().c_text(), [&dir, &seeds](::fixy::CText name) noexcept {
             fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), name)
                 .match(
                     [&seeds](::fixy::Linear<fs::FileOf<fs::read_only>> opened) noexcept {

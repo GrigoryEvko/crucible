@@ -51,8 +51,8 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 // Reads the file at path into text.  True when the read succeeded and the
 // file fits the text.  A file that fills the text has lost its end, so it
 // reads as unreadable.  On a false answer the text holds no character.
-[[nodiscard]] bool read_small_file(AbsoluteCText path, SmallFileText& text) noexcept {
-    bool const is_read = ::foundation::os::read_file(path, text).is_ok();
+[[nodiscard]] bool read_small_file(IO io, Block block, AbsoluteCText path, SmallFileText& text) noexcept {
+    bool const is_read = ::foundation::os::read_file(io, block, path, text).is_ok();
     if (!is_read || text.size() == kSmallFileCapacity) {
         text.clear();
         return false;
@@ -71,20 +71,20 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 
 // Reads the file leaf of the sysfs directory of one CPU into text, as
 // read_small_file does.  A negative id reads as unreadable.
-[[nodiscard]] bool read_cpu_file(int cpu, ::fixy::TextView leaf, SmallFileText& text) noexcept {
+[[nodiscard]] bool read_cpu_file(IO io, Block block, int cpu, ::fixy::TextView leaf, SmallFileText& text) noexcept {
     text.clear();
     SysfsPath path{"/sys/devices/system/cpu/cpu"};
     if (!build_cpu_path(cpu, leaf, path)) {
         return false;
     }
-    return read_small_file(path.c_text(), text);
+    return read_small_file(io, block, path.c_text(), text);
 }
 
 // The CPU list of the file at path, or the empty set when the file is
 // unreadable or holds no such list.
-[[nodiscard]] CpuSet read_cpulist_file(AbsoluteCText path) noexcept {
+[[nodiscard]] CpuSet read_cpulist_file(IO io, Block block, AbsoluteCText path) noexcept {
     SmallFileText text{};
-    if (!read_small_file(path, text)) {
+    if (!read_small_file(io, block, path, text)) {
         return CpuSet{};
     }
     return parse_cpulist(trim_line_end(text.view()));
@@ -95,8 +95,8 @@ using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 // The loop counts the ids one at a time.  CpuSet::size() counts with a
 // popcount, and a build with no POPCNT instruction calls __popcountdi2 of
 // libgcc for it, which the crucible library does not import.
-int read_online_cpu_count() noexcept {
-    CpuSet const online = read_cpulist_file("/sys/devices/system/cpu/online");
+int read_online_cpu_count(IO io, Block block) noexcept {
+    CpuSet const online = read_cpulist_file(io, block, "/sys/devices/system/cpu/online");
     int count = 0;
     for (int const cpu : online) {
         static_cast<void>(cpu);
@@ -105,15 +105,15 @@ int read_online_cpu_count() noexcept {
     return count > 0 ? count : 1;
 }
 
-CpuSet read_allowed_cpus_of_thread() noexcept {
+CpuSet read_allowed_cpus_of_thread(IO io, Block block) noexcept {
     SmallFileText status{};
-    if (!read_small_file("/proc/thread-self/status", status)) {
+    if (!read_small_file(io, block, "/proc/thread-self/status", status)) {
         return CpuSet{};
     }
     return parse_cpus_allowed_list(status.view());
 }
 
-CpuSet cpus_of_affinity(::fixy::Option<AffinityMask> mask) noexcept {
+CpuSet cpus_of_affinity(IO io, Block block, ::fixy::Option<AffinityMask> mask) noexcept {
     CpuSet allowed{};
     for (AffinityMask const& each : mask) {
         for (std::uint16_t core = 0; core <= AffinityMask::kMaxCore; ++core) {
@@ -125,32 +125,35 @@ CpuSet cpus_of_affinity(::fixy::Option<AffinityMask> mask) noexcept {
     if (!allowed.is_empty()) {
         return allowed;
     }
-    std::size_t const online = ::fixy::min(static_cast<std::size_t>(read_online_cpu_count()), CpuSet::capacity);
+    std::size_t const online =
+        ::fixy::min(static_cast<std::size_t>(read_online_cpu_count(io, block)), CpuSet::capacity);
     allowed.insert_range(0, online - 1);
     return allowed;
 }
 
-CpuSet read_isolated_cpus() noexcept { return read_cpulist_file("/sys/devices/system/cpu/isolated"); }
+CpuSet read_isolated_cpus(IO io, Block block) noexcept {
+    return read_cpulist_file(io, block, "/sys/devices/system/cpu/isolated");
+}
 
-CpuSet read_smt_siblings(int cpu) noexcept {
+CpuSet read_smt_siblings(IO io, Block block, int cpu) noexcept {
     SmallFileText text{};
-    if (!read_cpu_file(cpu, "/topology/thread_siblings_list", text)) {
+    if (!read_cpu_file(io, block, cpu, "/topology/thread_siblings_list", text)) {
         return CpuSet{};
     }
     return parse_cpulist(trim_line_end(text.view()));
 }
 
-bool read_is_p_core(int cpu) noexcept {
+bool read_is_p_core(IO io, Block block, int cpu) noexcept {
     SmallFileText text{};
-    if (!read_cpu_file(cpu, "/topology/core_type", text) || text.size() == 0) {
+    if (!read_cpu_file(io, block, cpu, "/topology/core_type", text) || text.size() == 0) {
         return true;
     }
     return ::fixy::find(text.view(), ::fixy::TextView{"Core"}).is_some();
 }
 
-int read_numa_node_of_device(AbsoluteCText sysfs_numa_node_path) noexcept {
+int read_numa_node_of_device(IO io, Block block, AbsoluteCText sysfs_numa_node_path) noexcept {
     SmallFileText text{};
-    if (!read_small_file(sysfs_numa_node_path, text)) {
+    if (!read_small_file(io, block, sysfs_numa_node_path, text)) {
         return -1;
     }
     return ::fixy::parse<int>(trim_line_end(text.view()))
@@ -158,23 +161,23 @@ int read_numa_node_of_device(AbsoluteCText sysfs_numa_node_path) noexcept {
         .value_or(-1);
 }
 
-std::uint64_t read_cpu_cur_freq_khz(int cpu) noexcept {
+std::uint64_t read_cpu_cur_freq_khz(IO io, Block block, int cpu) noexcept {
     SmallFileText text{};
-    if (!read_cpu_file(cpu, "/cpufreq/scaling_cur_freq", text)) {
+    if (!read_cpu_file(io, block, cpu, "/cpufreq/scaling_cur_freq", text)) {
         return 0;
     }
     return parse_file_number(text.view());
 }
 
-std::uint64_t read_cpu_max_freq_khz(int cpu) noexcept {
+std::uint64_t read_cpu_max_freq_khz(IO io, Block block, int cpu) noexcept {
     SmallFileText text{};
-    if (!read_cpu_file(cpu, "/cpufreq/cpuinfo_max_freq", text)) {
+    if (!read_cpu_file(io, block, cpu, "/cpufreq/cpuinfo_max_freq", text)) {
         return 0;
     }
     return parse_file_number(text.view());
 }
 
-int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, TopologyRef topology,
+int select_hot_cpu_of(IO io, Block block, ::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, TopologyRef topology,
                       CoreSelector const& sel, ::fixy::Side<side::ExcludedCpus, CpuSet> const& exclude) noexcept {
     // The bonuses are multiplied by this before the CPU index is
     // subtracted, so the index can only break ties between equal
@@ -197,7 +200,7 @@ int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, To
         for (const int c : pool) {
             if (exclude.value().contains(c)) continue;
             if (sel.avoid_smt_sibling) {
-                const CpuSet sibs = read_smt_siblings(c);
+                const CpuSet sibs = read_smt_siblings(io, block, c);
                 bool clash = false;
                 for (const int s : sibs)
                     if (s != c && exclude.value().contains(s)) {
@@ -207,7 +210,7 @@ int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, To
                 if (clash) continue;
             }
             int score = 0;
-            if (sel.prefer_p_core && read_is_p_core(c)) score += 4;
+            if (sel.prefer_p_core && read_is_p_core(io, block, c)) score += 4;
             // A CPU that no node of the topology holds is on no node.  The
             // lookup is O(CPUs of the host).
             bool const is_on_hinted_node =
@@ -223,7 +226,7 @@ int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, To
             if (sel.avoid_cpu0) {
                 if (c == 0) {
                     score -= 8;
-                } else if (read_smt_siblings(c).contains(0)) {
+                } else if (read_smt_siblings(io, block, c).contains(0)) {
                     score -= 4;
                 }
             }
@@ -240,7 +243,7 @@ int select_hot_cpu_of(::fixy::Side<side::AllowedCpus, CpuSet> const& allowed, To
 
     // The isolated CPUs that the task may run on come first.
     if (sel.prefer_isolcpu) {
-        const CpuSet preferred = allowed.value().intersection(read_isolated_cpus());
+        const CpuSet preferred = allowed.value().intersection(read_isolated_cpus(io, block));
         if (!preferred.is_empty()) {
             const int pick = try_pool(preferred);
             if (pick >= 0) return pick;
