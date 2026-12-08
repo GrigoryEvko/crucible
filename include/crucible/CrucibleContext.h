@@ -79,26 +79,24 @@ public:
 
     // An op that the Vigil recorded.
     [[nodiscard]] static constexpr DispatchResult record() noexcept {
-        return DispatchResult{Action::record, ReplayStatus::MATCH, false, OpIndex{}};
+        return DispatchResult{ReplayStatus::MATCH, EntersRegion::no};
     }
 
     // An op that the Vigil recorded, after which the next op replays the
     // first op of a region that the dispatch activated.
     [[nodiscard]] static constexpr DispatchResult record_into_region() noexcept {
-        return DispatchResult{Action::record, ReplayStatus::MATCH, true, OpIndex{}};
+        return DispatchResult{ReplayStatus::MATCH, EntersRegion::yes};
     }
 
     // An op that left the region that the Vigil replayed.  The Vigil does not
     // record it.
     [[nodiscard]] static constexpr DispatchResult record_divergence() noexcept {
-        return DispatchResult{Action::record, ReplayStatus::DIVERGED, false, OpIndex{}};
+        return DispatchResult{ReplayStatus::DIVERGED, EntersRegion::no};
     }
 
     // An op that the replay matched.  A COMPLETE step enters the next
     // iteration of the region.
-    [[nodiscard]] static constexpr DispatchResult compiled(MatchedStep step) noexcept {
-        return DispatchResult{Action::compiled, step.status(), step.completes_region(), step.op_index().value()};
-    }
+    [[nodiscard]] static constexpr DispatchResult compiled(MatchedStep step) noexcept { return DispatchResult{step}; }
 
 private:
     enum class Action : uint8_t {
@@ -106,8 +104,23 @@ private:
         compiled,
     };
 
-    constexpr DispatchResult(Action action, ReplayStatus status, bool enters_region, OpIndex op_index) noexcept
-        : action_{action}, status_{status}, enters_region_{enters_region}, op_index_{op_index} {}
+    // Whether the op after a recorded op starts an iteration of a region.
+    enum class EntersRegion : uint8_t {
+        no,
+        yes,
+    };
+
+    // A recorded op.
+    constexpr DispatchResult(ReplayStatus status, EntersRegion enters) noexcept
+        : action_{Action::record}, status_{status}, enters_region_{enters == EntersRegion::yes} {}
+
+    // A replayed op: its status, its position, and whether it completed the
+    // region.
+    constexpr explicit DispatchResult(MatchedStep step) noexcept
+        : action_{Action::compiled},
+          status_{step.status()},
+          enters_region_{step.completes_region()},
+          op_index_{step.op_index().value()} {}
 
     Action action_ = Action::record;
     ReplayStatus status_ = ReplayStatus::MATCH;
