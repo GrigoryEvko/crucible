@@ -172,6 +172,22 @@ template <class Ctx, ::fixy::os::RightSet Rights>
     });
 }
 
+// One name of an entry in a directory: a constant text with no slash.  The
+// constructor is consteval, so a name with a slash does not compile.  Thus
+// the fsync of the parent of a file that append_entry_at_ writes reaches the
+// directory that holds the file.
+class EntryName final {
+public:
+    consteval explicit EntryName(::fixy::CText name) noexcept : name_{name} {
+        if (::fixy::find(name.view(), '/').is_some()) ::fixy::fatal("an entry name is one name, with no slash");
+    }
+
+    [[nodiscard]] constexpr ::fixy::CText text() const noexcept { return name_; }
+
+private:
+    ::fixy::CText name_{};
+};
+
 // Cuts a torn last record of the file at path under dir, which file holds
 // open for appends, and gives the size of its whole lines: the offset after
 // its last newline.  A writer ends each record with a newline in the same
@@ -235,12 +251,12 @@ cut_torn_record_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy:
 //
 // The doors retry EINTR on write, fdatasync, fsync and ftruncate.  Returns
 // true only when both the record bytes and the directory entry are durable.
-// The fsync reaches the directory of the file only when path is one name in
-// dir, so a path with a slash ends the process.
+// The fsync reaches the directory of the file, because the name of the file
+// is one name in dir.
 template <class Ctx>
-[[nodiscard]] bool append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText path,
+[[nodiscard]] bool append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryName name,
                                     ::fixy::TextView record) noexcept {
-    CRUCIBLE_PRE(::fixy::find(path.view(), '/').is_none());
+    ::fixy::CText const path = name.text();
     CRUCIBLE_PRE(
         ::fixy::find(record, '\n').is_some_and([&record](std::size_t at) noexcept { return at + 1 == record.size(); }));
     using WriteAppend = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteAppend>;
@@ -912,7 +928,7 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
                 CRUCIBLE_TRY(_, check_stored_batch());
             }
         }
-        if (!append_entry_at_(ctx, session_dir, "index", index_line)) {
+        if (!append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line)) {
             return ::fixy::err(PersistRefusal::index_append_failed);
         }
         return ::fixy::Unit{};
@@ -1186,8 +1202,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         ::fixy::join_text<64>(::fixy::DecimalText{step_id}, ::fixy::TextLiteral{","}, hash_digits,
                               ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()}, ::fixy::TextLiteral{"\n"});
     const ::fixy::TextView log_line = record.view();
-    const bool is_appended =
-        with_file_ctx_(file_ctx, [&](auto ctx) { return append_entry_at_(ctx, root_directory_, "log", log_line); });
+    const bool is_appended = with_file_ctx_(
+        file_ctx, [&](auto ctx) { return append_entry_at_(ctx, root_directory_, EntryName{"log"}, log_line); });
     if (!is_appended) {
         return ::fixy::err(CommitError::log_append);
     }
