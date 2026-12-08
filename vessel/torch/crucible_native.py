@@ -1509,11 +1509,12 @@ class _VesselLib:
 
         The library takes only an absolute path, so a relative path of the
         user becomes absolute here, from the current directory of the call.
-        os.path.abspath follows no symbolic link, so a link at the final name
-        is replaced as a link.
+        The join keeps each part of the path as the user wrote it.  Thus the
+        library still sees and refuses a ".." part, and the join follows no
+        symbolic link.
         """
         written = ctypes.c_uint32(0)
-        absolute = os.path.abspath(os.fspath(path))
+        absolute = os.path.join(os.getcwd(), os.fspath(path))
         check_handle_status(self._lib.crucible_export_crtrace(h, absolute.encode(), ctypes.byref(written)),
                             "crucible_export_crtrace")
         return bool(written.value)
