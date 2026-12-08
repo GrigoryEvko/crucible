@@ -172,13 +172,14 @@ namespace detail {
 struct witnessed_mint_t {};
 
 // The time of one handle: the record of its session in the watch, the
-// generation of that record, and the count of steps that led to the
-// handle.  A record that a later session claimed has a new generation,
-// and a handle after a loop iteration has a higher count.
+// generation of that record, and the count of the iterations of the loops
+// that led to the handle.  A record that a later session claimed has a new
+// generation, and a handle of the same type after an iteration of a loop has
+// a higher count.
 struct handle_stamp {
     watch::endpoint_id endpoint = watch::endpoint_id::none;
     std::uint32_t generation = 0;
-    std::uint64_t steps = 0;
+    std::uint64_t iterations = 0;
 };
 
 // What an UnderRow witness keeps: nothing, because its obligation is a
@@ -199,8 +200,8 @@ inline constexpr bool is_protocol_witness_v = std::is_same_v<typename stamp_of<W
 
 // The stamp of a handle now.  A constant evaluation has no watch, so the
 // stamp then holds no record.  A handle outside each loop keeps no count of
-// its steps (handle_core::keeps_step_count of fixy/session/Handle.h): no step
-// of its session reaches its type again, so its stamp counts zero steps.
+// iterations (handle_core::keeps_iteration_count of fixy/session/Handle.h):
+// no step of its session reaches its type again, so its stamp counts zero.
 template <typename Handle>
 [[nodiscard]] constexpr handle_stamp stamp_handle(Handle const& handle) noexcept {
     const watch::endpoint_id endpoint = handle.watch_endpoint();
@@ -208,11 +209,11 @@ template <typename Handle>
     if !consteval {
         generation = watch::record_generation(endpoint);
     }
-    std::uint64_t steps = 0;
-    if constexpr (Handle::keeps_step_count) {
-        steps = handle.step_count();
+    std::uint64_t iterations = 0;
+    if constexpr (Handle::keeps_iteration_count) {
+        iterations = handle.iteration_count();
     }
-    return handle_stamp{endpoint, generation, steps};
+    return handle_stamp{endpoint, generation, iterations};
 }
 
 [[noreturn, gnu::cold, gnu::noinline]] inline void report_stale_witness() noexcept {
@@ -226,13 +227,13 @@ template <typename Handle>
 
 // Ends the process unless the presented handle stands where the handle of
 // the mint stood: one record, one generation of it, and one count of
-// steps.  A stamp with no record is refused, so a handle with no record
+// iterations.  A stamp with no record is refused, so a handle with no record
 // never discharges a witness.
 template <typename Handle>
 constexpr void require_same_time(handle_stamp const& minted, Handle const& presented) noexcept {
     const handle_stamp now = stamp_handle(presented);
     const bool is_same_time = minted.endpoint != watch::endpoint_id::none && now.endpoint == minted.endpoint
-                           && now.generation == minted.generation && now.steps == minted.steps;
+                           && now.generation == minted.generation && now.iterations == minted.iterations;
     if (!is_same_time) [[unlikely]]
         report_stale_witness();
 }

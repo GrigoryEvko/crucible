@@ -47,8 +47,8 @@
 // End, one atomic read-modify-write each.  At each move and each step,
 // it compares the thread-local slot of the calling thread with the slot
 // that the handle keeps.  It reads no shared state there.  The policy
-// keeps no count of the steps.  A handle in a loop keeps one beside its
-// Resource (fixy/session/Handle.h), and each step adds one to it, so a
+// keeps no count of the iterations.  A handle in a loop keeps one beside its
+// Resource (fixy/session/Handle.h), and each Continue adds one to it, so a
 // witness of fixy/session/Witnessed.h can tell two handles of one type
 // apart.  A handle outside each loop keeps no count, because its type
 // tells its position.

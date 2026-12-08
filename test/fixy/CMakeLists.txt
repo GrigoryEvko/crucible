@@ -2810,7 +2810,7 @@ fixy_test(test_session_protocol)
 
 # The pin of a handle: the body steps the handle under the pinned policy,
 # which has no holder check, and the pin turns it back.  The test reads the
-# count of the steps across a pin, and a child shows that a dropped pinned
+# count of the iterations across a pin, and a child shows that a dropped pinned
 # handle still reports the drop.
 fixy_test(test_session_pin)
 

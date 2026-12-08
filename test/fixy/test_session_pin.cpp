@@ -5,7 +5,7 @@
 // the tracked policy and has no holder check, and the pin turns the handle
 // that the body gives back to the tracked policy.  The cells below run the
 // pin, also with a body that captures this of a stage that holds the handle,
-// read the count of the steps across it, show that the pinned handle
+// read the count of the iterations across it, show that the pinned handle
 // cannot leave its thread, and show that a dropped pinned handle still
 // reports the drop.  Two more cells run a bind and a release with no body,
 // and a session that opens under the pinned policy.
@@ -59,14 +59,15 @@ static_assert(s::PinBody<decltype([](PinnedHandle pinned) noexcept { return pinn
 
 // A pin runs its body on the pinned handle, and the turn back gives a tracked
 // handle at the position where the body stops.  A turn is no step, so the
-// count of the steps grows only by the steps of the body.
+// count of the iterations grows only by the iterations of the body: one for
+// each send of Pings, which continues its loop after each send.
 void pin_steps_the_handle(::fixy::TestRunnerCtx const& test) {
     const auto ctx = ::foundation::effects::testing::foreground();
     auto head = s::mint_session<Pings>(ctx, Wire{});
-    const std::uint64_t minted = head.step_count();
+    const std::uint64_t minted = head.iteration_count();
 
     auto still = s::HandleFactory::pin(ctx, std::move(head), [](PinnedHandle pinned) noexcept { return pinned; });
-    CRUCIBLE_TEST_ASSERT(test, still.step_count() == minted);
+    CRUCIBLE_TEST_ASSERT(test, still.iteration_count() == minted);
     CRUCIBLE_TEST_ASSERT(test, still.is_live());
 
     int sent = 0;
@@ -78,11 +79,11 @@ void pin_steps_the_handle(::fixy::TestRunnerCtx const& test) {
         return pinned;
     });
     CRUCIBLE_TEST_ASSERT(test, sent == 3);
-    CRUCIBLE_TEST_ASSERT(test, stepped.step_count() == minted + 3);
+    CRUCIBLE_TEST_ASSERT(test, stepped.iteration_count() == minted + 3);
 
     // The tracked handle steps on after the pin.
     auto next = std::move(stepped).send(Ping{4}, write_ping);
-    CRUCIBLE_TEST_ASSERT(test, next.step_count() == minted + 4);
+    CRUCIBLE_TEST_ASSERT(test, next.iteration_count() == minted + 4);
     std::move(next).detach(s::detach_reason::TestInstrumentation{});
     ::fixy::check::pass(test, "  pin_steps_the_handle: PASSED\n");
 }
@@ -123,10 +124,10 @@ void pin_a_body_of_a_stage(::fixy::TestRunnerCtx const& test) {
     const auto ctx = ::foundation::effects::testing::foreground();
     Stage stage{s::mint_session<Pings>(ctx, Wire{})};
     auto head = s::mint_session<Pings>(ctx, Wire{});
-    const std::uint64_t minted = head.step_count();
+    const std::uint64_t minted = head.iteration_count();
     TrackedHandle stepped = stage.send_three(std::move(head));
     CRUCIBLE_TEST_ASSERT(test, stage.sent() == 3);
-    CRUCIBLE_TEST_ASSERT(test, stepped.step_count() == minted + 3);
+    CRUCIBLE_TEST_ASSERT(test, stepped.iteration_count() == minted + 3);
     std::move(stepped).detach(s::detach_reason::TestInstrumentation{});
     TrackedHandle parked = std::move(stage).give_back();
     CRUCIBLE_TEST_ASSERT(test, parked.is_live());
@@ -149,17 +150,18 @@ void pin_reaches_the_end(::fixy::TestRunnerCtx const& test) {
 
 // A bind holds a handle on the calling thread for the rest of its life, with
 // no body, and a release gives the tracked handle back at the same position.
-// A bind and a release are no steps, so the count grows only by the sends.
+// A bind and a release are no steps, so the count grows only by the
+// iterations of the sends.
 void bind_and_release_the_handle(::fixy::TestRunnerCtx const& test) {
     const auto ctx = ::foundation::effects::testing::foreground();
     auto head = s::mint_session<Pings>(ctx, Wire{});
-    const std::uint64_t minted = head.step_count();
+    const std::uint64_t minted = head.iteration_count();
     PinnedHandle bound = s::HandleFactory::bind(ctx, std::move(head));
     bound = std::move(bound).send(Ping{1}, write_ping);
     bound = std::move(bound).send(Ping{2}, write_ping);
-    CRUCIBLE_TEST_ASSERT(test, bound.step_count() == minted + 2);
+    CRUCIBLE_TEST_ASSERT(test, bound.iteration_count() == minted + 2);
     TrackedHandle released = s::HandleFactory::release(std::move(bound));
-    CRUCIBLE_TEST_ASSERT(test, released.step_count() == minted + 2);
+    CRUCIBLE_TEST_ASSERT(test, released.iteration_count() == minted + 2);
     CRUCIBLE_TEST_ASSERT(test, released.is_live());
     std::move(released).detach(s::detach_reason::TestInstrumentation{});
     ::fixy::check::pass(test, "  bind_and_release_the_handle: PASSED\n");

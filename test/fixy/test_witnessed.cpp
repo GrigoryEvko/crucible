@@ -62,9 +62,10 @@ struct OtherWire {
 using Sending = s::Send<Ping, s::End>;
 using Looping = s::Loop<s::Send<Ping, s::Continue>>;
 
-// A handle that keeps the count of its steps answers step_count().
+// A handle that keeps the count of the iterations of its loops answers
+// iteration_count().
 template <typename Handle>
-concept CountsSteps = requires(Handle const& handle) { handle.step_count(); };
+concept CountsIterations = requires(Handle const& handle) { handle.iteration_count(); };
 
 // A handle outside each loop keeps no count: no step of its session reaches
 // its type again, so the type tells its time, and the witness reads only
@@ -72,11 +73,16 @@ concept CountsSteps = requires(Handle const& handle) { handle.step_count(); };
 using SendingHandle = s::SessionHandle<Sending, Wire>;
 using SentHandle = s::SessionHandle<s::End, Wire>;
 using LoopingHandle = decltype(s::mint_session<Looping>(std::declval<::fixy::TestRunnerCtx const&>(), Wire{}));
-static_assert(!CountsSteps<SendingHandle> && !SendingHandle::keeps_step_count);
+static_assert(!CountsIterations<SendingHandle> && !SendingHandle::keeps_iteration_count);
 static_assert(!std::is_same_v<SendingHandle, SentHandle>, "a step of a protocol with no loop changes the type");
-static_assert(CountsSteps<LoopingHandle> && LoopingHandle::keeps_step_count);
+static_assert(CountsIterations<LoopingHandle> && LoopingHandle::keeps_iteration_count);
 static_assert(sizeof(SendingHandle) + sizeof(std::uint64_t) == sizeof(s::SessionHandle<Sending, Wire, Looping>),
-              "the count of the steps is the only member that a loop adds to a handle");
+              "the count of the iterations is the only member that a loop adds to a handle");
+
+// Only a Continue gives a handle its type again, so the count adds one for
+// each iteration and none for each other step.  The loop below sends two
+// pings in each iteration.
+using LoopingTwice = s::Loop<s::Send<Ping, s::Send<Ping, s::Continue>>>;
 
 constexpr auto send_ping = [](Wire& wire, Ping& ping) noexcept {
     wire.last_sent = ping.value;
@@ -239,6 +245,29 @@ void test_a_witness_refuses_the_same_session_after_a_loop_iteration(::fixy::Test
     std::move(head).detach(s::detach_reason::InfiniteLoopProtocol{});
 }
 
+// Two iterations of a loop of two sends add two to the count, and the step
+// inside an iteration adds none.  A witness of the head still refuses the
+// head after one iteration.
+void test_the_count_adds_one_for_each_iteration(::fixy::TestRunnerCtx const& test) {
+    const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    auto head = s::mint_session<LoopingTwice>(ctx, Wire{});
+    const std::uint64_t minted = head.iteration_count();
+    auto witnessed = ::fixy::session::mint_witnessed_at(head, protocol_storage.view());
+    auto middle = std::move(head).send(Ping{1}, send_ping);
+    const std::uint64_t in_the_middle = middle.iteration_count();
+    head = std::move(middle).send(Ping{2}, send_ping);
+    const std::uint64_t after_one = head.iteration_count();
+    head = std::move(head).send(Ping{3}, send_ping).send(Ping{4}, send_ping);
+    const std::uint64_t after_two = head.iteration_count();
+    auto const& presented = head;
+    ::fixy::check::expect_dies(
+        test, [&witnessed, &presented] noexcept { static_cast<void>(deref(witnessed, presented)); }, kStale);
+    std::move(head).detach(s::detach_reason::InfiniteLoopProtocol{});
+    CRUCIBLE_TEST_ASSERT(test, in_the_middle == minted);
+    CRUCIBLE_TEST_ASSERT(test, after_one == minted + 1);
+    CRUCIBLE_TEST_ASSERT(test, after_two == minted + 2);
+}
+
 // A move is not a step, so the witness reads against the handle that the
 // move filled.
 void test_a_witness_follows_a_move_of_the_handle(::fixy::TestRunnerCtx const& test) {
@@ -305,6 +334,8 @@ int main() {
     pass(test, "  test_a_witness_refuses_another_session_of_the_same_type: PASSED\n");
     test_a_witness_refuses_the_same_session_after_a_loop_iteration(test);
     pass(test, "  test_a_witness_refuses_the_same_session_after_a_loop_iteration: PASSED\n");
+    test_the_count_adds_one_for_each_iteration(test);
+    pass(test, "  test_the_count_adds_one_for_each_iteration: PASSED\n");
     test_a_witness_follows_a_move_of_the_handle(test);
     pass(test, "  test_a_witness_follows_a_move_of_the_handle: PASSED\n");
     test_a_witness_refuses_a_later_session_on_the_same_record(test);

@@ -71,12 +71,13 @@ using LoopHandle =
                                    });
 }
 
-// The count of the steps.  A handle outside each loop keeps no count
-// (handle_core::keeps_step_count of fixy/session/Handle.h), so its send adds
-// one to nothing.  The probe sends one item from the first position of a
+// The count of the iterations.  A handle outside each loop keeps no count
+// (handle_core::keeps_iteration_count of fixy/session/Handle.h), so its send
+// adds one to nothing.  The probe sends one item from the first position of a
 // protocol with no loop, and the item is a parameter, so no add of one is in
-// the function.  The control sends one item through a handle in a loop, whose
-// count is the only value that the send adds one to.
+// the function.  The control sends one item through a handle in a loop, and
+// the Continue after the send adds one to the count, the only value that the
+// send adds one to.
 using SendTwice = s::Send<Item, s::Send<Item, s::End>>;
 using TwiceHandle =
     decltype(s::mint_session<SendTwice>(::foundation::effects::testing::foreground(), std::declval<ProbeChannel>()));

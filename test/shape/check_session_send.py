@@ -4,7 +4,7 @@ usage: check_session_send.py BUILD_DIR SOURCE_ROOT
 
 Probe
     test/shape/session_send.cpp holds five functions: three of the steady
-    loops, and two of the count of the steps.  send_on_a_local_handle
+    loops, and two of the count of the iterations.  send_on_a_local_handle
     moves a handle into a local, sends each item through it, and moves it
     back.  send_through_a_pin pins the handle of the caller and sends each
     item through the pinned handle (HandleFactory::pin of
@@ -47,9 +47,10 @@ Steady path
     the loop again and can change the slot, so the compiler does not split
     the compare out of the loop.
 
-Count of the steps
-    A handle outside each loop keeps no count of its steps
-    (handle_core::keeps_step_count of fixy/session/Handle.h).
+Count of the iterations
+    A handle outside each loop keeps no count of the iterations of its loops
+    (handle_core::keeps_iteration_count of fixy/session/Handle.h).  A
+    Continue adds one to the count.
     send_once_outside_a_loop sends one item from the first position of a
     protocol with no loop, and send_once_in_a_loop sends one item through a
     handle in a loop.  Neither function adds one to its item, so an add of one
@@ -258,7 +259,7 @@ def findings_of(code, admits_holder_slot: bool = True) -> tuple[int, list[str]]:
 
 
 def adds_of_one(code) -> list[str]:
-    """Return each instruction of a function, in each of its parts, that adds one (the count of the steps)."""
+    """Return each instruction of a function, in each of its parts, that adds one (the count of the iterations)."""
     from assay.guard.engines.elf import codegen_shapes as shapes
     from assay.readers import objdump
 
@@ -359,7 +360,7 @@ def verdict(codes: Mapping[str, object]) -> list[str]:
         problems.append(f"{CALLER_MEMORY_FORM} holds no refusal, so the check does not see a handle in memory")
     problems += [f"{OUTSIDE_A_LOOP_FORM}: adds one to a count: {item}" for item in adds_of_one(codes[OUTSIDE_A_LOOP_FORM])]
     if not adds_of_one(codes[IN_A_LOOP_FORM]):
-        problems.append(f"{IN_A_LOOP_FORM} adds one to nothing, so the check does not see the count of the steps")
+        problems.append(f"{IN_A_LOOP_FORM} adds one to nothing, so the check does not see the count of iterations")
     for name in (LOCAL_FORM, PIN_FORM, CALLER_MEMORY_FORM):
         problems += [f"{name}: the steady loop compares an address of a handle: {item}"
                      for item in loop_address_compares(codes[name])]

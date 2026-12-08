@@ -810,8 +810,8 @@ enum class thread_slot : std::uint16_t {
 }
 
 // What a handle keeps of the watch: the session's record, and the thread
-// that the watch names as its holder.  The count of the steps of a handle
-// in a loop is no part of the watch (fixy/session/Handle.h keeps it).
+// that the watch names as its holder.  The count of the iterations of a
+// handle in a loop is no part of the watch (fixy/session/Handle.h keeps it).
 struct session_ref {
     endpoint_id endpoint = endpoint_id::none;
     thread_slot holder = thread_slot::none;

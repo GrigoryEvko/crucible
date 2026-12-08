@@ -181,48 +181,51 @@ public:
 namespace detail {
 
 // What the factory gives to the handle that it builds: the record of the
-// session in the watch, a site, and the count of the steps of a handle in a
-// loop.  start_ and rewind give the site of the mint to the first handle of a
-// session.  A step gives no site (handle_core::step_origin_), so it stores the
-// same empty site on each step.  A handle that keeps no count of its steps
-// (handle_core::keeps_step_count) does not read the count.
+// session in the watch, a site, and the count of the iterations of the loops
+// that led to a handle in a loop.  start_ and rewind give the site of the mint
+// to the first handle of a session.  A step gives no site
+// (handle_core::step_origin_), so it stores the same empty site on each step.
+// A handle that keeps no count of iterations
+// (handle_core::keeps_iteration_count) does not read the count.
 struct step_origin {
     watch::session_ref session{};
     HandleSite site{};
-    std::uint64_t steps = 0;
+    std::uint64_t iterations = 0;
 };
 
-// The count of the steps that led to a handle in a loop.  A loop gives a
-// handle its type again at each iteration, so only the count tells two such
-// handles of one session apart.  A handle outside each loop has a position
-// that no step reaches again, so its type tells its time, and it keeps no
-// count: the empty form takes no byte, and a step adds nothing to it.
+// The count of the iterations of the loops that led to a handle in a loop:
+// the count of the Continue steps.  A loop gives a handle its type again at
+// each iteration, and only a Continue does, because each other step goes to a strict
+// subterm of the protocol and a named state has no cycle.  So two handles of
+// one session with one type differ in this count, and only in it.  A handle
+// outside each loop has a position that no step reaches again, so its type
+// tells its time, and it keeps no count: the empty form takes no byte.
 template <bool KeepsCount>
-class step_tally {
-    std::uint64_t steps_ = 0;
+class iteration_tally {
+    std::uint64_t iterations_ = 0;
 
 public:
-    constexpr step_tally() noexcept = default;
-    constexpr explicit step_tally(step_origin const& origin) noexcept : steps_{origin.steps} {}
+    constexpr iteration_tally() noexcept = default;
+    constexpr explicit iteration_tally(step_origin const& origin) noexcept : iterations_{origin.iterations} {}
 
     // The copy reads and writes the field, not the class.  GCC 16 then keeps
     // the count of a local handle in a register across a loop of steps.  A
     // copy of the class makes an aggregate copy, and the loop then loads the
     // count from the stack in each iteration (test/shape/session_send.cpp).
-    constexpr step_tally(step_tally const& other) noexcept : steps_{other.steps_} {}
-    constexpr step_tally& operator=(step_tally const& other) noexcept {
-        steps_ = other.steps_;
+    constexpr iteration_tally(iteration_tally const& other) noexcept : iterations_{other.iterations_} {}
+    constexpr iteration_tally& operator=(iteration_tally const& other) noexcept {
+        iterations_ = other.iterations_;
         return *this;
     }
 
-    [[nodiscard]] constexpr std::uint64_t value() const noexcept { return steps_; }
+    [[nodiscard]] constexpr std::uint64_t value() const noexcept { return iterations_; }
 };
 
 template <>
-class step_tally<false> {
+class iteration_tally<false> {
 public:
-    constexpr step_tally() noexcept = default;
-    constexpr explicit step_tally(step_origin const& /*origin*/) noexcept {}
+    constexpr iteration_tally() noexcept = default;
+    constexpr explicit iteration_tally(step_origin const& /*origin*/) noexcept {}
 
     [[nodiscard]] constexpr std::uint64_t value() const noexcept { return 0; }
 };
@@ -1283,8 +1286,8 @@ public:
     // and notes nothing.  That is one compare for each pin, outside the loop
     // of the body.  A turn with no check needs a turn tag through the five
     // constructors of SessionHandle and through its bases, and the compare
-    // costs less.  A turn is no step, so the count of the steps and the site
-    // stay.
+    // costs less.  A turn is no step, so the count of the iterations and the
+    // site stay.
     //
     // The pin takes the handle by rvalue, from a local or from an Option
     // member that it empties.  The body must not reach the handle while the
@@ -1355,8 +1358,8 @@ public:
     // pinned policy of the same action, which is thread_bound and not
     // Shareable (fixy/session/Stepping.h).  So no door of foundation/Transfer.h
     // moves the handle to another thread, and no step or move of it reads the
-    // slot of the thread.  A bind is no step, so the count of the steps and the
-    // site stay.  release gives the tracked handle back, for a handle that must
+    // slot of the thread.  A bind is no step, so the count of the iterations
+    // and the site stay.  release gives the tracked handle back, for a handle that must
     // cross a thread.
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS>
         requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>)
@@ -1973,21 +1976,22 @@ class handle_core : public SessionHandleBase<Proto, SessionHandle<Proto, Resourc
                   "check::Enforced.");
 
 public:
-    // True when the handle keeps the count of its steps: a checking policy,
-    // a position other than End, and an enclosing loop.  Only a Continue
-    // gives a handle its type again, and a Continue stands only inside the
-    // body of a loop, where the inner loop context is not void.  So a handle
-    // outside each loop has a position that no step of its session reaches
-    // again, and its type tells two handles of one session apart.  The test
-    // compares types and walks no registry of the combinators, so a unit that
-    // instantiates a handle walks no family of that namespace for it.
-    static constexpr bool keeps_step_count =
+    // True when the handle keeps the count of the iterations of its loops: a
+    // checking policy, a position other than End, and an enclosing loop.
+    // Only a Continue gives a handle its type again, and a Continue stands
+    // only inside the body of a loop, where the inner loop context is not
+    // void.  So a handle outside each loop has a position that no step of its
+    // session reaches again, and its type tells two handles of one session
+    // apart.  The test compares types and walks no registry of the
+    // combinators, so a unit that instantiates a handle walks no family of
+    // that namespace for it.
+    static constexpr bool keeps_iteration_count =
         Policy::checks_abandonment && !std::is_same_v<Proto, End> && !std::is_void_v<session_loop_ctx_inner_t<LoopCtx>>;
 
 private:
     // The count sits after the policy and before the Resource, so a handle in
     // a loop has the layout of a policy with a count in it.
-    [[no_unique_address]] step_tally<keeps_step_count> tally_;
+    [[no_unique_address]] iteration_tally<keeps_iteration_count> tally_;
 
     Resource resource_;
 
@@ -2039,8 +2043,8 @@ protected:
     // would cost a load and a store on each step, so a stepped handle names no
     // site, and the report of a dropped protocol reads the site of the mint
     // from the record of the session in the watch
-    // (detail::report_dropped_protocol).  The step adds one to the count for a
-    // handle that keeps one (HandleFactory::step_).
+    // (detail::report_dropped_protocol).  A Continue adds one to the count
+    // (HandleFactory::step_).
     [[nodiscard]] constexpr step_origin step_origin_() const noexcept { return {this->session_(), {}, tally_.value()}; }
 
     // What a turn of a pin gives to the handle that it builds: the record,
@@ -2072,12 +2076,13 @@ public:
           resource_{std::forward<Resource>(other.resource_)},
           slots_{std::move(other.slots_)} {}
 
-    // The count of the steps that led to this handle in its session, for a
-    // handle in a loop (keeps_step_count).  Two handles of one session at two
-    // times have two counts.  A handle outside each loop has no count: its
-    // type tells its time, so the call does not compile.
-    [[nodiscard]] constexpr std::uint64_t step_count() const noexcept
-        requires keeps_step_count
+    // The count of the iterations of the loops that led to this handle in
+    // its session, for a handle in a loop (keeps_iteration_count).  Two
+    // handles of one session with one type have two counts.  A handle outside
+    // each loop has no count: its type tells its time, so the call does not
+    // compile.
+    [[nodiscard]] constexpr std::uint64_t iteration_count() const noexcept
+        requires keeps_iteration_count
     {
         return tally_.value();
     }
@@ -2841,9 +2846,12 @@ constexpr auto HandleFactory::step_(Resource r, HoldSlots<PS> slots, detail::ste
                       "permission that the body receives, it must send back before the Continue, and each "
                       "permission that the body sends, it must receive back.");
         using NextBody = detail::loop_body_t<ActiveLoopCtx>;
-        // The body may itself begin with a Loop or a Continue, so this
-        // recurses with the same origin.
-        return step_<NextBody, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots), origin);
+        // A Continue is the one step that gives a handle its type again, so
+        // it counts one iteration.  The body may itself begin with a Loop or a
+        // Continue, so this recurses.
+        return step_<NextBody, Resource, LoopCtx, Policy, PS>(
+            std::forward<Resource>(r), std::move(slots),
+            detail::step_origin{origin.session, origin.site, origin.iterations + 1});
     } else if constexpr (is_vendor_pinned_v<R>) {
         // The vendor is a declaration for the layer above.  The handle
         // steps the protocol that it pins.  This arm comes before the Loop
@@ -2885,16 +2893,10 @@ constexpr auto HandleFactory::step_(Resource r, HoldSlots<PS> slots, detail::ste
             }
             return make_<R, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots),
                                                            detail::step_origin{terminal.session, origin.site});
-        } else if constexpr (SessionHandle<R, Resource, LoopCtx, Policy, PS>::keeps_step_count) {
-            // A step counts one.  The turn of a pin is no step, and it keeps
-            // the count (turn_origin_).
-            return make_<R, Resource, LoopCtx, Policy, PS>(
-                std::forward<Resource>(r), std::move(slots),
-                detail::step_origin{origin.session, origin.site, origin.steps + 1});
         } else {
-            // A handle outside each loop keeps no count, so the step adds none.
-            return make_<R, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots),
-                                                           detail::step_origin{origin.session, origin.site});
+            // A step of a head adds no iteration: only a Continue does.  A
+            // handle outside each loop keeps no count and reads none.
+            return make_<R, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots), origin);
         }
     }
 }

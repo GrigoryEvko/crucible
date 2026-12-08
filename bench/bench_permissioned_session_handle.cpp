@@ -88,8 +88,8 @@ static_assert(sizeof(PermittedLoopHandle) == sizeof(EmptySetLoopHandle),
 // that another thread reads does, and the optimizer cannot move the stores
 // out of the loop.  The sink has no memory clobber.  But with it in the loop,
 // GCC 16 keeps the handle of the local and the pinned forms in memory (the
-// disassembly of this bench shows it), so the count of the steps makes a
-// chain of a load and a store in each send.  Each form pays that chain, so the
+// disassembly of this bench shows it), so the count of the iterations makes
+// a chain of a load and a store in each send.  Each form pays that chain, so the
 // forms still compare.
 [[gnu::always_inline]] inline void keep_item_written(Item copy) noexcept { bench::mark_changed(copy); }
 
@@ -262,7 +262,7 @@ void print_one_send(bench::Report const& report, CallerForm form) {
 // and the pinned forms do.  The floor of the caller memory writes one item
 // into the channel of the caller, through the closure, as that form does.
 // The gap of a row to its floor is the cost of the handle: the liveness
-// flag, the holder check, the count of the steps and the moves.
+// flag, the holder check, the count of the iterations and the moves.
 //
 // Model.  A send of the local floor is one add, one store of the output
 // sink and the branch of the loop: three macro-ops, below the dispatch of six
