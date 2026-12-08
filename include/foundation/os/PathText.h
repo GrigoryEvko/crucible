@@ -23,6 +23,7 @@
 // Capacity, and each part holds no zero, so the join has no check and no
 // Result.  A FixedText can hold a zero byte, so it is no part of a path.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
@@ -245,5 +246,129 @@ template <std::size_t Capacity, class... Parts>
     requires(!((PathPart<Parts> || core::IsFixedText<Parts>) && ...))
 void join_path(Parts const&...) = delete("a part of a path has a bound in its type and holds no zero byte: give a "
                                          "PathText, a TextLiteral, a HexText or a DecimalText, and not a TextView");
+
+// Absolute paths
+//   The kernel reads a relative path from the current directory of the
+//   process, which each thread can change.  So a door that opens a path from
+//   no directory handle takes an absolute path, and the type proves its first
+//   character "/".
+//
+//   AbsoluteCText     a CText whose first character is "/": a string literal
+//                     that the consteval constructor checks, or c_text() of an
+//                     AbsolutePathText
+//   AbsolutePathText  a PathText whose first character is "/": a literal that
+//                     the consteval constructor checks, or a PathText that
+//                     mint_absolute_path_text checks at run time.  An append
+//                     keeps the first character, so it keeps the proof.
+
+namespace detail {
+
+// The consteval constructors call this function when a literal does not
+// start with "/".  It has no definition, so the call is no constant
+// expression, and the error of the compiler names the rule.
+void absolute_path_literal_does_not_start_with_a_slash() noexcept;
+
+}  // namespace detail
+
+template <std::size_t Capacity>
+    requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
+class AbsolutePathText;
+
+class AbsoluteCText final {
+    core::CText text_{};
+    // No copy of bytes builds an absolute text (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    template <std::size_t Capacity>
+        requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
+    friend class AbsolutePathText;
+
+    constexpr explicit AbsoluteCText(core::CText text) noexcept : text_{text} {}
+
+public:
+    // The characters of a string literal that starts with "/".  The CText
+    // constructor checks the zero, and this one checks the slash.
+    template <std::size_t Length>
+    consteval AbsoluteCText(char const (&literal)[Length]) noexcept : text_{literal} {
+        if (Length < 2 || literal[0] != '/') detail::absolute_path_literal_does_not_start_with_a_slash();
+    }
+
+    // The characters and the zero after them, for a call of the kernel.
+    [[nodiscard]] constexpr core::CText c_text() const noexcept { return text_; }
+    // The characters, without the zero.
+    [[nodiscard]] constexpr core::TextView view() const noexcept { return text_.view(); }
+};
+
+template <std::size_t Capacity>
+    requires(Capacity > 0 && Capacity < static_cast<std::size_t>(__PTRDIFF_MAX__))
+class AbsolutePathText final {
+    PathText<Capacity> path_{};
+    // No copy of bytes builds an absolute path (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    constexpr explicit AbsolutePathText(PathText<Capacity>&& path) noexcept
+        : path_{static_cast<PathText<Capacity>&&>(path)} {}
+
+    template <class Path>
+        requires IsPathText<Path>
+    friend constexpr auto mint_absolute_path_text(Path path) noexcept
+        -> core::Result<AbsolutePathText<Path::capacity>, Errno>;
+
+public:
+    static constexpr std::size_t capacity = Capacity;
+
+    // The characters of a string literal that starts with "/" and fits
+    // Capacity.  The build checks the slash, the zero and the room.
+    template <std::size_t Length>
+        requires(Length >= 2 && Length - 1 <= Capacity)
+    consteval AbsolutePathText(char const (&literal)[Length]) noexcept {
+        if (literal[0] != '/') detail::absolute_path_literal_does_not_start_with_a_slash();
+        if (path_.append(core::CText{literal}).is_err()) detail::absolute_path_literal_does_not_start_with_a_slash();
+    }
+
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return path_.size(); }
+
+    // The appends of a PathText.  Each one writes after the first character,
+    // so the path stays absolute.
+    [[nodiscard]] constexpr core::Result<core::Unit, Errno> append(char character) noexcept {
+        return path_.append(character);
+    }
+    [[nodiscard]] constexpr core::Result<core::Unit, Errno> append(core::TextView text) noexcept {
+        return path_.append(text);
+    }
+    [[nodiscard]] constexpr core::Result<core::Unit, Errno> append(core::CText text) noexcept {
+        return path_.append(text);
+    }
+    [[nodiscard]] constexpr core::Result<core::Unit, Errno> append_decimal(std::uint64_t value) noexcept {
+        return path_.append_decimal(value);
+    }
+    template <std::size_t Digits>
+        requires(Digits >= 1 && Digits <= 16)
+    [[nodiscard]] constexpr core::Result<core::Unit, Errno> append_hex(std::uint64_t value) noexcept {
+        return path_.template append_hex<Digits>(value);
+    }
+
+    // The characters, with the zero after them.  The text borrows this
+    // buffer, so the text of a temporary path is refused.
+    [[nodiscard]] constexpr AbsoluteCText c_text() const& noexcept { return AbsoluteCText{path_.c_text()}; }
+    AbsoluteCText c_text() const&& = delete("the text of a temporary AbsolutePathText points into an object that the "
+                                            "full expression ends");
+};
+
+// The absolute path of path, or einval when its first character is not "/"
+// or it is empty.  Complexity: one compare.
+template <class Path>
+    requires IsPathText<Path>
+[[nodiscard]] constexpr auto mint_absolute_path_text(Path path) noexcept
+    -> core::Result<AbsolutePathText<Path::capacity>, Errno> {
+    using Absolute = core::Result<AbsolutePathText<Path::capacity>, Errno>;
+    bool is_absolute = false;
+    for (char const first : path.c_text().view()) {
+        is_absolute = first == '/';
+        break;
+    }
+    if (!is_absolute) return Absolute{core::err(Errno::einval)};
+    return Absolute{AbsolutePathText<Path::capacity>{static_cast<Path&&>(path)}};
+}
 
 }  // namespace foundation::os

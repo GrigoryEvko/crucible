@@ -782,6 +782,43 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     return 0;
 }
 
+// The root door opens a directory at an absolute path.  The sanitizer of an
+// absolute path refuses a relative text and a ".." part, so no path that it
+// gives reads the current directory or climbs out of its root.
+[[nodiscard]] int root_door_takes_only_an_absolute_path() {
+    IoBlockCtx ctx{eff::testing::test()};
+    if (fs::open_root_directory(ctx, fixy::absolute_path("/proc")).is_err()) {
+        fixy::report(fixy::Sink::Err, "open_root_directory of /proc failed\n");
+        return 1;
+    }
+    // /proc/self is a symbolic link, and the root door follows no link at
+    // the last part of its path.
+    if (errno_of(fs::open_root_directory(ctx, fixy::absolute_path("/proc/self"))) == 0) {
+        fixy::report(fixy::Sink::Err, "open_root_directory followed the link /proc/self\n");
+        return 1;
+    }
+    auto const refusal_of = [](fixy::TextView text) noexcept {
+        return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
+            .match([](fixy::AbsolutePath) noexcept { return fixy::PathTraversalError::Empty; },
+                   [](fixy::PathTraversalError error) noexcept { return error; });
+    };
+    if (refusal_of("proc/self") != fixy::PathTraversalError::CandidateNotAbsolute
+        || refusal_of("/proc/../etc") != fixy::PathTraversalError::DotDotComponent
+        || refusal_of("") != fixy::PathTraversalError::Empty) {
+        fixy::report(fixy::Sink::Err, "sanitize_absolute_path gave a wrong refusal\n");
+        return 1;
+    }
+    bool const is_kept = fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(fixy::TextView{"/proc/self"}))
+                             .is_ok_and([](fixy::AbsolutePath const& path) noexcept {
+                                 return path.value().c_text().view() == fixy::TextView{"/proc/self"};
+                             });
+    if (!is_kept) {
+        fixy::report(fixy::Sink::Err, "sanitize_absolute_path did not keep the characters\n");
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -805,5 +842,6 @@ int main() {
     if (const int rc = read_past_the_room_gives_enomem(scratch); rc != 0) return rc;
     if (const int rc = open_under_a_directory_refuses_a_symbolic_link(); rc != 0) return rc;
     if (const int rc = has_entry_reads_a_full_path(); rc != 0) return rc;
+    if (const int rc = root_door_takes_only_an_absolute_path(); rc != 0) return rc;
     return 0;
 }

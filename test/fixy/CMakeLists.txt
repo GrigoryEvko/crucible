@@ -8477,6 +8477,12 @@ fixy_neg_compile_test(neg_os_fs_replace_external_path
   "no matching function for call"
   "replace_file\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::External>")
 
+# The root door takes an AbsolutePath, so a sanitized path that can be
+# relative is refused at its signature.
+fixy_neg_compile_test(neg_os_fs_root_directory_relative_path
+  "no matching function for call"
+  "open_root_directory\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>")
+
 fixy_neg_compile_test(neg_os_fs_replace_commit_none
   "no matching function for call"
   "replace_file_at<fixy::fs::atomicity::None>")

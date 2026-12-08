@@ -198,6 +198,25 @@ struct PathOfText {
     }
 };
 
+// check_no_dotdot of a text, then the copy of the text into a path, then the
+// check of its first character "/".  The copy refuses a text that does not
+// fit with TooLong and a zero byte with EmbeddedNul, as the check does.
+struct AbsolutePathOfText {
+    using earned_tag = tags::source::Sanitized;
+    [[nodiscard]] static constexpr ::foundation::core::Result<::foundation::os::AbsolutePathText<kPathBytes>,
+                                                              PathTraversalError>
+    check(::foundation::core::TextView text) noexcept {
+        CRUCIBLE_TRY(_, check_no_dotdot(text));
+        ::foundation::os::PathText<kPathBytes> characters{};
+        CRUCIBLE_TRY(_, characters.append(text).map_err([](::foundation::os::Errno error) noexcept {
+            return error == ::foundation::os::Errno::einval ? PathTraversalError::EmbeddedNul
+                                                            : PathTraversalError::TooLong;
+        }));
+        return ::foundation::os::mint_absolute_path_text(std::move(characters))
+            .map_err([](::foundation::os::Errno) noexcept { return PathTraversalError::CandidateNotAbsolute; });
+    }
+};
+
 // The path of tainted under the tag Sanitized, or the first refusal of
 // check_no_dotdot.
 template <typename From>
@@ -227,6 +246,27 @@ namespace fixy {
 [[nodiscard]] inline ::foundation::core::Result<Path<tags::source::Sanitized>, PathTraversalError>
 sanitize_path(Tagged<::foundation::core::TextView, tags::source::External> external_text) noexcept {
     return validate<sanitize::path_traversal::PathOfText>(std::move(external_text));
+}
+
+// An absolute path under the tag Sanitized.  open_root_directory of
+// fixy/os/Fs.h takes one, and each other door of a path opens under the
+// directory that it gives, so no door reads the current directory.
+using AbsolutePath = Tagged<::foundation::os::AbsolutePathText<kPathBytes>, tags::source::Sanitized>;
+
+// The absolute path of a text from outside, under the tag Sanitized, or the
+// first refusal of AbsolutePathOfText: a relative text gives
+// CandidateNotAbsolute.  Complexity: linear in the size of the text.
+[[nodiscard]] constexpr ::foundation::core::Result<AbsolutePath, PathTraversalError>
+sanitize_absolute_path(Tagged<::foundation::core::TextView, tags::source::External> external_text) noexcept {
+    return validate<sanitize::path_traversal::AbsolutePathOfText>(std::move(external_text));
+}
+
+// The absolute path of a literal of the program, such as "/proc" or "/tmp".
+// The build runs the checks of sanitize_absolute_path, so a literal that fails
+// one stops the build.
+[[nodiscard]] consteval AbsolutePath absolute_path(::foundation::os::AbsoluteCText literal) noexcept {
+    return sanitize_absolute_path(mint_tagged<tags::source::External>(literal.view()))
+        .expect("a literal of an absolute path passes the checks of a path");
 }
 
 }  // namespace fixy

@@ -784,6 +784,15 @@ template <eff::IsExecCtx Ctx>
 [[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
 open_directory(Ctx const&, Path<tags::source::Sanitized> const& dir) noexcept;
 
+// The directory at an absolute path: the one door from a path of the process
+// tree to a directory handle.  The path is absolute by type, so the open reads
+// no current directory.  Each other open goes under the handle that it gives.
+// Declared here and defined below FileDoor for the same reason.
+template <eff::IsExecCtx Ctx>
+    requires ::fixy::fs::CtxAdmitsFs<Ctx>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+open_root_directory(Ctx const&, AbsolutePath const& root) noexcept;
+
 // The opens of a path under a directory (the calls under a directory below),
 // declared here and defined below FileDoor for the same reason.
 template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
@@ -847,6 +856,11 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     template <eff::IsExecCtx FriendCtx>
         requires ::fixy::fs::CtxAdmitsFs<FriendCtx>
     friend auto open_directory(FriendCtx const&, Path<tags::source::Sanitized> const&) noexcept
+        -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
+
+    template <eff::IsExecCtx FriendCtx>
+        requires ::fixy::fs::CtxAdmitsFs<FriendCtx>
+    friend auto open_root_directory(FriendCtx const&, AbsolutePath const&) noexcept
         -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
 
     template <typename... FriendAtoms, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
@@ -1037,6 +1051,14 @@ template <eff::IsExecCtx Ctx>
 open_directory(Ctx const&, Path<tags::source::Sanitized> const& dir) noexcept {
     return FileDoor::own_<DirectoryHandle>(
         FileDoor::open_directory_(::foundation::core::detail::c_text_first_(dir.value().c_text())));
+}
+
+template <eff::IsExecCtx Ctx>
+    requires ::fixy::fs::CtxAdmitsFs<Ctx>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+open_root_directory(Ctx const&, AbsolutePath const& root) noexcept {
+    return FileDoor::own_<DirectoryHandle>(
+        FileDoor::open_directory_(::foundation::core::detail::c_text_first_(root.value().c_text().c_text())));
 }
 
 // Calls under a directory

@@ -6750,6 +6750,22 @@ foundation_neg_compile_test(neg_core_c_text_mint_from_pointer
   "could not convert .0. from .const char\\*. to .foundation::core::TextView."
   "neg_core_c_text_mint_from_pointer.cpp:7")
 
+# An absolute path starts with "/", because the kernel reads a relative path
+# from the current directory.  The mint takes a PathText and gives a Result
+# that a caller reads, and a literal proves its slash at the build.
+foundation_neg_compile_test(neg_os_absolute_path_mint_result_dropped
+  "ignoring return value of .constexpr foundation::core::Result<foundation::os::AbsolutePathText<Path::capacity>, foundation::os::Errno> foundation::os::mint_absolute_path_text"
+  "declared with attribute .nodiscard.")
+foundation_neg_compile_test(neg_os_absolute_path_mint_from_text_view
+  "no matching function for call to .mint_absolute_path_text\\(foundation::core::TextView\\)."
+  "neg_os_absolute_path_mint_from_text_view.cpp:7")
+foundation_neg_compile_test(neg_os_absolute_c_text_relative_literal
+  "call to consteval function .foundation::os::AbsoluteCText\\(\"proc/self/stat\"\\). is not a constant expression"
+  "absolute_path_literal_does_not_start_with_a_slash")
+foundation_neg_compile_test(neg_os_absolute_path_text_relative_literal
+  "call to consteval function .foundation::os::AbsolutePathText<32>\\(\"sys/devices\"\\). is not a constant expression"
+  "absolute_path_literal_does_not_start_with_a_slash")
+
 # The branded scope gives proven indexes of a View of a dynamic extent: each
 # index reads the element of the model, and a cursor never leaves its loop.
 foundation_test(test_core_branded)

@@ -316,6 +316,36 @@ void test_join_path_keeps_its_zero() {
     CRUCIBLE_TEST_ASSERT(kTest, path.size() == 8);
 }
 
+// An absolute path starts with "/": a literal passes at the build, and a
+// PathText passes at run time only with that first character.  An append
+// keeps the proof.
+void test_absolute_path_keeps_its_slash() {
+    using ::foundation::os::AbsoluteCText;
+    using ::foundation::os::AbsolutePathText;
+    using ::foundation::os::Errno;
+    using ::foundation::os::mint_absolute_path_text;
+    using ::foundation::os::PathText;
+    AbsoluteCText const proc{"/proc/self/stat"};
+    CRUCIBLE_TEST_ASSERT(kTest, proc.view() == TextView{"/proc/self/stat"});
+    AbsolutePathText<32> cpu{"/sys/devices/system/cpu/cpu"};
+    CRUCIBLE_TEST_ASSERT(kTest, cpu.append_decimal(17).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, cpu.c_text().view() == TextView{"/sys/devices/system/cpu/cpu17"});
+    auto const gives = [](auto&& result, Errno wanted) noexcept {
+        return result.is_err_and([wanted](Errno error) noexcept { return error == wanted; });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, gives(cpu.append(TextView{"/0123456789"}), Errno::enametoolong));
+    PathText<8> relative{};
+    CRUCIBLE_TEST_ASSERT(kTest, relative.append(TextView{"tmp"}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, gives(mint_absolute_path_text(relative), Errno::einval));
+    CRUCIBLE_TEST_ASSERT(kTest, gives(mint_absolute_path_text(PathText<8>{}), Errno::einval));
+    PathText<8> rooted{};
+    CRUCIBLE_TEST_ASSERT(kTest, rooted.append(TextView{"/tmp"}).is_ok());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, mint_absolute_path_text(rooted).match(
+                   [](AbsolutePathText<8> absolute) noexcept { return absolute.c_text().view() == TextView{"/tmp"}; },
+                   [](Errno) noexcept { return false; }));
+}
+
 }  // namespace
 
 int main() {
@@ -337,6 +367,7 @@ int main() {
     test_static_text_gives_its_characters();
     test_join_text_writes_each_part();
     test_join_path_keeps_its_zero();
+    test_absolute_path_keeps_its_slash();
     ::fixy::check::pass(kTest, "test_core_text: all tests passed\n");
     return 0;
 }
