@@ -175,6 +175,32 @@ inline constexpr long kLargestErrno = 4095;
     return static_cast<std::uint64_t>(word);
 }
 
+// The number of an open descriptor: an int that is not negative.  The door of
+// a borrow gives one for a current borrow (HandleDoor of fixy/os/Handle.h), and
+// each floor door of a descriptor takes one, so no floor door tests its number
+// again.  admit is the one test: a negative number, such as the number of a
+// stale or an empty borrow, gives ebadf.
+class OpenNumber final {
+    int number_ = 0;
+    // No copy of bytes builds a number, so the floor doors meet no negative
+    // number, such as the current directory (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    constexpr explicit OpenNumber(int number) noexcept : number_{number} {}
+
+public:
+    // Gives a Result of an OpenNumber.  The return type is deduced, so the
+    // Result is named only where this class is complete.
+    [[nodiscard]] static constexpr auto admit(int number) noexcept {
+        using Admitted = core::Result<OpenNumber, Errno>;
+        if (number < 0) return Admitted{core::err(Errno::ebadf)};
+        return Admitted{OpenNumber{number}};
+    }
+
+    // The int of the kernel, for a raw call of a door file.
+    [[nodiscard]] constexpr int raw() const noexcept { return number_; }
+};
+
 // The error of a result, or the unit for a value.  A door whose call gives no
 // value that the caller reads, such as a call that gives zero on success,
 // returns this result.

@@ -483,6 +483,13 @@ struct HandleDoor final : ::foundation::NoObject<HandleDoor> {
     template <class Kind, RightSet Rights>
     [[nodiscard]] static int descriptor_of(HandleRef<Kind, Rights> borrow) noexcept;
 
+    // The open number of a current borrow, or ebadf for an empty or a stale
+    // borrow (the open number of foundation/os/Errno.h).  Each door of a call
+    // reads its borrow here one time, and its floor door takes the number.
+    template <class Kind, RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+    number_of(HandleRef<Kind, Rights> borrow) noexcept;
+
     template <class Kind, RightSet Rights>
     [[nodiscard]] static int owned_descriptor_of(Handle<Kind, Rights> const& owner) noexcept;
 
@@ -599,6 +606,12 @@ template <class Kind, RightSet Rights>
 }
 
 template <class Kind, RightSet Rights>
+[[nodiscard]] ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+detail::HandleDoor::number_of(HandleRef<Kind, Rights> borrow) noexcept {
+    return ::foundation::os::OpenNumber::admit(borrow.stamp_.current_number());
+}
+
+template <class Kind, RightSet Rights>
 [[nodiscard]] ::fixy::fs::DescriptorStamp detail::HandleDoor::stamp_of(HandleRef<Kind, Rights> borrow) noexcept {
     return borrow.stamp_;
 }
@@ -615,11 +628,8 @@ template <class Kind, RightSet Rights>
 template <class Kind, RightSet Rights, std::size_t Capacity>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 append_descriptor_number(::foundation::os::PathText<Capacity>& path, HandleRef<Kind, Rights> borrow) noexcept {
-    int const descriptor = detail::HandleDoor::descriptor_of(borrow);
-    if (descriptor < 0) {
-        return ::foundation::core::err(::foundation::os::Errno::ebadf);
-    }
-    return path.append_decimal(static_cast<std::uint64_t>(descriptor));
+    CRUCIBLE_TRY(number, detail::HandleDoor::number_of(borrow));
+    return path.append_decimal(static_cast<std::uint64_t>(number.raw()));
 }
 
 // Exclusive ownership of one descriptor of the kind Kind with the rights
@@ -816,10 +826,10 @@ class DuplicateDoor final : ::foundation::NoObject<DuplicateDoor> {
 
     template <class Kind, RightSet Fewer>
     [[nodiscard]] static ::foundation::core::Result<Handle<Kind, Fewer>, ::foundation::os::Errno>
-    own_(int descriptor) noexcept {
+    own_(::foundation::os::OpenNumber descriptor) noexcept {
         constexpr ::fixy::fs::OpenedType type = opened_type_of<Kind>();
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit_duplicate<type>(
-            ::fixy::fs::detail::duplicate_descriptor_(descriptor),
+            ::fixy::fs::detail::duplicate_descriptor_(descriptor.raw()),
             [](::fixy::fs::OpenedDescriptor<type> opened) noexcept { return Handle<Kind, Fewer>{std::move(opened)}; });
     }
 };
@@ -831,11 +841,8 @@ template <RightSet Fewer, class Kind, RightSet Rights, ::foundation::effects::Is
     requires CtxFitsDuplicate<Ctx, Kind, Rights, Fewer>
 [[nodiscard]] inline ::foundation::core::Result<Handle<Kind, Fewer>, ::foundation::os::Errno>
 mint_duplicate(Ctx const&, HandleRef<Kind, Rights> borrow) noexcept {
-    int const descriptor = detail::HandleDoor::descriptor_of(borrow);
-    if (descriptor < 0) {
-        return ::foundation::core::err(::foundation::os::Errno::ebadf);
-    }
-    return DuplicateDoor::own_<Kind, Fewer>(descriptor);
+    CRUCIBLE_TRY(number, detail::HandleDoor::number_of(borrow));
+    return DuplicateDoor::own_<Kind, Fewer>(number);
 }
 
 }  // namespace fixy::os

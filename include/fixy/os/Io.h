@@ -80,14 +80,20 @@ namespace fixy::io {
 
 class IoUringRing;
 
-// The two roles of an offset of a transfer.
+// The two roles of an end and of an offset of a transfer.
 namespace side {
+// The descriptor that the transfer reads.
+struct Source final {};
+// The descriptor that the transfer writes.
+struct Destination final {};
 // The offset in the source, where the transfer starts to read.
 struct SourceOffset final {};
 // The offset in the destination, where the transfer starts to write.
 struct DestinationOffset final {};
 }  // namespace side
 
+using SourceNumberOf = ::foundation::core::Side<side::Source, ::foundation::os::OpenNumber>;
+using DestinationNumberOf = ::foundation::core::Side<side::Destination, ::foundation::os::OpenNumber>;
 using SourceOffsetOf = ::foundation::core::Side<side::SourceOffset, ::fixy::fs::FileOffset>;
 using DestinationOffsetOf = ::foundation::core::Side<side::DestinationOffset, ::fixy::fs::FileOffset>;
 
@@ -111,14 +117,14 @@ inline constexpr std::uint32_t ring_setup_defer_taskrun = 1U << 13;
 // For a destination whose write can_raise SIGPIPE, the signal is blocked for
 // the call.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-send_file_(int destination, int source, std::int64_t source_offset, std::size_t length,
+send_file_(DestinationNumberOf destination, SourceNumberOf source, SourceOffsetOf source_offset, std::size_t length,
            ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // copy_file_range from source_offset of source to destination_offset of
 // destination.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-copy_file_range_(int source, std::int64_t source_offset, int destination, std::int64_t destination_offset,
-                 std::size_t length) noexcept;
+copy_file_range_(SourceNumberOf source, SourceOffsetOf source_offset, DestinationNumberOf destination,
+                 DestinationOffsetOf destination_offset, std::size_t length) noexcept;
 
 }  // namespace detail
 
@@ -562,12 +568,9 @@ zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, Sour
                   ::fixy::os::HandleRef<DestinationKind, DestinationRights> destination,
                   ::foundation::core::ByteCount length,
                   SourceOffsetOf source_offset = SourceOffsetOf{::fixy::fs::FileOffset{0}}) noexcept {
-    int const from = ::fixy::os::detail::HandleDoor::descriptor_of(source);
-    int const to = ::fixy::os::detail::HandleDoor::descriptor_of(destination);
-    if (from < 0 || to < 0) {
-        return ::foundation::core::err(::foundation::os::Errno::ebadf);
-    }
-    return detail::send_file_(to, from, source_offset.value().raw(), length.raw(),
+    CRUCIBLE_TRY(from, ::fixy::os::detail::HandleDoor::number_of(source));
+    CRUCIBLE_TRY(to, ::fixy::os::detail::HandleDoor::number_of(destination));
+    return detail::send_file_(DestinationNumberOf{to}, SourceNumberOf{from}, source_offset, length.raw(),
                               ::fixy::os::detail::pipe_signal_of_(^^DestinationKind))
         .map([](std::size_t moved) noexcept { return ::foundation::core::ByteCount{moved}; });
 }
@@ -586,12 +589,9 @@ zerocopy_transfer(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::File, Sour
                   ::foundation::core::ByteCount length,
                   SourceOffsetOf source_offset = SourceOffsetOf{::fixy::fs::FileOffset{0}},
                   DestinationOffsetOf destination_offset = DestinationOffsetOf{::fixy::fs::FileOffset{0}}) noexcept {
-    int const from = ::fixy::os::detail::HandleDoor::descriptor_of(source);
-    int const to = ::fixy::os::detail::HandleDoor::descriptor_of(destination);
-    if (from < 0 || to < 0) {
-        return ::foundation::core::err(::foundation::os::Errno::ebadf);
-    }
-    return detail::copy_file_range_(from, source_offset.value().raw(), to, destination_offset.value().raw(),
+    CRUCIBLE_TRY(from, ::fixy::os::detail::HandleDoor::number_of(source));
+    CRUCIBLE_TRY(to, ::fixy::os::detail::HandleDoor::number_of(destination));
+    return detail::copy_file_range_(SourceNumberOf{from}, source_offset, DestinationNumberOf{to}, destination_offset,
                                     length.raw())
         .map([](std::size_t moved) noexcept { return ::foundation::core::ByteCount{moved}; });
 }

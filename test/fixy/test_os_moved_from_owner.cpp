@@ -212,13 +212,14 @@ template <typename T>
     return 0;
 }
 
-// PtpClockReader: the read of descriptor -1 gives ebadf.  Its clock id is
-// CLOCK_THREAD_CPUTIME_ID, so a read with no check gives the CPU time of the
-// thread as a PTP reading.  A host with /dev/ptp0 also moves a real reader.
+// PtpClockReader: descriptor -1 is no open number, so the reader of it gives
+// ebadf.  Its clock id is CLOCK_THREAD_CPUTIME_ID, so a read with no check
+// gives the CPU time of the thread as a PTP reading.  A host with /dev/ptp0
+// also moves a real reader.
 [[nodiscard]] int moved_from_clock_reader_refuses() {
     fixy::TextView const name{"PTP clock reader"};
-    if (!refuses_with(fixy::time::detail::read_ptp_clock_nanos(-1), Errno::ebadf)) {
-        return answered(name, "the read of descriptor -1");
+    if (!refuses_with(foundation::os::OpenNumber::admit(-1), Errno::ebadf)) {
+        return answered(name, "the admission of descriptor -1");
     }
     IoBlockCtx ctx{eff::testing::test()};
     std::uint16_t first_index = 0;

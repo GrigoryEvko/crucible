@@ -233,7 +233,8 @@ static_assert(!DuplicatesWith<int, RightSet::none> && !DuplicatesWith<NotAKind, 
 // The door: no object of it exists, and the mint is its one caller.
 static_assert(!std::is_default_constructible_v<DuplicateDoor> && !std::is_copy_constructible_v<DuplicateDoor>);
 template <class Door>
-concept OwnsANumber = requires { Door::template own_<kind::File, RightSet::map>(3); };
+concept OwnsANumber =
+    requires(::foundation::os::OpenNumber number) { Door::template own_<kind::File, RightSet::map>(number); };
 static_assert(!OwnsANumber<DuplicateDoor>, "a number becomes a duplicate only through the mint");
 
 // The rows of Handle and HandleInTransit in the lend table of the base (the

@@ -141,11 +141,8 @@ core::Result<core::Unit, Errno> list_directory_(core::CText path, EntryVisit vis
             [visit](std::uint64_t descriptor) noexcept { return walk_and_close(static_cast<int>(descriptor), visit); });
 }
 
-core::Result<core::Unit, Errno> list_open_directory_(int descriptor, EntryVisit visit) noexcept {
-    if (descriptor < 0) {
-        return core::err(Errno::ebadf);
-    }
-    return walk(descriptor, visit);
+core::Result<core::Unit, Errno> list_open_directory_(OpenNumber descriptor, EntryVisit visit) noexcept {
+    return walk(descriptor.raw(), visit);
 }
 
 }  // namespace foundation::os::detail

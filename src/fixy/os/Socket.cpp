@@ -39,9 +39,6 @@ using CountResult = core::Result<std::size_t, os::Errno>;
 // option on a TCP socket of the kernel, so a wrong level fails it.
 constexpr int kTcpLevel = 6;
 
-// The descriptor of a closed handle, which gets EBADF with no system call.
-[[nodiscard]] constexpr bool is_closed(int socket) noexcept { return socket < 0; }
-
 // The count of bytes of a result of the kernel, or its error.
 [[nodiscard]] CountResult count_of(core::Result<std::uint64_t, os::Errno> result) noexcept {
     return std::move(result).map([](std::uint64_t count) noexcept { return static_cast<std::size_t>(count); });
@@ -65,14 +62,12 @@ constexpr int kTcpLevel = 6;
 
 }  // namespace
 
-UnitResult set_tcp_option_(int socket, TcpOption option, void const* value, std::uint32_t size) noexcept {
+UnitResult set_tcp_option_(os::OpenNumber socket, TcpOption option, void const* value, std::uint32_t size) noexcept {
     return set_option_(socket, kTcpLevel, name_of(option), value, size);
 }
 
-CountResult read_tcp_option_(int socket, TcpOption option, void* value, std::uint32_t capacity) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+CountResult read_tcp_option_(os::OpenNumber number, TcpOption option, void* value, std::uint32_t capacity) noexcept {
+    int const socket = number.raw();
     std::uint32_t length = capacity;
     return os::result_of_restarted([socket, option, value, &length] {
                return os::raw_syscall(os::Syscall::getsockopt, socket, kTcpLevel, name_of(option), value,
@@ -81,10 +76,8 @@ CountResult read_tcp_option_(int socket, TcpOption option, void* value, std::uin
         .map([&length](std::uint64_t) noexcept { return std::size_t{length}; });
 }
 
-UnitResult set_option_(int socket, int level, int name, void const* value, std::uint32_t size) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult set_option_(os::OpenNumber number, int level, int name, void const* value, std::uint32_t size) noexcept {
+    int const socket = number.raw();
     return os::unit_of(os::result_of_restarted([socket, level, name, value, size] {
         return os::raw_syscall(os::Syscall::setsockopt, socket, level, name, value, size);
     }));
@@ -95,10 +88,8 @@ core::Result<int, os::Errno> open_socket_(int domain, int type, int protocol) no
         .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
 }
 
-UnitResult shut_down_writes_(int socket) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult shut_down_writes_(os::OpenNumber number) noexcept {
+    int const socket = number.raw();
     return os::unit_of(os::raw_syscall(os::Syscall::shutdown, socket, shut_down_write_direction));
 }
 
@@ -109,36 +100,28 @@ core::Result<SocketPairNumbers, os::Errno> open_socket_pair_(int domain, int typ
         .map([&numbers](std::uint64_t) noexcept { return numbers; });
 }
 
-UnitResult bind_address_(int socket, void const* address, std::uint32_t size) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult bind_address_(os::OpenNumber number, void const* address, std::uint32_t size) noexcept {
+    int const socket = number.raw();
     return os::unit_of(os::result_of_restarted(
         [socket, address, size] { return os::raw_syscall(os::Syscall::bind, socket, address, size); }));
 }
 
-CountResult send_with_flags_(int socket, void const* first, std::size_t count, int flags) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+CountResult send_with_flags_(os::OpenNumber number, void const* first, std::size_t count, int flags) noexcept {
+    int const socket = number.raw();
     return count_of(os::result_of_restarted([socket, first, count, flags] {
         return os::raw_syscall(os::Syscall::sendto, socket, first, count, flags | send_no_signal_flag, 0, 0);
     }));
 }
 
-CountResult receive_with_flags_(int socket, void* first, std::size_t count, int flags) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+CountResult receive_with_flags_(os::OpenNumber number, void* first, std::size_t count, int flags) noexcept {
+    int const socket = number.raw();
     return count_of(os::result_of_restarted([socket, first, count, flags] {
         return os::raw_syscall(os::Syscall::recvfrom, socket, first, count, flags, 0, 0);
     }));
 }
 
-UnitResult set_hardware_timestamping_(int socket, core::TextView interface_name) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult set_hardware_timestamping_(os::OpenNumber number, core::TextView interface_name) noexcept {
+    int const socket = number.raw();
     if (interface_name.size() >= interface_name_capacity) {
         return core::err(os::Errno::enametoolong);
     }
@@ -160,11 +143,9 @@ UnitResult set_hardware_timestamping_(int socket, core::TextView interface_name)
     }));
 }
 
-core::Result<TimestampedCount, os::Errno> receive_with_timestamps_(int socket, void* first, std::size_t count,
-                                                                   int flags) noexcept {
-    if (is_closed(socket)) {
-        return core::err(os::Errno::ebadf);
-    }
+core::Result<TimestampedCount, os::Errno> receive_with_timestamps_(os::OpenNumber number, void* first,
+                                                                   std::size_t count, int flags) noexcept {
+    int const socket = number.raw();
     // 256 bytes hold the SCM_TIMESTAMPING message and the other messages
     // that a receive can carry.  A cut message gives ShortTimestampMessage.
     core::FixedArray<std::byte, 256> control{};

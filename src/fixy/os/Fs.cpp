@@ -37,9 +37,6 @@ namespace os = ::foundation::os;
 
 using UnitResult = core::Result<core::Unit, os::Errno>;
 
-// The descriptor of a closed handle, which gets EBADF with no system call.
-[[nodiscard]] constexpr bool is_closed(int descriptor) noexcept { return descriptor < 0; }
-
 // The end of a number that a door of this file opened: the close.
 struct CloseNumber final {
     static void end_(int descriptor) noexcept { close_descriptor_(descriptor); }
@@ -61,18 +58,14 @@ constexpr std::size_t kChunkBytes = 4096;
 
 }  // namespace
 
-UnitResult sync_data_(int descriptor) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult sync_data_(os::OpenNumber number) noexcept {
+    int const descriptor = number.raw();
     return os::unit_of(
         os::result_of_restarted([descriptor] { return os::raw_syscall(os::Syscall::fdatasync, descriptor); }));
 }
 
-UnitResult sync_all_(int descriptor) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult sync_all_(os::OpenNumber number) noexcept {
+    int const descriptor = number.raw();
     return os::unit_of(
         os::result_of_restarted([descriptor] { return os::raw_syscall(os::Syscall::fsync, descriptor); }));
 }
@@ -296,8 +289,12 @@ struct WalkStep {
         step = remove_or_open(level, core::detail::c_text_first_(name));
         return step.end == WalkEnd::removed ? os::Visit::proceed : os::Visit::stop;
     };
-    os::Errno const listed =
-        os::detail::list_open_directory_(level, os::detail::erase_visitor_(visit)).err().value_or(os::Errno{});
+    os::Errno const listed = os::OpenNumber::admit(level)
+                                 .and_then([&visit](os::OpenNumber number) noexcept {
+                                     return os::detail::list_open_directory_(number, os::detail::erase_visitor_(visit));
+                                 })
+                                 .err()
+                                 .value_or(os::Errno{});
     if (listed != os::Errno{}) return WalkStep{.end = WalkEnd::failed, .error = listed};
     return step;
 }
@@ -347,12 +344,10 @@ struct WalkStep {
 
 }  // namespace
 
-UnitResult remove_entries_below_(int directory) noexcept {
-    if (is_closed(directory)) {
-        return core::err(os::Errno::ebadf);
-    }
-    return open_again(directory).and_then(
-        [](int level) noexcept { return clear_and_close(ScopedNumber{CloseNumber{}, level}, 0); });
+UnitResult remove_entries_below_(os::OpenNumber directory) noexcept {
+    return open_again(directory.raw()).and_then([](int level) noexcept {
+        return clear_and_close(ScopedNumber{CloseNumber{}, level}, 0);
+    });
 }
 
 UnitResult remove_tree_beneath_(int directory, core::CText path) noexcept {
@@ -420,7 +415,7 @@ core::Result<bool, os::Errno> has_entry_at_(int directory, char const* path) noe
 
 // Complexity: one read for each chunk of the file, and one more read at its
 // end, and one copy of each byte into the text.
-core::Result<std::size_t, os::Errno> read_all_into_(int descriptor, core::Alloc allocation,
+core::Result<std::size_t, os::Errno> read_all_into_(os::OpenNumber descriptor, core::Alloc allocation,
                                                     core::GrowText& text) noexcept {
     char chunk[kChunkBytes]{};
     std::size_t total = 0;
@@ -451,10 +446,8 @@ core::Result<std::size_t, os::Errno> read_all_into_(int descriptor, core::Alloc 
     return total;
 }
 
-core::Result<std::size_t, os::Errno> read_full_(int descriptor, void* first, std::size_t count) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+core::Result<std::size_t, os::Errno> read_full_(os::OpenNumber number, void* first, std::size_t count) noexcept {
+    int const descriptor = number.raw();
     char* const bytes = static_cast<char*>(first);
     return read_full_steps_(count, [descriptor, bytes](std::size_t offset, std::size_t remaining) {
         return os::result_of(os::raw_syscall(os::Syscall::read, descriptor, bytes + offset, remaining));
@@ -484,11 +477,9 @@ template <class Step>
 
 }  // namespace
 
-UnitResult write_full_(int descriptor, void const* first, std::size_t count,
+UnitResult write_full_(os::OpenNumber number, void const* first, std::size_t count,
                        ::fixy::os::detail::PipeSignal signal) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+    int const descriptor = number.raw();
     char const* const bytes = static_cast<char const*>(first);
     return write_steps_under(signal, count, [descriptor, bytes](std::size_t offset, std::size_t remaining) {
         return os::result_of(os::raw_syscall(os::Syscall::write, descriptor, bytes + offset, remaining));
@@ -591,11 +582,9 @@ UnitResult take_rename_fault_() noexcept {
     return core::err(cell.failure);
 }
 
-UnitResult write_full_test_(int descriptor, void const* first, std::size_t count,
+UnitResult write_full_test_(os::OpenNumber number, void const* first, std::size_t count,
                             ::fixy::os::detail::PipeSignal signal) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+    int const descriptor = number.raw();
     char const* const bytes = static_cast<char const*>(first);
     // The loop is the loop of write_full_, with its block of SIGPIPE for a kind
     // that can raise it.  Its step is a copy, so the step of write_full_ for a
@@ -621,10 +610,8 @@ UnitResult write_full_test_(int descriptor, void const* first, std::size_t count
         });
 }
 
-core::Result<std::int64_t, os::Errno> file_size_(int descriptor) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+core::Result<std::int64_t, os::Errno> file_size_(os::OpenNumber number) noexcept {
+    int const descriptor = number.raw();
     ::stat status{};
     return os::result_of(os::raw_syscall(os::Syscall::fstat, descriptor, static_cast<void const*>(&status)))
         .map([&status](std::uint64_t) noexcept { return static_cast<std::int64_t>(status.st_size); });
@@ -633,11 +620,9 @@ core::Result<std::int64_t, os::Errno> file_size_(int descriptor) noexcept {
 // Each step reads at the offset of the call plus the bytes that the steps
 // before it read.  A sum past the largest signed offset of 64 bits gives
 // einval, as the kernel gives for such an offset.
-core::Result<std::size_t, os::Errno> read_full_at_(int descriptor, void* first, std::size_t count,
+core::Result<std::size_t, os::Errno> read_full_at_(os::OpenNumber number, void* first, std::size_t count,
                                                    std::int64_t offset) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+    int const descriptor = number.raw();
     if (offset < 0) {
         return core::err(os::Errno::einval);
     }
@@ -653,10 +638,8 @@ core::Result<std::size_t, os::Errno> read_full_at_(int descriptor, void* first, 
         });
 }
 
-UnitResult set_size_(int descriptor, std::int64_t length) noexcept {
-    if (is_closed(descriptor)) {
-        return core::err(os::Errno::ebadf);
-    }
+UnitResult set_size_(os::OpenNumber number, std::int64_t length) noexcept {
+    int const descriptor = number.raw();
     return os::unit_of(os::result_of_restarted(
         [descriptor, length] { return os::raw_syscall(os::Syscall::ftruncate, descriptor, length); }));
 }

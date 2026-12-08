@@ -230,20 +230,22 @@ namespace detail {
 // The file calls of the door file src/fixy/os/Fs.cpp.  Each call takes a
 // descriptor or a path that a zero ends, and it gives the error of the
 // kernel in its Result.  A call that a signal interrupts starts again, and
-// each other error returns.  A descriptor below zero, the descriptor of a
-// closed handle, gives EBADF and makes no system call.  The directory is the
+// each other error returns.  A descriptor is an open number (the open number
+// of foundation/os/Errno.h): the door of a call reads the number of its borrow
+// one time (HandleDoor::number_of of fixy/os/Handle.h), and the borrow of a
+// closed handle gives EBADF there with no system call.  The directory is the
 // descriptor of a directory, and a call reads path relative to it, or
 // relative to the current directory for kAtCurrentDirectory.
 
 // Flushes the data of descriptor, with the metadata that a read of the data
 // needs (fdatasync).
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync_data_(int descriptor) noexcept;
+sync_data_(::foundation::os::OpenNumber descriptor) noexcept;
 
 // Flushes the data and all the metadata of descriptor (fsync).  On a
 // descriptor of a directory, the flush writes the entries of the directory.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync_all_(int descriptor) noexcept;
+sync_all_(::foundation::os::OpenNumber descriptor) noexcept;
 
 // Renames from to to under directory, and replaces a file at to (renameat).
 // The kernel reads an absolute path and a ".." part with no limit, so only
@@ -405,12 +407,13 @@ has_entry_beneath_(int directory, ::foundation::core::CText path) noexcept;
 // bytes, efbig when they do not fit below the maximum of text, or enomem when
 // the host gives no storage for a growth of text (GrowText::try_append).
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_all_into_(int descriptor, ::foundation::core::Alloc allocation, ::foundation::core::GrowText& text) noexcept;
+read_all_into_(::foundation::os::OpenNumber descriptor, ::foundation::core::Alloc allocation,
+               ::foundation::core::GrowText& text) noexcept;
 
 // Reads into the count bytes at first until they are full or the file ends,
 // and gives the count of the bytes that it read (read_full_steps_).
-[[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno> read_full_(int descriptor, void* first,
-                                                                                          std::size_t count) noexcept;
+[[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
+read_full_(::foundation::os::OpenNumber descriptor, void* first, std::size_t count) noexcept;
 
 // Writes the count bytes at first (write_full_steps_).  For a descriptor whose
 // write can_raise SIGPIPE, the signal is blocked for the call: a write to a
@@ -418,13 +421,15 @@ read_all_into_(int descriptor, ::foundation::core::Alloc allocation, ::foundatio
 // signal of foundation/os/PipeSignal.h).  For a descriptor whose write
 // raises_none, the door makes the writes alone.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_(int descriptor, void const* first, std::size_t count, ::fixy::os::detail::PipeSignal signal) noexcept;
+write_full_(::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
+            ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // Writes the count bytes at first as write_full_ does, under the write fault
 // of the calling thread when the thread holds one (the write fault of a test).
 // Only the write of write_full for a context of the test source calls it.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_test_(int descriptor, void const* first, std::size_t count, ::fixy::os::detail::PipeSignal signal) noexcept;
+write_full_test_(::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
+                 ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // Gives the error of the rename fault of the calling thread when the fault is
 // due, and spends the fault, or gives Unit (the rename fault of a test).  Only
@@ -503,20 +508,21 @@ write_full_steps_(std::size_t count, Step step) noexcept {
 }
 
 // The size in bytes of the file of descriptor (fstat).
-[[nodiscard]] ::foundation::core::Result<std::int64_t, ::foundation::os::Errno> file_size_(int descriptor) noexcept;
+[[nodiscard]] ::foundation::core::Result<std::int64_t, ::foundation::os::Errno>
+file_size_(::foundation::os::OpenNumber descriptor) noexcept;
 
 // Reads into the count bytes at first from the byte offset of the file of
 // descriptor, until they are full or the file ends, and gives the count of the
 // bytes that it read (pread64 in the loop of read_full_steps_).  The read does
 // not move the offset of the descriptor.  A negative offset gives einval.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_full_at_(int descriptor, void* first, std::size_t count, std::int64_t offset) noexcept;
+read_full_at_(::foundation::os::OpenNumber descriptor, void* first, std::size_t count, std::int64_t offset) noexcept;
 
 // Sets the size of the file of descriptor to length bytes (ftruncate).  The
 // file loses each byte at length or after it, and a file shorter than length
 // gets zero bytes up to it.  A negative length gives einval.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_size_(int descriptor, std::int64_t length) noexcept;
+set_size_(::foundation::os::OpenNumber descriptor, std::int64_t length) noexcept;
 
 // Makes sealed memory of length bytes, which are zero, and gives its
 // descriptor (the sealed memory).  A length that is not above zero gives
@@ -537,7 +543,7 @@ namespace detail {
 // removal).  The walk lists a new open of directory, so the offset of
 // directory does not move.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-remove_entries_below_(int directory) noexcept;
+remove_entries_below_(::foundation::os::OpenNumber directory) noexcept;
 
 // Removes the entry path beneath directory, and first each entry below it when
 // it is a directory (the tree removal).  A path whose final name is the
@@ -984,7 +990,7 @@ template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDescriptorSync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync(Ctx const&, FileRef<Rights> file) noexcept {
-    int const descriptor = ::fixy::os::detail::HandleDoor::descriptor_of(file);
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
     return std::is_same_v<SyncOp, sync_op::Fdatasync> ? detail::sync_data_(descriptor) : detail::sync_all_(descriptor);
 }
 
@@ -996,7 +1002,8 @@ template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDirectorySync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync(Ctx const&, DirectoryRef<Rights> dir) noexcept {
-    return detail::sync_all_(::fixy::os::detail::HandleDoor::descriptor_of(dir));
+    CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
+    return detail::sync_all_(directory);
 }
 
 // Rename uses renameat, where the last writer wins.  RenameAt2NoReplace
@@ -1298,10 +1305,7 @@ template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::remove>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 remove_entries_below(Ctx const&, DirectoryRef<Rights> dir) noexcept {
-    int const directory = ::fixy::os::detail::HandleDoor::descriptor_of(dir);
-    if (directory < 0) {
-        return ::foundation::core::err(::foundation::os::Errno::ebadf);
-    }
+    CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
     return detail::remove_entries_below_(directory);
 }
 
@@ -1517,7 +1521,10 @@ private:
     void remove_() noexcept {
         if (!directory_.is_open()) return;
         static_cast<void>(
-            detail::remove_entries_below_(::fixy::os::detail::HandleDoor::owned_descriptor_of(directory_)));
+            ::foundation::os::OpenNumber::admit(::fixy::os::detail::HandleDoor::owned_descriptor_of(directory_))
+                .and_then([](::foundation::os::OpenNumber directory) noexcept {
+                    return detail::remove_entries_below_(directory);
+                }));
         directory_ = DirectoryHandle{};
         static_cast<void>(detail::remove_empty_directory_beneath_(
             ::fixy::os::detail::HandleDoor::owned_descriptor_of(parent_), name_.c_text()));
@@ -1711,8 +1718,9 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
                    });
         return ::foundation::os::Visit::proceed;
     };
+    CRUCIBLE_TRY(number, ::foundation::os::OpenNumber::admit(listed));
     CRUCIBLE_TRY(
-        _, ::foundation::os::detail::list_open_directory_(listed, ::foundation::os::detail::erase_visitor_(visit)));
+        _, ::foundation::os::detail::list_open_directory_(number, ::foundation::os::detail::erase_visitor_(visit)));
     return report;
 }
 
@@ -1734,9 +1742,8 @@ template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
 file_size(Ctx const&, FileRef<Rights> file) noexcept {
-    return detail::file_size_(::fixy::os::detail::HandleDoor::descriptor_of(file)).map([](std::int64_t bytes) noexcept {
-        return FileOffset{bytes};
-    });
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
+    return detail::file_size_(descriptor).map([](std::int64_t bytes) noexcept { return FileOffset{bytes}; });
 }
 
 // Reads into the run of a frame from the byte offset of the file, until the
@@ -1752,9 +1759,9 @@ template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::siz
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 read_full_at(Ctx const&, FileRef<Rights> file, ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer,
              FileOffset offset) noexcept {
-    return detail::read_full_at_(::fixy::os::detail::HandleDoor::descriptor_of(file),
-                                 first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(),
-                                 offset.raw());
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
+    return detail::read_full_at_(descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
+                                 buffer.size(), offset.raw());
 }
 
 // Sets the size of the file to length bytes: the file loses each byte at
@@ -1765,7 +1772,8 @@ template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_file_size(Ctx const&, FileRef<Rights> file, FileOffset length) noexcept {
-    return detail::set_size_(::fixy::os::detail::HandleDoor::descriptor_of(file), length.raw());
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
+    return detail::set_size_(descriptor, length.raw());
 }
 
 // A read and a write take the borrow of a handle of each kind that holds the
@@ -1777,8 +1785,9 @@ template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Bra
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 read_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle,
           ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer) noexcept {
-    return detail::read_full_(::fixy::os::detail::HandleDoor::descriptor_of(handle),
-                              first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size());
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(handle));
+    return detail::read_full_(descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
+                              buffer.size());
 }
 
 namespace detail {
@@ -1791,7 +1800,7 @@ namespace detail {
 // of the fault, and a regular file gets no block of the signal.
 template <class Ctx, class Kind>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_of_(int descriptor, void const* first, std::size_t count) noexcept {
+write_full_of_(::foundation::os::OpenNumber descriptor, void const* first, std::size_t count) noexcept {
     constexpr ::fixy::os::detail::PipeSignal signal = ::fixy::os::detail::pipe_signal_of_(^^Kind);
     if constexpr (CtxHasTestSource<Ctx>) {
         return write_full_test_(descriptor, first, count, signal);
@@ -1807,8 +1816,8 @@ template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle,
            ::foundation::core::View<std::byte const> buffer) noexcept {
-    return detail::write_full_of_<Ctx, Kind>(::fixy::os::detail::HandleDoor::descriptor_of(handle),
-                                             first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(handle));
+    return detail::write_full_of_<Ctx, Kind>(descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
                                              buffer.size());
 }
 
@@ -1816,8 +1825,8 @@ template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle, ::foundation::core::TextView text) noexcept {
-    return detail::write_full_of_<Ctx, Kind>(::fixy::os::detail::HandleDoor::descriptor_of(handle),
-                                             ::foundation::core::detail::text_first_(text), text.size());
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(handle));
+    return detail::write_full_of_<Ctx, Kind>(descriptor, ::foundation::core::detail::text_first_(text), text.size());
 }
 
 // Write fault of a test
@@ -1968,9 +1977,11 @@ template <class Marker, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 read_whole_at(Ctx const& ctx, Marker allocation, DirectoryRef<Rights> dir, ::foundation::core::CText path,
               ::foundation::core::GrowText& text) noexcept {
     return mint_file_at<read_only>(ctx, dir, path)
-        .and_then([allocation, &text](Linear<FileOf<read_only>> opened) noexcept {
+        .and_then([allocation, &text](Linear<FileOf<read_only>> opened) noexcept
+                      -> ::foundation::core::Result<std::size_t, ::foundation::os::Errno> {
             FileOf<read_only> const file = std::move(opened).consume();
-            return detail::read_all_into_(::fixy::os::detail::HandleDoor::owned_descriptor_of(file), allocation, text);
+            CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file.ref()));
+            return detail::read_all_into_(descriptor, allocation, text);
         });
 }
 

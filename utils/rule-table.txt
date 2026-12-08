@@ -669,6 +669,9 @@ witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx
 witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx_mint::init_key | foundation::effects::detail::ctx_mint::init_key{}
 witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx_mint::test_key | foundation::effects::detail::ctx_mint::test_key{}
 witness <foundation/effects/Ctx.h> private | foundation::effects::detail::ctx_mint::fg_key | foundation::effects::detail::ctx_mint::fg_key{}
+# An open number is a descriptor that is not negative.  Its constructor is
+# private, and admit, which refuses a negative int, is the one door.
+witness <foundation/os/Errno.h> private | foundation::os::OpenNumber | foundation::os::OpenNumber{forge::rvalue<int>()}
 witness <foundation/os/GuardedRegion.h> private | foundation::os::GuardedRegion | foundation::os::GuardedRegion{forge::rvalue<char*>(), forge::rvalue<std::size_t>()}
 witness <foundation/os/SpinHint.h> private | foundation::os::OfferedSpinArm | foundation::os::OfferedSpinArm{forge::rvalue<foundation::os::SpinArm>()}
 witness <foundation/os/PageSource.h> private | foundation::os::Reservation | foundation::os::Reservation{forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::os::ReserveAlignment>()}

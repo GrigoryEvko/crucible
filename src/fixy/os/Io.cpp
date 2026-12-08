@@ -171,12 +171,14 @@ void RingMaps::unmap_() noexcept {
 
 namespace detail {
 
-core::Result<std::size_t, os::Errno> send_file_(int destination, int source, std::int64_t source_offset,
-                                                std::size_t length, ::fixy::os::detail::PipeSignal signal) noexcept {
-    std::int64_t offset = source_offset;
+core::Result<std::size_t, os::Errno> send_file_(DestinationNumberOf destination, SourceNumberOf source,
+                                                SourceOffsetOf source_offset, std::size_t length,
+                                                ::fixy::os::detail::PipeSignal signal) noexcept {
+    int const to = destination.value().raw();
+    int const from = source.value().raw();
+    std::int64_t offset = source_offset.value().raw();
     auto const step = [&](std::size_t rest) -> Step {
-        return os::result_of(
-            os::raw_syscall(os::Syscall::sendfile, destination, source, static_cast<void const*>(&offset), rest));
+        return os::result_of(os::raw_syscall(os::Syscall::sendfile, to, from, static_cast<void const*>(&offset), rest));
     };
     if (signal == ::fixy::os::detail::PipeSignal::raises_none) {
         return transfer(length, step);
@@ -192,13 +194,17 @@ core::Result<std::size_t, os::Errno> send_file_(int destination, int source, std
     return moved;
 }
 
-core::Result<std::size_t, os::Errno> copy_file_range_(int source, std::int64_t source_offset, int destination,
-                                                      std::int64_t destination_offset, std::size_t length) noexcept {
-    std::int64_t in_offset = source_offset;
-    std::int64_t out_offset = destination_offset;
+core::Result<std::size_t, os::Errno> copy_file_range_(SourceNumberOf source, SourceOffsetOf source_offset,
+                                                      DestinationNumberOf destination,
+                                                      DestinationOffsetOf destination_offset,
+                                                      std::size_t length) noexcept {
+    int const from = source.value().raw();
+    int const to = destination.value().raw();
+    std::int64_t in_offset = source_offset.value().raw();
+    std::int64_t out_offset = destination_offset.value().raw();
     return transfer(length, [&](std::size_t rest) -> Step {
-        return os::result_of(os::raw_syscall(os::Syscall::copy_file_range, source, static_cast<void const*>(&in_offset),
-                                             destination, static_cast<void const*>(&out_offset), rest, 0));
+        return os::result_of(os::raw_syscall(os::Syscall::copy_file_range, from, static_cast<void const*>(&in_offset),
+                                             to, static_cast<void const*>(&out_offset), rest, 0));
     });
 }
 

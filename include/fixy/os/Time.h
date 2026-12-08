@@ -182,16 +182,14 @@ read_clock_nanos(ClockId clock) noexcept {
 }
 
 // Reads the PTP hardware clock behind the /dev/ptpN file that descriptor names,
-// as read_clock_nanos does.  A descriptor below zero, the descriptor of a
-// reader that a move emptied, gives ebadf and reads no clock.  Its clock id
-// names no PTP clock: the id of descriptor -1 is CLOCK_THREAD_CPUTIME_ID.
-// PtpClockReader::read is its caller.
+// as read_clock_nanos does.  The number is open (the open number of
+// foundation/os/Errno.h).  The clock id of descriptor -1 is
+// CLOCK_THREAD_CPUTIME_ID and names no PTP clock, so PtpClockReader::read, its
+// caller, admits the number of its device first, and a reader that a move
+// emptied gives ebadf and reads no clock.
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-read_ptp_clock_nanos(int descriptor) noexcept {
-    if (descriptor < 0) [[unlikely]] {
-        return ::foundation::core::err(::foundation::os::Errno::ebadf);
-    }
-    return read_clock_nanos(ptp_clockid_from_fd(descriptor));
+read_ptp_clock_nanos(::foundation::os::OpenNumber descriptor) noexcept {
+    return read_clock_nanos(ptp_clockid_from_fd(descriptor.raw()));
 }
 
 }  // namespace detail
@@ -533,10 +531,11 @@ struct PtpClockReader final {
     // does.
     [[nodiscard]] ::foundation::core::Result<result_type, ::foundation::os::Errno>
     read(eff::cap::Nondet) const noexcept {
-        return detail::read_ptp_clock_nanos(::fixy::os::detail::HandleDoor::owned_descriptor_of(device_))
-            .map([](std::uint64_t nanos) noexcept {
-                return detail::clock_stamp_access::stamp<ClockSource_v::PtpHwClock>(nanos);
-            });
+        CRUCIBLE_TRY(device,
+                     ::foundation::os::OpenNumber::admit(::fixy::os::detail::HandleDoor::owned_descriptor_of(device_)));
+        return detail::read_ptp_clock_nanos(device).map([](std::uint64_t nanos) noexcept {
+            return detail::clock_stamp_access::stamp<ClockSource_v::PtpHwClock>(nanos);
+        });
     }
 
     // The capabilities of the clock, as PTP_CLOCK_GETCAPS2 reports them, or

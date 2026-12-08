@@ -36,11 +36,9 @@ core::Result<int, os::Errno> open_event_(EventAttributes const& attributes, std:
         .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
 }
 
-core::Result<std::uint64_t, os::Errno> read_count_(int descriptor) noexcept {
+core::Result<std::uint64_t, os::Errno> read_count_(os::OpenNumber number) noexcept {
     using Count = core::Result<std::uint64_t, os::Errno>;
-    if (descriptor < 0) {
-        return core::err(os::Errno::ebadf);
-    }
+    int const descriptor = number.raw();
     std::uint64_t count = 0;
     // The kernel writes the whole word or gives an error, so a shorter read
     // is no count.

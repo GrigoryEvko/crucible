@@ -56,7 +56,7 @@ struct EntryVisit {
 // The door of the listing of the open directory DESCRIPTOR (Directory.cpp).
 // It gives each entry from the offset of the descriptor to the end of the
 // directory, and it keeps the descriptor open.
-[[nodiscard]] core::Result<core::Unit, Errno> list_open_directory_(int descriptor, EntryVisit visit) noexcept;
+[[nodiscard]] core::Result<core::Unit, Errno> list_open_directory_(OpenNumber descriptor, EntryVisit visit) noexcept;
 
 // The EntryVisit of the visitor visit of a caller.  The EntryVisit holds the
 // address of visit, so it is valid while visit lives.

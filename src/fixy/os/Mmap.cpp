@@ -29,7 +29,8 @@ using Copied = core::Result<core::Unit, os::Errno>;
 // Reads length bytes from offset of the file of descriptor into the memory at
 // address.  A file that ends before the range gives enxio.
 [[nodiscard]] Copied read_range(void* address, std::size_t length, int descriptor, std::int64_t offset) noexcept {
-    return ::fixy::fs::detail::read_full_at_(descriptor, address, length, offset)
+    CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
+    return ::fixy::fs::detail::read_full_at_(number, address, length, offset)
         .and_then([length](std::size_t read) noexcept -> Copied {
             if (read != length) return core::err(os::Errno::enxio);
             return core::Unit{};
@@ -102,7 +103,8 @@ core::Result<void*, os::Errno> map_region_(std::size_t length, int protection, i
 
 core::Result<void*, os::Errno> map_sealed_region_(std::size_t length, int protection, int flags, int descriptor,
                                                   std::int64_t offset) noexcept {
-    CRUCIBLE_TRY(size, ::fixy::fs::detail::file_size_(descriptor));
+    CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
+    CRUCIBLE_TRY(size, ::fixy::fs::detail::file_size_(number));
     // The compares take no sum, so no length overflows.
     bool const is_inside = offset >= 0 && offset <= size && length <= static_cast<std::uint64_t>(size - offset);
     if (!is_inside) {

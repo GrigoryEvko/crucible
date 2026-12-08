@@ -164,7 +164,8 @@ struct EventAttributes final {
 
 // The count of the event of descriptor: the one word of a read with no read
 // format.  A call of the door file.
-[[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> read_count_(int descriptor) noexcept;
+[[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
+read_count_(::foundation::os::OpenNumber descriptor) noexcept;
 
 }  // namespace detail
 
@@ -263,7 +264,8 @@ template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 read_count(Ctx const&, PerfEventRef<Rights> counter) noexcept {
-    return detail::read_count_(::fixy::os::detail::HandleDoor::descriptor_of(counter));
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(counter));
+    return detail::read_count_(descriptor);
 }
 
 }  // namespace fixy::perf
