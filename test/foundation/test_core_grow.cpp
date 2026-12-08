@@ -174,6 +174,35 @@ void test_text_appends_itself() {
     CRUCIBLE_TEST_ASSERT(kTest, other.size() == std::size_t{2} << 12);
 }
 
+// The append of a second text copies its characters with no frame of it.  The
+// source can be the text itself: each doubling grows the storage, so each turn
+// after the first storage is full reads the old storage in the growth.  An
+// append past the maximum changes nothing.
+void test_text_appends_a_text() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    GrowText source = mint_grow_text(16);
+    source.append(alloc, "ab").expect("the text is below its maximum");
+    GrowText text = mint_grow_text(1 << 20);
+    text.append(alloc, source).expect("the text is below its maximum");
+    for (int turn = 0; turn < 12; ++turn) {
+        text.append(alloc, text).expect("the text is below its maximum");
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, text.size() == std::size_t{2} << 12);
+    std::size_t const in_order = text.with_view([](TextView characters) noexcept {
+        std::size_t position = 0;
+        for (char const character : characters) {
+            if (character != (position % 2 == 0 ? 'a' : 'b')) break;
+            ++position;
+        }
+        return position;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, in_order == std::size_t{2} << 12);
+    GrowText full = mint_grow_text(3);
+    full.append(alloc, "abc").expect("the text is below its maximum");
+    CRUCIBLE_TEST_ASSERT(kTest, full.append(alloc, source).is_err() && holds(full, TextView{"abc"}));
+    CRUCIBLE_TEST_ASSERT(kTest, holds(source, TextView{"ab"}));
+}
+
 // The frame door gives its body the characters, and gives the result of the
 // body.  After a frame, the text appends again.
 void test_frame_door() {
@@ -331,6 +360,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_try_append();
     test_try_append_refused_growth(kTest);
     test_text_appends_itself();
+    test_text_appends_a_text();
     test_frame_door();
     test_freeze();
     test_agrees_with_a_model(plan);

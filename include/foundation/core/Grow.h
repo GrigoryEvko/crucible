@@ -18,8 +18,9 @@
 //
 // Operations of a GrowText
 //   append(alloc, text)    puts the characters of a TextView, of a
-//                       View<char const> or one character after the last one,
-//                       and gives Unit, or Full<char> when they do not fit
+//                       View<char const>, of a second GrowText or one
+//                       character after the last one, and gives Unit, or
+//                       Full<char> when they do not fit
 //                       below the maximum.  A refused append changes nothing
 //   try_append(alloc, text)
 //                       puts the characters of a TextView or of a
@@ -419,6 +420,16 @@ public:
         requires AllocationCapability<Marker>
     [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, View<char const> characters) & noexcept {
         return put_(first_of_(detail::BaseLayerRead{}, characters), characters.size());
+    }
+
+    // Puts the characters of a second text after the last one, as the append
+    // of a TextView does, with no frame of the source.  The source can be this
+    // text: put_ copies the characters before a growth gives the old storage
+    // back.  So an arm of a frame of one text needs no write of a second text.
+    template <class Marker>
+        requires AllocationCapability<Marker>
+    [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, GrowText const& source) & noexcept {
+        return put_(source.state_.first, source.state_.size);
     }
 
     // The try append: puts the characters of a text or of a View after the

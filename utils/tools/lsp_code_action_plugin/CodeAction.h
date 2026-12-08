@@ -206,9 +206,13 @@ inline void append_json_string(::foundation::core::Alloc allocation, ::fixy::Gro
 }
 
 // Puts the JSON string of a field after the last character of out.
+// The field goes into a frozen copy first, so no frame of a text writes out.
 inline void append_json_field(::foundation::core::Alloc allocation, ::fixy::GrowText& out,
                               ::fixy::GrowText const& field) noexcept {
-    field.with_view([&](::fixy::TextView text) noexcept { append_json_string(allocation, out, text); });
+    ::fixy::GrowText copy = ::fixy::mint_grow_text(field.size());
+    copy.append(allocation, field).expect("the copy has the size of the field");
+    ::fixy::HeapText const frozen = ::fixy::freeze(std::move(copy));
+    append_json_string(allocation, out, frozen.view());
 }
 
 // Puts the title of the action after the last character of out: the
@@ -219,10 +223,13 @@ inline void append_title(::foundation::core::Alloc allocation, ::fixy::GrowText&
     constexpr std::size_t max_title_payload = 96;
     ::fixy::GrowText const& source = d.suggestion.size() == 0 ? d.error_code : d.suggestion;
     append_text(allocation, out, ::fixy::TextView{"Crucible: "});
-    source.with_view([&](::fixy::TextView text) noexcept {
-        std::size_t const count = ::fixy::min(text.size(), max_title_payload);
-        append_text(allocation, out, text.window(0, count).expect("the payload is a window of the source"));
-    });
+    // The source goes into a frozen copy first, so no frame of a text writes out.
+    ::fixy::GrowText copy = ::fixy::mint_grow_text(source.size());
+    copy.append(allocation, source).expect("the copy has the size of the source");
+    ::fixy::HeapText const frozen = ::fixy::freeze(std::move(copy));
+    ::fixy::TextView const text = frozen.view();
+    std::size_t const count = ::fixy::min(text.size(), max_title_payload);
+    append_text(allocation, out, text.window(0, count).expect("the payload is a window of the source"));
 }
 
 }  // namespace detail

@@ -51,14 +51,12 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
     // so it crosses the trust boundary here and is declared external until
     // the store's own sanitizer promotes it.  A root that does not open gives
     // no store, and the report tells the operator the reason.
-    // The frame of the configured path only copies the path into an owned
-    // text, and the store opens after the frame.  So the body writes no member
-    // of the Vigil, and no borrow of its frame reaches the Vigil.
+    // The configured path goes into an owned text with no frame, and the store
+    // opens after the copy.
     if (cfg_.cipher_path.size() != 0) {
         ::fixy::GrowText path_copy = ::fixy::mint_grow_text(Config::CIPHER_PATH_MAX);
-        cfg_.cipher_path.with_view([&path_copy, alloc = startup.cap().alloc](::fixy::TextView path) noexcept {
-            path_copy.append(alloc, path).expect("the copy of the path has the bound of the path");
-        });
+        path_copy.append(startup.cap().alloc, cfg_.cipher_path)
+            .expect("the copy of the path has the bound of the path");
         ::fixy::HeapText const path_text = ::fixy::freeze(std::move(path_copy));
         ::fixy::TextView const path = path_text.view();
         Cipher::open(startup, startup.cap().alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path))
