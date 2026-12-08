@@ -7011,6 +7011,12 @@ crucible_test_reads_emulator(test_os_time)
 fixy_neg_compile_test(neg_os_args_of_a_count_and_an_array
   "too many arguments to function .fixy::os::Args fixy::os::args\\(\\)."
   "error: too many arguments")
+# A wait on a word takes an arm that the core offers, which only the record
+# of the start-up hook makes.  The witness row of OfferedSpinArm holds its
+# private constructor.
+fixy_neg_compile_test(neg_os_wait_for_change_of_a_plain_arm
+  "could not convert .foundation::os::SpinArm::umwait. from .foundation::os::SpinArm. to .foundation::os::OfferedSpinArm."
+  "error: could not convert")
 fixy_neg_compile_test(neg_os_clock_reader_foreground_ctx
   "no matching function for call to .mint_clock_reader<foundation::algebra::lattices::ClockSource::Monotonic>\\(const \\{anonymous\\}::ForegroundCtx&\\)"
   "required for the satisfaction of .CtxFitsMonotonicClock<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]"

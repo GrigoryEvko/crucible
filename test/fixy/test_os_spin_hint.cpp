@@ -67,13 +67,13 @@ void test_the_process_chooses_arms_of_the_core() {
 #endif
     os::SpinChoice const choice = os::spin_choice_of_process();
     CRUCIBLE_FATAL_INVARIANT(arms.has(choice.plain) && os::is_plain_arm(choice.plain));
-    CRUCIBLE_FATAL_INVARIANT(arms.has(choice.word));
+    CRUCIBLE_FATAL_INVARIANT(arms.has(choice.word.arm()));
 }
 
 // A word that does not hold the expected value ends the wait at once, also
 // with a deadline that passed.  A word that holds it and a deadline that
 // passed end the wait after one read.
-void test_a_wait_ends_at_once(SpinArm arm) {
+void test_a_wait_ends_at_once(os::OfferedSpinArm arm) {
     core::Atomic<std::uint32_t> const word{7};
     CRUCIBLE_FATAL_INVARIANT(os::wait_for_change(word, 3, 0, arm) == SpinEnd::changed);
     CRUCIBLE_FATAL_INVARIANT(os::wait_for_change(word, 3, os::read_spin_counter() + kLongWaitTicks, arm)
@@ -83,7 +83,7 @@ void test_a_wait_ends_at_once(SpinArm arm) {
 
 // A word that holds the expected value ends the wait at a deadline that is
 // some ticks after now.
-void test_a_deadline_ends_the_wait(SpinArm arm) {
+void test_a_deadline_ends_the_wait(os::OfferedSpinArm arm) {
     core::Atomic<std::uint32_t> const word{7};
     constexpr std::uint64_t kShortWaitTicks = 100000;
     std::uint64_t const deadline = os::read_spin_counter() + kShortWaitTicks;
@@ -94,7 +94,7 @@ void test_a_deadline_ends_the_wait(SpinArm arm) {
 // A store of a different thread ends the wait, and the waiter reads the value
 // of the store.  The writer stores after it sees that the waiter is about to
 // wait, so most stores come during the wait.
-void test_a_store_ends_the_wait(SpinArm arm) {
+void test_a_store_ends_the_wait(os::OfferedSpinArm arm) {
     BlockCtx const ctx{eff::testing::bg()};
     constexpr std::uint32_t kRounds = 200;
     core::Atomic<std::uint32_t> word{0};
@@ -125,10 +125,15 @@ void test_a_store_ends_the_wait(SpinArm arm) {
 // The tests of one arm, when the core has it.  The core of a run has only
 // some of the arms, so each run tests the arms of its own core.
 void test_the_arm_when_the_core_has_it(SpinArm arm) {
-    if (!os::spin_arms_of_core().has(arm)) return;
-    test_a_wait_ends_at_once(arm);
-    test_a_deadline_ends_the_wait(arm);
-    test_a_store_ends_the_wait(arm);
+    CRUCIBLE_FATAL_INVARIANT(os::offered_spin_arm(arm).is_some() == os::spin_arms_of_core().has(arm));
+    os::offered_spin_arm(arm).match(
+        [arm](os::OfferedSpinArm offered) noexcept {
+            CRUCIBLE_FATAL_INVARIANT(offered.arm() == arm);
+            test_a_wait_ends_at_once(offered);
+            test_a_deadline_ends_the_wait(offered);
+            test_a_store_ends_the_wait(offered);
+        },
+        [] noexcept {});
 }
 
 }  // namespace

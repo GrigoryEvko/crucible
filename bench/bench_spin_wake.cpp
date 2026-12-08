@@ -219,7 +219,7 @@ struct SpinWhileEqualWait final {
 
 // One arm of the spin-hint door, with a deadline that no round reaches.
 struct ArmWait final {
-    os::SpinArm arm = os::SpinArm::pause;
+    os::OfferedSpinArm arm = os::spin_choice_of_process().word;
 
     [[gnu::noinline, gnu::aligned(64)]] void wait(Line const& line, Round round) const noexcept {
         static_cast<void>(os::wait_for_change(line.word, round.raw() - 1U, os::read_spin_counter() + kFarTicks, arm));
@@ -630,7 +630,8 @@ int main() {
     os::SpinArmSet const arms = os::spin_arms_of_core();
     for (os::SpinArm const arm : kEachArm) {
         if (!arms.has(arm)) continue;
-        RowMedians const of_arm = report_wake_row(ctx, row_cores, name_of(arm), ArmWait{.arm = arm}, NoNotify{});
+        os::OfferedSpinArm const offered = os::offered_spin_arm(arm).expect("the core has the arm");
+        RowMedians const of_arm = report_wake_row(ctx, row_cores, name_of(arm), ArmWait{.arm = offered}, NoNotify{});
         print_ratio(RowPair{.row = of_arm, .reference = plain});
     }
     // Park.
@@ -657,7 +658,9 @@ int main() {
     print_writer_row("writer, no reader", WriterPair{.measured = alone, .alone = alone});
     for (os::SpinArm const arm : kEachArm) {
         if (!arms.has(arm)) continue;
-        bench::Report const with_reader = measure_writer(ctx, row_cores, ReaderPresence::waiting, ArmWait{.arm = arm});
+        os::OfferedSpinArm const offered = os::offered_spin_arm(arm).expect("the core has the arm");
+        bench::Report const with_reader =
+            measure_writer(ctx, row_cores, ReaderPresence::waiting, ArmWait{.arm = offered});
         print_writer_row(name_of(arm), WriterPair{.measured = with_reader, .alone = alone});
     }
     return 0;

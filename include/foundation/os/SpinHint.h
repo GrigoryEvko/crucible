@@ -58,6 +58,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 
 #include <cstdint>
 
@@ -138,10 +139,48 @@ inline constexpr std::uint64_t kHwcap2Wfxt = std::uint64_t{1} << 31;
     return arms;
 }
 
-// The choice of the process (the choice).  plain is a plain arm.
+namespace detail {
+
+// The door of the record of the start-up hook to an arm that the core
+// offers.  src/foundation/os/SpinHint.cpp defines it.
+struct SpinRecordDoor;
+
+}  // namespace detail
+
+// An arm that the core of the host offers: an arm of the set that the
+// start-up hook read (the choice).  Only offered_spin_arm and the choice of
+// the process make one, from that set, so wait_for_change runs no check of
+// its arm.  Each copy is user-provided, so no copy of bytes builds one.
+class OfferedSpinArm {
+public:
+    constexpr OfferedSpinArm(OfferedSpinArm const& other) noexcept : arm_{other.arm_} {}
+    constexpr OfferedSpinArm& operator=(OfferedSpinArm const& other) noexcept {
+        arm_ = other.arm_;
+        return *this;
+    }
+    ~OfferedSpinArm() = default;
+
+    [[nodiscard]] constexpr SpinArm arm() const noexcept { return arm_; }
+
+private:
+    friend struct detail::SpinRecordDoor;
+
+    constexpr explicit OfferedSpinArm(SpinArm arm) noexcept : arm_{arm} {}
+
+    SpinArm arm_ = SpinArm::pause;
+};
+
+// The arm when the core offers it, or no value.  The set of the core comes
+// from the features of the core, outside data that the start-up hook read
+// one time, so this door is the one check of an arm.  Complexity: one read
+// of the record.
+[[nodiscard]] core::Option<OfferedSpinArm> offered_spin_arm(SpinArm arm) noexcept;
+
+// The choice of the process (the choice).  plain is a plain arm, and word is
+// an arm of the core for a wait on a word.
 struct SpinChoice {
     SpinArm plain = SpinArm::pause;
-    SpinArm word = SpinArm::pause;
+    OfferedSpinArm word;
 };
 
 // The arms of the core, as the start-up hook read them.
@@ -200,9 +239,10 @@ enum class SpinEnd : std::uint8_t {
 // until the counter is at DEADLINE or past it.  The word is read with
 // acquire order before each step, so the first read of a changed value ends
 // the wait.  A deadline that passed ends the wait after one read.  ARM is an
-// arm of the core.  Complexity: one read of the word for each step of the
-// arm, and the steps take the time to the deadline at most.
+// arm that the core offers, which its type proves.  Complexity: one read of
+// the word for each step of the arm, and the steps take the time to the
+// deadline at most.
 [[nodiscard]] SpinEnd wait_for_change(core::Atomic<std::uint32_t> const& word, std::uint32_t expected,
-                                      std::uint64_t deadline, SpinArm arm) noexcept;
+                                      std::uint64_t deadline, OfferedSpinArm arm) noexcept;
 
 }  // namespace foundation::os

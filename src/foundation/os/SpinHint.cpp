@@ -19,6 +19,16 @@
 
 namespace foundation::os {
 
+namespace detail {
+
+// The one maker of an OfferedSpinArm: the choice of the record and the check
+// of offered_spin_arm.
+struct SpinRecordDoor {
+    [[nodiscard]] static constexpr OfferedSpinArm offered(SpinArm arm) noexcept { return OfferedSpinArm{arm}; }
+};
+
+}  // namespace detail
+
 namespace {
 
 // A monitor watches the line of the 32-bit word at the address of the cell.
@@ -39,11 +49,13 @@ static_assert(sizeof(core::Atomic<std::uint32_t>) == sizeof(std::uint32_t),
 }
 
 // The choice of each core of the architecture (the choice of the header).
+// Each core of the architecture has the arm of the word, so the record
+// offers it.
 [[nodiscard]] constexpr SpinChoice base_choice() noexcept {
 #if defined(__x86_64__)
-    return SpinChoice{.plain = SpinArm::pause, .word = SpinArm::pause};
+    return SpinChoice{.plain = SpinArm::pause, .word = detail::SpinRecordDoor::offered(SpinArm::pause)};
 #elif defined(__aarch64__)
-    return SpinChoice{.plain = SpinArm::yield, .word = SpinArm::yield};
+    return SpinChoice{.plain = SpinArm::yield, .word = detail::SpinRecordDoor::offered(SpinArm::yield)};
 #endif
 }
 
@@ -224,17 +236,19 @@ SpinArmSet spin_arms_of_core() noexcept { return spin_record_at_load.arms; }
 
 SpinChoice spin_choice_of_process() noexcept { return spin_record_at_load.choice; }
 
+core::Option<OfferedSpinArm> offered_spin_arm(SpinArm arm) noexcept {
+    if (!spin_record_at_load.arms.has(arm)) return core::none;
+    return core::Option<OfferedSpinArm>::some(detail::SpinRecordDoor::offered(arm));
+}
+
 SpinEnd wait_for_change(core::Atomic<std::uint32_t> const& word, std::uint32_t expected, std::uint64_t deadline,
-                        SpinArm arm) noexcept {
-    // The check reads the record of the hook, a load that an assumption
-    // cannot hold, so it is a fatal invariant.  It also keeps the contract
-    // handler, and the unwind tables that it needs, out of the door.
-    CRUCIBLE_FATAL_INVARIANT(spin_record_at_load.arms.has(arm));
+                        OfferedSpinArm arm) noexcept {
+    SpinArm const offered = arm.arm();
     for (;;) {
         if (!holds(word, expected)) return SpinEnd::changed;
         std::uint64_t const now = read_spin_counter();
         if (now >= deadline) return SpinEnd::deadline_passed;
-        step(arm, word, expected, now, deadline);
+        step(offered, word, expected, now, deadline);
     }
 }
 
