@@ -41,54 +41,76 @@ constexpr std::uint32_t kBracketsPerSample = 8;
 // is zero (the rate of the header).
 constinit TickRate tick_rate_at_load{};
 
-// One read of CLOCK_MONOTONIC in nanoseconds, or zero for a read that
-// failed.  A boot of the host is more than zero nanoseconds before the read,
-// so zero is no reading of the clock.
-[[nodiscard]] std::uint64_t read_monotonic_nanos() noexcept {
-    return detail::read_clock_nanos(clockid_for(ClockSource_v::Monotonic)).value_or(0);
+// One read of CLOCK_MONOTONIC: the span from the start of the clock, or no
+// value for a read that failed.
+[[nodiscard]] ::foundation::core::Option<SpanNanos> read_monotonic_span() noexcept {
+    return detail::read_clock_nanos(clockid_for(ClockSource_v::Monotonic))
+        .match(
+            [](std::uint64_t nanoseconds) noexcept {
+                return ::foundation::core::Option<SpanNanos>::some(SpanNanos{nanoseconds});
+            },
+            [](::foundation::os::Errno) noexcept { return ::foundation::core::Option<SpanNanos>{}; });
 }
 
 // One read of CLOCK_MONOTONIC with the counter at the middle of the read.
 struct ClockSample {
-    std::uint64_t nanoseconds = 0;
-    std::uint64_t ticks = 0;
+    SpanNanos since_clock_start{0};
+    CounterTicks ticks{0};
 };
 
-// The sample of the narrowest of kBracketsPerSample brackets.  A bracket is
-// the counter before and after one read of the clock.  A preemption or an
-// interrupt in a read widens its bracket, and the narrowest bracket holds
-// the least of such a delay.  A sample with no good read has zero
-// nanoseconds.
-[[nodiscard]] ClockSample read_clock_sample() noexcept {
-    ClockSample best{};
-    std::uint64_t best_width = ~std::uint64_t{0};
+// The sample of the narrowest of kBracketsPerSample brackets, or no value
+// when no read is good.  A bracket is the counter before and after one read
+// of the clock.  A preemption or an interrupt in a read widens its bracket,
+// and the narrowest bracket holds the least of such a delay.  A counter that
+// goes back in a bracket gives no width, and the bracket counts as no read.
+[[nodiscard]] ::foundation::core::Option<ClockSample> read_clock_sample() noexcept {
+    ::foundation::core::Option<ClockSample> best{};
+    CounterTicks best_width{~std::uint64_t{0}};
     for (std::uint32_t bracket = 0; bracket < kBracketsPerSample; ++bracket) {
-        std::uint64_t const before = ::foundation::os::read_spin_counter();
-        std::uint64_t const nanoseconds = read_monotonic_nanos();
-        std::uint64_t const after = ::foundation::os::read_spin_counter();
-        if (nanoseconds == 0 || after < before) continue;
-        std::uint64_t const width = after - before;
-        if (width < best_width) {
-            best_width = width;
-            best = ClockSample{.nanoseconds = nanoseconds, .ticks = before + width / 2};
+        CounterTicks const before{::foundation::os::read_spin_counter()};
+        ::foundation::core::Option<SpanNanos> const read = read_monotonic_span();
+        CounterTicks const after{::foundation::os::read_spin_counter()};
+        for (SpanNanos const since_clock_start : read) {
+            for (CounterTicks const width : ::foundation::core::checked_sub(after, before)) {
+                if (width.raw() < best_width.raw()) {
+                    best_width = width;
+                    best = ::foundation::core::Option<ClockSample>::some(ClockSample{
+                        .since_clock_start = since_clock_start, .ticks = CounterTicks{before.raw() + width.raw() / 2}});
+                }
+            }
         }
     }
     return best;
 }
 
+// Whether the clock read kCalibrationWindowNanos or more after the first
+// sample, or failed.  A failed read and a read before the sample each end
+// the wait, and the next sample then gives the answer.
+[[nodiscard]] bool has_the_window_passed(ClockSample const& first) noexcept {
+    return read_monotonic_span().match(
+        [&first](SpanNanos now) noexcept {
+            return ::foundation::core::checked_sub(now, first.since_clock_start)
+                .match([](SpanNanos waited) noexcept { return waited.raw() >= kCalibrationWindowNanos; },
+                       []() noexcept { return true; });
+        },
+        []() noexcept { return true; });
+}
+
 // The rate from two samples kCalibrationWindowNanos apart, or the rate of
-// zero when the clock gives no good sample.
+// zero when the clock gives no good sample.  The two spans come from checked
+// differences, so a sample that does not come after the first gives the rate
+// of zero and no wrap.
 [[nodiscard]] TickRate calibrate_against_the_clock() noexcept {
-    ClockSample const first = read_clock_sample();
-    if (first.nanoseconds == 0) return TickRate{};
-    for (;;) {
-        std::uint64_t const now = read_monotonic_nanos();
-        if (now == 0 || now - first.nanoseconds >= kCalibrationWindowNanos) break;
+    CRUCIBLE_LET_ELSE(first, read_clock_sample(), TickRate{});
+    while (!has_the_window_passed(first)) {
         CRUCIBLE_SPIN_PAUSE;
     }
-    ClockSample const last = read_clock_sample();
-    if (last.nanoseconds <= first.nanoseconds || last.ticks <= first.ticks) return TickRate{};
-    return tick_rate_of(CounterTicks{last.ticks - first.ticks}, SpanNanos{last.nanoseconds - first.nanoseconds});
+    CRUCIBLE_LET_ELSE(last, read_clock_sample(), TickRate{});
+    CRUCIBLE_LET_ELSE(span, ::foundation::core::checked_sub(last.since_clock_start, first.since_clock_start),
+                      TickRate{});
+    CRUCIBLE_LET_ELSE(ticks, ::foundation::core::checked_sub(last.ticks, first.ticks), TickRate{});
+    if (span.raw() == 0 || ticks.raw() == 0) return TickRate{};
+    return tick_rate_of(ticks, span);
 }
 
 #if defined(__x86_64__)

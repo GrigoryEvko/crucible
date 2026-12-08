@@ -601,6 +601,35 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
     return 0;
 }
 
+// The span between two readings of one non-decreasing clock.  A pair in
+// order gives the difference of the two readings, a reading against itself
+// gives zero, and a pair in the wrong order gives no value and no wrap.  The
+// readings come only from a reader, so the case reads the clock until it
+// advances.
+[[nodiscard]] int elapsed_since_gives_a_checked_span() {
+    using Span = fixy::MonotonicClockBytes<std::uint64_t>::span_type;
+    BgWitness bg{eff::testing::bg()};
+    auto monotonic = fixy::time::mint_clock_reader<fixy::ClockSource_v::Monotonic>(bg);
+    auto const earlier = monotonic.read(kTestNondet).expect("the monotonic clock gives a reading");
+    auto later = monotonic.read(kTestNondet).expect("the monotonic clock gives a reading");
+    while (later.peek() == earlier.peek()) {
+        later = monotonic.read(kTestNondet).expect("the monotonic clock gives a reading");
+    }
+    // A pair in order gives the difference of the two readings.
+    CRUCIBLE_TEST_ASSERT(kTest, later.elapsed_since(earlier) == ::fixy::some(Span{later.peek() - earlier.peek()}));
+    // A reading against itself gives a span of zero.
+    CRUCIBLE_TEST_ASSERT(kTest, earlier.elapsed_since(earlier) == ::fixy::some(Span{0}));
+    // A pair in the wrong order gives no span.
+    CRUCIBLE_TEST_ASSERT(kTest, earlier.elapsed_since(later).is_none());
+
+    // Two reads of one reader of the boot clock are in order.
+    auto boot = fixy::time::mint_clock_reader<fixy::ClockSource_v::Boot>(bg);
+    auto const boot_first = boot.read(kTestNondet).expect("the boot clock gives a reading");
+    auto const boot_second = boot.read(kTestNondet).expect("the boot clock gives a reading");
+    CRUCIBLE_TEST_ASSERT(kTest, boot_second.elapsed_since(boot_first).is_some());
+    return 0;
+}
+
 // The PTP reader.  A build host usually has no /dev/ptpN.  This case then
 // takes the device-missing path: the mint refuses with the errno of the
 // failed open and gives no reader.  If the device exists, one read must
@@ -684,6 +713,7 @@ int main() {
     if (const int rc = pin_of_another_thread_is_refused(); rc != 0) return rc;
     if (const int rc = reader_off_its_pin_reads_nothing(); rc != 0) return rc;
     if (const int rc = monotonic_reader_never_regresses(); rc != 0) return rc;
+    if (const int rc = elapsed_since_gives_a_checked_span(); rc != 0) return rc;
     if (const int rc = ptp_reader_refuses_what_it_cannot_stamp(); rc != 0) return rc;
     return 0;
 }

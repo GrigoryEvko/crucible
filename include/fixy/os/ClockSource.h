@@ -15,8 +15,11 @@
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/ClockSourceLattice.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Quantity.h>
 
 #include <concepts>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -34,6 +37,32 @@ using DetSafeTier_v = ::foundation::algebra::lattices::DetSafeTier;
 using SuspendBehavior_v = ::foundation::algebra::lattices::SuspendBehavior;
 using PinningRequirement_v = ::foundation::algebra::lattices::PinningRequirement;
 
+// Whether the kernel promises the clock never steps backward.  Realtime
+// can be set, and the two CPU-time clocks are per-thread and per-process
+// accumulators that one reader may be asked to read from more than one
+// thread, so a clamp on either would invent an ordering that does not
+// exist.  A counter of ticks is no count of nanoseconds.  The three
+// non-decreasing clocks are clamped, and only they give a span between two
+// readings.
+[[nodiscard]] consteval bool is_non_decreasing(ClockSource_v source) noexcept {
+    switch (source) {
+        case ClockSource_v::Monotonic:
+        case ClockSource_v::MonotonicRaw:
+        case ClockSource_v::Boot:
+            return true;
+        case ClockSource_v::Realtime:
+        case ClockSource_v::ThreadCpu:
+        case ClockSource_v::ProcessCpu:
+        case ClockSource_v::TscRaw:
+        case ClockSource_v::TscSerialized:
+        case ClockSource_v::PmuCounter:
+        case ClockSource_v::PtpHwClock:
+            return false;
+        default:
+            return false;
+    }
+}
+
 template <ClockSource_v Source, typename T>
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] ClockSource
     : public graded_facade<::foundation::algebra::ModalityKind::Absolute, ClockSourceLattice::At<Source>, T> {
@@ -47,6 +76,10 @@ public:
     using typename facade_::lattice_type;
 
     static constexpr ClockSource_v source = Source;
+
+    // The span between two readings, in nanoseconds (the SpanNanos of
+    // fixy/os/SpinBudget.h).
+    using span_type = ::foundation::core::Quantity<::foundation::core::unit::Nanosecond, std::uint64_t>;
 
     static constexpr DetSafeTier_v det_safe_tier =
         ClockSourceLattice::get<0>(::foundation::algebra::lattices::clock_source_project(Source));
@@ -112,6 +145,18 @@ public:
 
     // There is no peek_mut().  A mutable reference would let a holder
     // write any value under the source of a real reading.
+
+    // The span from the earlier reading to this reading, or no value when
+    // the earlier reading is the later one.  The two readings come from one
+    // clock, because each source is a type of its own, and only a clock that
+    // never steps back has the door.  So no span wraps to about 2^64
+    // nanoseconds after a step of the clock or a swap of the two readings.
+    [[nodiscard]] constexpr ::foundation::core::Option<span_type>
+    elapsed_since(ClockSource const& earlier) const noexcept
+        requires(is_non_decreasing(Source) && std::same_as<T, std::uint64_t>)
+    {
+        return ::foundation::core::checked_sub(span_type{peek()}, span_type{earlier.peek()});
+    }
 
     constexpr void swap(ClockSource& other) noexcept(std::is_nothrow_swappable_v<T>) { impl_.swap(other.impl_); }
     friend constexpr void swap(ClockSource& a, ClockSource& b) noexcept(std::is_nothrow_swappable_v<T>) { a.swap(b); }

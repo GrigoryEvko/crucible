@@ -229,30 +229,6 @@ template <typename PinT>
 concept IsOwnedExplicitSingletonPin = IsSingletonCpuPin<PinT> && !std::is_reference_v<PinT> && !std::is_const_v<PinT>
                                    && sf::pin_meets_posture(^^PinT, sf::PinningPosture::PinnedExplicit);
 
-// Whether the kernel promises the clock never steps backward.  Realtime
-// can be set, and the two CPU-time clocks are per-thread and per-process
-// accumulators that one reader may be asked to read from more than one
-// thread, so a clamp on either would invent an ordering that does not
-// exist.  The three non-decreasing clocks are clamped.
-[[nodiscard]] consteval bool is_non_decreasing(ClockSource_v source) noexcept {
-    switch (source) {
-        case ClockSource_v::Monotonic:
-        case ClockSource_v::MonotonicRaw:
-        case ClockSource_v::Boot:
-            return true;
-        case ClockSource_v::Realtime:
-        case ClockSource_v::ThreadCpu:
-        case ClockSource_v::ProcessCpu:
-        case ClockSource_v::TscRaw:
-        case ClockSource_v::TscSerialized:
-        case ClockSource_v::PmuCounter:
-        case ClockSource_v::PtpHwClock:
-            return false;
-        default:
-            return false;
-    }
-}
-
 // The clamp: if the underlying clock goes backward, the previously observed
 // value is returned instead, so two reads through one reader never
 // regress.  Detecting the clock fault is the host monitoring layer's

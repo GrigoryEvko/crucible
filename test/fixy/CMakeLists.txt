@@ -7372,6 +7372,16 @@ fixy_neg_compile_test(neg_os_clock_source_peek_mut
   "has no member named .peek_mut"
   "class fixy::ClockSource<foundation::algebra::lattices::ClockSource::Boot, long unsigned int>")
 
+# elapsed_since gives a span only between two readings of one clock that
+# never steps back, so a pair of the realtime clock and a pair of two clocks
+# do not compile.
+fixy_neg_compile_test(neg_os_clock_elapsed_since_realtime
+  "no matching function for call to .fixy::ClockSource<foundation::algebra::lattices::ClockSource::Realtime, long unsigned int>::elapsed_since"
+  "requires +is_non_decreasing")
+fixy_neg_compile_test(neg_os_clock_elapsed_since_other_clock
+  "neg_os_clock_elapsed_since_other_clock\\.cpp:[0-9]+:[0-9]+: error: cannot convert .const fixy::ClockSource<foundation::algebra::lattices::ClockSource::Boot, long unsigned int>."
+  "to .const fixy::ClockSource<foundation::algebra::lattices::ClockSource::Monotonic, long unsigned int>&.")
+
 # ── A thread-name witness comes only from mint_thread_name ──────────
 #
 # The witness was an aggregate.  Its one constructor is private now, the

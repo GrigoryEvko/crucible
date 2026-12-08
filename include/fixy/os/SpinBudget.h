@@ -86,7 +86,8 @@ using SpinBudget = ::foundation::core::Quantity<::foundation::core::unit::Nanose
 // A count of ticks of the counter of the core.
 using CounterTicks = ::foundation::core::Quantity<::foundation::core::unit::Cycle, std::uint64_t>;
 
-// A span of time in nanoseconds: the length of a calibration.
+// A span of time in nanoseconds: the length of a calibration.  It is the type
+// that ClockSource::elapsed_since gives.
 using SpanNanos = ::foundation::core::Quantity<::foundation::core::unit::Nanosecond, std::uint64_t>;
 
 // The rate of the counter: ticks = (nanoseconds * multiplier) >> shift.

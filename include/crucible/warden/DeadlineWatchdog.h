@@ -80,6 +80,9 @@ class DeadlineWatchdog;
 // The telemetry source that a watchdog owns, or no source.
 using WatchdogSource = ::fixy::Option<::fixy::Box<::crucible::perf::Senses>>;
 
+// A reading of the boot clock in nanoseconds: the time of an observation.
+using BootReading = ::fixy::BootClockBytes<uint64_t>;
+
 template <::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsDeadlineWatchdogMint<Ctx>
 [[nodiscard]] constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
@@ -94,8 +97,8 @@ class DeadlineWatchdog {
           window_ns_{static_cast<uint64_t>(policy.watchdog_window_sec) * 1000000000ull} {
         // The body is empty on purpose. The telemetry source may still
         // be loading when the watchdog is built, so the first observe()
-        // captures the baseline. All-zero state is that pending
-        // sentinel.
+        // captures the baseline. A window with no start is that pending
+        // state.
     }
 
     template <::foundation::effects::IsExecCtx Ctx>
@@ -126,8 +129,7 @@ public:
         requires CtxFitsDeadlineWatchdog<Ctx>
     [[nodiscard]] WatchdogVerdict
     observe_at(Ctx const& /*ctx*/,
-               [[maybe_unused]] ::fixy::Result<::fixy::BootClockBytes<uint64_t>, ::foundation::os::Errno> const&
-                   now) noexcept {
+               [[maybe_unused]] ::fixy::Result<BootReading, ::foundation::os::Errno> const& now) noexcept {
         // A budget of zero is the opt-out. A window of zero is also
         // treated as off: every elapsed-time test would pass trivially
         // and the verdict would come from an observation covering
@@ -144,26 +146,29 @@ public:
         // caller made.
         CRUCIBLE_LET_ELSE(count, read_context_switches_(), WatchdogVerdict::InsufficientData);
 
-        // A failed read gives no reading.  The boot clock never goes
-        // back, so a reading before the start of the window is a reading
-        // that the caller kept, and it counts as no signal as well.
-        CRUCIBLE_LET_ELSE(now_ns,
-                          now.match(
-                              [](::fixy::BootClockBytes<uint64_t> const& reading) noexcept {
-                                  return ::fixy::Option<uint64_t>::some(reading.peek());
-                              },
-                              [](::foundation::os::Errno const&) noexcept { return ::fixy::Option<uint64_t>{}; }),
-                          WatchdogVerdict::InsufficientData);
-        if (now_ns < window_started_ns_) [[unlikely]] {
-            return WatchdogVerdict::InsufficientData;
-        }
+        // A failed read gives no reading, and it counts as no signal.
+        CRUCIBLE_LET_ELSE(
+            reading,
+            now.match([](BootReading const& taken) noexcept { return ::fixy::Option<BootReading>::some(taken); },
+                      [](::foundation::os::Errno const&) noexcept { return ::fixy::Option<BootReading>{}; }),
+            WatchdogVerdict::InsufficientData);
 
-        if (window_started_ns_ == 0) {
-            window_started_ns_ = now_ns;
+        // The first reading opens the window.
+        if (window_start_.is_none()) {
+            window_start_ = ::fixy::Option<BootReading>::some(reading);
             baseline_count_ = count;
             latest_count_ = count;
             return WatchdogVerdict::InsufficientData;
         }
+
+        // The boot clock never goes back, so a reading before the start of
+        // the window is a reading that the caller kept.  It gives no span,
+        // and it counts as no signal as well.
+        CRUCIBLE_LET_ELSE(
+            elapsed,
+            window_start_.match([&reading](BootReading const& start) noexcept { return reading.elapsed_since(start); },
+                                []() noexcept { return ::fixy::Option<BootReading::span_type>{}; }),
+            WatchdogVerdict::InsufficientData);
 
         latest_count_ = count;
 
@@ -174,12 +179,11 @@ public:
         // guaranteed monotonic across a reload of the telemetry
         // source. A plain subtraction would underflow to a huge
         // positive number and manufacture a Downgrade out of nothing.
-        const uint64_t elapsed_ns = now_ns - window_started_ns_;
-        if (elapsed_ns >= window_ns_) {
+        if (elapsed.raw() >= window_ns_) {
             const uint64_t misses = ::fixy::saturating_sub<uint64_t>(count, baseline_count_);
             const WatchdogVerdict v = (misses > miss_budget_) ? WatchdogVerdict::Downgrade : WatchdogVerdict::Healthy;
 
-            window_started_ns_ = now_ns;
+            window_start_ = ::fixy::Option<BootReading>::some(reading);
             baseline_count_ = count;
             return v;
         }
@@ -208,14 +212,16 @@ public:
     // Call this after changing the scheduling class, so the next
     // window is measured against the new class rather than the old.
     void reset() noexcept {
-        window_started_ns_ = 0;
+        window_start_ = ::fixy::Option<BootReading>{};
         baseline_count_ = 0;
         latest_count_ = 0;
     }
 
     CRUCIBLE_PURE uint64_t baseline_count() const noexcept { return baseline_count_; }
     CRUCIBLE_PURE uint64_t latest_count() const noexcept { return latest_count_; }
-    CRUCIBLE_PURE uint64_t window_started_ns() const noexcept { return window_started_ns_; }
+    // The boot-clock reading that opened the window, or no value before the
+    // first observation.
+    [[nodiscard]] ::fixy::Option<BootReading> window_start() const noexcept { return window_start_; }
     CRUCIBLE_PURE uint32_t miss_budget() const noexcept { return miss_budget_; }
     CRUCIBLE_PURE uint64_t window_ns() const noexcept { return window_ns_; }
 
@@ -254,7 +260,7 @@ private:
     WatchdogSource senses_{};
     uint32_t miss_budget_ = 0;
     uint64_t window_ns_ = 0;
-    uint64_t window_started_ns_ = 0;  // zero until the first observation
+    ::fixy::Option<BootReading> window_start_{};
     uint64_t baseline_count_ = 0;
     uint64_t latest_count_ = 0;
 };

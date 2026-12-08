@@ -109,14 +109,13 @@ int main() {
         }
         // No counter was ever read, so no baseline was ever taken and
         // every diagnostic is still at its initial value.
-        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_started_ns() != 0u
+        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_start().is_some()
             || watchdog.misses_in_window() != 0u) {
             ::fixy::report(::fixy::Sink::Err,
                            "the diagnostics of a watchdog with no source should be all "
-                           "zero; got baseline={} latest={} window={}\n",
+                           "zero with no open window; got baseline={} latest={}\n",
                            static_cast<unsigned long long>(watchdog.baseline_count()),
-                           static_cast<unsigned long long>(watchdog.latest_count()),
-                           static_cast<unsigned long long>(watchdog.window_started_ns()));
+                           static_cast<unsigned long long>(watchdog.latest_count()));
             ++failures;
         }
     }
@@ -205,7 +204,7 @@ int main() {
                            static_cast<unsigned long long>(expected_window_ns));
             ++failures;
         }
-        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_started_ns() != 0u
+        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_start().is_some()
             || watchdog.misses_in_window() != 0u) {
             ::fixy::report(::fixy::Sink::Err, "fresh watchdog diagnostics not at zero\n");
             ++failures;
@@ -219,7 +218,7 @@ int main() {
         DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
         (void)watchdog.observe(runner);  // no source, so no state changes
         watchdog.reset();
-        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_started_ns() != 0u) {
+        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_start().is_some()) {
             ::fixy::report(::fixy::Sink::Err, "reset() should zero diagnostics\n");
             ++failures;
         }
@@ -263,17 +262,19 @@ int main() {
                 ++failures;
             } else {
                 (void)sensing.observe_at(runner, reading);
-                const uint64_t window_started = sensing.window_started_ns();
+                const auto window_start = sensing.window_start();
                 const uint64_t latest = sensing.latest_count();
-                const uint64_t read_ns =
-                    reading.match([](::fixy::BootClockBytes<uint64_t> const& stamp) { return stamp.peek(); },
-                                  [](::foundation::os::Errno const&) { return uint64_t{0}; });
-                if (window_started != read_ns) {
+                const bool is_opened_by_the_read = reading.match(
+                    [&window_start](crucible::warden::BootReading const& stamp) {
+                        return window_start == ::fixy::Option<crucible::warden::BootReading>::some(stamp);
+                    },
+                    [](::foundation::os::Errno const&) { return false; });
+                if (!is_opened_by_the_read) {
                     ::fixy::report(::fixy::Sink::Err, "a real reading did not open the window\n");
                     ++failures;
                 }
                 if (sensing.observe_at(runner, failed_read) != WatchdogVerdict::InsufficientData
-                    || sensing.window_started_ns() != window_started || sensing.latest_count() != latest) {
+                    || !(sensing.window_start() == window_start) || sensing.latest_count() != latest) {
                     ::fixy::report(::fixy::Sink::Err, "a failed clock read changed the state of the watchdog\n");
                     ++failures;
                 }

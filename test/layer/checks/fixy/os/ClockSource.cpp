@@ -150,6 +150,25 @@ static_assert(!keeps_ticking_through_suspend<MonoU64>,
               "spent across a suspend and resume.");
 static_assert(!keeps_ticking_through_suspend<RealU64>);
 
+// Only a clock that never steps back gives a span between two readings, and
+// only against a reading of the same clock.  A counter of ticks gives no
+// span in nanoseconds.
+template <typename Later, typename Earlier>
+concept gives_a_span = requires(Later const& later, Earlier const& earlier) { later.elapsed_since(earlier); };
+
+using Mono = MonotonicClockBytes<std::uint64_t>;
+using MonoRaw = MonotonicRawClockBytes<std::uint64_t>;
+using Boot = BootClockBytes<std::uint64_t>;
+static_assert(gives_a_span<Mono, Mono> && gives_a_span<MonoRaw, MonoRaw> && gives_a_span<Boot, Boot>);
+static_assert(!gives_a_span<RealtimeClockBytes<std::uint64_t>, RealtimeClockBytes<std::uint64_t>>,
+              "the realtime clock can be set, so a span of two of its readings can wrap");
+static_assert(!gives_a_span<ThreadCpuBytes<std::uint64_t>, ThreadCpuBytes<std::uint64_t>>);
+static_assert(!gives_a_span<TscBytes<std::uint64_t>, TscBytes<std::uint64_t>>);
+static_assert(!gives_a_span<Mono, Boot> && !gives_a_span<Boot, Mono>,
+              "a monotonic reading and a boot reading differ by each suspend of the host");
+static_assert(std::is_same_v<decltype(std::declval<Boot const&>().elapsed_since(std::declval<Boot const&>())),
+                             ::foundation::core::Option<Boot::span_type>>);
+
 }  // namespace detail::clock_source_invariants
 
 }  // namespace fixy
