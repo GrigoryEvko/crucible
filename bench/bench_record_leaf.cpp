@@ -538,21 +538,19 @@ int main() {
     // The two rings live on the heap, as they do in Vigil.  The timed body
     // reads each ring through a Ref, so no test of a Box is in the timed loop.
     bench::add_report(reports, [&] {
-        // The row makes no op, so it writes a plain copy of the entry in
-        // place, as the ring does.
+        // The row makes no op.  The entry of the op passed the trust ladder
+        // one time before the timed loop, as the entry of a recorded op did.
         const OpData d = make_op(0, 1);
-        TraceRing::Entry entry = *d.entry;
+        const TraceRing::ValidatedEntry entry = certify_synthetic_entry(d.entry);
         // The run of the records, made once before the timed loop, as an op
         // carries its run.
         const crucible::MetaRun records = crucible::mint_checked_meta_run(d.records->view());
-        uint64_t tick = 0;
         // Each door of the ring and of the log of the bench opens the side
         // of the door for one call (test/trace_rig.h), as record_op opens
         // the two producer sides of a Vigil.
         return report_on_ring_and_log(
             ::foundation::effects::testing::test().alloc, [&](auto const ring, auto const log) {
                 return bench::Run("record leaf [2 appends, no drainer]").core(record_core_of(cores)).measure([&] {
-                    entry.schema_hash = SchemaHash{0x1000000u + tick++};
                     MetaIndex meta_start = log->try_append(records);
                     if (!meta_start.is_valid()) [[unlikely]] {
                         log->reset();

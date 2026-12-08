@@ -7,10 +7,12 @@
 // metadata log takes one record for each tensor, the inputs first, and the
 // build reads that many records for the op.  A count of records that
 // disagrees with the entry makes the build read the records of a different
-// op.  mint_validated_op is the one door to a ValidatedOp, and it gives no op
-// when the two counts disagree.  Vigil::record_op and Vigil::dispatch_op take
-// only a ValidatedOp, so no caller gives them a count that the door did not
-// check.
+// op.  Two doors give a ValidatedOp.  mint_validated_op gives no op when the
+// two counts disagree.  with_recorded_op, the door of a recording kernel,
+// writes the counts of the entry and cuts the run of the records from the
+// same counts.  Vigil::record_op, Vigil::dispatch_op and the record door of
+// the ring (try_record) take only a ValidatedOp, so no caller gives them a
+// count that no door made agree.
 //
 // No code writes the entry or the records of an op after its mint.  The op
 // holds a Ref of a sealed entry, which no code changes.  The records come
@@ -409,6 +411,46 @@ template <std::size_t N>
 mint_validated_op(TraceRing::ValidatedEntry entry, SealedRecords<N> const& records CRUCIBLE_LIFETIMEBOUND) noexcept;
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp> mint_validated_op(TraceRing::ValidatedEntry entry) noexcept;
 
+// The counts of the records of one op: its inputs, and its outputs after
+// them in the run of its records.
+struct OpRecordCounts {
+    uint16_t inputs = 0;
+    uint16_t outputs = 0;
+
+    [[nodiscard]] constexpr uint32_t total() const noexcept { return uint32_t{inputs} + outputs; }
+};
+
+// The build of the other fields of the entry of a recorded op: it takes the
+// entry, with its two counts already written, and the records of its inputs.
+template <class Build>
+concept RecordedEntryBuild =
+    std::is_nothrow_invocable_v<Build&, TraceRing::Entry&, ::fixy::View<const TensorMeta>>
+    && std::is_void_v<std::invoke_result_t<Build&, TraceRing::Entry&, ::fixy::View<const TensorMeta>>>;
+
+// The body of a recorded op: it takes the op for the life of its frame.
+template <class Body>
+concept RecordedOpBody = std::is_nothrow_invocable_v<Body&&, ValidatedOp const&>;
+
+// The door of the record of one op of a recording kernel.  It takes the
+// slots of the records, the one writer of the slots, by move, and the counts
+// of the records in them.  It seals the entry in its frame: the counts first,
+// then the other fields from build, then the counts again, so the entry
+// holds the counts that cut the run of the records.  The ceiling door of the
+// trust ladder gives the entry its tag, and the door gives body the op of the
+// entry and of its records, with no check of a count.  The op lives in the
+// frame of the door, and the door gives the result of body.
+//
+// The records of a kernel fit Capacity slots: the counts hold at most
+// Capacity records in total, which the precondition states and the adds of a
+// recording keep.  So the constraint of the ceiling door proves that the
+// ladder admits each count of the entry.  O(1), and the cost of build and of
+// body.
+template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
+    requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
+          && RecordedEntryBuild<Build> && RecordedOpBody<Body>
+CRUCIBLE_INLINE decltype(auto) with_recorded_op(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
+                                                OpRecordCounts counts, Build&& build, Body&& body) noexcept;
+
 namespace detail {
 
 // The key of the private constructor of ValidatedOp.  Its two members are
@@ -432,6 +474,19 @@ class ValidatedOpDoor {
     [[nodiscard]] static constexpr MetaRun run_(::fixy::View<const TensorMeta> records) noexcept {
         return MetaRun{records};
     }
+
+    // The op of an entry whose counts cut the records, for with_recorded_op,
+    // which wrote the counts and cut the run from the same counts.
+    [[nodiscard]] static constexpr ValidatedOp counted_(::fixy::Ref<TraceRing::SealedEntry const> entry,
+                                                        ::fixy::View<const TensorMeta> records) noexcept {
+        return ValidatedOp{entry, records};
+    }
+
+    template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
+        requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
+              && RecordedEntryBuild<Build> && RecordedOpBody<Body>
+    friend decltype(auto) crucible::with_recorded_op(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
+                                                     OpRecordCounts counts, Build&& build, Body&& body) noexcept;
 
     friend constexpr MetaRun ValidatedOp::records() const noexcept;
 
@@ -466,6 +521,54 @@ mint_validated_op(TraceRing::ValidatedEntry entry, SealedRecords<N> const& recor
 
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp> mint_validated_op(TraceRing::ValidatedEntry entry) noexcept {
     return detail::ValidatedOpDoor::mint_(entry.value(), ::fixy::View<const TensorMeta>{});
+}
+
+template <uint32_t Capacity, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Build, class Body>
+    requires LadderCeiling<Capacity> && (Extent != ::foundation::core::dynamic_extent) && (Capacity <= Extent)
+          && RecordedEntryBuild<Build> && RecordedOpBody<Body>
+CRUCIBLE_INLINE decltype(auto) with_recorded_op(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
+                                                OpRecordCounts counts, Build&& build, Body&& body) noexcept {
+    CRUCIBLE_PRE(counts.total() <= Capacity);
+    ::fixy::ViewMut<TensorMeta, Brand, Extent> const held{std::move(slots)};
+    ::fixy::View<const TensorMeta, Extent> const all = held.view();
+    ::fixy::View<const TensorMeta> const inputs = all.prefix_up_to(counts.inputs);
+    ::fixy::View<const TensorMeta> const records = all.prefix_up_to(counts.total());
+    // The entry is built in the storage of its seal, so the seal copies no
+    // byte.  The counts are written again after build, so build writes no
+    // count that differs from the run.
+    TraceRing::SealedEntry const entry{::fixy::build_sealed, [&]() noexcept {
+                                           TraceRing::Entry built{};
+                                           built.num_inputs = counts.inputs;
+                                           built.num_outputs = counts.outputs;
+                                           build(built, inputs);
+                                           built.num_inputs = counts.inputs;
+                                           built.num_outputs = counts.outputs;
+                                           return built;
+                                       }};
+    TraceRing::ValidatedEntry const validated = validate_entry_within_ceiling<Capacity>(mint_ffi_entry(entry));
+    return static_cast<Body&&>(body)(detail::ValidatedOpDoor::counted_(validated.value(), records));
+}
+
+// Records one op through the producer ends of the ring and of its metadata
+// log, and returns false when the ring is full.  The op passed the trust
+// ladder and its door, so the ring and the log take an entry and records
+// whose counts agree.  The slot of the ring is reserved first.  A full ring
+// then refuses the op before the log takes a record, so the log holds no
+// record of an op that the ring does not hold.  A full log gives the op no
+// metadata index, and the ring still takes the op, so the detector sees it.
+// An op with no records gets no index from the log either.  The door
+// flattens, so the match and its arms inline, and the record makes no call
+// apart from the copy of the records.
+[[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE bool
+try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
+           CallsiteHash callsite_hash, OpDepth depth) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    return TraceRing::try_reserve_(ring).match(
+        [&](TraceRing::Reservation reserved) noexcept {
+            const MetaIndex meta_start = MetaLog::try_append(log, op.records());
+            TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
+            return true;
+        },
+        [] noexcept { return false; });
 }
 
 // The refused forms.  A named ViewMut stays the writer of the records with

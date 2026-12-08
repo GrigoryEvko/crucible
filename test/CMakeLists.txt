@@ -4277,6 +4277,16 @@ crucible_neg_compile_test(neg_tracering_try_reserve_called
   ".static foundation::core::Option<crucible::TraceRing::Reservation> crucible::TraceRing::try_reserve_\\(Producer&\\). is private within this context"
   "declared private here")
 
+# The ring takes only what passed the trust ladder.
+#   * neg_tracering_try_record_raw_entry: the record door gets a raw entry.
+#   * neg_tracering_try_append_raw_entry: the append door gets a raw entry.
+crucible_neg_compile_test(neg_tracering_try_record_raw_entry
+  "invalid initialization of reference of type .const crucible::ValidatedOp&. from expression of type .const crucible::TraceRing::Entry."
+  "in passing argument 3 of .bool crucible::try_record\\(TraceRing::Producer&, MetaLog::Producer&, const ValidatedOp&")
+crucible_neg_compile_test(neg_tracering_try_append_raw_entry
+  "use of deleted function .static void crucible::TraceRing::try_append\\(Producer&, const Entry&"
+  "the ring takes only an entry that passed the trust ladder")
+
 # BitMask stores a refined mask.  The numeric ceiling
 # ((1 << kGroupWidth) - 1) bounds the mask, not kGroupWidth itself: a
 # valid mask of width 16 can be 0xF0F0.  The two fixtures pin the edge
@@ -4795,6 +4805,9 @@ crucible_neg_compile_test(neg_vigil_dispatch_op_pure_no_ctx
 crucible_neg_compile_test(neg_validated_op_built_outside_mint
   "is private within this context"
   "crucible::ValidatedOp::ValidatedOp\\(foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, foundation::core::View<const crucible::TensorMeta(, 18446744073709551615)?>\\)")
+crucible_neg_compile_test(neg_validated_op_counted_outside_door
+  ".static constexpr crucible::ValidatedOp crucible::detail::ValidatedOpDoor::counted_\\(foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, foundation::core::View<const crucible::TensorMeta(, 18446744073709551615)?>\\). is private within this context"
+  "declared private here")
 crucible_neg_compile_test(neg_validated_op_unchecked_entry
   "no matching function for call to .mint_validated_op\\(crucible::TraceRing::FromPytorchEntry\\)."
   "no known conversion for argument 1 from .Tagged<.....,fixy::tags::vessel_trust::FromPytorch>. to .Tagged<.....,crucible::vessel_trust::Validated>")

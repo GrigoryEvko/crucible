@@ -55,8 +55,9 @@ TraceRing::Entry make_entry(std::uint64_t schema_seed) noexcept {
 }
 
 template <class Ctx>
-concept AppendsToRing =
-    requires(TraceRing::Producer& ring, Ctx const& ctx) { TraceRing::try_append_pure(ctx, ring, make_entry(0)); };
+concept AppendsToRing = requires(TraceRing::Producer& ring, Ctx const& ctx, TraceRing::ValidatedEntry entry) {
+    TraceRing::try_append_pure(ctx, ring, entry);
+};
 
 // The brand of the run of the check below.  The check names only the type
 // of a run, so no run of this brand exists.
@@ -125,7 +126,10 @@ void test_log_append_under_the_foreground() {
 void test_fixture_ends_take_the_foreground_row() {
     auto const foreground = eff::testing::foreground();
     crucible::test::with_ring_producer([&foreground](TraceRing::Producer& ring) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, TraceRing::try_append_pure(foreground, ring, make_entry(2)));
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::test::with_test_entry(
+                                        make_entry(2), [&foreground, &ring](TraceRing::ValidatedEntry entry) noexcept {
+                                            return TraceRing::try_append_pure(foreground, ring, entry);
+                                        }));
     });
     crucible::test::with_ring_consumer([&foreground](TraceRing::Consumer& ring) noexcept {
         auto const [drained_count, drained] =

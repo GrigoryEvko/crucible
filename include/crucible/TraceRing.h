@@ -338,6 +338,9 @@ struct Validated {
 
 }  // namespace vessel_trust
 
+// The op that the record door of the ring takes (crucible/ValidatedOp.h).
+class ValidatedOp;
+
 // 2 MB alignment so the allocation lands on a PMD-aligned region and the
 // huge-page advice is not rejected.
 //
@@ -550,15 +553,16 @@ public:
     // nothing between the room test and the commit appends to the ring, so
     // the reserved head is the copy of the head of the end.
     //
-    // Appends one entry, or returns false when the ring is full.  A caller
-    // that names no depth records an op that no recorded op runs.  A raw
-    // entry skips the trust ladder, and the build of a trace refuses a trace
-    // with an entry that the ladder refuses: more scalars than the slots of
-    // an entry, a data slot past those slots, or more inputs or outputs than
-    // the ports of an edge.
+    // Appends one entry with no records, or returns false when the ring is
+    // full.  The entry passed the trust ladder (ValidatedEntry), so the ring
+    // holds no entry that the ladder refuses.  The caller names the index of
+    // the records of the op in the log.  A caller that names no depth records
+    // an op that no recorded op runs.
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static bool
-    try_append(Producer& producer, const Entry& e, MetaIndex meta_start = MetaIndex::none(), ScopeHash scope_hash = {},
-               CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    try_append(Producer& producer, ValidatedEntry entry, MetaIndex meta_start = MetaIndex::none(),
+               ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        const Entry& e = **entry.value();
         return try_reserve_(producer).match(
             [&](Reservation reserved) noexcept {
                 commit_(producer, std::move(reserved), e, meta_start, scope_hash, callsite_hash, depth);
@@ -566,27 +570,15 @@ public:
             },
             [] noexcept { return false; });
     }
+    static void try_append(Producer&, const Entry&, MetaIndex = MetaIndex::none(), ScopeHash = {}, CallsiteHash = {},
+                           OpDepth = {}) = delete("the ring takes only an entry that passed the trust ladder: give "
+                                                  "the ValidatedEntry of validate_entry");
 
-    // Records one op through the producer ends of the ring and of its
-    // metadata log, and returns false when the ring is full.  The slot of the
-    // ring is reserved first.  A full ring then refuses the op before the log
-    // takes a record, so the log holds no record of an op that the ring does
-    // not hold.  A full log gives the op no metadata index, and the ring
-    // still takes the op, so the detector sees it.  An op with no records
-    // gets no index from the log either.  The door flattens, so the match and
-    // its arms inline, and the record makes no call apart from the copy of
-    // the records.
-    [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static bool
-    try_record(Producer& ring, MetaLog::Producer& log, MetaRun metas, const Entry& entry, ScopeHash scope_hash,
-               CallsiteHash callsite_hash, OpDepth depth) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        return try_reserve_(ring).match(
-            [&](Reservation reserved) noexcept {
-                const MetaIndex meta_start = MetaLog::try_append(log, metas);
-                commit_(ring, std::move(reserved), entry, meta_start, scope_hash, callsite_hash, depth);
-                return true;
-            },
-            [] noexcept { return false; });
-    }
+    // Records one op through the producer ends of the ring and of its log:
+    // the door try_record of crucible/ValidatedOp.h, which takes the
+    // ValidatedOp.
+    friend bool try_record(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
+                           CallsiteHash callsite_hash, OpDepth depth) noexcept;
 
     // The append of a pure caller.  The gate reads the row of the context of
     // the caller and its source.  A context that allocates, blocks, performs
@@ -599,10 +591,10 @@ public:
         requires ::fixy::IsPure<::foundation::effects::row_type_of_t<Ctx>>
               && ::foundation::effects::CtxHasPureSource<Ctx>
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static bool
-    try_append_pure(Ctx const&, Producer& producer, const Entry& e, MetaIndex meta_start = MetaIndex::none(),
+    try_append_pure(Ctx const&, Producer& producer, ValidatedEntry entry, MetaIndex meta_start = MetaIndex::none(),
                     ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
-        return try_append(producer, e, meta_start, scope_hash, callsite_hash, depth);
+        return try_append(producer, std::move(entry), meta_start, scope_hash, callsite_hash, depth);
     }
 
     // Drains at most out.size() entries into out.  The parallel outputs are

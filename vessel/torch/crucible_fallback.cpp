@@ -168,7 +168,6 @@ using crucible::vessel::is_structural_scalar;
 using crucible::vessel::kMaxSchemaArguments;
 using crucible::vessel::kAfterCrucibleKeyset;
 using crucible::vessel::MAX_INLINE_METAS;
-using crucible::vessel::MetaCount;
 using crucible::vessel::ScalarArgs;
 using crucible::vessel::scalar_result_meta;
 using crucible::vessel::fnv1a_text;
@@ -642,7 +641,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // =====================================================================
 // Stack extraction: pull TensorMeta + ScalarArgs from IValue stack
 //
-// Returns MetaCount (how many input metas were written).
+// Returns the OpRecordCounts (how many input metas were written).
 // Output metas are appended AFTER redispatch (need actual results).
 // =====================================================================
 
@@ -679,7 +678,7 @@ template <class Brand>
 }
 
 struct ExtractionResult {
-    MetaCount counts;
+    crucible::OpRecordCounts counts;
     ScalarArgs<true> scalars;
     // The input tensors past MAX_INLINE_METAS, which the overflow digest of
     // entry_slots.h folds.
@@ -795,7 +794,7 @@ static void extract_outputs(const torch::jit::Stack& stack, size_t num_returns, 
     };
     if (num_returns == 0 || stack.size() < num_returns) return;
     const auto rets_begin = stack.size() - num_returns;
-    MetaCount& counts = extracted.counts;
+    crucible::OpRecordCounts& counts = extracted.counts;
 
     for (size_t i = 0; i < num_returns; i++) {
         const auto& iv = stack[rets_begin + i];
@@ -875,7 +874,7 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     const auto [schema_hash, is_mutable, is_foreach, data_arguments] = facts;
 
     ExtractionResult extracted = extract_inputs(stack, args_begin, num_args, data_arguments, metas);
-    MetaCount& counts = extracted.counts;
+    crucible::OpRecordCounts& counts = extracted.counts;
 
     // -- Execute eagerly (Tier 1: always redispatch) ------------------
     op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, &stack);

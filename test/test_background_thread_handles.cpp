@@ -149,7 +149,9 @@ void check_empty_handles(Stopped stopped) noexcept {
 // does not wait for its end.  The ring holds an op that no pipeline reads.
 template <class Stopped>
 void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
-    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(TraceRing::Entry{}, MetaIndex::none()));
+    TraceRing::Entry entry{};
+    entry.schema_hash = crucible::SchemaHash{0x200};
+    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
     ::fixy::Atomic<bool> is_held{false};
     ::fixy::Atomic<bool> has_returned{false};
     auto flush = [&bt, &is_held, &has_returned]() noexcept {

@@ -231,10 +231,13 @@ int main() {
         report_on<crucible::test::OpenRing>([&](auto const ring) {
             crucible::TraceRing::Entry e{};
             e.schema_hash = crucible::SchemaHash{0xABCDEF};
-            return bench::run("trace_ring.try_append (reference, +reset-on-full)", [&] {
-                const bool ok = ring->try_append(e);
-                bench::do_not_optimize(ok);
-                if (!ok) ring->reset();
+            // The entry passes the trust ladder one time before the loop.
+            return crucible::test::with_test_entry(e, [&](crucible::TraceRing::ValidatedEntry validated) {
+                return bench::run("trace_ring.try_append (reference, +reset-on-full)", [&] {
+                    const bool ok = ring->try_append(validated);
+                    bench::do_not_optimize(ok);
+                    if (!ok) ring->reset();
+                });
             });
         }),
 

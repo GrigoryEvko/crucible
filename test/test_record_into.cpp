@@ -90,9 +90,11 @@ void test_full_ring_leaves_no_record_in_the_log() {
     const OpMetas metas{};
 
     // No consumer drains the ring, so CAPACITY entries fill it.
-    ring.with_producer([](TraceRing::Producer& end) noexcept {
-        for (uint32_t i = 0; i < TraceRing::CAPACITY; ++i)
-            CRUCIBLE_TEST_ASSERT(kTest, TraceRing::try_append(end, entry_with_two_tensors(0x100)));
+    crucible::test::with_test_entry(entry_with_two_tensors(0x100), [&ring](TraceRing::ValidatedEntry entry) noexcept {
+        ring.with_producer([entry](TraceRing::Producer& end) noexcept {
+            for (uint32_t i = 0; i < TraceRing::CAPACITY; ++i)
+                CRUCIBLE_TEST_ASSERT(kTest, TraceRing::try_append(end, entry));
+        });
     });
 
     CRUCIBLE_TEST_ASSERT(kTest, !record(ring, log, entry_with_two_tensors(0x200), metas) && "a full ring took an op");

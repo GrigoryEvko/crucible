@@ -100,15 +100,9 @@ namespace crucible::vessel {
 // What one operation contributes to a trace entry
 //
 // The metadata limit, the scalar slots and the overflow digest live in
-// entry_slots.h, which holds no PyTorch type.
+// entry_slots.h, which holds no PyTorch type.  The counts of the records are
+// an OpRecordCounts of crucible/ValidatedOp.h.
 // =====================================================================
-
-struct MetaCount {
-    uint16_t inputs = 0;
-    uint16_t outputs = 0;
-
-    [[nodiscard]] uint32_t total() const { return static_cast<uint32_t>(inputs) + outputs; }
-};
 
 // =====================================================================
 // Tensor metadata
@@ -1020,7 +1014,7 @@ struct Recording {
     explicit Recording(Storage&& slots) noexcept : metas{std::move(slots)} {}
 
     Storage metas;
-    MetaCount counts{};
+    crucible::OpRecordCounts counts{};
     ScalarArgs<MayOverflow> scalars{};
     [[no_unique_address]] typename input_overflow_of<MayOverflow>::type overflow{};
     // refused when fill_meta refuses a recorded tensor: its rank or an extent
@@ -1041,30 +1035,18 @@ struct Recording {
         with_frame_slot(metas, slot, [&meta](crucible::TensorMeta& held) noexcept { held = meta; });
     }
 
-    // The slots for a read.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::View<const crucible::TensorMeta> read_slots() const& noexcept {
-        return ::fixy::View<const crucible::TensorMeta>{metas.view()};
+    // The counts of the records.  The adds keep the total count at most
+    // Capacity, so the precondition of the door of the record folds.
+    [[nodiscard]] CRUCIBLE_INLINE crucible::OpRecordCounts counted() const noexcept {
+        const crucible::OpRecordCounts held = counts;
+        [[assume(held.total() <= Capacity)]];
+        return held;
     }
 
-    // The records of the input tensors.  add_input keeps the count of the
-    // inputs at most Capacity.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::View<const crucible::TensorMeta> input_records() const& noexcept {
-        const uint32_t count = counts.inputs;
-        [[assume(count <= Capacity)]];
-        return read_slots().window(0, count).expect("the inputs fit the slots");
-    }
-
-    // The run of the records of the operation: the inputs and then the
-    // outputs.  The Recording gives up its one writer of the slots, so the
-    // mint of the op takes it, and no code writes the records after the mint.
-    // The adds keep the total count at most Capacity, so the run holds each
-    // record.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::ViewMut<crucible::TensorMeta, typename Storage::brand_type>
-    take_records() noexcept {
-        const uint32_t count = counts.total();
-        [[assume(count <= Capacity)]];
-        return ::foundation::core::take_prefix_up_to(std::move(metas), count);
-    }
+    // The slots of the records: the inputs and then the outputs.  The
+    // Recording gives up its one writer of the slots, so the door of the
+    // record takes it, and no code writes the records after the door.
+    [[nodiscard]] CRUCIBLE_INLINE Storage take_slots() noexcept { return std::move(metas); }
 
     // The slot at a position below Capacity.  Each caller tests the position
     // against Capacity first, so the optimizer removes the check.
@@ -1251,37 +1233,6 @@ void record_result(Recording<Capacity, MayOverflow, Home>& recording, const T& r
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // =====================================================================
-// The binding
-//
-// Recording touches memory only: TraceRing.h states that appending touches
-// memory only, and Vigil.h states that both leaves of dispatch_op are
-// memory-only. So the binding carries the empty effect row, which is what the
-// strictest pole of every axis already means, and the role that names no axis
-// is the one that says it.
-//
-// PureLinear over PureCopy: both carry the empty row and both are legal in the
-// foreground, but the strict Usage pole is linear, the binding is minted once
-// per dispatch and consumed once, and PureCopy would grant a duplication
-// nothing here performs.
-//
-// HotFgCtx admits the empty row and nothing else, so the gate rejects a
-// binding that declared an effect before it could reach the ring. Asserted for
-// the type rather than per operator, because every kernel binds one payload.
-// =====================================================================
-
-using RecordingBinding = ::fixy::role::PureLinear<crucible::TraceRing::ValidatedEntry>;
-
-static_assert(::fixy::CtxAdmitsBinding<::fixy::HotFgCtx, RecordingBinding>,
-              "the recording binding declares an effect the foreground context does not admit");
-
-static_assert(
-    !::fixy::CtxAdmitsBinding<::fixy::HotFgCtx, ::fixy::role::IoFunction<crucible::TraceRing::ValidatedEntry>>,
-    "the gate must reject an IO row under the foreground context, or it gates nothing");
-
-static_assert(sizeof(RecordingBinding) == sizeof(crucible::TraceRing::ValidatedEntry),
-              "the binding must add no storage to the tagged entry it carries");
-
-// =====================================================================
 // The recording gate
 //
 // Three questions, asked in the order the boxed fallback asks them, and shared
@@ -1419,38 +1370,19 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
                                            crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
                                            crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
                                            crucible::ScopeHash scope_hash, crucible::OpDepth depth) {
-    // The entry is built in the storage of its seal, so the seal copies no
-    // byte, and no code writes the entry after the mint.
     const crucible::OpFlags op_flags = entry_op_flags<IsMutable, IsForeach>(dispatch_keys);
-    const crucible::TraceRing::SealedEntry entry{::fixy::build_sealed, [&]() noexcept {
-                                                     crucible::TraceRing::Entry built{};
-                                                     built.schema_hash = schema_hash;
-                                                     built.op_flags = op_flags;
-                                                     write_recorded_scalars(built, recording);
 
-                                                     // The run of the records and the two counts of the
-                                                     // entry come from the counts of the Recording, after
-                                                     // each call that takes the entry or reads the
-                                                     // Recording.  So the count check of mint_validated_op
-                                                     // always passes.  GCC keeps the compare, because it
-                                                     // reads the counts back from the entry.
-                                                     built.num_inputs = recording.counts.inputs;
-                                                     built.num_outputs = recording.counts.outputs;
-
-                                                     // The guard word reads the scalar slots and the counts
-                                                     // above, and the records of the inputs.  The records
-                                                     // hold the inputs as they were before the operation
-                                                     // ran, and no operation of the redispatch wrote them.
-                                                     built.shape_hash =
-                                                         compute_shape_hash(recording.input_records(), built, depth);
-                                                     return built;
-                                                 }};
-
-    // The trust ladder, discharged at compile time by the ceiling door of the
-    // ladder. Each count of records of the Recording is at most Capacity, and
-    // the scalars fill at most the inline slots, so the constraint of the door
-    // (LadderCeiling) proves that entry_is_well_formed accepts each entry of
-    // this family. fill_meta refuses each rank above the ceiling of
+    // The door of the record of one op (with_recorded_op of
+    // crucible/ValidatedOp.h) takes the one writer of the records from the
+    // Recording, so no code writes them after the door.  It writes the two
+    // counts of the entry and cuts the run of the records from the same
+    // counts, so the op needs no check of a count.
+    //
+    // The trust ladder is discharged at compile time by the ceiling door of
+    // the ladder. Each count of records of the Recording is at most Capacity,
+    // and the scalars fill at most the inline slots, so the constraint of the
+    // door (LadderCeiling) proves that entry_is_well_formed accepts each entry
+    // of this family. fill_meta refuses each rank above the ceiling of
     // metas_are_well_formed, and it asserts that the ladder accepts each rank
     // that it keeps. The enumerators of each meta came through the decoders,
     // and the check at the start of this function refused each other meta.
@@ -1462,29 +1394,32 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // constant, because one copy of this function serves each kernel of its
     // family. The door ends the process for a schema hash of zero, in each
     // build.
-    auto validated = crucible::validate_entry_within_ceiling<Capacity>(crucible::mint_ffi_entry(entry));
-
-    RecordingBinding binding = ::fixy::mint_fn_for<::fixy::role::PureLinear>(std::move(validated));
-
-    // dispatch_op_pure rather than dispatch_op: it takes the context of the
-    // Vigil's producer claim. recording_vigil confirmed that this thread can
-    // take the claim. A kernel reached from an init, background or test
-    // context has no such context, so its call does not compile.
-    //
-    // The mint takes the one writer of the records from the Recording, so no
-    // code writes them after the mint.  The arm inlines, so the op stays in
-    // this frame and the dispatch inlines here as before.
-    crucible::mint_validated_op(std::move(binding).value(), recording.take_records())
-        .match(
-            [&] [[gnu::always_inline]] (crucible::ValidatedOp certified) {
-                const crucible::DispatchResult result =
-                    vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
-                // A region entry comes once for each iteration of a region, so
-                // the read of the eager word is a cold call.
-                if (result.enters_region) [[unlikely]]
-                    observe_eager_numerics(vigil, fg);
-            },
-            [] noexcept {});
+    crucible::with_recorded_op<Capacity>(
+        recording.take_slots(), recording.counted(),
+        [&](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
+            built.schema_hash = schema_hash;
+            built.op_flags = op_flags;
+            write_recorded_scalars(built, recording);
+            // The guard word reads the scalar slots and the counts, which
+            // the door wrote, and the records of the inputs.  The records hold
+            // the inputs as they were before the operation ran, and no
+            // operation of the redispatch wrote them.
+            built.shape_hash = compute_shape_hash(inputs, built, depth);
+        },
+        // dispatch_op_pure rather than dispatch_op: it takes the context of
+        // the Vigil's producer claim. recording_vigil confirmed that this
+        // thread can take the claim. A kernel reached from an init,
+        // background or test context has no such context, so its call does
+        // not compile.  The body inlines, so the op stays in the frame of the
+        // door and the dispatch inlines there.
+        [&] [[gnu::always_inline]] (crucible::ValidatedOp const& certified) noexcept {
+            const crucible::DispatchResult result =
+                vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
+            // A region entry comes once for each iteration of a region, so
+            // the read of the eager word is a cold call.
+            if (result.enters_region) [[unlikely]]
+                observe_eager_numerics(vigil, fg);
+        });
 }
 
 // Builds the entry and hands it to the Vigil. The schema hash arrives as an

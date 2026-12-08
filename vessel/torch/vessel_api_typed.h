@@ -453,7 +453,7 @@ register_schema_name_typed(VigilType& vigil, std::uint64_t schema_hash,
 // fallback reads an ATen stack, and the unboxed kernels read their own
 // typed arguments.  All three start at
 // `crucible::TraceRing::FromPytorchEntry`.  `Vigil::record_op` and
-// `Vigil::dispatch_op` take a `crucible::ValidatedOp`, whose one door
+// `Vigil::dispatch_op` take a `crucible::ValidatedOp`.  Its door
 // `crucible::mint_validated_op` takes a
 // `crucible::TraceRing::ValidatedEntry` and checks the count of the
 // records.  The retag catalog admits exactly one transition between the
@@ -461,10 +461,11 @@ register_schema_name_typed(VigilType& vigil, std::uint64_t schema_hash,
 // adapter to the ring.  The boxed fallback and the C ABI build entries
 // from data that has no compile-time bound, and they run the checks at
 // run time through `validate_ffi_op`.  The unboxed kernels discharge the
-// same checks at compile time: record_kernel.h asserts that
-// `entry_is_well_formed` and `metas_are_well_formed` accept the
-// largest entry each operator can build, and then retags without the
-// runtime walk.
+// same checks at compile time through `crucible::with_recorded_op`:
+// record_kernel.h asserts that `entry_is_well_formed` and
+// `metas_are_well_formed` accept the largest entry each operator can
+// build, and the door writes the counts of the entry from the counts that
+// cut the records, so it retags and gives the op without a runtime walk.
 //
 // Three adapters share one ladder deliberately.  A check that lives in
 // one adapter is a check the next adapter does not have, and this file

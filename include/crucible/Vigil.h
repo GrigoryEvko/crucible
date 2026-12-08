@@ -240,14 +240,15 @@ public:
                                        "Vigil, so a Vigil has no move");
 
     // Reserves a ring slot, appends the tensor metadata, and then commits an
-    // op fingerprint to the slot (TraceRing::try_record).  Returns false when the ring
+    // op fingerprint to the slot (try_record of crucible/ValidatedOp.h).  Returns false when the ring
     // is full, in which case the op is dropped and the next iteration
     // re-records everything.  A full metadata log gives the op no records.
     //
     // The records of the op are the inputs and then the outputs of the
     // entry, and the build reads that many records for the op.
-    // mint_validated_op is the one door to a ValidatedOp, and it refuses a
-    // count of records that disagrees with the entry.
+    // The doors to a ValidatedOp give no op whose count of records disagrees
+    // with the entry: mint_validated_op refuses it, and with_recorded_op
+    // writes the counts of the entry from the counts that cut the records.
     //
     // This is a producer entry point in its own right, not a helper of
     // dispatch_op, so it carries the same thread gate.  Without one, a
@@ -918,8 +919,8 @@ private:
         return ::fixy::concurrent::with_held_ends(ring_.producer_side(), proof, meta_log_.producer_side(), proof,
                                                   [&op, scope_hash, callsite_hash, depth] [[gnu::always_inline]] (
                                                       TraceRing::Producer & ring, MetaLog::Producer & log) noexcept {
-                                                      return TraceRing::try_record(ring, log, op.records(), op.entry(),
-                                                                                   scope_hash, callsite_hash, depth);
+                                                      return try_record(ring, log, op, scope_hash, callsite_hash,
+                                                                        depth);
                                                   });
     }
 

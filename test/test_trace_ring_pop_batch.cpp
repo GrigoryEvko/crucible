@@ -35,14 +35,20 @@ using crucible::MetaIndex;
 using crucible::OpDepth;
 using crucible::TraceRing;
 
+// The schema hash and the input count of the entry of a sequence number.  The
+// ring takes only an entry that the trust ladder admits, so the hash is not
+// zero and each count is at most kMaxOpInputs.
+static SchemaHash schema_of(uint64_t i) noexcept { return SchemaHash{i + 1}; }
+static uint16_t inputs_of(uint64_t i) noexcept { return static_cast<uint16_t>(i % (crucible::kMaxOpInputs + 1u)); }
+
 // Every field of an entry is derived from the sequence number, so a
 // drained entry identifies its own position in the push order.
 static TraceRing::Entry make_entry(uint64_t i) noexcept {
     TraceRing::Entry e{};
-    e.schema_hash = SchemaHash{i};
+    e.schema_hash = schema_of(i);
     e.shape_hash = ShapeHash{i ^ 0xDEADBEEFCAFEBABEULL};
-    e.num_inputs = static_cast<uint16_t>(i & 0xFF);
-    e.num_outputs = static_cast<uint16_t>((i >> 8) & 0xFF);
+    e.num_inputs = inputs_of(i);
+    e.num_outputs = static_cast<uint16_t>((i >> 8) % (crucible::kMaxOpOutputs + 1u));
     return e;
 }
 
@@ -188,9 +194,9 @@ static void test_single_thread_fifo(crucible::test::OpenRing& ring) {
     for (uint32_t i = 0; i < N; ++i) {
         TraceRing::Entry const entry =
             out_entries.read(i).expect("a test reads an element at or past the count of its array");
-        CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == SchemaHash{i});
+        CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == schema_of(i));
         CRUCIBLE_TEST_ASSERT(kTest, entry.shape_hash == ShapeHash{uint64_t(i) ^ 0xDEADBEEFCAFEBABEULL});
-        CRUCIBLE_TEST_ASSERT(kTest, entry.num_inputs == (i & 0xFF));
+        CRUCIBLE_TEST_ASSERT(kTest, entry.num_inputs == inputs_of(i));
         CRUCIBLE_TEST_ASSERT(kTest,
                              out_metas.read(i).expect("a test reads an element at or past the count of its array")
                                  == make_meta(i));
@@ -231,7 +237,7 @@ static void test_multi_batch_drain(crucible::test::OpenRing& ring) {
     for (uint32_t i = 0; i < N; ++i) {
         CRUCIBLE_TEST_ASSERT(
             kTest, out.entries.get(i).expect("a test reads an element at or past the count of its array")->schema_hash
-                       == SchemaHash{i});
+                       == schema_of(i));
         CRUCIBLE_TEST_ASSERT(kTest,
                              *out.metas.get(i).expect("a test reads an element at or past the count of its array")
                                  == make_meta(i));
@@ -273,7 +279,7 @@ static void test_wrap_around(crucible::test::OpenRing& ring) {
     for (uint32_t i = 0; i < WRAP_N; ++i) {
         CRUCIBLE_TEST_ASSERT(
             kTest, out.entries.get(i).expect("a test reads an element at or past the count of its array")->schema_hash
-                       == SchemaHash{0x10000ULL + i});
+                       == schema_of(0x10000ULL + i));
         CRUCIBLE_TEST_ASSERT(kTest,
                              *out.depths.get(i).expect("a test reads an element at or past the count of its array")
                                  == make_depth(i));
@@ -425,8 +431,8 @@ static void test_spsc_stress(crucible::test::OpenRing& ring) {
     CRUCIBLE_TEST_ASSERT(kTest, received == N);
     for (uint64_t i = 0; i < N; ++i) {
         const uint64_t got = *mirror.view().get(i).expect("the mirror holds N entries");
-        if (got != i) {
-            ::fixy::fatal("FIFO violation at i={}: expected {}, got {}", i, i, got);
+        if (got != schema_of(i).raw()) {
+            ::fixy::fatal("FIFO violation at i={}: expected {}, got {}", i, schema_of(i).raw(), got);
         }
     }
 

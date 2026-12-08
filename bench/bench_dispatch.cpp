@@ -480,11 +480,14 @@ int main() {
         entry.num_inputs = 1;
         entry.num_outputs = 1;
         bench::Report r{};
-        ring_box = ::fixy::with_mut(std::move(ring_box), [&entry, &r](crucible::test::OpenRing& ring) noexcept {
-            r = bench::run("TraceRing::try_append (raw, reset-on-full)", [&] {
-                if (!ring.try_append(entry)) [[unlikely]]
-                    ring.reset();
-                bench::do_not_optimize(ring);
+        // The entry passes the trust ladder one time before the loop.
+        crucible::test::with_test_entry(entry, [&ring_box, &r](TraceRing::ValidatedEntry validated) noexcept {
+            ring_box = ::fixy::with_mut(std::move(ring_box), [validated, &r](crucible::test::OpenRing& ring) noexcept {
+                r = bench::run("TraceRing::try_append (validated, reset-on-full)", [&] {
+                    if (!ring.try_append(validated)) [[unlikely]]
+                        ring.reset();
+                    bench::do_not_optimize(ring);
+                });
             });
         });
         return r;

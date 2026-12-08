@@ -53,8 +53,9 @@ int main() {
             // Note: body performs ring.reset() inside the timed region when
             // the ring saturates; tail samples (p99.9, max) therefore include
             // occasional reset costs, not pure try_append cost. Label mirrors
-            // this trade-off.
-            return bench::run("ring.try_append (+reset-on-full)", [&] {
+            // this trade-off.  Each new entry takes the run-time door of the
+            // trust ladder, as an entry from outside the process does.
+            return bench::run("ring.try_append (new entry, ladder, +reset-on-full)", [&] {
                 e.schema_hash = crucible::SchemaHash{++h};
                 const bool ok = ring->try_append(e);
                 bench::do_not_optimize(ok);
@@ -64,12 +65,15 @@ int main() {
         report_on_ring([&](auto const ring) {
             crucible::TraceRing::Entry e{};
             e.schema_hash = crucible::SchemaHash{0xABCDEF};
-            // Same (+reset-on-full) trade-off as above; entry stays constant
-            // so we measure the pure hot-path cost without ++h.
-            return bench::run("ring.try_append (+reset-on-full, const entry)", [&] {
-                const bool ok = ring->try_append(e);
-                bench::do_not_optimize(ok);
-                if (!ok) ring->reset();
+            // Same (+reset-on-full) trade-off as above; the entry stays
+            // constant and passes the ladder one time before the loop, so we
+            // measure the pure hot-path cost of the append.
+            return crucible::test::with_test_entry(e, [&](crucible::TraceRing::ValidatedEntry validated) {
+                return bench::run("ring.try_append (+reset-on-full, const entry)", [&] {
+                    const bool ok = ring->try_append(validated);
+                    bench::do_not_optimize(ok);
+                    if (!ok) ring->reset();
+                });
             });
         }),
         report_on_ring([&](auto const ring) {

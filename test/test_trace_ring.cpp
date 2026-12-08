@@ -46,7 +46,7 @@ using NarrowedBgCtx = ::foundation::effects::ExecCtx<::foundation::effects::Bg, 
 
 template <typename Ctx>
 concept AppendsPure =
-    requires(crucible::TraceRing::Producer& end, Ctx const& ctx, crucible::TraceRing::Entry const& entry) {
+    requires(crucible::TraceRing::Producer& end, Ctx const& ctx, crucible::TraceRing::ValidatedEntry entry) {
         crucible::TraceRing::try_append_pure(ctx, end, entry);
     };
 // The brand of the runs of the checks below.  A check names only the type of
@@ -73,10 +73,17 @@ concept DrainsInto = requires(crucible::TraceRing::Consumer& end, EntryRun out, 
 // takes the consumer end, and no door of the consumer takes the producer end.
 template <typename End>
 concept AppendsThrough =
-    requires(End& end, crucible::TraceRing::Entry const& entry) { crucible::TraceRing::try_append(end, entry); };
+    requires(End& end, crucible::TraceRing::ValidatedEntry entry) { crucible::TraceRing::try_append(end, entry); };
 template <typename End>
 concept DrainsThrough = requires(End& end, EntryRun out) { crucible::TraceRing::drain(end, std::move(out)); };
 static_assert(AppendsThrough<crucible::TraceRing::Producer> && !AppendsThrough<crucible::TraceRing::Consumer>);
+
+// The ring takes only an entry that passed the trust ladder: a raw entry
+// appends through no door.
+template <typename End>
+concept AppendsRawEntry =
+    requires(End& end, crucible::TraceRing::Entry const& entry) { crucible::TraceRing::try_append(end, entry); };
+static_assert(!AppendsRawEntry<crucible::TraceRing::Producer>);
 static_assert(DrainsThrough<crucible::TraceRing::Consumer> && !DrainsThrough<crucible::TraceRing::Producer>);
 
 // The parallel outputs of a drain are a prefix of the four arrays, in their
@@ -132,9 +139,11 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
     CRUCIBLE_TEST_ASSERT(kTest, callsite.read(index<0>()) == CallsiteHash{0x5678});
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
 
+    // The ladder admits no schema hash of zero, so each hash is one more than
+    // its position.
     for (uint32_t i = 0; i < 1000; i++) {
         crucible::TraceRing::Entry entry{};
-        entry.schema_hash = SchemaHash{i};
+        entry.schema_hash = SchemaHash{i + 1};
         CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(entry));
     }
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 1000);
@@ -145,7 +154,7 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
     for (uint32_t i = 0; i < 1000; i++)
         CRUCIBLE_TEST_ASSERT(
             kTest, batch.read(i).expect("a test reads an element at or past the count of its array").schema_hash
-                       == SchemaHash{i});
+                       == SchemaHash{i + 1});
 
     ring.reset();
     CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
@@ -165,7 +174,7 @@ void single_thread_cases_on(crucible::test::OpenRing& ring) {
         constexpr uint32_t CAP = crucible::TraceRing::CAPACITY;
         for (uint32_t i = 0; i < CAP - 100; i++) {
             crucible::TraceRing::Entry wr{};
-            wr.schema_hash = SchemaHash{i};
+            wr.schema_hash = SchemaHash{i + 1};
             CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(wr));
         }
         // A buffer of the whole ring is too large for the stack.

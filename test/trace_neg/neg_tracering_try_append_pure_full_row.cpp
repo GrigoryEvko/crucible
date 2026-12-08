@@ -17,7 +17,7 @@ namespace eff = ::foundation::effects;
 
 int main() {
     const ::fixy::BgLoadCtx load{eff::testing::bg()};
-    crucible::TraceRing::Entry e{};
+    const crucible::TraceRing::ValidatedEntry e = crucible::test::fixture_entry();
     crucible::test::with_ring_producer([&](crucible::TraceRing::Producer& ring) noexcept {
         (void)crucible::TraceRing::try_append_pure(load, ring, e);
     });

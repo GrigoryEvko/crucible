@@ -503,7 +503,7 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
 }
 
 // The record path reserves the slot of the ring before the log takes the
-// records of an op (TraceRing::try_record), so a full ring refuses the op
+// records of an op (try_record of crucible/ValidatedOp.h), so a full ring refuses the op
 // before the log takes its records.  Only an append to the log alone, such
 // as in a test, leaves records that no op names.  A later valid index is
 // then past the cursor, and the records between the two are dead.  The

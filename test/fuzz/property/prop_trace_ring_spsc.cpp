@@ -100,17 +100,21 @@ struct MirrorSlot {
         pad_after_depth{};
 };
 
-// Populate `e` from RNG.  Keep scalar_types / op_flags legal so that
-// subsequent reads via the accessor APIs remain well-defined — the
-// ring itself doesn't dispatch on these, but avoiding garbage makes
-// any future read-side invariant check meaningful.
+// Populate `e` from RNG.  The ring takes only an entry that the trust ladder
+// admits (entry_is_well_formed of crucible/ValidatedOp.h), so each draw stays
+// in the bounds of the ladder: a schema hash other than zero, at most
+// kMaxOpInputs inputs and kMaxOpOutputs outputs, at most five stored
+// scalars, and data slots only below the stored count.  Each other bit is
+// random.
 void fill_random_entry(crucible::fuzz::prop::Draw& draw, TraceRing::Entry& e) noexcept {
-    e.schema_hash = SchemaHash{draw.word()};
+    e.schema_hash = SchemaHash{draw.word() | 1u};
     e.shape_hash = ShapeHash{draw.word()};
-    e.num_inputs = draw.integer<std::uint16_t>(0, 0xFFFF);
-    e.num_outputs = draw.integer<std::uint16_t>(0, 0xFFFF);
-    e.num_scalar_args = draw.integer<std::uint8_t>(0, 0xFF);
-    e.set_data_slots(crucible::DataSlots::from_bits(draw.integer<std::uint8_t>(0, 0x1F))
+    e.num_inputs = draw.integer<std::uint16_t>(0, crucible::kMaxOpInputs);
+    e.num_outputs = draw.integer<std::uint16_t>(0, crucible::kMaxOpOutputs);
+    const std::uint8_t stored = draw.integer<std::uint8_t>(0, 5);
+    e.num_scalar_args = stored;
+    const std::uint8_t below_stored = ::fixy::wrapping_narrow<std::uint8_t>((1u << stored) - 1u);
+    e.set_data_slots(crucible::DataSlots::from_bits(draw.integer<std::uint8_t>(0, 0x1F) & below_stored)
                          .expect("five bits name only the inline slots"));
     // The flags of the front end, then the tags of the five slots, which
     // write the tag of slot 4 into the flags.  Each bit of the two bytes is

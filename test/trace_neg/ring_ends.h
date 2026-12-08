@@ -8,10 +8,24 @@
 
 #include <crucible/MetaLog.h>
 #include <crucible/TraceRing.h>
+#include <crucible/ValidatedOp.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <foundation/effects/Effect.h>
 
 namespace crucible::test {
+
+// The entry of a fixture of an append door: the sealed entry of a schema hash
+// of one, which the trust ladder admits.  A fixture appends it through the
+// door of its gate, so the gate gives the one diagnostic of the fixture.
+inline TraceRing::SealedEntry const fixture_sealed_entry{::fixy::build_sealed, []() noexcept {
+                                                             TraceRing::Entry entry{};
+                                                             entry.schema_hash = SchemaHash{1};
+                                                             return entry;
+                                                         }};
+
+[[nodiscard]] inline TraceRing::ValidatedEntry fixture_entry() noexcept {
+    return validate_entry(mint_ffi_entry(fixture_sealed_entry)).expect("the trust ladder admits the fixture entry");
+}
 
 template <class Body>
 void with_ring_producer(Body&& body) noexcept {

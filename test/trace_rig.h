@@ -44,8 +44,21 @@ class RigLog;
 template <class Owner>
 class Local;
 
+// The ring takes only an entry that passed the trust ladder.  The append
+// doors of a rig seal a copy of the entry that a test built field by field,
+// and give it the run-time door of the ladder (validate_entry), as an entry
+// from outside the process takes.  body gets the validated entry for the
+// life of the seal.  An entry that the ladder refuses is a broken fixture,
+// and the process ends.
+template <class Body>
+decltype(auto) with_test_entry(TraceRing::Entry const& entry, Body&& body) noexcept {
+    TraceRing::SealedEntry const sealed{::fixy::build_sealed, [&entry]() noexcept { return entry; }};
+    return static_cast<Body&&>(body)(
+        validate_entry(mint_ffi_entry(sealed)).expect("the entry of a test passes the trust ladder"));
+}
+
 // Records one op through the producer ends of a local ring and a local log
-// (TraceRing::try_record).  Returns false when the ring is full.
+// (try_record of crucible/ValidatedOp.h).  Returns false when the ring is full.
 // The definition follows the class Local.
 [[nodiscard]] inline bool record_local(Local<TraceRing>& ring, Local<MetaLog>& log, ValidatedOp const& op,
                                        ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
@@ -89,9 +102,11 @@ public:
     [[nodiscard]] bool append_entry(TraceRing::Entry const& entry, MetaIndex meta_start = MetaIndex::none(),
                                     ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
                                     OpDepth depth = {}) noexcept {
-        return ring_.producer_side().with_end(RigProducerProof{}, [&entry, meta_start, scope_hash, callsite_hash,
-                                                                   depth](TraceRing::Producer& ring) noexcept {
-            return TraceRing::try_append(ring, entry, meta_start, scope_hash, callsite_hash, depth);
+        return with_test_entry(entry, [&](TraceRing::ValidatedEntry validated) noexcept {
+            return ring_.producer_side().with_end(RigProducerProof{}, [validated, meta_start, scope_hash, callsite_hash,
+                                                                       depth](TraceRing::Producer& ring) noexcept {
+                return TraceRing::try_append(ring, validated, meta_start, scope_hash, callsite_hash, depth);
+            });
         });
     }
 
@@ -257,7 +272,7 @@ inline bool record_local(LocalRing& ring, LocalLog& log, ValidatedOp const& op, 
     return ::fixy::concurrent::with_held_ends(
         ring.split_.producer_side(), proof, log.split_.producer_side(), proof,
         [&op, scope_hash, callsite_hash, depth](TraceRing::Producer& ring_end, MetaLog::Producer& log_end) noexcept {
-            return TraceRing::try_record(ring_end, log_end, op.records(), op.entry(), scope_hash, callsite_hash, depth);
+            return try_record(ring_end, log_end, op, scope_hash, callsite_hash, depth);
         });
 }
 
@@ -271,9 +286,19 @@ public:
     [[nodiscard]] bool try_append(TraceRing::Entry const& entry, MetaIndex meta_start = MetaIndex::none(),
                                   ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
                                   OpDepth depth = {}) noexcept {
+        return with_test_entry(entry, [&](TraceRing::ValidatedEntry validated) noexcept {
+            return try_append(validated, meta_start, scope_hash, callsite_hash, depth);
+        });
+    }
+
+    // The append of an entry that passed the ladder, for a bench that
+    // validates its entry one time before its loop.
+    [[nodiscard]] bool try_append(TraceRing::ValidatedEntry validated, MetaIndex meta_start = MetaIndex::none(),
+                                  ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
+                                  OpDepth depth = {}) noexcept {
         return local_.with_producer(
-            [&entry, meta_start, scope_hash, callsite_hash, depth](TraceRing::Producer& end) noexcept {
-                return TraceRing::try_append(end, entry, meta_start, scope_hash, callsite_hash, depth);
+            [validated, meta_start, scope_hash, callsite_hash, depth](TraceRing::Producer& end) noexcept {
+                return TraceRing::try_append(end, validated, meta_start, scope_hash, callsite_hash, depth);
             });
     }
 
@@ -281,10 +306,12 @@ public:
     [[nodiscard]] bool try_append_pure(Ctx const& ctx, TraceRing::Entry const& entry,
                                        MetaIndex meta_start = MetaIndex::none(), ScopeHash scope_hash = {},
                                        CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept {
-        return local_.with_producer(
-            [&ctx, &entry, meta_start, scope_hash, callsite_hash, depth](TraceRing::Producer& end) noexcept {
-                return TraceRing::try_append_pure(ctx, end, entry, meta_start, scope_hash, callsite_hash, depth);
+        return with_test_entry(entry, [&](TraceRing::ValidatedEntry validated) noexcept {
+            return local_.with_producer([&ctx, validated, meta_start, scope_hash, callsite_hash,
+                                         depth](TraceRing::Producer& end) noexcept {
+                return TraceRing::try_append_pure(ctx, end, validated, meta_start, scope_hash, callsite_hash, depth);
             });
+        });
     }
 
     // The runs are the runs of the frames of the caller, which the drain
@@ -447,14 +474,14 @@ public:
     TraceRig(TraceRig&&) = delete("a BackgroundThread holds the sides of a rig, so the rig does not move");
 
     // Records one op through the producer sides of the ring and of the log
-    // (TraceRing::try_record).  Returns false when the ring is full.
+    // (try_record of crucible/ValidatedOp.h).  Returns false when the ring is full.
     [[nodiscard]] bool record(ValidatedOp const& op, ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
                               OpDepth depth = {}) noexcept {
         RigProducerProof const proof{};
         return ::fixy::concurrent::with_held_ends(
             ring_.ring_.producer_side(), proof, log_.log_.producer_side(), proof,
             [&op, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
-                return TraceRing::try_record(ring, log, op.records(), op.entry(), scope_hash, callsite_hash, depth);
+                return try_record(ring, log, op, scope_hash, callsite_hash, depth);
             });
     }
 

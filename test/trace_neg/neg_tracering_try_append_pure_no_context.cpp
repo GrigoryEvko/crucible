@@ -19,9 +19,9 @@ namespace eff = ::foundation::effects;
 namespace {
 
 void append_from_an_allocating_caller(::fixy::TestRunnerCtx const&) {
-    crucible::TraceRing::Entry e{};
+    const crucible::TraceRing::ValidatedEntry e = crucible::test::fixture_entry();
     crucible::test::with_ring_producer(
-        [&e](crucible::TraceRing::Producer& ring) noexcept { (void)crucible::TraceRing::try_append_pure(ring, e); });
+        [e](crucible::TraceRing::Producer& ring) noexcept { (void)crucible::TraceRing::try_append_pure(ring, e); });
 }
 
 }  // namespace
