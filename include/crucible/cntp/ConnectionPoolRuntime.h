@@ -117,17 +117,6 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
         return false;
     }
 
-    // The connection of an occupied slot.  Each caller tested the slot first.
-    [[nodiscard]] static constexpr Connection<T> const& connection_of(Slot const& slot
-                                                                      CRUCIBLE_LIFETIMEBOUND) noexcept {
-        for (Connection<T> const& connection : slot.connection) {
-            return connection;
-        }
-        ::fixy::fatal("a connection pool read the connection of an empty slot");
-    }
-    static void connection_of(Slot const&&) =
-        delete("the reference names the connection of the slot, and a temporary slot ends with the full expression");
-
     [[nodiscard]] static constexpr std::uint16_t max_per_remote() noexcept {
         return static_cast<std::uint16_t>(MaxPerRemote);
     }
@@ -173,10 +162,13 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
         }
     }
 
-    // Records the event and empties the slot at index.  The caller holds the
-    // lock and gives its state.
+    // Records the event of the connection of the slot at index, and empties the
+    // slot.  An empty slot records no event.  The caller holds the lock and
+    // gives its state.
     static void drain_slot(State& state, SlotIndex index, PoolEventKind kind) noexcept {
-        append_event(state, kind, connection_of(state.slots.at(index)));
+        for (Connection<T> const& connection : state.slots.at(index).connection) {
+            append_event(state, kind, connection);
+        }
         state.slots.set(index, Slot{});
     }
 
@@ -184,20 +176,23 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
     void return_index(Ctx const& ctx, SlotIndex index) noexcept {
         state_.with(ctx, [index](State& state) noexcept {
             Slot const& slot = state.slots.at(index);
-            if (slot.connection.is_none() || !slot.leased) {
+            if (!slot.leased) {
                 return;
             }
-            state.slots.update(index, [](Slot& held) noexcept { held.leased = false; });
-            if (slot.quarantined || !slot.healthy) {
-                const cog::Uuid drained_uuid = connection_of(slot).remote_uuid();
-                drain_slot(state, index,
-                           slot.quarantined ? PoolEventKind::DrainedQuarantined : PoolEventKind::EvictedUnhealthy);
-                if (!has_remote(state, drained_uuid)) {
-                    --state.distinct_remotes;
+            for (Connection<T> const& connection : slot.connection) {
+                state.slots.update(index, [](Slot& held) noexcept { held.leased = false; });
+                if (slot.quarantined || !slot.healthy) {
+                    // The drain ends the connection, so the remote is read first.
+                    const cog::Uuid drained_uuid = connection.remote_uuid();
+                    drain_slot(state, index,
+                               slot.quarantined ? PoolEventKind::DrainedQuarantined : PoolEventKind::EvictedUnhealthy);
+                    if (!has_remote(state, drained_uuid)) {
+                        --state.distinct_remotes;
+                    }
+                    return;
                 }
-                return;
+                append_event(state, PoolEventKind::Returned, connection);
             }
-            append_event(state, PoolEventKind::Returned, connection_of(slot));
         });
     }
 
@@ -215,22 +210,22 @@ class ConnectionPool : public ::foundation::Pinned<ConnectionPool<T, MaxRemotes,
         return state_.with(ctx, [&remote, now_ns](State& state) noexcept -> ::fixy::Result<LeasedSlot, PoolError> {
             for (SlotIndex index : state.slots.indices()) {
                 Slot const& slot = state.slots.at(index);
-                if (!holds_remote(slot, remote.uuid)) {
-                    continue;
-                }
-                if (slot.quarantined) {
-                    return ::fixy::err(PoolError::RemoteQuarantined);
-                }
-                if (!slot.healthy) {
-                    continue;
-                }
-                if (!slot.leased) {
+                for (Connection<T> const& connection : slot.connection) {
+                    if (!same_uuid(connection.remote_uuid(), remote.uuid)) {
+                        continue;
+                    }
+                    if (slot.quarantined) {
+                        return ::fixy::err(PoolError::RemoteQuarantined);
+                    }
+                    if (!slot.healthy || slot.leased) {
+                        continue;
+                    }
                     state.slots.update(index, [now_ns](Slot& held) noexcept {
                         held.leased = true;
                         held.last_used_ns = now_ns;
                     });
-                    append_event(state, PoolEventKind::Leased, connection_of(slot));
-                    return LeasedSlot{.index = index, .connection = connection_of(slot)};
+                    append_event(state, PoolEventKind::Leased, connection);
+                    return LeasedSlot{.index = index, .connection = connection};
                 }
             }
             return ::fixy::err(PoolError::PoolEmpty);
@@ -365,9 +360,10 @@ public:
         }
         state_.with(ctx, [&remote, socket](State& state) noexcept {
             for (SlotIndex index : state.slots.indices()) {
-                Slot const& slot = state.slots.at(index);
-                if (holds_remote(slot, remote.uuid) && same_socket(connection_of(slot).socket(), socket)) {
-                    state.slots.update(index, [](Slot& held) noexcept { held.healthy = false; });
+                for (Connection<T> const& connection : state.slots.at(index).connection) {
+                    if (same_uuid(connection.remote_uuid(), remote.uuid) && same_socket(connection.socket(), socket)) {
+                        state.slots.update(index, [](Slot& held) noexcept { held.healthy = false; });
+                    }
                 }
             }
         });
