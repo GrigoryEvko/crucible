@@ -1012,6 +1012,22 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     static constexpr auto dispatch_(std::size_t word, Resource res, HoldSlots<PS> slots, detail::step_origin origin,
                                     Handler handler);
 
+    // The one body of branch and branch_indexed: reads the word of the
+    // choice, and calls the handler for the branch that it names, with the
+    // index first when PassesIndex holds.
+    template <bool PassesIndex, typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
+              typename PS, typename Transport, typename Handler>
+    static constexpr auto branch_(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
+                                  Transport transport, Handler handler) {
+        auto& core = core_(handle);
+        const std::size_t word =
+            detail::read_through<std::size_t>(transport, core.live_resource_(), core.session_().endpoint);
+        const detail::step_origin origin = core.step_origin_();
+        auto [resource, slots] = std::move(handle).release_parts_();
+        return dispatch_<PassesIndex, Offer<Branches...>, Resource, LoopCtx, Policy, PS>(
+            word, std::forward<Resource>(resource), std::move(slots), origin, std::move(handler));
+    }
+
     // Enters the branch `index` of the branches from First on, and calls the
     // handler with its handle.  Each level tests one index, and the last
     // level tests none, so the Resource, the slots and the handler go to
@@ -1839,14 +1855,7 @@ public:
         requires(!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
     static constexpr auto branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                  Transport transport, Handler handler) {
-        using Choice = Offer<Branches...>;
-        auto& core = core_(handle);
-        const std::size_t word =
-            detail::read_through<std::size_t>(transport, core.live_resource_(), core.session_().endpoint);
-        const detail::step_origin origin = core.step_origin_();
-        auto [resource, slots] = std::move(handle).release_parts_();
-        return dispatch_<false, Choice, Resource, LoopCtx, Policy, PS>(word, std::forward<Resource>(resource),
-                                                                       std::move(slots), origin, std::move(handler));
+        return branch_<false>(std::move(handle), std::move(transport), std::move(handler));
     }
 
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
@@ -1864,14 +1873,7 @@ public:
         requires(!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>
     static constexpr auto branch_indexed(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                          Transport transport, Handler handler) {
-        using Choice = Offer<Branches...>;
-        auto& core = core_(handle);
-        const std::size_t word =
-            detail::read_through<std::size_t>(transport, core.live_resource_(), core.session_().endpoint);
-        const detail::step_origin origin = core.step_origin_();
-        auto [resource, slots] = std::move(handle).release_parts_();
-        return dispatch_<true, Choice, Resource, LoopCtx, Policy, PS>(word, std::forward<Resource>(resource),
-                                                                      std::move(slots), origin, std::move(handler));
+        return branch_<true>(std::move(handle), std::move(transport), std::move(handler));
     }
 
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
@@ -2561,10 +2563,7 @@ public:
 
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, std::size_t>)
-    void recv(Transport) && = delete("[Transport_Shape] a read of a word either polls, as "
-                                     "fixy::Option<std::size_t>(Resource&), or declares its wait, as "
-                                     "std::size_t(Resource&, fixy::session::watch::wait_scope&).  A read of another "
-                                     "shape can wait where the watch of fixy/session/Watch.h does not see it.");
+    void recv(Transport) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
 
     // The twins of the gates of the read of the word, as for the receive of
     // a value.
@@ -2780,11 +2779,10 @@ public:
 
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, std::size_t>)
-    void branch(Transport, Handler) && = delete("[Transport_Shape] a read of a word either polls, as "
-                                                "fixy::Option<std::size_t>(Resource&), or declares its wait, as "
-                                                "std::size_t(Resource&, fixy::session::watch::wait_scope&).  A read "
-                                                "of another shape can wait where the watch of fixy/session/Watch.h "
-                                                "does not see it.");
+    void branch(Transport, Handler) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
+    template <typename Transport, typename Handler>
+        requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, std::size_t>)
+    void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
 
     // A read of a read shape that holds a linear value by value binds to the
     // first overload of each step, and one that stores a borrow outside the

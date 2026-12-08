@@ -148,6 +148,13 @@ concept ReadShape = PollRead<F, Resource, T> || DeclaredRead<F, Resource, T>;
 template <typename F, typename Resource, typename T>
 concept ReadTransport = ReadShape<F, Resource, T> && ::foundation::core::FrameGates<F>;
 
+// The reason of the deleted twin of each step that reads a word (a label of
+// a choice or of a keyed message), for a read that has no read shape.
+#define CRUCIBLE_WORD_READ_SHAPE_REFUSAL                                                                           \
+    "[Transport_Shape] a read of a word either polls, as fixy::Option<std::size_t>(Resource&), or declares its "   \
+    "wait, as std::size_t(Resource&, fixy::session::watch::wait_scope&).  A read of another shape can wait where " \
+    "the watch of fixy/session/Watch.h does not see it."
+
 namespace detail {
 
 template <typename F, typename Resource, typename T>

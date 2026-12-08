@@ -4615,6 +4615,9 @@ fixy_neg_compile_test(neg_sess_select_write_waits_in_secret
 fixy_neg_compile_test(neg_sess_branch_read_waits_in_secret
   ": \\[Transport_Shape\\] a read of a word either polls, as fixy::Option<std::size_t>\\(Resource&\\)"
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches ...>, Resource, LoopCtx, Policy, PS>::branch\\(Transport, Handler\\)")
+fixy_neg_compile_test(neg_sess_branch_indexed_read_waits_in_secret
+  ": \\[Transport_Shape\\] a read of a word either polls, as fixy::Option<std::size_t>\\(Resource&\\)"
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches ...>, Resource, LoopCtx, Policy, PS>::branch_indexed\\(Transport, Handler\\)")
 #
 # Legal code that tries to defeat the crash transport, the checkpoint
 # session and the event log.  Each runtime attack runs in a child under
