@@ -277,9 +277,11 @@ public:
 // The source of a kernel context.  A kernel runs on one thread, under the
 // FP mode Mode of the register of that thread, and the source permits the
 // empty row: no allocation, no IO, no block and no Nondet.  The source keeps
-// the epoch of the FP scope that it came from and the thread of the mint
-// (foundation/os/FpControl.h).  It has no copy and no move, as a branded
-// source has none.  Only the kernel context builds it, and only
+// the address of the FP scope that it came from and the thread of the mint
+// (foundation/os/FpControl.h).  The address is a borrow, so a body of the
+// frame door of the scope cannot give the context back past the end of the
+// scope (FpScopeBody).  It has no copy and no move, as a branded source has
+// none.  Only the kernel context builds it, and only
 // mint_kernel_context builds a kernel context.
 template <class Brand, ::foundation::core::FpMode Mode>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]] KernelSource {
@@ -299,16 +301,17 @@ public:
     constexpr ~KernelSource() noexcept {}
 
     // The epoch of the FP scope of the mint, and the thread of the mint.
-    [[nodiscard]] constexpr std::uint64_t fp_scope_epoch() const noexcept { return fp_scope_epoch_; }
+    [[nodiscard]] std::uint64_t fp_scope_epoch() const noexcept { return scope_->epoch(); }
     [[nodiscard]] constexpr ::foundation::core::ThreadIdentity thread() const noexcept { return thread_; }
 
 private:
-    constexpr KernelSource(std::uint64_t fp_scope_epoch, ::foundation::core::ThreadIdentity thread) noexcept
-        : fp_scope_epoch_{fp_scope_epoch}, thread_{thread} {}
+    constexpr KernelSource(::foundation::os::FpScope<Mode> const& scope,
+                           ::foundation::core::ThreadIdentity thread) noexcept
+        : scope_{&scope}, thread_{thread} {}
 
     friend class ::foundation::effects::ExecCtx<KernelSource, ::foundation::effects::Row<>>;
 
-    std::uint64_t fp_scope_epoch_ = 0;
+    ::foundation::os::FpScope<Mode> const* scope_ = nullptr;
     ::foundation::core::ThreadIdentity thread_ = ::foundation::core::ThreadIdentity::no_thread;
 };
 
@@ -663,11 +666,12 @@ private:
         : cap_{key} {}
 
     // A kernel source has no copy either, so the context builds it in place
-    // from the epoch of a scope and a thread.  Only the mint of a kernel
-    // context calls this constructor.
-    constexpr ExecCtx(std::uint64_t fp_scope_epoch, ::foundation::core::ThreadIdentity thread) noexcept
-        requires IsKernelSource<Cap>
-        : cap_{fp_scope_epoch, thread} {}
+    // from a scope and a thread.  Only the mint of a kernel context calls this
+    // constructor.
+    template <::foundation::core::FpMode Mode>
+        requires IsKernelSource<Cap> && ::foundation::os::EncodableFpMode<Mode>
+    constexpr ExecCtx(::foundation::os::FpScope<Mode> const& scope, ::foundation::core::ThreadIdentity thread) noexcept
+        : cap_{scope, thread} {}
 
     template <class Brand>
     friend class host::ProducerClaim;
@@ -1092,42 +1096,45 @@ void require_brand_thread(ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> const&) noex
 template <class Brand, ::foundation::core::FpMode Mode>
 using KernelCtx = ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>;
 
-// The one door of a kernel context.  The context keeps the epoch of the
-// scope and the thread of the caller, so the mode in its type is the mode
-// of the register of that thread while the scope lives.
+// The one door of a kernel context.  The context keeps the address of the
+// scope and the thread of the caller, so the mode in its type is the mode of
+// the register of that thread while the scope lives.  Only the body of
+// with_fp_scope holds a scope, and the address keeps the context in that body.
 template <class Brand, ::foundation::core::FpMode Mode>
     requires ::foundation::os::EncodableFpMode<Mode>
-[[nodiscard]] auto mint_kernel_context(::foundation::os::FpScope<Mode> const& scope) noexcept
+[[nodiscard]] auto mint_kernel_context(::foundation::os::FpScope<Mode> const& scope CRUCIBLE_LIFETIMEBOUND) noexcept
     -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>> {
-    return ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>{scope.epoch(),
-                                                              ::foundation::core::calling_thread_identity()};
+    return ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>{scope, ::foundation::core::calling_thread_identity()};
 }
 
-// A temporary scope ends at the end of the full expression of the mint, and
-// the register then no longer holds the mode of the type.
+// The context holds the address of the scope, so the mint takes the scope only
+// as an lvalue of the body of with_fp_scope.
 template <class Brand, ::foundation::core::FpMode Mode>
     requires ::foundation::os::EncodableFpMode<Mode>
 auto mint_kernel_context(::foundation::os::FpScope<Mode> const&&) noexcept
-    -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>> = delete("a temporary scope ends at the end of the full "
-                                                                   "expression, and the register then no longer "
-                                                                   "holds the mode of the type");
+    -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>> = delete("a kernel context holds the address of its scope, "
+                                                                   "so it takes the scope that the body of "
+                                                                   "with_fp_scope names");
 
 namespace host {
 
-// The run-time half of a kernel context, in each build.  A function can
-// return a context by prvalue while its scope ends, and a body can take a
-// reference to a context to another thread.  So the check reads that the
-// calling thread is the thread of the mint, and that the scope of the
-// context is the innermost FP scope of that thread.  The epoch is unique in
-// the process, so the second check also proves that the scope lives and
-// that no inner scope of another mode is open.  A write of the register from
-// outside the base, such as fesetround of the C library, leaves the epoch as
-// it was, so the third check reads the mode of the register itself.
+// The run-time half of a kernel context.  The context lives in the body of
+// the frame door of its scope (FpScopeBody of foundation/os/FpControl.h), so
+// the scope lives while the context lives.  But an inner body can take a
+// reference to the context of an outer scope while an inner scope of another
+// mode is open.  So the check reads, in each build, that the scope of the
+// context is the innermost FP scope of the calling thread.  The epoch is
+// unique in the process, so the check also proves that the calling thread is
+// the thread of the scope, and the test builds read the thread as an oracle.
+// The check reads no register.  A write from outside the base is a fact of a
+// foreign boundary, which reads the register one time
+// (FpScope::require_register_mode).
 template <class Brand, ::foundation::core::FpMode Mode>
 void require_kernel_scope(KernelCtx<Brand, Mode> const& ctx) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(ctx.cap().thread() == ::foundation::core::calling_thread_identity());
+    if constexpr (::foundation::has_test_oracles) {
+        CRUCIBLE_FATAL_INVARIANT(ctx.cap().thread() == ::foundation::core::calling_thread_identity());
+    }
     CRUCIBLE_FATAL_INVARIANT(::foundation::os::is_innermost_fp_scope(ctx.cap().fp_scope_epoch()));
-    CRUCIBLE_FATAL_INVARIANT(::foundation::os::FpControlWord::read().mode() == Mode);
 }
 
 }  // namespace host

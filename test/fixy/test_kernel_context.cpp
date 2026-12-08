@@ -2,7 +2,7 @@
 // a compute kernel.  Its row is empty, so a kernel allocates nothing, does no
 // IO, does not block and reads no source of nondeterminism.  Its type states
 // the FP mode of the register of its thread, and only a live FP scope of that
-// mode on that thread mints it.
+// mode on that thread mints it, in the body of the frame door with_fp_scope.
 //
 // A kernel takes the token of one call, which only run_kernel makes after the
 // check of the context, so no call of a kernel skips the check.  The test
@@ -11,9 +11,11 @@
 // It runs under the IEEE mode and under the flush mode on one thread, and
 // each run gives the bits of its mode.
 //
-// Four runs die: a context that a body takes to another thread, a context
-// that a function returns while its scope ends, a context under an inner
-// scope of another mode, and a context after fesetround of the C library.
+// Three runs die: a context that a body takes to another thread, a context
+// under an inner scope of another mode, and the read of the register of a
+// scope after fesetround of the C library.  A context that a body gives back
+// past the end of its scope does not compile
+// (neg_kernel_ctx_returned_past_its_scope).
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -91,10 +93,9 @@ template <core::FpMode Mode, class Brand>
     if (!is_walked) ::fixy::fatal("the three views of the kernel have one shape");
 }
 
-// The bits of the four results of one run of the kernel under Mode.
+// The bits of the four results of one run of the kernel in a scope of Mode.
 template <core::FpMode Mode>
-[[nodiscard]] ::fixy::FixedArray<std::uint32_t, kElements> run_kernel_under() noexcept {
-    os::FpScope<Mode> const scope = os::mint_fp_scope<Mode>();
+[[nodiscard]] ::fixy::FixedArray<std::uint32_t, kElements> run_kernel_in(os::FpScope<Mode> const& scope) noexcept {
     KernelCtx<Mode> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
     ::fixy::FixedArray<float, kElements> const input{1e-30F, 2.0F, 1e-30F, 3.0F};
     ::fixy::FixedArray<float, 2> const bias_row{0.0F, 1.0F};
@@ -117,6 +118,12 @@ template <core::FpMode Mode>
         bits.set(index, word);
     }
     return bits;
+}
+
+// The bits of one run of the kernel under Mode, in a scope of its own.
+template <core::FpMode Mode>
+[[nodiscard]] ::fixy::FixedArray<std::uint32_t, kElements> run_kernel_under() noexcept {
+    return os::with_fp_scope<Mode>([](os::FpScope<Mode> const& scope) noexcept { return run_kernel_in<Mode>(scope); });
 }
 
 // The type of the context: the empty row, no Nondet, the mode, one thread.
@@ -172,13 +179,16 @@ void test_the_kernel_gives_the_bits_of_each_mode(TestRunnerCtx const& test) {
 // The token of a call gives the context that run_kernel checked: the epoch of
 // its scope is the epoch of the scope of the mint.
 void test_the_token_gives_the_checked_context(TestRunnerCtx const& test) {
-    os::FpScope<core::kFpModeIeee> const scope = os::mint_fp_scope<core::kFpModeIeee>();
-    KernelCtx<core::kFpModeIeee> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
-    std::uint64_t seen_epoch = 0;
-    ::fixy::run_kernel(ctx, [&seen_epoch](KernelCall<core::kFpModeIeee> const& call) noexcept {
-        seen_epoch = call.ctx().cap().fp_scope_epoch();
-    });
-    CRUCIBLE_TEST_ASSERT(test, seen_epoch == scope.epoch());
+    bool const is_same_epoch =
+        os::with_fp_scope<core::kFpModeIeee>([](os::FpScope<core::kFpModeIeee> const& scope) noexcept {
+            KernelCtx<core::kFpModeIeee> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
+            std::uint64_t seen_epoch = 0;
+            ::fixy::run_kernel(ctx, [&seen_epoch](KernelCall<core::kFpModeIeee> const& call) noexcept {
+                seen_epoch = call.ctx().cap().fp_scope_epoch();
+            });
+            return seen_epoch == scope.epoch();
+        });
+    CRUCIBLE_TEST_ASSERT(test, is_same_epoch);
     ::fixy::check::pass(test, "the token of a call gives the context that run_kernel checked\n");
 }
 
@@ -188,62 +198,64 @@ void test_the_token_gives_the_checked_context(TestRunnerCtx const& test) {
 // the other thread the address of the context as an integer
 // (test/thread_bound_probe.h).
 void a_context_on_another_thread() {
-    os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
-    KernelCtx<core::kFpModeFlushToZero> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
-    ::fixy::BgLoadCtx const bg{eff::testing::bg()};
-    ::fixy::Atomic<std::uint64_t> address{::crucible::test::address_of_thread_bound(ctx)};
-    auto body = [&address]() noexcept {
-        auto const& carried =
-            ::crucible::test::thread_bound_at<KernelCtx<core::kFpModeFlushToZero> const>(address.load_acquire());
-        ::fixy::run_kernel(carried, [](KernelCall<core::kFpModeFlushToZero> const&) noexcept {});
-    };
-    static_cast<void>(::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body)));
-}
-
-// A function can return a context by prvalue while its scope ends.  The
-// epoch of that scope is no longer the epoch of the thread, so the run of the
-// kernel ends the process.
-[[nodiscard]] KernelCtx<core::kFpModeFlushToZero> context_past_its_scope() noexcept {
-    os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
-    return ::fixy::mint_kernel_context<KernelBrand>(scope);
-}
-
-void a_context_past_its_scope() {
-    KernelCtx<core::kFpModeFlushToZero> const ctx = context_past_its_scope();
-    ::fixy::run_kernel(ctx, [](KernelCall<core::kFpModeFlushToZero> const&) noexcept {});
+    os::with_fp_scope<core::kFpModeFlushToZero>([](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept {
+        KernelCtx<core::kFpModeFlushToZero> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
+        ::fixy::BgLoadCtx const bg{eff::testing::bg()};
+        ::fixy::Atomic<std::uint64_t> address{::crucible::test::address_of_thread_bound(ctx)};
+        auto body = [&address]() noexcept {
+            auto const& carried =
+                ::crucible::test::thread_bound_at<KernelCtx<core::kFpModeFlushToZero> const>(address.load_acquire());
+            ::fixy::run_kernel(carried, [](KernelCall<core::kFpModeFlushToZero> const&) noexcept {});
+        };
+        static_cast<void>(::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body)));
+    });
 }
 
 // An inner scope of another mode changes the register, so a context of the
-// outer scope does not run while the inner scope lives.
+// outer scope does not run while the inner scope lives.  The inner body
+// takes the context of the outer body by reference.
 void a_context_under_an_inner_scope() {
-    os::FpScope<core::kFpModeFlushToZero> const outer = os::mint_fp_scope<core::kFpModeFlushToZero>();
-    KernelCtx<core::kFpModeFlushToZero> const ctx = ::fixy::mint_kernel_context<KernelBrand>(outer);
-    os::FpScope<core::kFpModeIeee> const inner = os::mint_fp_scope<core::kFpModeIeee>();
-    ::fixy::run_kernel(ctx, [](KernelCall<core::kFpModeFlushToZero> const&) noexcept {});
+    os::with_fp_scope<core::kFpModeFlushToZero>([](os::FpScope<core::kFpModeFlushToZero> const& outer) noexcept {
+        KernelCtx<core::kFpModeFlushToZero> const ctx = ::fixy::mint_kernel_context<KernelBrand>(outer);
+        os::with_fp_scope<core::kFpModeIeee>([&ctx](os::FpScope<core::kFpModeIeee> const&) noexcept {
+            ::fixy::run_kernel(ctx, [](KernelCall<core::kFpModeFlushToZero> const&) noexcept {});
+        });
+    });
 }
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a write of the FP register from the C library, outside the base")
 
 // A write of the register from outside the base under a live scope leaves
-// the epoch of the scope innermost, so the check reads the mode of the
-// register itself.  fesetround of the C library is such a write.
-void a_context_after_a_foreign_write() {
-    os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
-    KernelCtx<core::kFpModeFlushToZero> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
-    CRUCIBLE_FATAL_INVARIANT(std::fesetround(FE_DOWNWARD) == 0);
-    ::fixy::run_kernel(ctx, [](KernelCall<core::kFpModeFlushToZero> const&) noexcept {});
+// the epoch of the scope innermost.  So the door that runs base code after
+// foreign code reads the register itself.  fesetround of the C library is
+// such a write.
+void a_scope_after_a_foreign_write() {
+    os::with_fp_scope<core::kFpModeFlushToZero>([](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(std::fesetround(FE_DOWNWARD) == 0);
+        scope.require_register_mode();
+    });
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// The scope reads the register at no foreign write, and the run passes.
+void test_a_scope_reads_its_register(TestRunnerCtx const& test) {
+    os::with_fp_scope<core::kFpModeFlushToZero>(
+        [](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept { scope.require_register_mode(); });
+    ::fixy::check::pass(test, "a scope with no foreign write reads its own mode in the register\n");
+}
+
 void test_a_context_runs_only_under_its_scope(TestRunnerCtx const& test) {
-    expect_dies(test, a_context_on_another_thread, ::fixy::TextView{"fatal invariant failed: ctx.cap().thread() == "});
-    expect_dies(test, a_context_past_its_scope,
-                ::fixy::TextView{"fatal invariant failed: ::foundation::os::is_innermost_fp_scope"});
+    // The test builds read the thread as an oracle before the epoch.
+    ::fixy::TextView const other_thread = ::foundation::has_test_oracles
+                                            ? ::fixy::TextView{"fatal invariant failed: ctx.cap().thread() == "}
+                                            : ::fixy::TextView{"fatal invariant failed: "
+                                                               "::foundation::os::is_innermost_fp_scope"};
+    expect_dies(test, a_context_on_another_thread, other_thread);
     expect_dies(test, a_context_under_an_inner_scope,
                 ::fixy::TextView{"fatal invariant failed: ::foundation::os::is_innermost_fp_scope"});
-    expect_dies(test, a_context_after_a_foreign_write,
-                ::fixy::TextView{"fatal invariant failed: ::foundation::os::FpControlWord::read().mode() == Mode"});
+    expect_dies(test, a_scope_after_a_foreign_write,
+                ::fixy::TextView{"fatal invariant failed: FpControlWord::read().mode() == Mode"});
     ::fixy::check::pass(test, "a kernel context runs only on its thread, under its own live scope\n");
 }
 
@@ -253,6 +265,7 @@ int main() {
     TestRunnerCtx const test{eff::testing::test()};
     test_the_kernel_gives_the_bits_of_each_mode(test);
     test_the_token_gives_the_checked_context(test);
+    test_a_scope_reads_its_register(test);
     test_a_context_runs_only_under_its_scope(test);
     return 0;
 }

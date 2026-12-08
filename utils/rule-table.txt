@@ -690,7 +690,7 @@ witness <foundation/effects/Effect.h> no-match | foundation::effects::detail::Co
 witness <foundation/effects/Ctx.h> private | foundation::effects::host::ProducerClaim<forge::brand> | foundation::effects::host::ProducerClaim<forge::brand>{}
 # The source of a kernel context is built only by the context, and only the
 # mint of a kernel context builds the context, from a live FP scope.
-witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee> | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee>{std::uint64_t{1}, foundation::core::ThreadIdentity::no_thread}
+witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee> | foundation::effects::ctx_cap::KernelSource<forge::brand, foundation::core::kFpModeIeee>{forge::lvalue<foundation::os::FpScope<foundation::core::kFpModeIeee> const>(), foundation::core::ThreadIdentity::no_thread}
 # The source of a held context is built only by its context, from the
 # source of the context that takes a gate (mint_held_context).
 witness <foundation/effects/Ctx.h> private | foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}> | foundation::effects::ctx_cap::Held<foundation::effects::Bg, foundation::GateLevel{1}>{foundation::effects::ctx_cap::HeldBuild{}, forge::lvalue<foundation::effects::Bg const>()}
@@ -738,7 +738,7 @@ witness <fixy/concurrent/EventCount.h> private | fixy::concurrent::EventWait | f
 # A proof of the one writer of a counter comes only from the owner of the
 # counter, the one friend of the proof.
 witness <foundation/SoleWriterProof.h> private | foundation::SoleWriterProof<forge::brand, forge::brand> | foundation::SoleWriterProof<forge::brand, forge::brand>{}
-# An FP scope comes only from mint_fp_scope, and a word of the FP control
+# An FP scope comes only from the frame door with_fp_scope, and a word of the FP control
 # register only from a read of the register or from a word and a mode.
 witness <foundation/os/FpControl.h> private | foundation::os::FpScope<foundation::core::kFpModeIeee> | foundation::os::FpScope<foundation::core::kFpModeIeee>{}
 witness <foundation/os/FpControl.h> private | foundation::os::FpControlWord | foundation::os::FpControlWord{std::uint64_t{0}}

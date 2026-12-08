@@ -177,14 +177,11 @@ struct MxcsrCounts final {
     std::uint64_t control_differences = 0;
 };
 
-// The counts of one MXCSR state: each f16 word for the widen, and each row
-// of the round table and each binary32 subnormal for the two rounds.  The
-// scope of the state ends before the return, and MXCSR goes back to its
-// state before the call.
-template <int State>
+// The counts under the MXCSR state of the calling thread: each f16 word for
+// the widen, and each row of the round table and each binary32 subnormal for
+// the two rounds.  The optimizer cannot see into the function, so no FP
+// operation of it moves across the write of the scope.
 [[gnu::noipa, nodiscard]] MxcsrCounts count_f16c_differences_under() noexcept {
-    constexpr ::foundation::core::FpMode mode = mxcsr_state(State);
-    ::foundation::os::FpScope<mode> const scope = ::foundation::os::mint_fp_scope<mode>();
     std::uint64_t differences = 0;
     std::uint64_t control_differences = 0;
     for (std::uint32_t word = 0; word < 65536; ++word) {
@@ -213,6 +210,15 @@ template <int State>
         count_round(magnitude | 0x80000000u);
     }
     return MxcsrCounts{.differences = differences, .control_differences = control_differences};
+}
+
+// The counts of one MXCSR state, in a scope of the state.  The scope ends
+// before the return, and MXCSR goes back to its state before the call.
+template <int State>
+[[nodiscard]] MxcsrCounts count_f16c_differences_in_state() noexcept {
+    constexpr ::foundation::core::FpMode mode = mxcsr_state(State);
+    return ::foundation::os::with_fp_scope<mode>(
+        [](::foundation::os::FpScope<mode> const&) noexcept { return count_f16c_differences_under(); });
 }
 
 #endif
@@ -428,7 +434,7 @@ template <int State>
     if constexpr (State == mxcsr_state_count) {
         return 0;
     } else {
-        MxcsrCounts const counts = count_f16c_differences_under<State>();
+        MxcsrCounts const counts = count_f16c_differences_in_state<State>();
         bool const is_nearest = (State & 3) == 0;
         CRUCIBLE_TEST_ASSERT(test, counts.differences == 0);
         CRUCIBLE_TEST_ASSERT(test, is_nearest ? counts.control_differences == 0 : counts.control_differences > 0);

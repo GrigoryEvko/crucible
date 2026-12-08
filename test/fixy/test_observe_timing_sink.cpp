@@ -71,19 +71,21 @@ void test_a_kernel_writes_and_a_test_reads(TestRunnerCtx const& test) {
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(test);
     CRUCIBLE_TEST_ASSERT(test, sink.read(nondet, kMarkSlot) == 0);
     CRUCIBLE_TEST_ASSERT(test, sink.read(nondet, kSpanSlot) == 0);
-    os::FpScope<core::kFpModeIeee> const scope = os::mint_fp_scope<core::kFpModeIeee>();
-    ::fixy::Kernel<KernelBrand, core::kFpModeIeee> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
     auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint64_t, 4>);
-    out.with_mut([&ctx, &sink](auto run) noexcept {
-        ::fixy::run_kernel(ctx, timed_kernel<typename decltype(run)::brand_type>, sink, std::move(run));
-    });
-    CRUCIBLE_TEST_ASSERT(test, sink.read(nondet, kMarkSlot) != 0);
-    CRUCIBLE_TEST_ASSERT(test, out.read(::fixy::index<3>()) == 121u);
-    std::uint64_t const first_span = sink.read(nondet, kSpanSlot);
-    out.with_mut([&ctx, &sink](auto run) noexcept {
-        ::fixy::run_kernel(ctx, timed_kernel<typename decltype(run)::brand_type>, sink, std::move(run));
-    });
-    CRUCIBLE_TEST_ASSERT(test, sink.read(nondet, kSpanSlot) >= first_span);
+    os::with_fp_scope<core::kFpModeIeee>(
+        [&test, &sink, &out, nondet](os::FpScope<core::kFpModeIeee> const& scope) noexcept {
+            ::fixy::Kernel<KernelBrand, core::kFpModeIeee> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
+            out.with_mut([&ctx, &sink](auto run) noexcept {
+                ::fixy::run_kernel(ctx, timed_kernel<typename decltype(run)::brand_type>, sink, std::move(run));
+            });
+            CRUCIBLE_TEST_ASSERT(test, sink.read(nondet, kMarkSlot) != 0);
+            CRUCIBLE_TEST_ASSERT(test, out.read(::fixy::index<3>()) == 121u);
+            std::uint64_t const first_span = sink.read(nondet, kSpanSlot);
+            out.with_mut([&ctx, &sink](auto run) noexcept {
+                ::fixy::run_kernel(ctx, timed_kernel<typename decltype(run)::brand_type>, sink, std::move(run));
+            });
+            CRUCIBLE_TEST_ASSERT(test, sink.read(nondet, kSpanSlot) >= first_span);
+        });
     ::fixy::check::pass(test, "a kernel marks and spans a sink, and a test context reads it with its tag\n");
 }
 

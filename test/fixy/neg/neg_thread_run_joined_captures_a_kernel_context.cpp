@@ -21,10 +21,13 @@ struct KernelBrand {};
 int main() {
     namespace core = ::foundation::core;
     namespace os = ::foundation::os;
-    os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
-    ::fixy::Kernel<KernelBrand, core::kFpModeFlushToZero> const ctx = ::fixy::mint_kernel_context<KernelBrand>(scope);
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto body = [&ctx]() noexcept { static_cast<void>(ctx); };
-    [[maybe_unused]] auto started = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body));
+    os::with_fp_scope<core::kFpModeFlushToZero>([](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept {
+        ::fixy::Kernel<KernelBrand, core::kFpModeFlushToZero> const ctx =
+            ::fixy::mint_kernel_context<KernelBrand>(scope);
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto body = [&ctx]() noexcept { static_cast<void>(ctx); };
+        [[maybe_unused]] auto started =
+            ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body));
+    });
     return 0;
 }

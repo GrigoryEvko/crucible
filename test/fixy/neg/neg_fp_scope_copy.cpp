@@ -9,9 +9,10 @@
 namespace {
 
 [[maybe_unused]] void attempt() {
-    ::foundation::os::FpScope<::foundation::core::kFpModeFlushToZero> const scope =
-        ::foundation::os::mint_fp_scope<::foundation::core::kFpModeFlushToZero>();
-    [[maybe_unused]] ::foundation::os::FpScope<::foundation::core::kFpModeFlushToZero> const copy = scope;
+    ::foundation::os::with_fp_scope<::foundation::core::kFpModeFlushToZero>(
+        [](::foundation::os::FpScope<::foundation::core::kFpModeFlushToZero> const& scope) noexcept {
+            [[maybe_unused]] ::foundation::os::FpScope<::foundation::core::kFpModeFlushToZero> const copy = scope;
+        });
 }
 
 }  // namespace

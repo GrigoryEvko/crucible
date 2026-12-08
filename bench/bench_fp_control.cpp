@@ -80,23 +80,24 @@ bench::Report chain_alone() {
 bench::Report scope_and_chain() {
     double value = 1.0;
     return bench::run("scope + chain", [&value] {
-        os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
-        value = multiply_chain(value, 1.0);
-        bench::mark_changed(value);
+        os::with_fp_scope<core::kFpModeFlushToZero>([&value](os::FpScope<core::kFpModeFlushToZero> const&) noexcept {
+            value = multiply_chain(value, 1.0);
+            bench::mark_changed(value);
+        });
     });
 }
 
 bench::Report scope_same() {
     return bench::run("scope, same", [] {
-        os::FpScope<core::kFpModeIeee> const scope = os::mint_fp_scope<core::kFpModeIeee>();
-        bench::do_not_optimize(scope.epoch());
+        os::with_fp_scope<core::kFpModeIeee>(
+            [](os::FpScope<core::kFpModeIeee> const& scope) noexcept { bench::do_not_optimize(scope.epoch()); });
     });
 }
 
 bench::Report scope_other() {
     return bench::run("scope, other", [] {
-        os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
-        bench::do_not_optimize(scope.epoch());
+        os::with_fp_scope<core::kFpModeFlushToZero>(
+            [](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept { bench::do_not_optimize(scope.epoch()); });
     });
 }
 

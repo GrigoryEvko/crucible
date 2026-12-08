@@ -70,16 +70,14 @@ void test_each_mode_comes_back() {
 // scope gives the register back.
 void test_the_kernel_gives_the_bits_of_each_mode() {
     CRUCIBLE_FATAL_INVARIANT(run_subnormal_kernel() == kSubnormalProductBits);
-    {
-        os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
+    os::with_fp_scope<core::kFpModeFlushToZero>([](os::FpScope<core::kFpModeFlushToZero> const&) noexcept {
         CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeFlushToZero);
         CRUCIBLE_FATAL_INVARIANT(run_subnormal_kernel() == 0u);
-        {
-            os::FpScope<core::kFpModeIeee> const inner = os::mint_fp_scope<core::kFpModeIeee>();
+        os::with_fp_scope<core::kFpModeIeee>([](os::FpScope<core::kFpModeIeee> const&) noexcept {
             CRUCIBLE_FATAL_INVARIANT(run_subnormal_kernel() == kSubnormalProductBits);
-        }
+        });
         CRUCIBLE_FATAL_INVARIANT(run_subnormal_kernel() == 0u);
-    }
+    });
     CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeIeee);
     CRUCIBLE_FATAL_INVARIANT(run_subnormal_kernel() == kSubnormalProductBits);
 }
@@ -89,17 +87,15 @@ void test_the_kernel_gives_the_bits_of_each_mode() {
 void test_a_subnormal_input_reads_as_zero() {
     float const subnormal = float_of(kSubnormalProductBits);
     CRUCIBLE_FATAL_INVARIANT(bits_of(multiply(subnormal, 1e20F)) != 0u);
-    {
-        os::FpScope<core::kFpModeFlushToZero> const scope = os::mint_fp_scope<core::kFpModeFlushToZero>();
+    os::with_fp_scope<core::kFpModeFlushToZero>([subnormal](os::FpScope<core::kFpModeFlushToZero> const&) noexcept {
         CRUCIBLE_FATAL_INVARIANT(bits_of(multiply(subnormal, 1e20F)) == 0u);
-    }
+    });
 #if defined(__x86_64__)
     constexpr core::FpMode kInputsOnly{.denormal_input = core::FpDenormalInput::DenormalsAreZero};
-    {
-        os::FpScope<kInputsOnly> const scope = os::mint_fp_scope<kInputsOnly>();
+    os::with_fp_scope<kInputsOnly>([subnormal](os::FpScope<kInputsOnly> const&) noexcept {
         CRUCIBLE_FATAL_INVARIANT(bits_of(multiply(subnormal, 1e20F)) == 0u);
         CRUCIBLE_FATAL_INVARIANT(run_subnormal_kernel() == kSubnormalProductBits);
-    }
+    });
 #endif
 }
 
@@ -110,34 +106,32 @@ void test_the_rounding_of_each_direction() {
     CRUCIBLE_FATAL_INVARIANT(bits_of(add(1.0F, half_ulp)) == 0x3F800000u);
     constexpr core::FpMode kUpward{.rounding = core::RoundingMode::RP};
     constexpr core::FpMode kDownward{.rounding = core::RoundingMode::RM};
-    {
-        os::FpScope<kUpward> const scope = os::mint_fp_scope<kUpward>();
+    os::with_fp_scope<kUpward>([half_ulp](os::FpScope<kUpward> const&) noexcept {
         CRUCIBLE_FATAL_INVARIANT(bits_of(add(1.0F, half_ulp)) == 0x3F800001u);
-    }
-    {
-        os::FpScope<kDownward> const scope = os::mint_fp_scope<kDownward>();
+    });
+    os::with_fp_scope<kDownward>([half_ulp](os::FpScope<kDownward> const&) noexcept {
         CRUCIBLE_FATAL_INVARIANT(bits_of(add(-1.0F, -half_ulp)) == 0xBF800001u);
         CRUCIBLE_FATAL_INVARIANT(bits_of(add(1.0F, half_ulp)) == 0x3F800000u);
-    }
+    });
     CRUCIBLE_FATAL_INVARIANT(bits_of(add(1.0F, half_ulp)) == 0x3F800000u);
 }
 
 // The epoch of a scope is the innermost epoch of its thread while the scope
 // lives and no inner scope is open.
 void test_the_epoch_of_the_innermost_scope() {
-    std::uint64_t outer_epoch = 0;
-    {
-        os::FpScope<core::kFpModeIeee> const outer = os::mint_fp_scope<core::kFpModeIeee>();
-        outer_epoch = outer.epoch();
-        CRUCIBLE_FATAL_INVARIANT(outer_epoch != 0 && os::is_innermost_fp_scope(outer_epoch));
-        {
-            os::FpScope<core::kFpModeFlushToZero> const inner = os::mint_fp_scope<core::kFpModeFlushToZero>();
-            CRUCIBLE_FATAL_INVARIANT(inner.epoch() != outer_epoch);
-            CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(inner.epoch()));
-            CRUCIBLE_FATAL_INVARIANT(!os::is_innermost_fp_scope(outer_epoch));
-        }
-        CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(outer_epoch));
-    }
+    std::uint64_t const outer_epoch =
+        os::with_fp_scope<core::kFpModeIeee>([](os::FpScope<core::kFpModeIeee> const& outer) noexcept {
+            std::uint64_t const epoch = outer.epoch();
+            CRUCIBLE_FATAL_INVARIANT(epoch != 0 && os::is_innermost_fp_scope(epoch));
+            os::with_fp_scope<core::kFpModeFlushToZero>(
+                [epoch](os::FpScope<core::kFpModeFlushToZero> const& inner) noexcept {
+                    CRUCIBLE_FATAL_INVARIANT(inner.epoch() != epoch);
+                    CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(inner.epoch()));
+                    CRUCIBLE_FATAL_INVARIANT(!os::is_innermost_fp_scope(epoch));
+                });
+            CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(epoch));
+            return epoch;
+        });
     CRUCIBLE_FATAL_INVARIANT(!os::is_innermost_fp_scope(outer_epoch));
     CRUCIBLE_FATAL_INVARIANT(!os::is_innermost_fp_scope(0));
 }

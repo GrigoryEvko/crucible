@@ -9237,21 +9237,26 @@ crucible_test_reads_emulator(test_os_futex)
 # the rounding field and the epochs of nested scopes.
 fixy_test(test_os_fp_control)
 
-# An FP scope comes only from its mint, and it has no copy and no move, so it
-# writes the register back one time, on its own thread.
+# An FP scope comes only from the frame door with_fp_scope, and it has no copy
+# and no move, so it writes the register back one time, on its own thread.  A
+# body of the door gives back no borrow of the scope.
 fixy_neg_compile_test(neg_fp_scope_direct_construction
   "is private within this context"
   "FpScope\\(\\) \\[with foundation::core::FpMode Mode = ")
 fixy_neg_compile_test(neg_fp_scope_copy
   "use of deleted function"
   "a scope restores the register of one thread, one time")
+fixy_neg_compile_test(neg_fp_scope_ref_returned
+  "no matching function for call to .with_fp_scope<foundation::core::kFpModeIeee>"
+  "required for the satisfaction of .HoldsNoBorrow<")
 
 # The Kernel context: the brand of its thread, the FP mode of its register,
 # and the empty row.  A kernel reads no clock and allocates nothing.  The
-# context comes only from a live FP scope, so a temporary scope is refused,
-# and no code builds its source directly.  test_kernel_context runs a kernel
-# over a View, a mutable View and a strided view under each mode, and it
-# dies when a context reaches another thread or outlives its scope.
+# context comes only from a live FP scope, so a body of the scope gives no
+# context back, and no code builds its source directly.  test_kernel_context
+# runs a kernel over a View, a mutable View and a strided view under each
+# mode, and it dies when a context reaches another thread or runs under an
+# inner scope, and when a scope reads its register after a foreign write.
 fixy_test(test_kernel_context)
 fixy_neg_compile_test(neg_kernel_ctx_reads_a_clock
   "no matching function for call to .mint_clock_reader<foundation::algebra::lattices::ClockSource::Monotonic>\\(const \\{anonymous\\}::KernelCtx&\\)"
@@ -9259,12 +9264,15 @@ fixy_neg_compile_test(neg_kernel_ctx_reads_a_clock
 fixy_neg_compile_test(neg_kernel_ctx_allocates
   "no matching function for call to .mint_from_ctx<foundation::effects::Effect::Alloc>\\(const \\{anonymous\\}::KernelCtx&\\)"
   "required for the satisfaction of .CtxOwnsCapability<Ctx, E>.")
-fixy_neg_compile_test(neg_kernel_ctx_from_temporary_scope
+fixy_neg_compile_test(neg_kernel_ctx_from_moved_scope
   "use of deleted function"
-  "a temporary scope ends at the end of the full expression")
+  "a kernel context holds the address of its scope")
+fixy_neg_compile_test(neg_kernel_ctx_returned_past_its_scope
+  "no matching function for call to .with_fp_scope<foundation::core::kFpModeFlushToZero>"
+  "required for the satisfaction of .HoldsNoBorrow<")
 fixy_neg_compile_test(neg_kernel_ctx_direct_construction
   "is private within this context"
-  "KernelSource\\(uint64_t, foundation::core::ThreadIdentity\\)")
+  "KernelSource\\(const foundation::os::FpScope<[^>]*>&, foundation::core::ThreadIdentity\\)")
 fixy_neg_compile_test(neg_kernel_ctx_from_a_word
   "no matching function for call to .mint_kernel_context<\\{anonymous\\}::KernelBrand>\\(const foundation::os::FpControlWord&\\)."
   "is not derived from .const foundation::os::FpScope<")

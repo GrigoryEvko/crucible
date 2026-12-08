@@ -76,9 +76,10 @@ namespace os = ::foundation::os;
 // Runs body with a kernel context of the IEEE mode on the calling thread.
 template <class Body>
 void with_kernel_context(Body&& body) noexcept {
-    os::FpScope<core::kFpModeIeee> const scope = os::mint_fp_scope<core::kFpModeIeee>();
-    KernelCtx const ctx = ::fixy::mint_kernel_context<KernelTestBrand>(scope);
-    static_cast<Body&&>(body)(ctx);
+    os::with_fp_scope<core::kFpModeIeee>([&body](os::FpScope<core::kFpModeIeee> const& scope) noexcept {
+        KernelCtx const ctx = ::fixy::mint_kernel_context<KernelTestBrand>(scope);
+        static_cast<Body&&>(body)(ctx);
+    });
 }
 
 // Runs the kernel into the matrix out of rank 2 under ctx, with the inputs.

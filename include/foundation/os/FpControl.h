@@ -30,16 +30,19 @@
 //
 // Scope
 //   FpScope<Mode> sets the register of the calling thread to Mode for its
-//   life, and it writes back the word of before at its end.  The scope holds
-//   the one write of the base, as a private member.  A write from outside
-//   the base, such as fesetround of the C library, leaves each epoch as it
-//   was, so a kernel context also reads the register itself.  Each scope
-//   takes a new epoch, which is unique in the process, and the thread keeps
-//   the epoch of its innermost scope in a thread-local slot.  So the compare
-//   is_innermost_fp_scope(epoch) tells that the calling thread is the thread
-//   of the scope, that the scope is live, and that no inner scope of another
-//   mode is open.  A kernel context keeps the epoch of the scope that it came
-//   from (foundation/effects/Ctx.h).
+//   life, and it writes back the word of before at its end.  Only the frame
+//   door with_fp_scope opens a scope, and it ends the scope when its body
+//   returns.  So scopes nest by calls, and no reference to a scope leaves its
+//   frame.  The scope holds the one write of the base, as a private member.
+//   Each scope takes a new epoch, which is unique in the process, and the
+//   thread keeps the epoch of its innermost scope in a thread-local slot.  So
+//   the compare is_innermost_fp_scope(epoch) tells that the calling thread is
+//   the thread of the scope and that no inner scope of another mode is open.
+//   A kernel context holds the address of the scope that it came from
+//   (foundation/effects/Ctx.h).  A write from outside the base, such as an op
+//   of PyTorch or fesetround of the C library, leaves each epoch as it was.
+//   So a door that runs base code after foreign code reads the register one
+//   time (FpScope::require_register_mode), and a kernel reads it at no call.
 //
 // Cost
 //   A write of MXCSR can serialize the FP pipeline, so a scope writes the
@@ -55,11 +58,15 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.  It needs no
 // system header: each access is a builtin or one instruction.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/FpMode.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace foundation::os {
 
@@ -239,15 +246,25 @@ template <core::FpMode Mode>
     requires EncodableFpMode<Mode>
 class FpScope;
 
-template <core::FpMode Mode>
-    requires EncodableFpMode<Mode>
-[[nodiscard]] FpScope<Mode> mint_fp_scope() noexcept;
+// The body of an FP scope of Mode: it takes the scope by const reference, it
+// passes the gates of a frame body (FrameGates of foundation/core/DoorGates.h),
+// and it gives void or a value that holds no borrow (HoldsNoBorrow of
+// foundation/core/Choice.h).  So no reference or address of the scope leaves
+// the frame, such as a kernel context of foundation/effects/Ctx.h, which holds
+// the address of its scope.
+template <class Body, core::FpMode Mode>
+concept FpScopeBody = core::FrameGates<Body> && std::is_nothrow_invocable_v<Body&, FpScope<Mode> const&>
+                   && core::HoldsNoBorrow<std::invoke_result_t<Body&, FpScope<Mode> const&>>;
 
-// The FP mode Mode on the calling thread, for the life of the scope (THE
-// SCOPE).  A scope stays in the frame of its mint: it has no copy and no
-// move, so the thread that opens it also ends it.  Scopes end in the
-// reverse order of their start, and an end out of that order ends the
-// process.
+template <core::FpMode Mode, class Body>
+    requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
+auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<Mode> const&>;
+
+// The FP mode Mode on the calling thread, for the life of the scope (the
+// scope).  Only the frame door with_fp_scope builds a scope, in its own
+// frame, and it ends the scope when its body returns.  The scope has no copy
+// and no move.  So the thread that opens a scope also ends it, and scopes end
+// in the reverse order of their start.
 template <core::FpMode Mode>
     requires EncodableFpMode<Mode>
 class [[nodiscard]] FpScope {
@@ -259,14 +276,26 @@ public:
     FpScope& operator=(const FpScope&) = delete("a scope restores the register of one thread, one time");
     FpScope& operator=(FpScope&&) = delete("a scope restores the register of one thread, one time");
 
+    // The frame of with_fp_scope ends the scopes of a thread in the reverse
+    // order of their start, so the test builds hold the order as an oracle.
     ~FpScope() noexcept {
-        CRUCIBLE_FATAL_INVARIANT(detail::fp_scope_epoch_of_thread == epoch_);
+        if constexpr (::foundation::has_test_oracles) {
+            CRUCIBLE_FATAL_INVARIANT(detail::fp_scope_epoch_of_thread == epoch_);
+        }
         detail::fp_scope_epoch_of_thread = previous_epoch_;
         if (previous_word_.mode() != Mode) write_(previous_word_);
     }
 
     // The epoch of this scope, unique in the process.
     [[nodiscard]] std::uint64_t epoch() const noexcept { return epoch_; }
+
+    // The read of the register at a foreign boundary.  Code outside the base
+    // can write the register under a live scope, such as an op of PyTorch that
+    // sets the flush of subnormals, or fesetround of the C library.  Such a
+    // write leaves the epoch as it was.  So a door that runs base code after
+    // foreign code under a scope calls this one time, and the process ends when
+    // the register no longer holds Mode.  The cost is one read of the register.
+    void require_register_mode() const noexcept { CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().mode() == Mode); }
 
 private:
     FpScope() noexcept
@@ -289,21 +318,25 @@ private:
 #endif
     }
 
-    template <core::FpMode FriendMode>
-        requires EncodableFpMode<FriendMode>
-    friend FpScope<FriendMode> mint_fp_scope() noexcept;
+    template <core::FpMode FriendMode, class Body>
+        requires EncodableFpMode<FriendMode> && FpScopeBody<Body, FriendMode>
+    friend auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<FriendMode> const&>;
 
     FpControlWord previous_word_;
     std::uint64_t previous_epoch_ = 0;
     std::uint64_t epoch_ = 0;
 };
 
-// Opens an FP scope of Mode on the calling thread.  The register then holds
-// Mode until the scope ends.
-template <core::FpMode Mode>
-    requires EncodableFpMode<Mode>
-[[nodiscard]] FpScope<Mode> mint_fp_scope() noexcept {
-    return FpScope<Mode>{};
+// Opens an FP scope of Mode on the calling thread, calls the body with it, and
+// ends the scope.  The register holds Mode while the body runs.  The body gets
+// the scope through call_lent of foundation/Linear.h, and it gives its result
+// back after the end of the scope.  A nest of calls nests the scopes, so the
+// thread ends them in the reverse order of their start.
+template <core::FpMode Mode, class Body>
+    requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
+auto with_fp_scope(Body&& body) noexcept -> std::invoke_result_t<Body&, FpScope<Mode> const&> {
+    FpScope<Mode> const scope{};
+    return ::foundation::linear::call_lent(body, scope);
 }
 
 }  // namespace foundation::os
