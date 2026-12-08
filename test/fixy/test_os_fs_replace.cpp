@@ -31,8 +31,15 @@ using ::foundation::os::Errno;
 
 using Exclusive = ::fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
 using ReadFile = fs::FileOf<fs::read_only>;
-using Step = ::fixy::Result<::fixy::Unit, Errno>;
 using Placed = ::fixy::Result<fs::ReplaceOutcome, Errno>;
+
+// The written durable file of the commit Commit, or the fault of its write:
+// what the write of a replace gives.
+template <class Commit>
+using Written = ::fixy::Result<fs::DurableFile<fs::durable_state::Written, Commit>, fs::DurableFault>;
+
+// The fault of a write that a test refuses with error.
+[[nodiscard]] fs::DurableFault write_fault(Errno error) { return fs::DurableFault{fs::DurableStep::write, error}; }
 
 // The two commits of a replace: the rename replaces the entry at the name, or
 // keeps it.
@@ -139,9 +146,12 @@ template <::fixy::os::RightSet Rights>
     Contents const new_bytes = contents_of(kNewText);
     if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 11;
     Placed const replaced =
-        fs::detail::replace_file_steps_<Rename>(kCtx, dir.ref(), "file", [&new_bytes](auto file) -> Step {
-            static_cast<void>(fs::write_full(kCtx, file, half_of(new_bytes)).is_ok());
-            return fixy::err(Errno::enospc);
+        fs::detail::replace_file_steps_<Rename>(kCtx, dir.ref(), "file", [&new_bytes](auto file) -> Written<Rename> {
+            return fs::write_full(kCtx, std::move(file), half_of(new_bytes))
+                .and_then([](fs::DurableFile<fs::durable_state::Written, Rename> written) -> Written<Rename> {
+                    fs::abandon(kCtx, std::move(written));
+                    return fixy::err(write_fault(Errno::enospc));
+                });
         });
     if (!replaced.is_err_and([](Errno const& error) { return error == Errno::enospc; })) return 12;
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 13;
@@ -150,10 +160,10 @@ template <::fixy::os::RightSet Rights>
     return 0;
 }
 
-// A crash between the write and the rename: the write of the temporary file
+// A crash between the write and the commit: the write of the durable file
 // stops after half of the bytes, and the process ends.  The old file stays
-// whole, and the temporary file of the crash stays with the half.  The next
-// replace takes the next temporary name.
+// whole, and the file of the crash has no name, so the kernel frees it and
+// no name of it stays.  The next replace puts the new bytes in place.
 [[nodiscard]] int check_crash_before_the_rename_keeps_the_old_file() {
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
@@ -163,19 +173,24 @@ template <::fixy::os::RightSet Rights>
         kCtx,
         [&dir, &new_bytes] {
             static_cast<void>(
-                fs::detail::replace_file_steps_<Rename>(kCtx, dir.ref(), "file", [&new_bytes](auto file) -> Step {
-                    static_cast<void>(fs::write_full(kCtx, file, half_of(new_bytes)).is_ok());
-                    fixy::fatal("the write of the temporary file stops after half of the bytes");
-                }).is_ok());
+                fs::detail::replace_file_steps_<Rename>(
+                    kCtx, dir.ref(), "file",
+                    [&new_bytes](auto file) -> Written<Rename> {
+                        return fs::write_full(kCtx, std::move(file), half_of(new_bytes))
+                            .and_then([](fs::DurableFile<fs::durable_state::Written, Rename>) -> Written<Rename> {
+                                fixy::fatal("the write of the temporary file stops after half of "
+                                            "the bytes");
+                            });
+                    })
+                    .is_ok());
         },
         kCrashText);
     ::foundation::os::PathText<64> const first = temporary_name(0);
-    ::foundation::os::PathText<64> const second = temporary_name(1);
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 22;
-    if (!holds_bytes(dir.ref(), first.c_text(), half_of(new_bytes))) return 23;
+    if (holds_entry(dir.ref(), first.c_text())) return 23;
     if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", new_bytes.view()).is_err()) return 24;
     if (!holds_bytes(dir.ref(), "file", new_bytes.view())) return 25;
-    if (holds_entry(dir.ref(), second.c_text())) return 26;
+    if (holds_entry(dir.ref(), first.c_text())) return 26;
     return 0;
 }
 
@@ -248,14 +263,18 @@ template <::fixy::os::RightSet Rights>
     return 0;
 }
 
-// Only the rename of the keep commit turns eexist into kept_entry.  A write of
-// the temporary file that gives eexist gives that error with each commit, the
-// old file stays whole, and the door removes the temporary file.
+// Only the entry step of the keep commit turns eexist into kept_entry.  A
+// write of the durable file that gives eexist gives that error with each
+// commit, the old file stays whole, and no name of the file stays.
 [[nodiscard]] int check_write_error_is_no_kept_entry() {
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
     if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 81;
-    auto const fail_the_write = [](auto) -> Step { return fixy::err(Errno::eexist); };
+    auto const fail_the_write = [](auto file) {
+        using Commit = typename decltype(file)::commit_type;
+        fs::abandon(kCtx, std::move(file));
+        return Written<Commit>{fixy::err(write_fault(Errno::eexist))};
+    };
     auto const is_eexist = [](Errno const& error) { return error == Errno::eexist; };
     Placed const replaced = fs::detail::replace_file_steps_<Rename>(kCtx, dir.ref(), "file", fail_the_write);
     if (!replaced.is_err_and(is_eexist)) return 82;

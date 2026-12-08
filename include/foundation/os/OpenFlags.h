@@ -30,6 +30,10 @@ inline constexpr int kAtCurrentDirectory = -100;
 // follow it (AT_SYMLINK_NOFOLLOW).
 inline constexpr int kAtSymlinkNoFollow = 0x100;
 
+// A linkat follows a symbolic link at its source path, so a magic link of
+// /proc/self/fd names the file of the descriptor (AT_SYMLINK_FOLLOW).
+inline constexpr int kAtSymlinkFollow = 0x400;
+
 // An unlinkat removes an empty directory, and no entry of another kind
 // (AT_REMOVEDIR).  A directory that holds an entry gives ENOTEMPTY.
 inline constexpr int kAtRemoveDirectory = 0x200;

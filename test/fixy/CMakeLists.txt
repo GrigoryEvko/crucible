@@ -8490,6 +8490,27 @@ crucible_script_test(NAME test_os_fs_replace_setup
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(test_os_fs_replace_setup PROPERTIES LABELS "fixy" FIXTURES_SETUP replace_fixture)
 set_tests_properties(test_os_fs_replace PROPERTIES FIXTURES_REQUIRED replace_fixture)
+# The durable file: each state in its type, the end after a failed sync, and
+# two writers of one name in two processes.
+fixy_test(test_os_durable_file)
+# The mint of a durable file takes a context with IO and Block, and a
+# directory with the rights of each step.  A commit takes only a synced file,
+# a fault holds no file to sync again, and a synced file ends at a door.
+fixy_neg_compile_test(neg_os_durable_file_mint_ctx_lacks_block
+  "no matching function for call to .mint_durable_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoOnlyCtx&"
+  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
+fixy_neg_compile_test(neg_os_durable_file_mint_lacks_create
+  "no matching function for call to .mint_durable_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoBlockCtx&"
+  "required for the satisfaction of .HoldsRights<Held, Needed>. \\[with Held = fixy::os::RightSet::sync; Needed = fixy::os::RightSet::create\\]")
+fixy_neg_compile_test(neg_os_durable_file_commit_of_written
+  "no matching function for call to .commit_at\\(\\{anonymous\\}::IoBlockCtx&, std::remove_reference<fixy::fs::DurableFile<fixy::fs::durable_state::Written, fixy::fs::atomicity::Rename>&>::type"
+  "fixy::fs::commit_at\\(const Ctx&, DurableFile<durable_state::Synced, Commit>&&")
+fixy_neg_compile_test(neg_os_durable_file_sync_of_a_fault
+  "no matching function for call to .sync\\(\\{anonymous\\}::IoBlockCtx&, const fixy::fs::DurableFault&\\)."
+  "fixy::fs::sync\\(const Ctx&, DurableFile<durable_state::Written, Commit>&&\\)")
+fixy_neg_compile_test(neg_os_durable_file_synced_dropped
+  "a linear sum can end with a payload that no consumer took"
+  "synced \\(foundation::core::Result<fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>, fixy::fs::DurableFault>\\)")
 
 fixy_neg_compile_test(neg_os_fs_replace_at_ctx_lacks_block
   "no matching function for call"

@@ -1,0 +1,281 @@
+// The durable file of fixy/os/Fs.h (the durable file): a file with no name
+// that a writer fills, syncs and then puts at a name, with each state in its
+// type.
+//
+// The cases commit a file with each commit, keep an entry with the keep
+// commit, end a file after a failed sync with no entry and no second sync,
+// end a file after a failed link, abandon a file, and run two writers of one
+// name in two processes, one of which ends before its commit.  Each case
+// lists the directory, so a case also finds a name that a step left.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Fs.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Directory.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace fs = ::fixy::fs;
+namespace state = ::fixy::fs::durable_state;
+using ::foundation::os::Errno;
+
+using ReadFile = fs::FileOf<fs::read_only>;
+
+// The two commits of a durable file.
+using Rename = fs::atomicity::Rename;
+using Keep = fs::atomicity::RenameAt2NoReplace;
+
+// The context of each door of the test.
+constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
+
+// The bytes of one file of the test.
+using Contents = ::fixy::FixedList<std::byte, 128>;
+
+constexpr ::fixy::TextView kOldText{"the whole old file\n"};
+constexpr ::fixy::TextView kNewText{"the whole new file, which is longer than the old one\n"};
+
+// The text of the end of a writer that ends before its commit.
+constexpr ::fixy::TextView kEndText{"the writer ends after its sync and before its commit"};
+
+[[nodiscard]] fs::TemporaryDirectory make_owner() {
+    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+}
+
+[[nodiscard]] Contents contents_of(fixy::TextView text) {
+    Contents bytes{};
+    for (char const character : text) {
+        static_cast<void>(
+            bytes.append(fixy::bit_cast<std::byte>(character)).expect("the text of a case fits its list"));
+    }
+    return bytes;
+}
+
+// The bytes of the file name under dir, or no value when it does not open.
+template <::fixy::os::RightSet Rights>
+[[nodiscard]] fixy::Option<Contents> read_entry(fs::DirectoryRef<Rights> dir, fixy::CText name) {
+    return fs::mint_file_at<fs::read_only>(kCtx, dir, name)
+        .match(
+            [](fixy::Linear<ReadFile> opened) -> fixy::Option<Contents> {
+                ReadFile const file = std::move(opened).consume();
+                auto const [count, buffer] = fixy::build_fixed_array<std::byte, 128>(
+                    [&file](auto run) noexcept { return fs::read_full(kCtx, file.ref(), std::move(run)).value_or(0); });
+                fixy::FixedArray<std::byte, 128> const& filled = buffer;
+                Contents read{};
+                for (std::byte const byte : filled.view().window(0, count).expect("the read fills its buffer")) {
+                    static_cast<void>(read.append(byte).expect("the read fits its list"));
+                }
+                return fixy::some(read);
+            },
+            [](Errno) -> fixy::Option<Contents> { return fixy::none; });
+}
+
+// True when the file name under dir holds the bytes.
+template <::fixy::os::RightSet Rights>
+[[nodiscard]] bool holds_bytes(fs::DirectoryRef<Rights> dir, fixy::CText name, fixy::View<std::byte const> bytes) {
+    return read_entry(dir, name).is_some_and(
+        [bytes](Contents const& read) { return read.size() == bytes.size() && fixy::equal(read.view(), bytes); });
+}
+
+// The count of the entries of the directory of owner.
+[[nodiscard]] std::size_t entry_count(fs::TemporaryDirectory const& owner) {
+    std::size_t count = 0;
+    static_cast<void>(
+        ::foundation::os::for_each_entry(kCtx.cap().io, kCtx.cap().block, owner.path(), [&count](fixy::CText) noexcept {
+            ++count;
+            return ::foundation::os::Visit::proceed;
+        }).is_ok());
+    return count;
+}
+
+// Writes bytes into a durable file of the commit Commit under the directory
+// of owner, syncs it and commits it at name.
+template <class Commit>
+[[nodiscard]] fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
+write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<std::byte const> bytes) {
+    return fs::mint_durable_file_at<Commit>(kCtx, owner.ref())
+        .and_then([bytes](fs::DurableFile<state::Open, Commit> opened) noexcept {
+            return fs::write_full(kCtx, std::move(opened), bytes);
+        })
+        .and_then(
+            [](fs::DurableFile<state::Written, Commit> written) noexcept { return fs::sync(kCtx, std::move(written)); })
+        .and_then([name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
+            return fs::commit_at(kCtx, std::move(synced), name);
+        });
+}
+
+// A commit with Rename makes a missing name and replaces an entry.  Each
+// commit leaves no name but the name of the file.
+[[nodiscard]] int check_rename_makes_and_replaces() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const old_bytes = contents_of(kOldText);
+    Contents const new_bytes = contents_of(kNewText);
+    if (write_whole<Rename>(dir, "file", old_bytes.view()).is_err()) return 1;
+    if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 2;
+    if (write_whole<Rename>(dir, "file", new_bytes.view()).is_err()) return 3;
+    if (!holds_bytes(dir.ref(), "file", new_bytes.view())) return 4;
+    if (entry_count(dir) != 1) return 5;
+    return 0;
+}
+
+// A commit with the keep makes a missing name and gives written.  At a name
+// that an entry holds, it gives kept_entry, and the entry stays whole.
+[[nodiscard]] int check_keep_keeps_an_entry() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const old_bytes = contents_of(kOldText);
+    Contents const new_bytes = contents_of(kNewText);
+    if (!write_whole<Keep>(dir, "file", old_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
+            return placed == fs::ReplaceOutcome::written;
+        })) {
+        return 11;
+    }
+    if (!write_whole<Keep>(dir, "file", new_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
+            return placed == fs::ReplaceOutcome::kept_entry;
+        })) {
+        return 12;
+    }
+    if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 13;
+    if (entry_count(dir) != 1) return 14;
+    return 0;
+}
+
+// A sync that gives eio ends the file: the door gives the fault of the sync,
+// and no entry appears.  The fault holds no file, so no second sync of the
+// descriptor exists.  The writer writes the bytes again into a new durable
+// file, which commits.
+[[nodiscard]] int check_failed_sync_ends_the_file() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const new_bytes = contents_of(kNewText);
+    {
+        fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx);
+        fixy::Result<fs::ReplaceOutcome, fs::DurableFault> const placed =
+            write_whole<Keep>(dir, "file", new_bytes.view());
+        if (!placed.is_err_and([](fs::DurableFault const& ended) {
+                return ended.step == fs::DurableStep::sync && ended.error == Errno::eio;
+            })) {
+            return 21;
+        }
+    }
+    if (entry_count(dir) != 0) return 22;
+    if (write_whole<Keep>(dir, "file", new_bytes.view()).is_err()) return 23;
+    if (!holds_bytes(dir.ref(), "file", new_bytes.view())) return 24;
+    return 0;
+}
+
+// A link that the rename fault of a test refuses ends the file with the fault
+// of the link, and no entry appears.
+[[nodiscard]] int check_failed_link_ends_the_file() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const new_bytes = contents_of(kNewText);
+    fs::RenameFaultScope const fault = fs::RenameFaultScope::arm(kCtx, fs::RenameFailure::no_space);
+    fixy::Result<fixy::Unit, fs::DurableFault> const placed = write_whole<Rename>(dir, "file", new_bytes.view());
+    if (!placed.is_err_and([](fs::DurableFault const& ended) {
+            return ended.step == fs::DurableStep::link && ended.error == Errno::enospc;
+        })) {
+        return 31;
+    }
+    if (entry_count(dir) != 0) return 32;
+    return 0;
+}
+
+// A name that is not one final name ends the file with einval, and no entry
+// appears.
+[[nodiscard]] int check_name_is_one_final_name() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const bytes = contents_of(kOldText);
+    fixy::FixedArray<fixy::CText, 4> const names{fixy::CText{""}, fixy::CText{"inner/file"}, fixy::CText{"."},
+                                                 fixy::CText{".."}};
+    for (fixy::CText const name : names) {
+        if (!write_whole<Rename>(dir, name, bytes.view()).is_err_and([](fs::DurableFault const& ended) {
+                return ended.error == Errno::einval;
+            })) {
+            return 41;
+        }
+    }
+    if (entry_count(dir) != 0) return 42;
+    return 0;
+}
+
+// An abandoned file leaves no entry.
+[[nodiscard]] int check_abandon_leaves_no_entry() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const bytes = contents_of(kOldText);
+    bool const is_abandoned = fs::mint_durable_file_at<Rename>(kCtx, dir.ref())
+                                  .and_then([&bytes](fs::DurableFile<state::Open, Rename> opened) noexcept {
+                                      return fs::write_full(kCtx, std::move(opened), bytes.view());
+                                  })
+                                  .match(
+                                      [](fs::DurableFile<state::Written, Rename> written) {
+                                          fs::abandon(kCtx, std::move(written));
+                                          return true;
+                                      },
+                                      [](fs::DurableFault) { return false; });
+    if (!is_abandoned) return 51;
+    if (entry_count(dir) != 0) return 52;
+    return 0;
+}
+
+// Two writers of one name in two processes.  The first writer writes and
+// syncs a part of its bytes, and its process ends before its commit.  The
+// second writer commits its whole bytes.  The name holds the whole bytes of
+// the second writer, and the first writer left no name.  Then a third writer
+// keeps the entry.
+[[nodiscard]] int check_two_writers_of_one_name() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const old_bytes = contents_of(kOldText);
+    Contents const new_bytes = contents_of(kNewText);
+    fixy::check::expect_dies(
+        kCtx,
+        [&dir, &old_bytes] {
+            fixy::View<std::byte const> const part =
+                old_bytes.view().window(0, old_bytes.size() / 2).expect("a half of the bytes is in the bytes");
+            fs::mint_durable_file_at<Keep>(kCtx, dir.ref())
+                .and_then([part](fs::DurableFile<state::Open, Keep> opened) noexcept {
+                    return fs::write_full(kCtx, std::move(opened), part);
+                })
+                .and_then([](fs::DurableFile<state::Written, Keep> written) noexcept {
+                    return fs::sync(kCtx, std::move(written));
+                })
+                .match(
+                    [](fs::DurableFile<state::Synced, Keep>) {
+                        fixy::fatal("the writer ends after its sync and before its commit");
+                    },
+                    [](fs::DurableFault) { fixy::fatal("the writer that ends could not sync its file"); });
+        },
+        kEndText);
+    if (entry_count(dir) != 0) return 61;
+    if (write_whole<Keep>(dir, "object", new_bytes.view()).is_err()) return 62;
+    if (!holds_bytes(dir.ref(), "object", new_bytes.view())) return 63;
+    if (!write_whole<Keep>(dir, "object", old_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
+            return placed == fs::ReplaceOutcome::kept_entry;
+        })) {
+        return 64;
+    }
+    if (!holds_bytes(dir.ref(), "object", new_bytes.view())) return 65;
+    if (entry_count(dir) != 1) return 66;
+    return 0;
+}
+
+}  // namespace
+
+int main() {
+    int failed = check_rename_makes_and_replaces();
+    if (failed == 0) failed = check_keep_keeps_an_entry();
+    if (failed == 0) failed = check_failed_sync_ends_the_file();
+    if (failed == 0) failed = check_failed_link_ends_the_file();
+    if (failed == 0) failed = check_name_is_one_final_name();
+    if (failed == 0) failed = check_abandon_leaves_no_entry();
+    if (failed == 0) failed = check_two_writers_of_one_name();
+    if (failed != 0) {
+        fixy::report(fixy::Sink::Err, "test_os_durable_file: check {} failed\n", failed);
+        return failed;
+    }
+    fixy::report(fixy::Sink::Out, "test_os_durable_file: passed\n");
+    return 0;
+}

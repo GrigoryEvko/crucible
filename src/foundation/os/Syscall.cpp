@@ -53,6 +53,7 @@ static_assert(kAtCurrentDirectory == AT_FDCWD, "kAtCurrentDirectory is not AT_FD
 static_assert(kAtSymlinkNoFollow == AT_SYMLINK_NOFOLLOW,
               "kAtSymlinkNoFollow is not AT_SYMLINK_NOFOLLOW of <linux/fcntl.h>");
 static_assert(kAtRemoveDirectory == AT_REMOVEDIR, "kAtRemoveDirectory is not AT_REMOVEDIR of <linux/fcntl.h>");
+static_assert(kAtSymlinkFollow == AT_SYMLINK_FOLLOW, "kAtSymlinkFollow is not AT_SYMLINK_FOLLOW of <linux/fcntl.h>");
 static_assert(kAtEmptyPath == AT_EMPTY_PATH, "kAtEmptyPath is not AT_EMPTY_PATH of <linux/fcntl.h>");
 static_assert(kAtStatusNoSync == AT_STATX_DONT_SYNC, "kAtStatusNoSync is not AT_STATX_DONT_SYNC of <linux/fcntl.h>");
 static_assert(kOpenReadOnly == O_RDONLY, "kOpenReadOnly is not O_RDONLY of <linux/fcntl.h>");
@@ -342,6 +343,8 @@ constexpr long kNoCall = -1;
             return __NR_getrlimit;
         case Syscall::setrlimit:
             return __NR_setrlimit;
+        case Syscall::linkat:
+            return __NR_linkat;
         default:
             return kNoCall;
     }
@@ -541,7 +544,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // clock_nanosleep and mremap came before 2.6.0, and getcpu came in 2.6.19.
 // fallocate came in 2.6.23 and memfd_create in 3.17.  fcntl came before 2.6.0,
 // and the file door uses its F_ADD_SEALS, which came in 3.17.  statx came in
-// 4.11.
+// 4.11.  linkat came in 2.6.16, and the commit of a durable file uses its
+// AT_EMPTY_PATH, which came in 2.6.39.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
@@ -600,6 +604,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
             break;
         case Syscall::statx:
             added = KernelVersion{4, 11, 0};
+            break;
+        case Syscall::linkat:
+            added = KernelVersion{2, 6, 39};
             break;
         case Syscall::io_uring_setup:
             added = KernelVersion{5, 1, 0};

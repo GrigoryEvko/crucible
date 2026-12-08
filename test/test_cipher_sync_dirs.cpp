@@ -6,7 +6,7 @@
 //
 // The test runs an open, a store and a persist of session events in a child
 // that the parent traces through the traced child door of fixy/os/Process.h.
-// It records each mkdirat, renameat and renameat2 that succeeds, with the
+// It records each mkdirat, renameat, renameat2 and linkat that succeeds, with the
 // directory that holds its new entry, and each fsync that succeeds, with the
 // path of its descriptor.  The check: each change has a later fsync of the
 // directory that holds it.  The store syncs a directory with fsync and a file
@@ -141,7 +141,9 @@ bool is_change_call(fp::SyscallEntry const& entry, std::uint64_t& dir_word, std:
         name_word = entry.argument(fp::SyscallArgument::second);
         return true;
     }
-    bool is_rename = number == fp::SyscallNumber{__NR_renameat2};
+    // A link of a durable file makes its entry as a rename does, with the
+    // directory and the name in the same words.
+    bool is_rename = number == fp::SyscallNumber{__NR_renameat2} || number == fp::SyscallNumber{__NR_linkat};
 #if defined(__NR_renameat)
     is_rename = is_rename || number == fp::SyscallNumber{__NR_renameat};
 #endif

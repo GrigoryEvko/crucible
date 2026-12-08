@@ -543,6 +543,7 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
     {^^::fixy::fs::flag, kGradeVocabulary},
     {^^::fixy::fs::sync_op, kGradeVocabulary},
     {^^::fixy::fs::atomicity, kGradeVocabulary},
+    {^^::fixy::fs::durable_state, kGradeVocabulary},
     {^^::fixy::net::socket_kind, kGradeVocabulary},
     {^^::fixy::mmap::prot, kGradeVocabulary},
     {^^::fixy::mmap::share, kGradeVocabulary},
@@ -2187,6 +2188,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::RenameFaultScope,
      "the scope of the rename fault of a test: it holds nothing, its end ends the fault of its thread, and it is "
      "never a value in a signature"},
+    {^^::fixy::fs::SyncFaultScope,
+     "the scope of the sync fault of a test: it holds nothing, its end ends the fault of its thread, and it is "
+     "never a value in a signature"},
+    {^^::fixy::fs::DurableFile, kDescriptor},
+    {^^::fixy::fs::DurableFault, kPayload},
     {^^::fixy::numa::PageNodeCensus, kPayload},
     {^^::fixy::NumaNodeMask, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},

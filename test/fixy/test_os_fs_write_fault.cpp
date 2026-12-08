@@ -179,7 +179,7 @@ void test_second_rename_arm_ends_the_process() {
             fs::RenameFaultScope const first = fs::RenameFaultScope::arm(kTest, fs::RenameFailure::no_space);
             fs::RenameFaultScope const second = fs::RenameFaultScope::arm(kTest, fs::RenameFailure::device_error);
         },
-        "the rename fault of a test: the thread holds a fault, so a second arm would hide the first");
+        "the commit fault of a test: the thread holds a fault, so a second arm would hide the first");
     ::fixy::check::pass(kTest, "  second_rename_arm_ends_the_process: PASSED\n");
 }
 

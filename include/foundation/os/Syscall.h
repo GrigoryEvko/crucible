@@ -182,6 +182,9 @@ enum class Syscall : std::uint8_t {
     // makes in a child of a test.
     getrlimit,
     setrlimit,
+    // The link of a file with no name to an entry of a directory, which the
+    // commit of a durable file of fixy/os/Fs.h makes.
+    linkat,
 };
 
 // True when the call can wait for a long time: for another thread or process

@@ -14,6 +14,7 @@
 #include <fixy/os/Fs.h>
 
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Region.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
@@ -165,6 +166,32 @@ UnitResult rename_replacing_beneath_(int directory, core::CText from, core::CTex
 
 UnitResult rename_no_replace_beneath_(int directory, core::CText from, core::CText to) noexcept {
     return rename_beneath(directory, from, to, RenameKind::no_replace);
+}
+
+UnitResult link_beneath_(os::OpenNumber number, int directory, core::CText name) noexcept {
+    int const descriptor = number.raw();
+    char const* const entry = core::detail::c_text_first_(name);
+    UnitResult const linked = os::unit_of(os::result_of_restarted([descriptor, directory, entry] {
+        return os::raw_syscall(os::Syscall::linkat, descriptor, "", directory, entry, os::kAtEmptyPath);
+    }));
+    if (!linked.is_err_and([](os::Errno const& error) noexcept { return error == os::Errno::enoent; })) {
+        return linked;
+    }
+    // The magic link of the descriptor names its file with no name.  The path
+    // is absolute, so the call reads no current directory.
+    os::AbsolutePathText<32> source{"/proc/self/fd/"};
+    bool const is_named =
+        core::narrow<std::uint64_t>(descriptor).is_some_and([&source](std::uint64_t const& open_number) noexcept {
+            return source.append_decimal(open_number).is_ok();
+        });
+    if (!is_named) {
+        return core::err(os::Errno::enametoolong);
+    }
+    char const* const path = core::detail::c_text_first_(source.c_text().c_text());
+    return os::unit_of(os::result_of_restarted([path, directory, entry] {
+        return os::raw_syscall(os::Syscall::linkat, os::kAtCurrentDirectory, path, directory, entry,
+                               os::kAtSymlinkFollow);
+    }));
 }
 
 core::Result<int, os::Errno> open_beneath_(int directory, char const* path, int flags, std::uint32_t mode) noexcept {
@@ -524,42 +551,72 @@ void arm_write_fault_(core::ByteCount budget, WriteFailure failure) noexcept {
 
 void end_write_fault_() noexcept { write_fault = WriteFaultCell{}; }
 
-// The rename fault of a thread (the rename fault of a test of fixy/os/Fs.h).
-struct RenameFaultCell {
-    // The error of the next rename.
+// The call that a commit fault of a test refuses: the call that makes an
+// entry, or the sync of a durable file.
+enum class CommitFaultStep : std::uint8_t {
+    rename,
+    sync,
+};
+
+// The commit fault of a thread: the rename fault and the sync fault of a test
+// of fixy/os/Fs.h.  A thread holds one of the two at a time.
+struct CommitFaultCell {
+    // The error of the next call of the step.
     os::Errno failure = os::Errno::einval;
+    // The call that the fault refuses.
+    CommitFaultStep step = CommitFaultStep::rename;
     // True from the arm of the fault to the end of its scope.
     bool is_armed = false;
-    // True from the arm of the fault to the rename that spends it.
+    // True from the arm of the fault to the call that spends it.
     bool is_due = false;
 };
 
-// The rename fault of the calling thread.  Only the test source reaches the
-// cell.  take_rename_fault_ reads it, and only commit_atomic_at for a context
-// of the test source calls take_rename_fault_.
-// Only RenameFaultScope::arm, which takes a context that owns Test, starts a
-// fault.  The cell is one for each thread of the process, also across shared
-// libraries, as the cell of the write fault is.
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local RenameFaultCell rename_fault{};
+// The commit fault of the calling thread.  Only the test source reaches the
+// cell.  take_rename_fault_ and take_sync_fault_ read it, and only the doors of
+// a commit for a context of the test source call them.  Only the arm of
+// RenameFaultScope or of SyncFaultScope, which takes a context that owns Test,
+// starts a fault.  The cell is one for each thread of the process, also across
+// shared libraries, as the cell of the write fault is.
+CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local CommitFaultCell commit_fault{};
 
-void arm_rename_fault_(RenameFailure failure) noexcept {
-    RenameFaultCell& cell = rename_fault;
+namespace {
+
+// Starts the commit fault of the calling thread.  A thread that holds a
+// commit fault ends the process.
+void arm_commit_fault_(CommitFaultStep step, os::Errno failure) noexcept {
+    CommitFaultCell& cell = commit_fault;
     if (cell.is_armed) [[unlikely]] {
-        core::fatal("the rename fault of a test: the thread holds a fault, so a second arm would hide the first");
+        core::fatal("the commit fault of a test: the thread holds a fault, so a second arm would hide the first");
     }
-    cell = RenameFaultCell{.failure = errno_of_(failure), .is_armed = true, .is_due = true};
+    cell = CommitFaultCell{.failure = failure, .step = step, .is_armed = true, .is_due = true};
 }
 
-void end_rename_fault_() noexcept { rename_fault = RenameFaultCell{}; }
-
-UnitResult take_rename_fault_() noexcept {
-    RenameFaultCell& cell = rename_fault;
-    if (!cell.is_due) {
+// The error of the commit fault of the calling thread for step when it is due,
+// which the call spends, or Unit.
+[[nodiscard]] UnitResult take_commit_fault_(CommitFaultStep step) noexcept {
+    CommitFaultCell& cell = commit_fault;
+    if (!cell.is_due || cell.step != step) {
         return core::Unit{};
     }
     cell.is_due = false;
     return core::err(cell.failure);
 }
+
+}  // namespace
+
+void arm_rename_fault_(RenameFailure failure) noexcept {
+    arm_commit_fault_(CommitFaultStep::rename, errno_of_(failure));
+}
+
+void end_rename_fault_() noexcept { commit_fault = CommitFaultCell{}; }
+
+void arm_sync_fault_() noexcept { arm_commit_fault_(CommitFaultStep::sync, os::Errno::eio); }
+
+void end_sync_fault_() noexcept { commit_fault = CommitFaultCell{}; }
+
+UnitResult take_rename_fault_() noexcept { return take_commit_fault_(CommitFaultStep::rename); }
+
+UnitResult take_sync_fault_() noexcept { return take_commit_fault_(CommitFaultStep::sync); }
 
 UnitResult write_full_test_(os::OpenNumber number, void const* first, std::size_t count,
                             ::fixy::os::detail::PipeSignal signal) noexcept {
