@@ -750,18 +750,23 @@ inline DagRef<LoopNode const> TraceNode::expect_loop() const noexcept { return :
 // node class.
 
 // True when the link reaches the node.  The test compares the addresses of
-// the two nodes.
+// the two nodes.  The arm holds the Address of the node and no borrow: a node
+// reaches the links of other nodes, so an arm that reaches a node reaches a
+// writer of a sum of the type of the link, and the arm gate of the match
+// refuses it.
 [[nodiscard]] inline bool is_link_to(TraceLink const& link, TraceNode const& node) noexcept {
-    return link.is_some_and(
-        [&node](DagRef<TraceNode> const& linked) noexcept { return ::fixy::same_object(linked, ::fixy::to(node)); });
+    return link.is_some_and([target = ::fixy::address_of(::fixy::to(node))](DagRef<TraceNode> const& linked) noexcept {
+        return ::fixy::address_of(linked) == target;
+    });
 }
 
 // True when a link of const reaches the node, as is_link_to above.
 [[nodiscard]] inline bool is_link_to(::fixy::Option<DagRef<TraceNode const>> const& link,
                                      TraceNode const& node) noexcept {
-    return link.is_some_and([&node](DagRef<TraceNode const> const& linked) noexcept {
-        return ::fixy::same_object(linked, ::fixy::to(node));
-    });
+    return link.is_some_and(
+        [target = ::fixy::address_of(::fixy::to(node))](DagRef<TraceNode const> const& linked) noexcept {
+            return ::fixy::address_of(linked) == target;
+        });
 }
 
 // The step of a walk of a chain of the DAG: the continuation of a node, as a

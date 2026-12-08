@@ -124,7 +124,7 @@ bool Vigil::rollback() {
     // No op reaches the ring while this thread rolls back, so this is the
     // point of the rollback.
     const uint64_t ops_before = ring_total_produced();
-    const ::fixy::Option<RestoredRegion> restored = bg_.run_on_publish_stage(
+    ::fixy::Option<RestoredRegion> restored = bg_.run_on_publish_stage(
         [&tx_log = tx_log_,
          ops_before](BackgroundThread::PublishStageView& bg,
                      BackgroundThread::PublishStage const& stage) noexcept -> ::fixy::Option<RestoredRegion> {
@@ -151,7 +151,9 @@ bool Vigil::rollback() {
             return ::fixy::some(
                 RestoredRegion{.word = key.word(), .region = ::fixy::handle::mint_published(stage, restored_region)});
         });
-    return restored.match(
+    // The arm writes this Vigil, so the match takes the region out of the
+    // Option and lends no reference into it.
+    return std::move(restored).match(
         [this, &fg](RestoredRegion region) {
             adopt_region_(fg, Origin{region.word}, region.region.get());
             return true;

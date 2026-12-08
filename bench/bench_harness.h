@@ -3488,9 +3488,11 @@ private:
         r.wall_ns = static_cast<double>(end_ns - window.start_ns);
         r.pct = Percentiles::compute(ns_samples);
         r.samples = std::move(ns_samples);
+        // The arm takes the two readings by value, so it reaches no writer of
+        // the sum through the window.
         r.pause = planted_switches_.match(
-            [&window, &pause_after](PlantedSwitches const& planted) noexcept {
-                return detail::pause_between(detail::with_planted_switches(window.pause_before, planted.before),
+            [pause_before = window.pause_before, pause_after](PlantedSwitches const& planted) noexcept {
+                return detail::pause_between(detail::with_planted_switches(pause_before, planted.before),
                                              detail::with_planted_switches(pause_after, planted.after));
             },
             [&window, &pause_after]() noexcept { return detail::pause_between(window.pause_before, pause_after); });

@@ -359,10 +359,12 @@ struct owned_thread_door {
         void* const storage = ::foundation::core::detail::heap_allocate_(::foundation::alloc::Layout::of<Frame>());
         Frame* const frame = ::new(storage) Frame{static_cast<Body&&>(body), options.name};
         // The owner holds the address of the frame, so the match reads a
-        // named Result, and each arm builds the result of the mint.
-        ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> const started =
+        // named Result, and each arm builds the result of the mint.  An arm
+        // reaches the body through the frame, so the match takes the value
+        // out of the Result and lends no reference into it.
+        ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno> started =
             Frame::start_thread(*frame, options);
-        return started.match(
+        return static_cast<::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>&&>(started).match(
             [frame](std::uint64_t handle) noexcept -> Started {
                 return OwnedThread{handle, &Frame::task_of(*frame), &Frame::end};
             },

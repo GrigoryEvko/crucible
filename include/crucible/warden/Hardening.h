@@ -128,7 +128,9 @@ public:
     CRUCIBLE_NOINLINE void revert() noexcept {
         if (reverted_) return;
         reverted_ = true;
-        undo_ctx_.match([this](UndoCtx const& ctx) noexcept { undo_(ctx); }, []() noexcept {});
+        // The arm writes this object, so the match takes the context out of
+        // the Option and lends no reference into it.  The revert runs one time.
+        std::move(undo_ctx_).match([this](UndoCtx ctx) noexcept { undo_(ctx); }, []() noexcept {});
         // Restoring the prior affinity mask retracts the claim that
         // this thread sits on one named CPU.
         pinned_cpu_ = -1;

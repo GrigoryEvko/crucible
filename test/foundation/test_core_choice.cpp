@@ -652,10 +652,11 @@ void test_lent_write_aborts() {
 // after the match keeps the payload that the write gives.
 void test_lend_ends_with_the_match() {
     Option<Handle> held = Option<Handle>::some(Handle{73});
+    Option<Handle> const& read_held = held;
     int const seen = held.match(
-        [&held](Handle const& outer) noexcept {
+        [&read_held](Handle const& outer) noexcept {
             return outer.value
-                 + held.match([](Handle const& inner) noexcept { return inner.value; }, [] noexcept { return 0; });
+                 + read_held.match([](Handle const& inner) noexcept { return inner.value; }, [] noexcept { return 0; });
         },
         [] noexcept { return 0; });
     CRUCIBLE_FATAL_INVARIANT(seen == 146);

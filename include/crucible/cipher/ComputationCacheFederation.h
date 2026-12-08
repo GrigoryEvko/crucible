@@ -237,9 +237,12 @@ template <typename Brand>
             });
         // The two entries fill their buffers, so the two buffers differ
         // where the two rows differ.
+        // The arm reads the second result through a const name, so it reaches
+        // no writer of a result of its type.
+        auto const& written_bg_result = wb;
         const bool is_same_size = wa.match(
-            [&wb](std::size_t written_empty) noexcept {
-                return wb.match(
+            [&written_bg_result](std::size_t written_empty) noexcept {
+                return written_bg_result.match(
                     [written_empty](std::size_t written_bg) noexcept { return written_empty == written_bg; },
                     [](FederationError) noexcept { return false; });
             },

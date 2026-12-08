@@ -1040,7 +1040,9 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
             // The store keeps the first region while the queue holds it.  The
             // sweep of the publish that takes it out releases it, and its key
             // then gives no value, also after its slot holds a later region.
-            first_key.match(
+            // The match reads a copy of the key, because the arm reaches the
+            // owner, and the owner holds sums of the type of the key.
+            ::fixy::Option<BackgroundThread::RegionKey>{first_key}.match(
                 [&owner, &stage, published, capacity](BackgroundThread::RegionKey key) noexcept {
                     const bool is_kept = published <= capacity;
                     CRUCIBLE_TEST_ASSERT(kTest, owner.holds_region(stage, key) == is_kept);

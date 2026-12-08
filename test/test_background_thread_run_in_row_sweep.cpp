@@ -332,7 +332,9 @@ template <class Handle>
     handle.run_on_publish_stage([&states, &keys](BackgroundThread::PublishStageView& owner,
                                                  BackgroundThread::PublishStage const& stage) noexcept {
         for (const ::fixy::Index<BUILT> position : states.indices()) {
-            const uint64_t state = keys.at(position).match(
+            // The match reads a copy of the key, because the arm reaches the
+            // owner, and the owner holds sums of the type of the key.
+            const uint64_t state = ::fixy::Option<Key>{keys.at(position)}.match(
                 [&owner, &stage](Key key) noexcept {
                     return owner.left_generation_of(stage, key)
                         .match([](uint64_t generation) noexcept { return generation; },
@@ -533,7 +535,7 @@ public:
         handle.run_on_publish_stage([&keys, &lookups](BackgroundThread::PublishStageView& owner,
                                                       BackgroundThread::PublishStage const& stage) noexcept {
             for (const ::fixy::Index<PUBLISHES> position : keys.indices()) {
-                lookups.set(position, keys.at(position).match(
+                lookups.set(position, ::fixy::Option<Key>{keys.at(position)}.match(
                                           [&owner, &stage](Key key) noexcept {
                                               return owner.holds_region(stage, key) ? KeyLookup::value
                                                                                     : KeyLookup::no_value;

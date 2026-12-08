@@ -214,9 +214,7 @@ void test_uncompiled_queue_is_bounded() {
                 continue;
             }
             const ::fixy::Index<OVERRUN> oldest = ::fixy::Index<OVERRUN>::check(i - CAP).expect("a push before it");
-            CRUCIBLE_TEST_ASSERT(kTest, pushed.pushed_out.is_some_and([&keys, oldest](Key out) noexcept {
-                return keys.at(oldest).is_some_and([out](Key held) noexcept { return held == out; });
-            }));
+            CRUCIBLE_TEST_ASSERT(kTest, pushed.pushed_out.is_some() && pushed.pushed_out == keys.at(oldest));
         }
 
         CRUCIBLE_TEST_ASSERT(kTest, queue.total() == OVERRUN);
@@ -224,9 +222,8 @@ void test_uncompiled_queue_is_bounded() {
         for (uint32_t age = 0; age < CAP; ++age) {
             const ::fixy::Index<OVERRUN> pushed =
                 ::fixy::Index<OVERRUN>::check(OVERRUN - 1 - age).expect("an age below the bound");
-            CRUCIBLE_TEST_ASSERT(kTest, keys.at(pushed).is_some_and([&queue, &stage, age](Key held) noexcept {
-                return queue.at(stage, age) == held;
-            }) && "the bound keeps the newest CAP, in order");
+            CRUCIBLE_TEST_ASSERT(kTest, keys.at(pushed) == ::fixy::some(queue.at(stage, age))
+                                            && "the bound keeps the newest CAP, in order");
         }
 
         ::fixy::check::pass(kTest,
@@ -264,9 +261,7 @@ void test_uncompiled_queue_refuses_past_its_capacity() {
         CRUCIBLE_TEST_ASSERT(kTest, three.total() == 8 && three.size() == 3);
         for (uint32_t age = 0; age < 3; ++age) {
             const ::fixy::Index<8> pushed = ::fixy::Index<8>::check(7u - age).expect("an age below three");
-            CRUCIBLE_TEST_ASSERT(kTest, keys.at(pushed).is_some_and([&three, &stage, age](Key key) noexcept {
-                return three.at(stage, age) == key;
-            }));
+            CRUCIBLE_TEST_ASSERT(kTest, keys.at(pushed) == ::fixy::some(three.at(stage, age)));
         }
         CRUCIBLE_TEST_ASSERT(kTest, none.total() == 8 && none.size() == 0);
         ::fixy::check::pass(kTest, "  uncompiled_queue_refuses_past_its_capacity: PASSED\n");

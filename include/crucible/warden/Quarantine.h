@@ -346,10 +346,13 @@ public:
         return admit_fact(cog, health.sequence)
             .match(
                 [this, &health, now_ns](SlotIndex index) noexcept {
-                    QuarantineState const next = slots_.update(index, [this, &health](Slot& slot) noexcept {
+                    // The body reads this object through a const name, so it
+                    // reaches no writer of the slots that it updates.
+                    auto const& self = *this;
+                    QuarantineState const next = slots_.update(index, [&self, &health](Slot& slot) noexcept {
                         slot.health_score = health.score;
                         slot.signals = {};
-                        return state_from_health(slot, health, slot.signals);
+                        return self.state_from_health(slot, health, slot.signals);
                     });
                     transition_to(index, next, now_ns);
                     return true;

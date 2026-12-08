@@ -735,7 +735,10 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
     region_store_.insert_with_key(std::move(build_memory))
         .match(
             [this, &bg, &stage, &pushed_out](RegionKey key) noexcept {
-                pushed_out.match([this](RegionKey out) noexcept { list_for_sweep_(out); }, [] noexcept {});
+                // The arm writes this owner, so the match reads a copy of
+                // the key: the owner holds sums of the type of the key.
+                ::fixy::Option<RegionKey>{pushed_out}.match([this](RegionKey out) noexcept { list_for_sweep_(out); },
+                                                            [] noexcept {});
                 append_swept_key_(key);
                 last_published_ = ::fixy::some(key);
 
@@ -806,7 +809,9 @@ void BackgroundThread::list_for_sweep_(RegionKey key) noexcept {
 // nothing: the constructor allocated the list for each slot of the store.
 // This is on the publish stage, never on the hot path.
 void BackgroundThread::sweep_regions_(PublishStage const& stage, RegionMarks const& marks) noexcept {
-    marks.handed.match(
+    // The arm writes this owner, so the match reads a copy of the key: the
+    // owner holds sums of the type of the key.
+    ::fixy::Option<RegionKey>{marks.handed}.match(
         [this](RegionKey handed) noexcept {
             const bool is_last_published =
                 last_published_.is_some_and([handed](RegionKey last) noexcept { return last == handed; });
@@ -891,8 +896,11 @@ ConstRegionLink BackgroundThread::PublishStageView::keep_region(PublishStage con
 }
 
 ConstRegionLink BackgroundThread::PublishStageView::keep_active_region(PublishStage const& stage) noexcept {
-    return owner_.last_published_.match([this, &stage](RegionKey last) noexcept { return keep_region(stage, last); },
-                                        []() noexcept -> ConstRegionLink { return ::fixy::none; });
+    // The arm writes the owner, so the match reads a copy of the key: the
+    // owner holds the sum of the key itself.
+    return ::fixy::Option<RegionKey>{owner_.last_published_}.match(
+        [this, &stage](RegionKey last) noexcept { return keep_region(stage, last); },
+        []() noexcept -> ConstRegionLink { return ::fixy::none; });
 }
 
 bool BackgroundThread::PublishStageView::holds_region(PublishStage const&, RegionKey key) const noexcept {

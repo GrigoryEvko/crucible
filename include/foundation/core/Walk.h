@@ -836,7 +836,7 @@ public:
 
         constexpr Cursor& operator++() noexcept {
             Option<Link> next =
-                at_.match([this](Link link) noexcept { return ::foundation::linear::call_lent(step_, link); },
+                at_.match([&step = step_](Link link) noexcept { return ::foundation::linear::call_lent(step, link); },
                           []() noexcept -> Option<Link> { fatal("a step past the end cursor of a chain walk"); });
             at_ = static_cast<Option<Link>&&>(next);
             ++steps_;
