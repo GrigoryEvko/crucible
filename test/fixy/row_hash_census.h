@@ -1049,6 +1049,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::LazyRefDoor, "a door of Lazy to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::WriteOnceRefDoor,
      "a door of the two write-once slots to the door of a Ref: static members only, never a value"},
+    {^^::foundation::core::MarkedLinkRefDoor,
+     "a door of a marked link to the door of a Ref: static members only, never a value"},
     {^^::foundation::core::RegionFrameKeyDoor,
      "a door of the Region family to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ArrayFrameKeyDoor,
@@ -1755,6 +1757,9 @@ inline constexpr StatedZero kZeros[] = {
      "its caller and never a kernel signature argument"},
     {^^::fixy::concurrent::SpscSplitBrand,
      "the brand of the Ref of an end: an empty class that is never a value, and the end folds it"},
+    {^^::fixy::concurrent::MarkedLink,
+     "the word of a slot that two threads share: empty, a mark or a link, the value of an atomic cell of a channel "
+     "and never a kernel signature argument"},
     {^^::fixy::concurrent::ParkedChannel,
      "the parked form of a channel: the channel and the event counts of its waits, an owner of a background "
      "stage and never a kernel signature argument"},

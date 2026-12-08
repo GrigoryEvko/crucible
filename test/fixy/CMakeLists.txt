@@ -6229,24 +6229,33 @@ fixy_neg_compile_test(neg_event_count_commit_wait_of_a_temporary_entry
   "use of deleted function .void fixy::concurrent::EventWait::commit_wait\\("
   "the sleep of a temporary entry skips the test of the condition between the entry and the sleep")
 
-# ── The wait door of one posted link ──────────────────────────────────
+# ── The marked link and the wait door of one posted link ──────────────
 #
-# test_posted_link posts a request to a reader thread that answers through the
-# link, clears the slot and signals the end.  A refused compare calls no wait,
-# and a wait that returns while the slot still names the request ends the
-# process.  The door refuses a posted temporary, a wait body that stores a
-# borrow outside its frame, and a link of a class that states no brand.
-fixy_test(test_posted_link)
-set_tests_properties(test_posted_link PROPERTIES PROCESSORS 2)
+# test_marked_link gives each state of the word its arm, moves a slot from a
+# mark to a link and back, and posts a request to a reader thread that answers
+# through the link, clears the slot and signals the end.  A refused compare
+# calls no wait, and a wait that returns while the slot still names the
+# request ends the process.  The door refuses a posted temporary and a wait
+# body that stores a borrow outside its frame.  The link refuses a class that
+# states no brand, marks that do not fit below the alignment of the target,
+# and a link of a temporary.
+fixy_test(test_marked_link)
+set_tests_properties(test_marked_link PROPERTIES PROCESSORS 2)
 fixy_neg_compile_test(neg_post_and_wait_temporary
   "use of deleted function .void fixy::concurrent::post_and_wait\\("
   "a posted link of a temporary names an object that ends at the end of the full expression")
 fixy_neg_compile_test(neg_post_and_wait_storing_wait
   "no matching function for call to .post_and_wait"
   "required for the satisfaction of .PostWait<")
-fixy_neg_compile_test(neg_posted_link_unbranded
-  "template constraint failure for .template<class T>  requires  IsBranded<T>"
-  "PostedLink")
+fixy_neg_compile_test(neg_marked_link_unbranded
+  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class fixy::concurrent::MarkedLink."
+  "required for the satisfaction of .IsBranded<T>. \\[with T = <unnamed>::Request\\]")
+fixy_neg_compile_test(neg_marked_link_marks_above_alignment
+  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class fixy::concurrent::MarkedLink."
+  "the expression .\\(enum_count<Mark>\\) < alignof \\(T\\) \\[with Mark = <unnamed>::TwoMarks. T = <unnamed>::Request\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_marked_link_of_temporary
+  "use of deleted function .static fixy::concurrent::MarkedLink<T, Mark> fixy::concurrent::MarkedLink<T, Mark>::of\\(const T&&\\)"
+  "a link of a temporary names an object that ends at the end of the full expression")
 
 # ── The snapshot and the single-writer many-reader channel ────────────
 #

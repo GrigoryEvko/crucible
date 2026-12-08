@@ -1,0 +1,239 @@
+#pragma once
+
+// The marked link of a slot that two threads share, and the wait door of one
+// posted link (post_and_wait).
+//
+// MarkedLink<T, Mark>
+//   One word that holds one of three states: empty, a link of an object of T,
+//   or one mark of the scoped enum Mark.  The empty word is zero.  The mark
+//   whose value is k is the word k + 1.  A link is the address of its object.
+//   The address of an object of T is a multiple of alignof(T), and each mark
+//   word is below alignof(T), so no address equals a mark word.  So the word
+//   shares no bit of an address with a mark, and the constraint
+//   MarkedLinkTarget states that the marks fit below the alignment.  The
+//   enumerators of Mark hold the values 0 to N - 1.  NoMark has no
+//   enumerator, so a slot of NoMark holds a link or no value.
+//
+//   The value is its word, and nothing else, so the base Atomic holds it as
+//   its own bits: Atomic<MarkedLink<T, Mark>> loads, stores and compares one
+//   word.  match gives the state to one of three arms.  The link arm takes a
+//   Ref of T const, on the brand that T states as its brand_type, so a slot
+//   takes no link of an object of a different kind.  The Ref comes from the
+//   word through MarkedLinkRefDoor, the one door of Ref.h that this header
+//   defines.
+//
+// post_and_wait
+//   A thread posts a link of an object of its frame into a slot that a reader
+//   thread reads, and it waits until the reader is done with the object.  The
+//   link names an object that ends with the frame of the poster, so the door
+//   holds the whole lend: it stores the link, calls the wait body one time,
+//   and reads the slot at its end.  The reader takes the link from the slot,
+//   and it clears the slot before it signals the end that the wait body waits
+//   for.  When the slot still names the posted object at the end of the door,
+//   the door ends the process.  The end of the lend is a fact of the other
+//   thread, so no type carries it: the door checks it one time, at the
+//   boundary of the two threads.
+//
+//   The part that no check sees: the reader must not use the link after it
+//   signals the end.  The poster then returns, and its frame ends the object.
+//   A copy of the link that the reader keeps past its signal names a dead
+//   object.  The end check reads the slot, and no copy of the link.
+//
+//   The rule view-escape reads a call of the door as no store of the posted
+//   object: the slot keeps a word, and the posted object comes in at T
+//   const&, so the class of the slot does not keep the class of the object
+//   (the stores into a holder of utils/tools/quarantine/escape.cpp).  So the
+//   parameter of the posted object takes no lifetime mark: the mark states a
+//   store that outlives the call, and this store ends in the call.
+
+#include <foundation/Linear.h>
+#include <foundation/NoObject.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Ref.h>
+#include <foundation/reflect/EnumName.h>
+
+#include <cstdint>
+#include <type_traits>
+
+namespace fixy::concurrent {
+
+// The mark type of a slot that holds a link or no value.
+enum class NoMark : std::uint8_t {
+};
+
+namespace detail {
+
+// True when the enumerators of Mark hold the values 0 to N - 1, each value
+// one time.  A value at or past N, or a value that two enumerators share,
+// leaves a value of 0 to N - 1 with no enumerator.  The walk keeps one bit
+// for each value, so N is at most 64.  Complexity: O(N) at compile time.
+template <class Mark>
+consteval bool marks_are_dense_() {
+    std::uint64_t seen = 0;
+    bool is_dense = true;
+    ::foundation::reflect::for_each_enumerator_value<Mark>([&seen, &is_dense](Mark marked) {
+        auto const value = static_cast<std::uint64_t>(static_cast<std::underlying_type_t<Mark>>(marked));
+        if (value >= ::foundation::reflect::enum_count<Mark> || value >= 64 || ((seen >> value) & 1U) != 0) {
+            is_dense = false;
+        } else {
+            seen |= std::uint64_t{1} << value;
+        }
+    });
+    return is_dense;
+}
+
+}  // namespace detail
+
+// The target and the marks of a marked link: T states its brand, Mark is a
+// scoped enum whose enumerators hold the values 0 to N - 1, and the N mark
+// words 1 to N are below the alignment of T, so no address of an object of T
+// equals a mark word.
+template <class T, class Mark>
+concept MarkedLinkTarget = ::foundation::brand::IsBranded<T> && std::is_object_v<T> && std::is_scoped_enum_v<Mark>
+                        && detail::marks_are_dense_<Mark>() && ::foundation::reflect::enum_count<Mark> < alignof(T);
+
+template <class T, class Mark>
+    requires MarkedLinkTarget<T, Mark>
+class MarkedLink;
+
+}  // namespace fixy::concurrent
+
+namespace foundation::core {
+
+// The door of a marked link to the door of a Ref: RefDoor befriends it, and
+// its one definition lends the object of the word of a link only to
+// MarkedLink.  A home owner row of utils/rule-table.txt keeps this definition
+// in this header.
+class MarkedLinkRefDoor final : ::foundation::NoObject<MarkedLinkRefDoor> {
+    template <class T, class Mark>
+        requires ::fixy::concurrent::MarkedLinkTarget<T, Mark>
+    friend class ::fixy::concurrent::MarkedLink;
+
+    // The object of a word that of() stored, as a Ref of the brand of T.
+    template <::foundation::brand::IsBrand Brand, RefTarget T>
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
+        return detail::RefDoor::lend<Brand>(object);
+    }
+};
+
+}  // namespace foundation::core
+
+namespace fixy::concurrent {
+
+template <class T, class Mark>
+    requires MarkedLinkTarget<T, Mark>
+class MarkedLink final {
+public:
+    // The Ref of the link arm of match.
+    using LinkRef = ::foundation::core::Ref<T const, ::foundation::brand::brand_of_t<T>>;
+
+    // The empty word.
+    constexpr MarkedLink() noexcept = default;
+
+    // The link of an object of the frame of the caller.  The address of the
+    // object is the word.  Complexity: O(1).
+    [[nodiscard]] static MarkedLink of(T const& object) noexcept {
+        return MarkedLink{__builtin_bit_cast(std::uintptr_t, __builtin_addressof(object))};
+    }
+    static MarkedLink of(T const&& object) noexcept = delete(
+        "a link of a temporary names an object that ends at the end of the full expression: link an object of the "
+        "frame of the caller");
+
+    // The word of the mark.  Complexity: O(1).
+    [[nodiscard]] static constexpr MarkedLink mark(Mark marked) noexcept {
+        return MarkedLink{static_cast<std::uintptr_t>(static_cast<std::underlying_type_t<Mark>>(marked)) + 1};
+    }
+
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return word_ == 0; }
+
+    // True when the word is the link of object.  Complexity: O(1).
+    [[nodiscard]] bool names(T const& object) const noexcept {
+        return word_ == __builtin_bit_cast(std::uintptr_t, __builtin_addressof(object));
+    }
+
+    // The result of on_empty for the empty word, of on_link for a link, with
+    // the Ref of its object, or of on_mark for a mark, with the mark.  The
+    // three arms give one type.  Complexity: two compares and one arm.
+    template <class OnEmpty, class OnLink, class OnMark>
+        requires std::is_nothrow_invocable_v<OnEmpty&&> && std::is_nothrow_invocable_v<OnLink&&, LinkRef>
+              && std::is_nothrow_invocable_v<OnMark&&, Mark>
+              && std::same_as<std::invoke_result_t<OnEmpty&&>, std::invoke_result_t<OnLink&&, LinkRef>>
+              && std::same_as<std::invoke_result_t<OnEmpty&&>, std::invoke_result_t<OnMark&&, Mark>>
+              && ::foundation::linear::HoldsNoLinearValue<OnEmpty> && ::foundation::linear::HoldsNoLinearValue<OnLink>
+              && ::foundation::linear::HoldsNoLinearValue<OnMark>
+    [[gnu::always_inline]] std::invoke_result_t<OnEmpty&&> match(OnEmpty&& on_empty, OnLink&& on_link,
+                                                                 OnMark&& on_mark) const noexcept {
+        if (word_ == 0) return ::foundation::linear::call_lent(static_cast<OnEmpty&&>(on_empty));
+        if (word_ <= kMarkCount) {
+            Mark const marked = static_cast<Mark>(static_cast<std::underlying_type_t<Mark>>(word_ - 1));
+            return ::foundation::linear::call_lent(static_cast<OnMark&&>(on_mark), marked);
+        }
+        T const& object = *__builtin_bit_cast(T const*, word_);
+        return ::foundation::linear::call_lent(
+            static_cast<OnLink&&>(on_link),
+            ::foundation::core::MarkedLinkRefDoor::lend_<::foundation::brand::brand_of_t<T>>(object));
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(MarkedLink const&, MarkedLink const&) noexcept = default;
+
+private:
+    static constexpr std::uintptr_t kMarkCount = ::foundation::reflect::enum_count<Mark>;
+
+    constexpr explicit MarkedLink(std::uintptr_t word) noexcept : word_{word} {}
+
+    std::uintptr_t word_ = 0;
+};
+
+// A wait body of post_and_wait: the door calls it with no argument and no
+// throw, and it passes the gates of a frame body (FrameGates of
+// foundation/core/DoorGates.h): it holds no linear value, and it stores no
+// borrow outside the frame.
+template <class Wait>
+concept PostWait = std::is_nothrow_invocable_v<Wait&> && ::foundation::core::FrameGates<Wait>;
+
+namespace detail {
+
+// The fatal exit of a door whose slot still names the posted object after the
+// wait body returned.
+[[noreturn]] CRUCIBLE_COLD inline void refuse_held_link_() noexcept {
+    ::foundation::core::fatal(
+        "post_and_wait: the slot still names the posted object after the wait: the reader must take the link and "
+        "clear the slot before it signals the end");
+}
+
+}  // namespace detail
+
+// Stores the link of posted into slot when slot holds expected, calls wait one
+// time, and gives Unit.  A refused compare stores nothing, calls no wait, and
+// gives the refusal with the value that slot held.  After the wait, the door
+// reads slot with acquire order, and it ends the process when slot still names
+// posted.  Complexity: one compare-and-swap, one call of wait, and one load.
+template <class T, class Mark, class Wait>
+    requires PostWait<Wait>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<T, Mark>>>
+post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected, T const& posted,
+              Wait&& wait) noexcept {
+    auto stored = slot.cas_acq_rel(expected, MarkedLink<T, Mark>::of(posted));
+    if (stored.is_err()) {
+        return stored;
+    }
+    ::foundation::linear::call_lent(wait);
+    if (slot.load_acquire().names(posted)) [[unlikely]] {
+        detail::refuse_held_link_();
+    }
+    return stored;
+}
+
+// A posted temporary ends at the end of the full expression, before the
+// reader takes the link.
+template <class T, class Mark, class Wait>
+void post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected,
+                   T const&& posted, Wait&& wait) = delete("a posted link of a temporary names an object that ends at "
+                                                           "the end of the full expression: post an object of the "
+                                                           "frame of the caller");
+
+}  // namespace fixy::concurrent

@@ -26,7 +26,7 @@
 #include <fixy/Tags.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
-#include <fixy/concurrent/PostedLink.h>
+#include <fixy/concurrent/MarkedLink.h>
 #include <fixy/handle/OneShotFlag.h>
 #include <fixy/handle/Published.h>
 #include <fixy/handle/PublishCommit.h>
@@ -870,10 +870,10 @@ public:
         // a counter keyed by the token takes no write from a thread with no
         // token.  One thread at a time holds the token of a stage: the loop of
         // the stage, or a job of the owner mailbox.  A job runs on the publish
-        // stage, or on its caller only after the swap of the mailbox from
-        // closed_mark_ to inline_mark_ (acq_rel), and the caller stores
-        // closed_mark_ with release order after the job.  The stage opens the
-        // mailbox only from closed_mark_.  So each handoff of the token is an
+        // stage, or on its caller only after the swap of the mailbox from the
+        // mark closed to the mark runs_inline (acq_rel), and the caller stores
+        // the mark closed with release order after the job.  The stage opens
+        // the mailbox only from the mark closed.  So each handoff of the token is an
         // acquire and release pair, and each write of the last holder happens
         // before each read of the next one.  The proof costs no instruction.
         template <class Role>
@@ -1014,12 +1014,6 @@ public:
     // The call of a job: the job takes the publish-stage proof of the call.
     using OwnerJobCall = ::fixy::CallRef<void(PublishStage const&) noexcept>;
 
-    // The call of the two sentinels of the mailbox.  No path runs a
-    // sentinel, so a run of one ends the process.
-    static void run_sentinel_job_(PublishStage const&) noexcept {
-        ::fixy::fatal("a sentinel of the owner mailbox ran as a job");
-    }
-
     // A job that a caller hands to the owner of the publish-stage state.
     // It lives on the caller's stack, and the caller waits on done, so the
     // record outlives every read the publish stage makes of it.  The call
@@ -1027,12 +1021,13 @@ public:
     // mailbox holds a const borrow of the job, and the thread that runs the
     // job writes done through it, so done is mutable.  Each write of done is
     // atomic.  A job states the brand of each job of the mailbox, so a link of
-    // a job names an object of this class (PostedLink of
-    // fixy/concurrent/PostedLink.h).
+    // a job names an object of this class (MarkedLink of
+    // fixy/concurrent/MarkedLink.h).  A CallRef has no empty value, so each
+    // job holds the call of its caller, and no OwnerJob is built with no call.
     struct OwnerJobBrand {};
     struct OwnerJob {
         using brand_type = OwnerJobBrand;
-        OwnerJobCall call = OwnerJobCall::of<&run_sentinel_job_>();
+        OwnerJobCall call;
         mutable ::fixy::Atomic<bool> done{};
     };
 
@@ -1170,19 +1165,19 @@ private:
         };
         while (true) {
             const JobLink seen = owner_mailbox_.load_acquire();
-            if (seen.is_none()) {
+            if (seen.is_empty()) {
                 if (::fixy::concurrent::post_and_wait(owner_mailbox_, seen, request, wait_for_done).is_ok()) {
                     return;
                 }
                 continue;
             }
-            if (::fixy::same_target(seen, closed_mark_())) {
-                if (owner_mailbox_.cas_acq_rel(seen, inline_mark_()).is_ok()) {
+            if (seen == JobLink::mark(MailboxMark::closed)) {
+                if (owner_mailbox_.cas_acq_rel(seen, JobLink::mark(MailboxMark::runs_inline)).is_ok()) {
                     const StageHolder held_before = stage_held_by_this_thread_();
                     stage_held_by_this_thread_() = stage_holder_();
                     request.call(PublishStage{});
                     stage_held_by_this_thread_() = held_before;
-                    owner_mailbox_.store_release(closed_mark_());
+                    owner_mailbox_.store_release(JobLink::mark(MailboxMark::closed));
                     return;
                 }
                 continue;
@@ -1633,64 +1628,65 @@ private:
     };
     ResetCells reset_{};
 
+    // The two marks of the mailbox of the publish-stage state.
+    enum class MailboxMark : uint8_t {
+        closed,  // no publish stage runs, so a caller may own the state
+        runs_inline,  // a caller runs a job while no publish stage runs
+    };
+
     // The mailbox of the publish-stage state.  It holds one of four values:
-    //   closed_mark_()    no publish stage runs, so a caller may own the state
-    //   inline_mark_()    a caller runs a job while no publish stage runs
-    //   empty             the publish stage runs and no job waits
-    //   a job             the publish stage runs, and this job waits for it
+    //   the mark closed        no publish stage runs, so a caller may own the state
+    //   the mark runs_inline   a caller runs a job while no publish stage runs
+    //   empty                  the publish stage runs and no job waits
+    //   a job                  the publish stage runs, and this job waits for it
     // The publish stage opens it as its first act and closes it as its last,
     // so a job posted while the stage runs runs on the stage, and any other
     // job runs on its caller.  The stage waits to open while a caller runs a
     // job inline.  No job is claimed twice, because each side claims it by
-    // one compare-and-swap on this word.
-    //
-    // A job of the mailbox, or no job.  A job lives in the frame of its
-    // caller, and the sentinels live as long as the process, so the mailbox
-    // holds each one on the brand of a job (OwnerJobBrand).
-    using JobLink = ::fixy::concurrent::PostedLink<OwnerJob>;
+    // one compare-and-swap on this word.  A job lives in the frame of its
+    // caller, and the mailbox holds it on the brand of a job (OwnerJobBrand).
+    using JobLink = ::fixy::concurrent::MarkedLink<OwnerJob, MailboxMark>;
 
-    // The references of the two sentinels.  Only the address of a sentinel
-    // matters, so each is one object for the process: a job of one shared
-    // library compares against the address that the stage of another one
-    // stored.  Each sentinel is a static local of its function, so it is no
-    // member, and no splice of a member reaches it.  A sentinel holds a
-    // CallRef, which is a borrow, so it is a const object with a constant
-    // initializer of no address (the kind static-borrow of the rule
-    // view-escape).
-    CRUCIBLE_PROCESS_WIDE [[nodiscard]] static JobLink closed_mark_() noexcept {
-        static constinit OwnerJob const closed{};
-        return ::fixy::some(::fixy::to(closed));
-    }
-    CRUCIBLE_PROCESS_WIDE [[nodiscard]] static JobLink inline_mark_() noexcept {
-        static constinit OwnerJob const opened_inline{};
-        return ::fixy::some(::fixy::to(opened_inline));
+    alignas(64)::fixy::Atomic<JobLink> owner_mailbox_{JobLink::mark(MailboxMark::closed)};
+
+    // A mark in the mailbox while the stage runs.  The stage opened the
+    // mailbox, and only the stage closes it, so a mark there means a second
+    // stage or a caller that runs inline beside the stage.  The state would
+    // then have two owners, so the process ends.
+    [[noreturn]] CRUCIBLE_COLD static void refuse_mark_beside_the_stage_(MailboxMark /*marked*/) noexcept {
+        ::fixy::fatal("the owner mailbox holds a mark while the publish stage runs: the state has two owners");
     }
 
-    alignas(64)::fixy::Atomic<JobLink> owner_mailbox_{closed_mark_()};
+    // An open mailbox when a stage opens it.  Only the stage opens the
+    // mailbox, so the empty word or a job there means a second stage.
+    [[noreturn]] CRUCIBLE_COLD static void refuse_second_stage_() noexcept {
+        ::fixy::fatal("the owner mailbox is open when the publish stage opens it: a second stage runs");
+    }
 
-    // One acquire load when no job waits, which is the common case.  While
-    // the stage runs, the mailbox holds no sentinel: the stage opened it,
-    // and only the stage closes it.
+    // One acquire load when no job waits, which is the common case.
     // The parameter proves that the caller is the stage.  The job gets a
     // proof of its own.
     void serve_owner_mailbox_(PublishStage const&) noexcept {
-        const JobLink job = owner_mailbox_.load_acquire();
-        CRUCIBLE_LET_ELSE(served, JobLink{job}, );
-        CRUCIBLE_FATAL_INVARIANT(!::fixy::same_target(job, closed_mark_())
-                                 && !::fixy::same_target(job, inline_mark_()));
-        served->call(PublishStage{});
-        owner_mailbox_.store_release(JobLink{});
-        // The caller returns once it reads done, and its record dies with
-        // its stack frame, so nothing reads the record after this store.
-        served->done.store_release(true);
+        owner_mailbox_.load_acquire().match([] noexcept {},
+                                            [this](JobLink::LinkRef served) noexcept {
+                                                served->call(PublishStage{});
+                                                owner_mailbox_.store_release(JobLink{});
+                                                // The caller returns once it reads done, and its record dies
+                                                // with its stack frame, so nothing reads the record after
+                                                // this store.
+                                                served->done.store_release(true);
+                                            },
+                                            [](MailboxMark marked) noexcept { refuse_mark_beside_the_stage_(marked); });
     }
 
     void close_owner_mailbox_(PublishStage const&) noexcept {
-        const JobLink last = owner_mailbox_.exchange_acq_rel(closed_mark_());
-        for (const ::fixy::Ref<OwnerJob const, OwnerJobBrand>& served : last) {
-            served->call(PublishStage{});
-            served->done.store_release(true);
-        }
+        owner_mailbox_.exchange_acq_rel(JobLink::mark(MailboxMark::closed))
+            .match([] noexcept {},
+                   [](JobLink::LinkRef served) noexcept {
+                       served->call(PublishStage{});
+                       served->done.store_release(true);
+                   },
+                   [](MailboxMark marked) noexcept { refuse_mark_beside_the_stage_(marked); });
     }
 
     void open_owner_mailbox_() noexcept {
@@ -1698,17 +1694,17 @@ private:
             Opened,
             Wait,
         };
-        while (owner_mailbox_.cas_acq_rel(closed_mark_(), JobLink{})
+        while (owner_mailbox_.cas_acq_rel(JobLink::mark(MailboxMark::closed), JobLink{})
                    .match([](::fixy::Unit /*swapped*/) noexcept { return OpenStep::Opened; },
                           [](::fixy::CasRefusal<JobLink> refused) noexcept {
                               // The stage waits while a caller runs a job
-                              // inline.  Each value that is not a sentinel
-                              // means a second stage runs, and the state
-                              // would then have two owners.
-                              const JobLink seen = refused.observed;
-                              CRUCIBLE_FATAL_INVARIANT(::fixy::same_target(seen, inline_mark_())
-                                                       || ::fixy::same_target(seen, closed_mark_()));
-                              return OpenStep::Wait;
+                              // inline.  The empty word or a job means a
+                              // second stage runs, and the state would then
+                              // have two owners.
+                              return refused.observed.match(
+                                  [] noexcept -> OpenStep { refuse_second_stage_(); },
+                                  [](JobLink::LinkRef /*job*/) noexcept -> OpenStep { refuse_second_stage_(); },
+                                  [](MailboxMark /*marked*/) noexcept { return OpenStep::Wait; });
                           })
                == OpenStep::Wait) {
             CRUCIBLE_SPIN_PAUSE;

@@ -632,6 +632,7 @@ class SpscSplitRefDoor;
 class SchedProofRefDoor;
 class LazyRefDoor;
 class WriteOnceRefDoor;
+class MarkedLinkRefDoor;
 
 namespace detail {
 
@@ -691,6 +692,7 @@ class RefDoor final : ::foundation::NoObject<RefDoor> {
     friend class ::foundation::core::SchedProofRefDoor;
     friend class ::foundation::core::LazyRefDoor;
     friend class ::foundation::core::WriteOnceRefDoor;
+    friend class ::foundation::core::MarkedLinkRefDoor;
 
     template <::foundation::brand::IsBrand Brand, RefTarget T>
     [[nodiscard]] static constexpr Ref<T, Brand> lend(T& object) noexcept {
