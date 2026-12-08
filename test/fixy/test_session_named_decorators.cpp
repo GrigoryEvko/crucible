@@ -87,9 +87,9 @@ void check_recorded_named_branch(TestCtx const& test) {
     });
     CRUCIBLE_TEST_ASSERT(test, took_name);
     CRUCIBLE_TEST_ASSERT(test, log_left.size() == 2 && log_left[0].op() == s::SessionOp::Select
-                                   && log_left[0].branch_index() == 1);
+                                   && log_left[0].branch_index() == s::BranchIndex{1});
     CRUCIBLE_TEST_ASSERT(test, log_right.size() == 2 && log_right[0].op() == s::SessionOp::Offer
-                                   && log_right[0].branch_index() == 1);
+                                   && log_right[0].branch_index() == s::BranchIndex{1});
 }
 
 // ── A crash session over a named state ──────────────────────────────
@@ -137,7 +137,7 @@ void check_recorded_crash_over_a_name(TestCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, log_q.size() == 1 && log_q[0].op() == s::SessionOp::Stop
                                    && log_q[0].stop_reason() == s::StopReasonKind::LocalAbort);
     CRUCIBLE_TEST_ASSERT(test, log_p.size() >= 2);
-    CRUCIBLE_TEST_ASSERT(test, log_p[0].op() == s::SessionOp::Offer && log_p[0].branch_index() == 1);
+    CRUCIBLE_TEST_ASSERT(test, log_p[0].op() == s::SessionOp::Offer && log_p[0].branch_index() == s::BranchIndex{1});
     CRUCIBLE_TEST_ASSERT(test, log_p[log_p.size() - 1].op() == s::SessionOp::Stop
                                    && log_p[log_p.size() - 1].stop_reason() == s::StopReasonKind::LocalAbort
                                    && log_p[log_p.size() - 1].crash_cause() == s::CrashCause::ErrorReturn);

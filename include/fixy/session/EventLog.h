@@ -101,6 +101,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/algebra/lattices/CipherTierLattice.h>
+#include <foundation/algebra/lattices/StrongCounterLattice.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
@@ -135,42 +136,51 @@ namespace fixy::session {
 
 // ── Identifiers ─────────────────────────────────────────────────────
 //
-// Each identifier is a distinct type over a plain integer, which stops a
-// caller from swapping two of them silently.
+// Each identifier and each hash is a distinct type over a word, so a caller
+// cannot swap two of them in silence.  An identifier is an Id of
+// foundation/core/Id.h.  A hash is a Digest of the same header, because each
+// value of a hash is a hash: a Digest has no niche.  A stored log keeps the
+// word zero in a lane for "none", and the constant no_* of each type below
+// names that word.
 
-struct SessionTagId {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const SessionTagId&) const noexcept = default;
-};
-struct RoleTagId {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const RoleTagId&) const noexcept = default;
-};
+using SessionTagId = ::foundation::core::Id<struct SessionTagKind, std::uint64_t>;
+using RoleTagId = ::foundation::core::Id<struct RoleTagKind, std::uint64_t>;
 // The hash of a payload type.
-struct SchemaHash {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const SchemaHash&) const noexcept = default;
-};
-// The hash of a payload value.  Zero means the value was not hashed.
-struct PayloadHash {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const PayloadHash&) const noexcept = default;
-};
-// The hash of the recovery path taken after a crash.  Zero means none.
-struct RecoveryPathHash {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const RecoveryPathHash&) const noexcept = default;
-};
+using SchemaHash = ::foundation::core::Digest<struct SchemaHashKind>;
+// The hash of a payload value.
+using PayloadHash = ::foundation::core::Digest<struct PayloadHashKind>;
+// The hash of the recovery path taken after a crash.
+using RecoveryPathHash = ::foundation::core::Digest<struct RecoveryPathHashKind>;
 // The hash of a protocol or of a saved state.
-struct StateHash {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const StateHash&) const noexcept = default;
-};
+using StateHash = ::foundation::core::Digest<struct StateHashKind>;
 // The hash of the permission set that a delegated session moves.
-struct InnerPermSetHash {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const InnerPermSetHash&) const noexcept = default;
-};
+using InnerPermSetHash = ::foundation::core::Digest<struct InnerPermSetHashKind>;
+
+// The session of a log that names none.
+inline constexpr SessionTagId no_session_tag{std::uint64_t{0}};
+// The role of an event that names none, such as a persistence event.
+inline constexpr RoleTagId no_role{std::uint64_t{0}};
+// The schema of an event that names none, such as a detach with no reason
+// type.
+inline constexpr SchemaHash no_schema_hash{std::uint64_t{0}};
+// A payload value that the recorder did not hash.
+inline constexpr PayloadHash no_payload_hash{std::uint64_t{0}};
+// A stop that took no recovery path.
+inline constexpr RecoveryPathHash no_recovery_path{std::uint64_t{0}};
+// A checkpoint that saved no state.
+inline constexpr StateHash no_saved_state{std::uint64_t{0}};
+// A hand-off that moves no permission set.
+inline constexpr InnerPermSetHash no_inner_perm_set{std::uint64_t{0}};
+
+// The index of the branch that a Select or an Offer took, in the byte of the
+// branch lane.  An Id of a byte keeps 255 as the empty value of its niche,
+// so the count of the branches of a choice stays below 255.
+using BranchIndex = ::foundation::core::Id<struct BranchKind, std::uint8_t>;
+
+// The least epoch and the least generation that an epoched hand-off asks
+// for (foundation/algebra/lattices/StrongCounterLattice.h).
+using ::foundation::algebra::lattices::EpochBound;
+using ::foundation::algebra::lattices::GenerationBound;
 // The label word of the branch that a Select or an Offer of a keyed choice
 // took is a LabelWord of fixy/session/LabelWord.h.  It is zero in a
 // positional choice, and for a branch that is no label.
@@ -291,6 +301,12 @@ template <typename E>
     return op == SessionOp::EpochedDelegate || op == SessionOp::EpochedAccept;
 }
 
+// The kinds of a hand-off of a session, which carry the hash of the
+// protocol and of the permission set that the hand-off moves.
+[[nodiscard]] constexpr bool session_op_is_handoff(SessionOp op) noexcept {
+    return op == SessionOp::Delegate || op == SessionOp::Accept || session_op_is_epoched(op);
+}
+
 // ── Decoding ────────────────────────────────────────────────────────
 
 enum class EventDecodeError : std::uint8_t {
@@ -340,17 +356,25 @@ struct RawEvent {
 // decode_session_event, which checks each byte.  A byte_seal member would give
 // the two refusals too, but it would make the copy assignment copy each lane by
 // itself, in place of one copy of 72 bytes.
+//
+// The schema lane, the hash lane, the branch byte, the control byte and the
+// two thresholds are raw words, because each kind reads them in its own way.
+// The schema lane holds a schema hash, a label word, a stopped role, a
+// protocol hash or the order of a persistence event.  Each factory takes the
+// strong type of its reading, and each accessor gives it.  An accessor reads
+// its lane only for a kind that has its reading, and a read for another kind
+// ends the process (the precondition of the kind at its start).
 class[[= ::foundation::lifetime::no_start_over_bytes{}]] SessionEvent {
     StepId step_id_{std::uint64_t{0}};
-    SessionTagId session_{};
-    RoleTagId from_role_{};
-    RoleTagId to_role_{};
-    SchemaHash payload_schema_{};
-    PayloadHash payload_hash_{};
+    SessionTagId session_{no_session_tag};
+    RoleTagId from_role_{no_role};
+    RoleTagId to_role_{no_role};
+    std::uint64_t schema_lane_ = 0;
+    std::uint64_t hash_lane_ = 0;
     std::uint64_t epoch_threshold_ = 0;
     std::uint64_t generation_threshold_ = 0;
     SessionOp op_ = SessionOp::Send;
-    std::uint8_t branch_index_ = 0;
+    std::uint8_t branch_lane_ = 0;
     std::uint8_t reason_kind_ = 0;
     std::array<std::uint8_t, 5> pad_{};
 
@@ -360,10 +384,10 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] SessionEvent {
                            std::uint8_t branch = 0, std::uint8_t reason = 0) noexcept
         : from_role_{from},
           to_role_{to},
-          payload_schema_{schema},
-          payload_hash_{payload},
+          schema_lane_{schema},
+          hash_lane_{payload},
           op_{op},
-          branch_index_{branch},
+          branch_lane_{branch},
           reason_kind_{reason} {}
 
     friend class SessionEventLog;
@@ -384,31 +408,31 @@ public:
     // ── Factories ───────────────────────────────────────────────────
 
     [[nodiscard]] static constexpr SessionEvent send(RoleTagId self, RoleTagId peer, SchemaHash schema,
-                                                     PayloadHash payload = {},
+                                                     PayloadHash payload = no_payload_hash,
                                                      DeliveryFate fate = DeliveryFate::Delivered) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<DeliveryFate>(static_cast<std::uint8_t>(fate)));
         return SessionEvent{
-            SessionOp::Send, self, peer, schema.value, payload.value, 0, static_cast<std::uint8_t>(fate)};
+            SessionOp::Send, self, peer, schema.raw(), payload.raw(), 0, static_cast<std::uint8_t>(fate)};
     }
 
     [[nodiscard]] static constexpr SessionEvent recv(RoleTagId self, RoleTagId peer, SchemaHash schema,
-                                                     PayloadHash payload = {}) noexcept {
-        return SessionEvent{SessionOp::Recv, peer, self, schema.value, payload.value};
+                                                     PayloadHash payload = no_payload_hash) noexcept {
+        return SessionEvent{SessionOp::Recv, peer, self, schema.raw(), payload.raw()};
     }
 
     // The label word goes to the schema lane.  It is zero in a positional
     // choice.
-    [[nodiscard]] static constexpr SessionEvent select(RoleTagId self, RoleTagId peer, std::uint8_t branch,
+    [[nodiscard]] static constexpr SessionEvent select(RoleTagId self, RoleTagId peer, BranchIndex branch,
                                                        DeliveryFate fate = DeliveryFate::Delivered,
                                                        LabelWord label = {}) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<DeliveryFate>(static_cast<std::uint8_t>(fate)));
         return SessionEvent{
-            SessionOp::Select, self, peer, std::to_underlying(label), 0, branch, static_cast<std::uint8_t>(fate)};
+            SessionOp::Select, self, peer, std::to_underlying(label), 0, branch.raw(), static_cast<std::uint8_t>(fate)};
     }
 
-    [[nodiscard]] static constexpr SessionEvent offer(RoleTagId self, RoleTagId peer, std::uint8_t branch,
+    [[nodiscard]] static constexpr SessionEvent offer(RoleTagId self, RoleTagId peer, BranchIndex branch,
                                                       LabelWord label = {}) noexcept {
-        return SessionEvent{SessionOp::Offer, peer, self, std::to_underlying(label), 0, branch};
+        return SessionEvent{SessionOp::Offer, peer, self, std::to_underlying(label), 0, branch.raw()};
     }
 
     [[nodiscard]] static constexpr SessionEvent close(RoleTagId self, RoleTagId peer) noexcept {
@@ -416,19 +440,19 @@ public:
     }
 
     [[nodiscard]] static constexpr SessionEvent detach(RoleTagId self, RoleTagId peer, DetachReasonKind reason,
-                                                       SchemaHash reason_schema = {}) noexcept {
+                                                       SchemaHash reason_schema = no_schema_hash) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<DetachReasonKind>(static_cast<std::uint8_t>(reason)));
         return SessionEvent{
-            SessionOp::Detach, self, peer, reason_schema.value, 0, 0, static_cast<std::uint8_t>(reason)};
+            SessionOp::Detach, self, peer, reason_schema.raw(), 0, 0, static_cast<std::uint8_t>(reason)};
     }
 
     [[nodiscard]] static constexpr SessionEvent stop(RoleTagId self, RoleTagId peer, RoleTagId stopped,
                                                      StopReasonKind reason, CrashCause cause,
-                                                     RecoveryPathHash recovery_path = {}) noexcept {
+                                                     RecoveryPathHash recovery_path = no_recovery_path) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<StopReasonKind>(static_cast<std::uint8_t>(reason)));
         CRUCIBLE_PRE(detail::event_log::names_enumerator<CrashCause>(static_cast<std::uint8_t>(cause)));
         SessionEvent event{
-            SessionOp::Stop, self, peer, stopped.value, recovery_path.value, 0, static_cast<std::uint8_t>(reason)};
+            SessionOp::Stop, self, peer, stopped.raw(), recovery_path.raw(), 0, static_cast<std::uint8_t>(reason)};
         event.pad_[0] = static_cast<std::uint8_t>(cause);
         return event;
     }
@@ -436,9 +460,9 @@ public:
     // One event per endpoint for each coordinated checkpoint label.  The
     // role says whether this endpoint selected the label or received it.
     [[nodiscard]] static constexpr SessionEvent checkpoint_commit(RoleTagId self, RoleTagId peer, CheckpointRole role,
-                                                                  StateHash saved_state = {}) noexcept {
+                                                                  StateHash saved_state = no_saved_state) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<CheckpointRole>(static_cast<std::uint8_t>(role)));
-        return SessionEvent{SessionOp::CheckpointCommit,    self, peer, 0, saved_state.value, 0,
+        return SessionEvent{SessionOp::CheckpointCommit,    self, peer, 0, saved_state.raw(), 0,
                             static_cast<std::uint8_t>(role)};
     }
 
@@ -454,16 +478,16 @@ public:
         return SessionEvent{SessionOp::CheckpointAbort, self, peer, 0, 0, 0, static_cast<std::uint8_t>(role)};
     }
 
-    [[nodiscard]] static constexpr SessionEvent delegate_handoff(RoleTagId sender, RoleTagId recipient,
-                                                                 StateHash delegated_proto,
-                                                                 InnerPermSetHash inner_perm_set = {}) noexcept {
-        return SessionEvent{SessionOp::Delegate, sender, recipient, delegated_proto.value, inner_perm_set.value};
+    [[nodiscard]] static constexpr SessionEvent
+    delegate_handoff(RoleTagId sender, RoleTagId recipient, StateHash delegated_proto,
+                     InnerPermSetHash inner_perm_set = no_inner_perm_set) noexcept {
+        return SessionEvent{SessionOp::Delegate, sender, recipient, delegated_proto.raw(), inner_perm_set.raw()};
     }
 
-    [[nodiscard]] static constexpr SessionEvent accept_handoff(RoleTagId recipient, RoleTagId sender,
-                                                               StateHash accepted_proto,
-                                                               InnerPermSetHash inner_perm_set = {}) noexcept {
-        return SessionEvent{SessionOp::Accept, sender, recipient, accepted_proto.value, inner_perm_set.value};
+    [[nodiscard]] static constexpr SessionEvent
+    accept_handoff(RoleTagId recipient, RoleTagId sender, StateHash accepted_proto,
+                   InnerPermSetHash inner_perm_set = no_inner_perm_set) noexcept {
+        return SessionEvent{SessionOp::Accept, sender, recipient, accepted_proto.raw(), inner_perm_set.raw()};
     }
 
     // A persistence event.  The lanes hold the place of the event in the
@@ -477,10 +501,10 @@ public:
         CRUCIBLE_PRE(detail::event_log::names_enumerator<CipherTierTag>(static_cast<std::uint8_t>(from_tier.value())));
         CRUCIBLE_PRE(detail::event_log::names_enumerator<CipherTierTag>(static_cast<std::uint8_t>(to_tier.value())));
         SessionEvent event{op,
-                           RoleTagId{},
-                           RoleTagId{},
+                           no_role,
+                           no_role,
                            order.raw(),
-                           content.value,
+                           content.raw(),
                            static_cast<std::uint8_t>(from_tier.value()),
                            static_cast<std::uint8_t>(to_tier.value())};
         event.step_id_ = step;
@@ -494,50 +518,99 @@ public:
     [[nodiscard]] constexpr SessionOp op() const noexcept { return op_; }
     [[nodiscard]] constexpr RoleTagId from_role() const noexcept { return from_role_; }
     [[nodiscard]] constexpr RoleTagId to_role() const noexcept { return to_role_; }
-    [[nodiscard]] constexpr SchemaHash payload_schema() const noexcept { return payload_schema_; }
-    [[nodiscard]] constexpr PayloadHash payload_hash() const noexcept { return payload_hash_; }
-    [[nodiscard]] constexpr std::uint8_t branch_index() const noexcept { return branch_index_; }
 
-    // The accessors below read a lane in the reading of one kind.  On an
-    // event of another kind the answer carries no meaning, so a caller
-    // checks op() first.  Every answer is a value of its enum.
+    // The accessors below read a lane in the reading of the kinds that have
+    // it.  A read for another kind ends the process: the precondition of the
+    // kind at the start of each accessor.  Every answer is a value of its
+    // enum.
 
+    // The schema hash of a send, a receive and a detach.
+    [[nodiscard]] constexpr SchemaHash payload_schema() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Send || op_ == SessionOp::Recv || op_ == SessionOp::Detach);
+        return SchemaHash{schema_lane_};
+    }
+    // The hash of the payload of a send and a receive.
+    [[nodiscard]] constexpr PayloadHash payload_hash() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Send || op_ == SessionOp::Recv);
+        return PayloadHash{hash_lane_};
+    }
+    // The branch that a select or an offer took.
+    [[nodiscard]] constexpr BranchIndex branch_index() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Select || op_ == SessionOp::Offer);
+        return BranchIndex{branch_lane_};
+    }
     [[nodiscard]] constexpr DeliveryFate delivery_fate() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Send || op_ == SessionOp::Select);
         return static_cast<DeliveryFate>(reason_kind_);
     }
-    [[nodiscard]] constexpr LabelWord label_word() const noexcept { return LabelWord{payload_schema_.value}; }
-    [[nodiscard]] constexpr RoleTagId stopped_role() const noexcept { return RoleTagId{payload_schema_.value}; }
+    [[nodiscard]] constexpr LabelWord label_word() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Select || op_ == SessionOp::Offer);
+        return LabelWord{schema_lane_};
+    }
+    [[nodiscard]] constexpr RoleTagId stopped_role() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Stop);
+        return RoleTagId{schema_lane_};
+    }
     [[nodiscard]] constexpr StopReasonKind stop_reason() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Stop);
         return static_cast<StopReasonKind>(reason_kind_);
     }
-    [[nodiscard]] constexpr CrashCause crash_cause() const noexcept { return static_cast<CrashCause>(pad_[0]); }
+    [[nodiscard]] constexpr CrashCause crash_cause() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Stop);
+        return static_cast<CrashCause>(pad_[0]);
+    }
     [[nodiscard]] constexpr RecoveryPathHash recovery_path() const noexcept {
-        return RecoveryPathHash{payload_hash_.value};
+        CRUCIBLE_PRE(op_ == SessionOp::Stop);
+        return RecoveryPathHash{hash_lane_};
     }
     [[nodiscard]] constexpr DetachReasonKind detach_reason() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Detach);
         return static_cast<DetachReasonKind>(reason_kind_);
     }
     [[nodiscard]] constexpr CheckpointRole checkpoint_role() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::CheckpointCommit || op_ == SessionOp::CheckpointRoll
+                     || op_ == SessionOp::CheckpointAbort);
         return static_cast<CheckpointRole>(reason_kind_);
     }
     [[nodiscard]] constexpr CheckpointChoice legacy_checkpoint_choice() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Checkpoint_Base || op_ == SessionOp::Checkpoint_Rollback);
         return static_cast<CheckpointChoice>(reason_kind_);
     }
-    [[nodiscard]] constexpr StateHash saved_state() const noexcept { return StateHash{payload_hash_.value}; }
-    [[nodiscard]] constexpr StateHash delegated_proto() const noexcept { return StateHash{payload_schema_.value}; }
-    [[nodiscard]] constexpr InnerPermSetHash inner_perm_set() const noexcept {
-        return InnerPermSetHash{payload_hash_.value};
+    [[nodiscard]] constexpr StateHash saved_state() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::CheckpointCommit);
+        return StateHash{hash_lane_};
     }
-    [[nodiscard]] constexpr std::uint64_t min_epoch() const noexcept { return epoch_threshold_; }
-    [[nodiscard]] constexpr std::uint64_t min_generation() const noexcept { return generation_threshold_; }
-    [[nodiscard]] constexpr StateHash cipher_content() const noexcept { return StateHash{payload_hash_.value}; }
+    // The protocol hash and the permission set hash of a hand-off.
+    [[nodiscard]] constexpr StateHash delegated_proto() const noexcept {
+        CRUCIBLE_PRE(session_op_is_handoff(op_));
+        return StateHash{schema_lane_};
+    }
+    [[nodiscard]] constexpr InnerPermSetHash inner_perm_set() const noexcept {
+        CRUCIBLE_PRE(session_op_is_handoff(op_));
+        return InnerPermSetHash{hash_lane_};
+    }
+    [[nodiscard]] constexpr EpochBound min_epoch() const noexcept {
+        CRUCIBLE_PRE(session_op_is_epoched(op_));
+        return EpochBound{epoch_threshold_};
+    }
+    [[nodiscard]] constexpr GenerationBound min_generation() const noexcept {
+        CRUCIBLE_PRE(session_op_is_epoched(op_));
+        return GenerationBound{generation_threshold_};
+    }
+    [[nodiscard]] constexpr StateHash cipher_content() const noexcept {
+        CRUCIBLE_PRE(session_op_is_cipher(op_));
+        return StateHash{hash_lane_};
+    }
     [[nodiscard]] constexpr CipherEventOrder cipher_event_order() const noexcept {
-        return CipherEventOrder{payload_schema_.value};
+        CRUCIBLE_PRE(session_op_is_cipher(op_));
+        return CipherEventOrder{schema_lane_};
     }
     [[nodiscard]] constexpr CipherTierTag cipher_from_tier() const noexcept {
-        return static_cast<CipherTierTag>(branch_index_);
+        CRUCIBLE_PRE(session_op_is_cipher(op_));
+        return static_cast<CipherTierTag>(branch_lane_);
     }
     [[nodiscard]] constexpr CipherTierTag cipher_to_tier() const noexcept {
+        CRUCIBLE_PRE(session_op_is_cipher(op_));
         return static_cast<CipherTierTag>(reason_kind_);
     }
 
@@ -545,15 +618,15 @@ public:
     [[nodiscard]] constexpr ::foundation::core::FixedArray<std::byte, session_event_size> encode() const noexcept {
         detail::event_log::RawEvent raw{};
         raw.step_id = step_id_.raw();
-        raw.session = session_.value;
-        raw.from_role = from_role_.value;
-        raw.to_role = to_role_.value;
-        raw.payload_schema = payload_schema_.value;
-        raw.payload_hash = payload_hash_.value;
+        raw.session = session_.raw();
+        raw.from_role = from_role_.raw();
+        raw.to_role = to_role_.raw();
+        raw.payload_schema = schema_lane_;
+        raw.payload_hash = hash_lane_;
         raw.epoch_threshold = epoch_threshold_;
         raw.generation_threshold = generation_threshold_;
         raw.op = static_cast<std::uint8_t>(op_);
-        raw.branch_index = branch_index_;
+        raw.branch_index = branch_lane_;
         raw.reason_kind = reason_kind_;
         raw.pad = pad_;
         return std::bit_cast<::foundation::core::FixedArray<std::byte, session_event_size>>(raw);
@@ -673,7 +746,7 @@ decode_session_log(::foundation::core::Alloc allocation, ::foundation::core::Vie
     }
     ::foundation::core::HeapArray<SessionEvent> events = ::foundation::core::mint_heap_array(
         allocation, ::foundation::core::ElementCount{bytes.size() / session_event_size},
-        SessionEvent::close(RoleTagId{}, RoleTagId{}));
+        SessionEvent::close(no_role, no_role));
     std::size_t index = 0;
     for (::foundation::core::View<std::byte const, session_event_size> const record :
          bytes.chunks<session_event_size>()) {
@@ -740,7 +813,7 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
 
     // The events, in the order of their steps (keeps_order_).
     ::foundation::core::LiveList<SessionEvent, writer_proof_> events_{};
-    SessionTagId const session_id_{};
+    SessionTagId const session_id_{no_session_tag};
     // The step of the last event that record_now stamped.
     ::foundation::core::Atomic<std::uint64_t, writer_proof_> last_step_{std::uint64_t{0}};
     // Set when the one writer of this log is minted.
@@ -783,7 +856,7 @@ public:
     using event_type = SessionEvent;
     using events_type = ::foundation::core::SegmentPrefix<SessionEvent const>;
 
-    explicit SessionEventLog(SessionTagId id = {}) noexcept : session_id_{id} {}
+    explicit SessionEventLog(SessionTagId id = no_session_tag) noexcept : session_id_{id} {}
 
     // The deletion states its reason, so a copy gives one error.  An
     // implicit deletion would also list each member that cannot copy.
@@ -937,7 +1010,7 @@ merge_session_logs(::foundation::core::Alloc allocation, const SessionEventLog& 
     for (const detail::event_log::MergedLog& log : logs)
         total += log.size();
     ::foundation::core::HeapArray<SessionEvent> events = ::foundation::core::mint_heap_array(
-        allocation, ::foundation::core::ElementCount{total}, SessionEvent::close(RoleTagId{}, RoleTagId{}));
+        allocation, ::foundation::core::ElementCount{total}, SessionEvent::close(no_role, no_role));
     for (std::size_t place = 0; place < total; ++place) {
         // The first log, in the order of the arguments, whose next event has
         // the least step.  A tie keeps the earlier log.

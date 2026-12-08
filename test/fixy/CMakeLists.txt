@@ -4478,6 +4478,9 @@ fixy_test(test_session_recording test_session_recording.cpp test_session_recordi
 # threads record into two logs, and the merge of the two logs gives the
 # same sequence on each run.  The tsan preset runs the same test.
 fixy_test(test_session_event_log_writers)
+# The shared lanes of a session event: an accessor reads its lane only for a
+# kind that has its reading, and a read for another kind ends the process.
+fixy_test(test_session_event_lanes)
 
 # HS14 for mint_recorded_session: a value that is no handle, a handle
 # that already has a recorder, and a log that dies before the recorder

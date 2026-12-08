@@ -53,32 +53,33 @@ constexpr bool round_trips(const s::SessionEvent& event) {
 }
 
 static_assert(round_trips(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>)));
-static_assert(round_trips(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>, {},
+static_assert(round_trips(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>, s::no_payload_hash,
                                                 s::DeliveryFate::LostToCrashedPeer)));
 static_assert(round_trips(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>)));
-static_assert(round_trips(s::SessionEvent::select(kSelf, kPeer, 3)));
-static_assert(round_trips(s::SessionEvent::offer(kSelf, kPeer, 250)));
+static_assert(round_trips(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{3})));
+static_assert(round_trips(s::SessionEvent::offer(kSelf, kPeer, s::BranchIndex{250})));
 static_assert(round_trips(s::SessionEvent::close(kSelf, kPeer)));
 static_assert(round_trips(s::SessionEvent::detach(kSelf, kPeer, s::DetachReasonKind::AsyncCancellation)));
 static_assert(round_trips(s::SessionEvent::stop(kSelf, kPeer, kPeer, s::StopReasonKind::PeerCrashed,
                                                 s::CrashCause::ErrorReturn, s::RecoveryPathHash{9})));
-static_assert(round_trips(s::SessionEvent::checkpoint_commit(kSelf, kPeer, s::CheckpointRole::Passive, {7})));
+static_assert(round_trips(s::SessionEvent::checkpoint_commit(kSelf, kPeer, s::CheckpointRole::Passive,
+                                                             s::StateHash{7})));
 static_assert(round_trips(s::SessionEvent::checkpoint_roll(kSelf, kPeer, s::CheckpointRole::Active)));
 static_assert(round_trips(s::SessionEvent::checkpoint_abort(kSelf, kPeer, s::CheckpointRole::Active)));
-static_assert(round_trips(s::SessionEvent::delegate_handoff(kSelf, kPeer, {5}, {6})));
-static_assert(round_trips(s::SessionEvent::accept_handoff(kSelf, kPeer, {5}, {6})));
-static_assert(round_trips(s::SessionEvent::cipher_event(s::SessionOp::TierPromote, s::StepId{4}, {8},
+static_assert(round_trips(s::SessionEvent::delegate_handoff(kSelf, kPeer, s::StateHash{5}, s::InnerPermSetHash{6})));
+static_assert(round_trips(s::SessionEvent::accept_handoff(kSelf, kPeer, s::StateHash{5}, s::InnerPermSetHash{6})));
+static_assert(round_trips(s::SessionEvent::cipher_event(s::SessionOp::TierPromote, s::StepId{4}, s::StateHash{8},
                                                         s::CipherEventOrder{1000},
                                                         s::SourceTierOf{s::CipherTierTag::Warm},
                                                         s::TargetTierOf{s::CipherTierTag::Hot})));
 // A persistence event keeps its place and its two tiers, each in its role.
-static_assert(s::SessionEvent::cipher_event(s::SessionOp::TierPromote, s::StepId{4}, {8}, s::CipherEventOrder{7},
-                                            s::SourceTierOf{s::CipherTierTag::Warm},
+static_assert(s::SessionEvent::cipher_event(s::SessionOp::TierPromote, s::StepId{4}, s::StateHash{8},
+                                            s::CipherEventOrder{7}, s::SourceTierOf{s::CipherTierTag::Warm},
                                             s::TargetTierOf{s::CipherTierTag::Hot})
                   .cipher_event_order()
               == s::CipherEventOrder{7});
-static_assert(s::SessionEvent::cipher_event(s::SessionOp::TierPromote, s::StepId{4}, {8}, s::CipherEventOrder{7},
-                                            s::SourceTierOf{s::CipherTierTag::Warm},
+static_assert(s::SessionEvent::cipher_event(s::SessionOp::TierPromote, s::StepId{4}, s::StateHash{8},
+                                            s::CipherEventOrder{7}, s::SourceTierOf{s::CipherTierTag::Warm},
                                             s::TargetTierOf{s::CipherTierTag::Hot})
                   .cipher_from_tier()
               == s::CipherTierTag::Warm);
@@ -123,8 +124,8 @@ static_assert(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>, s
               == s::PayloadHash{8});
 
 // The public step key reads the step of an event and orders two steps.
-static_assert(s::StepIdKeyFn{}(s::SessionEvent::cipher_event(s::SessionOp::StoreCommitted, s::StepId{9}, {1},
-                                                             s::CipherEventOrder{1}))
+static_assert(s::StepIdKeyFn{}(s::SessionEvent::cipher_event(s::SessionOp::StoreCommitted, s::StepId{9},
+                                                             s::StateHash{1}, s::CipherEventOrder{1}))
                   .raw()
               == 9);
 static_assert(s::StepIdLess{}(s::StepId{1}, s::StepId{2}));
@@ -183,12 +184,13 @@ static_assert(error_of(with_byte(kLegacyBase, kReasonOffset, 2)) == s::EventDeco
 
 // An epoched hand-off decodes with its thresholds, and it writes the same
 // bytes back, although no factory writes one.
-constexpr auto kEpochedBytes = with_byte(with_byte(s::SessionEvent::delegate_handoff(kSelf, kPeer, {5}, {6}).encode(),
-                                                   kOpOffset, std::to_underlying(s::SessionOp::EpochedDelegate)),
-                                         kEpochOffset, 7);
+constexpr auto kEpochedBytes = with_byte(
+    with_byte(s::SessionEvent::delegate_handoff(kSelf, kPeer, s::StateHash{5}, s::InnerPermSetHash{6}).encode(),
+              kOpOffset, std::to_underlying(s::SessionOp::EpochedDelegate)),
+    kEpochOffset, 7);
 static_assert(decoded_of(kEpochedBytes).has_value());
 static_assert(decoded_of(kEpochedBytes)->op() == s::SessionOp::EpochedDelegate);
-static_assert(decoded_of(kEpochedBytes)->min_epoch() == 7);
+static_assert(decoded_of(kEpochedBytes)->min_epoch() == s::EpochBound{7});
 static_assert(decoded_of(kEpochedBytes)->encode() == kEpochedBytes);
 
 // A stored log can hold 3 in the crash lane for a crash graded "no throw".
@@ -242,7 +244,7 @@ int check_log_steps() {
     writer.record_now(s::SessionEvent::close(kSelf, kPeer));
     if (log.size() != 2) return fail("the log lost an event");
     if (log[0].step_id().raw() != 1 || log[1].step_id().raw() != 2) return fail("the steps are not 1 and 2");
-    if (log[1].session().value != 77) return fail("record_now did not stamp the session");
+    if (log[1].session().raw() != 77) return fail("record_now did not stamp the session");
     std::size_t drained = 0;
     for (::fixy::View<s::SessionEvent const> const run : log.events().segments())
         drained += run.size();
@@ -280,9 +282,11 @@ int check_plain_recording() {
     // The recorder hashes no payload, so it writes the zero of "not hashed".
     if (log[0].op() != s::SessionOp::Send || log[0].delivery_fate() != s::DeliveryFate::Delivered
         || log[0].payload_schema() != s::default_schema_hash<int> || log[0].from_role() != kSelf
-        || log[0].payload_hash() != s::PayloadHash{})
+        || log[0].payload_hash() != s::no_payload_hash)
         return fail("the send event is wrong");
-    if (log[1].op() != s::SessionOp::Offer || log[1].branch_index() != 0) return fail("the offer event is wrong");
+    if (log[1].op() != s::SessionOp::Offer || log[1].branch_index() != s::BranchIndex{0}) {
+        return fail("the offer event is wrong");
+    }
     if (log[2].op() != s::SessionOp::Recv || log[2].to_role() != kSelf) return fail("the recv event is wrong");
     if (log[3].op() != s::SessionOp::Close) return fail("the close event is wrong");
     return 0;
@@ -573,10 +577,10 @@ int check_keyed_recording() {
     if (heard != 8) return fail("the value of the keyed message did not reach the receiver");
 
     constexpr s::LabelWord no_word{s::branch_wire_word_v<KeyedAsk, 1>};
-    if (log_left[0].op() != s::SessionOp::Select || log_left[0].branch_index() != 1
+    if (log_left[0].op() != s::SessionOp::Select || log_left[0].branch_index() != s::BranchIndex{1}
         || log_left[0].label_word() != no_word)
         return fail("the keyed select did not record its index and its label word");
-    if (log_right[0].op() != s::SessionOp::Offer || log_right[0].branch_index() != 0
+    if (log_right[0].op() != s::SessionOp::Offer || log_right[0].branch_index() != s::BranchIndex{0}
         || log_right[0].label_word() != no_word)
         return fail("the keyed offer did not record its own index and the label word");
     if (s::replayed_branch<KeyedAsk>(log_left[0]) != 1 || s::replayed_branch<KeyedHear>(log_right[0]) != 0)
@@ -584,13 +588,15 @@ int check_keyed_recording() {
 
     // An event with no label word does not replay against a keyed choice.  Nor does an event whose word names
     // another branch, nor an Offer against a Select.
-    if (s::replayed_branch<KeyedAsk>(s::SessionEvent::select(kSelf, kPeer, 1)))
+    if (s::replayed_branch<KeyedAsk>(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1})))
         return fail("an event with no label word replayed against a keyed choice");
     constexpr s::LabelWord yes_word{s::branch_wire_word_v<KeyedAsk, 0>};
-    if (s::replayed_branch<KeyedAsk>(s::SessionEvent::select(kSelf, kPeer, 1, s::DeliveryFate::Delivered, yes_word)))
+    if (s::replayed_branch<KeyedAsk>(
+            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}, s::DeliveryFate::Delivered, yes_word)))
         return fail("an event whose word names another branch replayed");
     if (s::replayed_branch<KeyedAsk>(log_right[0])) return fail("an Offer event replayed against a Select");
-    if (s::replayed_branch<KeyedAsk>(s::SessionEvent::select(kSelf, kPeer, 2, s::DeliveryFate::Delivered, no_word)))
+    if (s::replayed_branch<KeyedAsk>(
+            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{2}, s::DeliveryFate::Delivered, no_word)))
         return fail("an index past the last branch replayed");
 
     // A keyed Send step records a send of its label word, and its value step
@@ -613,9 +619,10 @@ int check_keyed_recording() {
 
     // A positional choice replays an event with no word, and refuses one
     // with a word.
-    if (s::replayed_branch<PlainAsk>(s::SessionEvent::select(kSelf, kPeer, 1)) != 1)
+    if (s::replayed_branch<PlainAsk>(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1})) != 1)
         return fail("a positional event did not replay");
-    if (s::replayed_branch<PlainAsk>(s::SessionEvent::select(kSelf, kPeer, 1, s::DeliveryFate::Delivered, no_word)))
+    if (s::replayed_branch<PlainAsk>(
+            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}, s::DeliveryFate::Delivered, no_word)))
         return fail("a positional choice replayed an event with a label word");
     return 0;
 }
@@ -647,7 +654,7 @@ int check_pole_select_recording() {
         s::mint_session_event_writer(test_alloc(), log), kSelf, kPeer);
     auto at_end = std::move(recorded).select<1>(s::no_label);
     (void)std::move(at_end).close();
-    if (log.size() != 2 || log[0].op() != s::SessionOp::Select || log[0].branch_index() != 1
+    if (log.size() != 2 || log[0].op() != s::SessionOp::Select || log[0].branch_index() != s::BranchIndex{1}
         || log[0].delivery_fate() != s::DeliveryFate::Delivered || log[0].label_word() != s::LabelWord{}
         || log[1].op() != s::SessionOp::Close)
         return fail("the select over a pole of a log did not record a delivered choice with no label word");

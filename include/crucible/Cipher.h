@@ -662,7 +662,7 @@ private:
     }
 
     [[nodiscard]] static constexpr ContentHash committed_hash_(const LogEntry& entry) noexcept {
-        return ContentHash{entry.cipher_content().value};
+        return ContentHash{entry.cipher_content().raw()};
     }
 
     [[nodiscard]] ContentHash latest_committed_head() const noexcept;

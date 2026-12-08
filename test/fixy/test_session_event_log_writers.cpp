@@ -116,7 +116,7 @@ void two_threads_record_into_their_own_logs() {
             const bool is_left = place % 2 == 0;
             const bool is_last_step = place / 2 == kSends;
             CRUCIBLE_TEST_ASSERT(kTest, event.step_id().raw() == place / 2 + 1);
-            CRUCIBLE_TEST_ASSERT(kTest, event.session().value == (is_left ? 1u : 2u));
+            CRUCIBLE_TEST_ASSERT(kTest, event.session().raw() == (is_left ? 1u : 2u));
             CRUCIBLE_TEST_ASSERT(kTest, event.from_role() == (is_left ? kLeft : kRight));
             CRUCIBLE_TEST_ASSERT(kTest, event.op() == (is_last_step ? s::SessionOp::Detach : s::SessionOp::Send));
         }
@@ -203,7 +203,7 @@ void a_thread_reads_a_log_beside_its_writer() {
             CRUCIBLE_TEST_ASSERT(kTest, events.size() > seen && events.size() <= kBeside);
             for (std::size_t position = events.size(); position != seen; --position) {
                 const s::SessionEvent& event = *events.get(position - 1).expect("the position is below the count");
-                CRUCIBLE_TEST_ASSERT(kTest, event.step_id().raw() == position && event.session().value == 9);
+                CRUCIBLE_TEST_ASSERT(kTest, event.step_id().raw() == position && event.session().raw() == 9);
                 CRUCIBLE_TEST_ASSERT(kTest, event.from_role() == kLeft && event.op() == s::SessionOp::Close);
             }
             seen = events.size();
@@ -239,8 +239,8 @@ void a_thread_reads_a_log_beside_its_writer() {
 // step of the last event goes into the log.
 void a_step_that_goes_backward_ends_the_process() {
     const auto event_of_step = [](std::uint64_t step) noexcept {
-        return s::SessionEvent::cipher_event(s::SessionOp::StorePending, s::StepId{step}, s::StateHash{},
-                                             s::CipherEventOrder{std::uint64_t{1}});
+        return s::SessionEvent::cipher_event(s::SessionOp::StorePending, s::StepId{step},
+                                             s::StateHash{std::uint64_t{0}}, s::CipherEventOrder{std::uint64_t{1}});
     };
     s::SessionEventLog log;
     s::SessionEventWriter writer = s::mint_session_event_writer(test_alloc(), log);
@@ -299,8 +299,8 @@ void a_merge_keeps_the_order_of_the_arguments_for_one_step() {
     first.record_now(s::SessionEvent::close(kLeft, kSink));
     const auto merged = s::merge_session_logs(test_alloc(), empty_log, second_log, first_log);
     CRUCIBLE_TEST_ASSERT(kTest, merged.size() == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, merged.get(0).expect("three events")->session().value == 8);
-    CRUCIBLE_TEST_ASSERT(kTest, merged.get(1).expect("three events")->session().value == 7);
+    CRUCIBLE_TEST_ASSERT(kTest, merged.get(0).expect("three events")->session().raw() == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, merged.get(1).expect("three events")->session().raw() == 7);
     CRUCIBLE_TEST_ASSERT(kTest, merged.get(2).expect("three events")->step_id().raw() == 2);
 }
 

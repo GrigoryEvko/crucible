@@ -171,7 +171,7 @@ template <typename T>
         return SessionEvent::delegate_handoff(self, peer, default_proto_hash<hand_off_protocol_t<T>>,
                                               InnerPermSetHash{brand_erased_type_id(^^hand_off_set_t<T>)});
     } else {
-        return SessionEvent::send(self, peer, default_schema_hash<T>, PayloadHash{}, fate);
+        return SessionEvent::send(self, peer, default_schema_hash<T>, no_payload_hash, fate);
     }
 }
 
@@ -306,7 +306,7 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
     template <std::size_t I, typename Inner, typename Next>
     [[nodiscard]] static constexpr auto selected_(Recorded<Inner>& recorder, Next next, DeliveryFate fate) {
         using Wire = detail::recording::wire_protocol_t<Inner>;
-        record_(recorder, SessionEvent::select(recorder.self_, recorder.peer_, static_cast<std::uint8_t>(I), fate,
+        record_(recorder, SessionEvent::select(recorder.self_, recorder.peer_, BranchIndex{std::uint8_t{I}}, fate,
                                                detail::recording::label_word_for_select<Wire, I>()));
         using Branch = std::tuple_element_t<I, typename Inner::protocol::branches_tuple>;
         if (const auto event =
@@ -538,7 +538,7 @@ public:
                     }
                 }
                 held.writer.record_now(
-                    SessionEvent::offer(held.self, held.peer, static_cast<std::uint8_t>(taken), label));
+                    SessionEvent::offer(held.self, held.peer, BranchIndex{static_cast<std::uint8_t>(taken)}, label));
                 record_passive_checkpoint_<Branches>(held, taken, std::make_index_sequence<count>{});
                 return ::foundation::linear::call_once(
                     std::move(handler), Recorded<Next>{std::move(next), std::move(held.writer), held.self, held.peer});
@@ -820,7 +820,7 @@ template <typename Choice>
 [[nodiscard]] constexpr std::optional<std::size_t> replayed_branch(const SessionEvent& event) noexcept {
     constexpr SessionOp expected = is_select_v<Choice> ? SessionOp::Select : SessionOp::Offer;
     if (event.op() != expected) return std::nullopt;
-    const std::size_t index = event.branch_index();
+    const std::size_t index = event.branch_index().raw();
     if (index >= Choice::branch_count) return std::nullopt;
     const auto& words = detail::wire_words_v<Choice>;
     if constexpr (is_keyed_choice_v<Choice>) {

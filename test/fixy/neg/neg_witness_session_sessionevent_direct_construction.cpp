@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::session::SessionEvent{fixy::session::SessionOp::Stop, fixy::session::RoleTagId{}, fixy::session::RoleTagId{}, 0, 0, 0, 200};
+    [[maybe_unused]] auto forged = fixy::session::SessionEvent{fixy::session::SessionOp::Stop, fixy::session::no_role, fixy::session::no_role, 0, 0, 0, 200};
     return 0;
 }

@@ -56,7 +56,7 @@ using SessionName = ::foundation::os::PathText<16>;
 }
 
 [[nodiscard]] SessionName session_name_(::fixy::session::SessionTagId session) noexcept {
-    return ::foundation::os::join_path<SessionName::capacity>(::fixy::HexText<16>{session.value});
+    return ::foundation::os::join_path<SessionName::capacity>(::fixy::HexText<16>{session.raw()});
 }
 
 // The entry of the directory of the events of a session:

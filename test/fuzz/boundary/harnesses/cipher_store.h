@@ -223,7 +223,7 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
         cipher.load_session_events(kHarnessCtx, view, test_alloc(), ::fixy::session::SessionTagId{session_raw});
     for (const SessionEvent& event : loaded_events.events) {
         CRUCIBLE_FUZZ_CLAIM("cipher_store", names_enumerator(event.op()));
-        CRUCIBLE_FUZZ_CLAIM("cipher_store", event.session().value == session_raw);
+        CRUCIBLE_FUZZ_CLAIM("cipher_store", event.session().raw() == session_raw);
         auto const record = event.encode();
         CRUCIBLE_FUZZ_CLAIM("cipher_store", ::fixy::session::decode_session_log(test_alloc(), record.view()).is_ok());
     }

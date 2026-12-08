@@ -61,7 +61,7 @@ int check_crash_recording() {
         return fail("the select to a crashed peer was not recorded as lost");
     if (log_p[1].op() != s::SessionOp::Send || log_p[1].delivery_fate() != s::DeliveryFate::LostToCrashedPeer)
         return fail("the send to a crashed peer was not recorded as lost");
-    if (log_p[2].op() != s::SessionOp::Offer || log_p[2].branch_index() != 1)
+    if (log_p[2].op() != s::SessionOp::Offer || log_p[2].branch_index() != s::BranchIndex{1})
         return fail("the crash branch was not recorded as branch 1");
     if (log_p[3].op() != s::SessionOp::Stop || log_p[3].stop_reason() != s::StopReasonKind::PeerCrashed
         || log_p[3].crash_cause() != s::CrashCause::Throw || log_p[3].stopped_role() != kPeer)

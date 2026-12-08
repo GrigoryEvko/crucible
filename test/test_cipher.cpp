@@ -130,7 +130,7 @@ void root_of(crucible::Cipher const&&) = delete("a temporary store releases its 
 [[nodiscard]] static ::foundation::os::PathText<64> session_events_path(::fixy::session::SessionTagId session) {
     ::foundation::os::PathText<64> path{};
     path.append(::fixy::TextView{"session_events/"}).expect("the session path fits its text");
-    path.append_hex<16>(session.value).expect("the session path fits its text");
+    path.append_hex<16>(session.raw()).expect("the session path fits its text");
     path.append('/').expect("the session path fits its text");
     return path;
 }
