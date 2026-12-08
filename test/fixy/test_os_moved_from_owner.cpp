@@ -100,10 +100,6 @@ template <typename T>
 
     auto bytes = fixy::mint_keyed(fixy::fixed_array_owner<std::byte, 4>);
     if (source.is_open() || source.ref().is_open()) return answered(name, "is_open");
-    if (!refuses_with(fs::sync<fs::sync_op::Fdatasync>(ctx, source.ref()), Errno::ebadf)) {
-        return answered(name, "Fdatasync");
-    }
-    if (!refuses_with(fs::sync<fs::sync_op::Fsync>(ctx, source.ref()), Errno::ebadf)) return answered(name, "Fsync");
     bool const refuses_read = bytes.with_mut([&ctx, &source](auto run) noexcept {
         return refuses_with(fs::read_full(ctx, source.ref(), std::move(run)), Errno::ebadf);
     });
@@ -193,10 +189,6 @@ template <typename T>
     }
     if (!refuses_with(fs::open_directory_at(ctx, source, "/proc"), Errno::ebadf)) {
         return answered(name, "open_directory_at");
-    }
-    if (!refuses_with(fs::commit_atomic_at<fs::atomicity::Rename>(ctx, source, "/proc/no-entry", "/proc/no-target"),
-                      Errno::ebadf)) {
-        return answered(name, "commit_atomic_at");
     }
     if (!refuses_with(fs::unlink_at(ctx, source, "/proc/no-entry"), Errno::ebadf)) return answered(name, "unlink_at");
     if (!refuses_with(fs::make_directory_at(ctx, source, "/proc/no-entry"), Errno::ebadf)) {

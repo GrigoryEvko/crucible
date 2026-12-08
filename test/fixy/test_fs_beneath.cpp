@@ -19,10 +19,10 @@
 // The directories of the cases are in /proc, /sys and /dev, which each Linux
 // host has.  Each escape of an open names a file that a read can open, so a
 // door that does not refuse the escape opens it, and the case fails.  Each
-// escape of a door that makes, removes or renames an entry names an entry
-// that is missing in procfs or sysfs, which make no entry, so such a door
-// changes no file.  The target of each such escape is on the mount of the
-// directory, so a rename that the kernel gets gives no exdev of its own.
+// escape of a door that makes or removes an entry names an entry that is
+// missing in procfs or sysfs, which make no entry, so such a door changes no
+// file.  The target of each such escape is on the mount of the directory, so
+// a call that the kernel gets gives no exdev of its own.
 
 #include <fixy/Core.h>
 #include <fixy/os/Fs.h>
@@ -130,18 +130,14 @@ template <class File>
     return failed;
 }
 
-// The doors of one entry under one escape: unlink_at, make_directory_at and
-// the two forms of commit_atomic_at take missing, a path of an entry that is
-// not there, and has_entry_at takes present, a path of an entry that is
-// there.  A commit takes the escape as its source, with the target
-// no-target, and as its target, with the source no-entry.  Each door gives
-// expected.  It gives the count of the doors that did not.
+// The doors of one entry under one escape: unlink_at and make_directory_at
+// take missing, a path of an entry that is not there, and has_entry_at takes
+// present, a path of an entry that is there.  Each door gives expected.  It
+// gives the count of the doors that did not.
 [[nodiscard]] int entry_doors_refuse(fixy::TextView escape, fs::DirectoryHandle const& dir_handle,
                                      PathBuffer const& missing, PathBuffer const& present, Errno expected) {
     IoBlockCtx const ctx{eff::testing::test()};
     fs::DirectoryRef<fs::directory_rights> const dir = dir_handle.ref();
-    using Replacing = fs::atomicity::Rename;
-    using NoReplace = fs::atomicity::RenameAt2NoReplace;
     int failed = 0;
     if (Errno const given = error_of(fs::unlink_at(ctx, dir, missing.c_text())); given != expected) {
         failed += refused_badly(escape, "unlink_at", given, expected);
@@ -152,22 +148,6 @@ template <class File>
     if (Errno const given = error_of(fs::has_entry_at(ctx, dir, present.c_text())); given != expected) {
         failed += refused_badly(escape, "has_entry_at", given, expected);
     }
-    if (Errno const given = error_of(fs::commit_atomic_at<Replacing>(ctx, dir, missing.c_text(), "no-target"));
-        given != expected) {
-        failed += refused_badly(escape, "commit_atomic_at<Rename> from the escape", given, expected);
-    }
-    if (Errno const given = error_of(fs::commit_atomic_at<Replacing>(ctx, dir, "no-entry", missing.c_text()));
-        given != expected) {
-        failed += refused_badly(escape, "commit_atomic_at<Rename> to the escape", given, expected);
-    }
-    if (Errno const given = error_of(fs::commit_atomic_at<NoReplace>(ctx, dir, missing.c_text(), "no-target"));
-        given != expected) {
-        failed += refused_badly(escape, "commit_atomic_at<RenameAt2NoReplace> from the escape", given, expected);
-    }
-    if (Errno const given = error_of(fs::commit_atomic_at<NoReplace>(ctx, dir, "no-entry", missing.c_text()));
-        given != expected) {
-        failed += refused_badly(escape, "commit_atomic_at<RenameAt2NoReplace> to the escape", given, expected);
-    }
     return failed;
 }
 
@@ -175,8 +155,7 @@ template <class File>
 // that leaves the directory: a bare "..", a ".." part at the end, a slash at
 // the end, and the name of an entry of "/".  The last form takes the handle
 // of "/", because the target of the escape must be on the mount of the
-// directory.  /proc of the last form is a mount point, so a rename of it
-// gives ebusy, and no door changes it.
+// directory.  /proc of the last form is a mount point, so no door changes it.
 [[nodiscard]] int each_entry_door_refuses_each_escape() {
     fs::DirectoryHandle const proc_sys = directory_at(fixy::absolute_path("/proc/sys"));
     fs::DirectoryHandle const proc = directory_at(fixy::absolute_path("/proc"));
@@ -227,8 +206,8 @@ template <class File>
 
 // The doors of one entry take a ".." part and a symbolic link that stay
 // inside the directory.  has_entry_at sees an entry through them, and sees
-// /proc/self, a link at the last part, as an entry.  An unlink and a commit
-// of a missing entry reach the kernel, which gives enoent.
+// /proc/self, a link at the last part, as an entry.  An unlink of a missing
+// entry reaches the kernel, which gives enoent.
 [[nodiscard]] int each_entry_door_permits_a_path_inside() {
     IoBlockCtx const ctx{eff::testing::test()};
     fs::DirectoryHandle const proc_sys_handle = directory_at(fixy::absolute_path("/proc/sys"));
@@ -246,13 +225,6 @@ template <class File>
     if (Errno const given = error_of(fs::unlink_at(ctx, proc_sys, "kernel/../kernel/no-entry"));
         given != Errno::enoent) {
         fixy::report(fixy::Sink::Err, "unlink_at of kernel/../kernel/no-entry gave errno {}\n",
-                     std::to_underlying(given));
-        return 1;
-    }
-    if (Errno const given = error_of(fs::commit_atomic_at<fs::atomicity::Rename>(
-            ctx, proc_sys, "kernel/../kernel/no-entry", "kernel/no-target"));
-        given != Errno::enoent) {
-        fixy::report(fixy::Sink::Err, "commit_atomic_at of kernel/../kernel/no-entry gave errno {}\n",
                      std::to_underlying(given));
         return 1;
     }

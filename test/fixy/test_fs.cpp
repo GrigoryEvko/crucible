@@ -94,12 +94,14 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     return fixy::equal(readback.view(), foundation::core::bytes(expected));
 }
 
-[[nodiscard]] int mint_file_writes_syncs_and_commits(fs::TemporaryDirectory const& scratch) {
+// A minted file takes the bytes of a write, and a second descriptor reads
+// them back.  The durable file of test_os_durable_file syncs and commits.
+[[nodiscard]] int mint_file_writes_the_bytes(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
     std::uint8_t pattern[kPayloadBytes];
     fill_pattern(pattern, 1);
 
-    Opened<fs::FileOf<WriteCreate>> opened = opened_of(fs::mint_file_at<WriteCreate>(ctx, scratch.ref(), "plain.tmp"));
+    Opened<fs::FileOf<WriteCreate>> opened = opened_of(fs::mint_file_at<WriteCreate>(ctx, scratch.ref(), "plain"));
     if (opened.error_number != 0) {
         std::fprintf(stderr, "mint_file_at WriteCreate failed (errno %d)\n", opened.error_number);
         return 1;
@@ -112,25 +114,10 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         fixy::report(fixy::Sink::Err, "writing through the minted descriptor failed (errno {})\n", errno_of(written));
         return 1;
     }
-    if (auto synced = fs::sync<fs::sync_op::Fdatasync>(ctx, opened.file.ref()); synced.is_err()) {
-        std::fprintf(stderr, "fdatasync failed (errno %d)\n", errno_of(synced));
-        return 1;
-    }
-    // The empty handle closes the descriptor, and the commit renames the
-    // closed file into place.
+    // The empty handle closes the descriptor.
     opened.file = fs::FileOf<WriteCreate>{};
-
-    if (auto committed = fs::commit_atomic_at<fs::atomicity::Rename>(ctx, scratch.ref(), "plain.tmp", "plain");
-        committed.is_err()) {
-        std::fprintf(stderr, "commit_atomic_at<Rename> failed (errno %d)\n", errno_of(committed));
-        return 1;
-    }
     if (!file_holds(scratch, "plain", pattern)) {
-        std::fprintf(stderr, "the committed file does not hold the bytes that were written\n");
-        return 1;
-    }
-    if (fs::has_entry_at(ctx, scratch.ref(), "plain.tmp").value_or(true)) {
-        std::fprintf(stderr, "the temporary name still exists after the commit\n");
+        fixy::report(fixy::Sink::Err, "the file does not hold the bytes that were written\n");
         return 1;
     }
     return 0;
@@ -569,8 +556,8 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 }
 
 // The calls under a directory: a new directory, its open, a file under it
-// that a View and a TextView fill, a commit by a rename in the same
-// directory, a whole read, a check of an entry and a remove.  The report of
+// that a View and a TextView fill, a sync of the directory, a whole read, a
+// check of an entry and a remove.  The report of
 // a failure goes through the Report family.
 [[nodiscard]] int calls_under_a_directory(fs::TemporaryDirectory const& scratch) {
     namespace core = foundation::core;
@@ -601,7 +588,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     fs::DirectoryHandle const objects_handle = std::move(opened_objects).expect("the objects directory opened");
     fs::DirectoryRef<fs::directory_rights> const objects = objects_handle.ref();
 
-    Opened<fs::FileOf<WriteTruncate>> writer = opened_of(fs::mint_file_at<WriteTruncate>(ctx, objects, "ab.tmp"));
+    Opened<fs::FileOf<WriteTruncate>> writer = opened_of(fs::mint_file_at<WriteTruncate>(ctx, objects, "ab"));
     if (writer.error_number != 0) {
         fixy::report(fixy::Sink::Err, "mint_file_at WriteTruncate failed (errno {})\n", writer.error_number);
         return 1;
@@ -613,23 +600,14 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         fixy::report(fixy::Sink::Err, "a write_full of a View or of a TextView failed\n");
         return 1;
     }
-    if (fs::sync<fs::sync_op::Fdatasync>(ctx, writer.file.ref()).is_err()) {
-        fixy::report(fixy::Sink::Err, "the fdatasync of the file under the directory failed\n");
-        return 1;
-    }
     writer.file = fs::FileOf<WriteTruncate>{};
-    if (auto committed = fs::commit_atomic_at<fs::atomicity::Rename>(ctx, objects, "ab.tmp", "ab");
-        committed.is_err()) {
-        fixy::report(fixy::Sink::Err, "commit_atomic_at<Rename> failed (errno {})\n", errno_of(committed));
-        return 1;
-    }
     if (fs::sync<fs::sync_op::FsyncParentDir>(ctx, objects).is_err()) {
         fixy::report(fixy::Sink::Err, "the fsync of the directory failed\n");
         return 1;
     }
     if (fs::has_entry_at(ctx, objects, "ab.tmp").value_or(true)
         || !fs::has_entry_at(ctx, objects, "ab").value_or(false)) {
-        fixy::report(fixy::Sink::Err, "has_entry_at did not see the rename\n");
+        fixy::report(fixy::Sink::Err, "has_entry_at did not see the file\n");
         return 1;
     }
 
@@ -650,25 +628,23 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     }
 
     // A path with a directory part: each door opens the part beneath root,
-    // and acts on the final name in it.  The two names of the commit have two
+    // and acts on the final name in it.  The mint and the unlink name two
     // directory parts, and a ".." part that stays inside root is permitted.
     if (fs::make_directory_at(ctx, root, "objects/inner/").is_err()
         || !fs::has_entry_at(ctx, root, "objects/inner").value_or(false)) {
         fixy::report(fixy::Sink::Err, "make_directory_at of objects/inner/ did not make the directory\n");
         return 1;
     }
-    Opened<fs::FileOf<WriteCreate>> nested = opened_of(fs::mint_file_at<WriteCreate>(ctx, root, "objects/moved.tmp"));
+    Opened<fs::FileOf<WriteCreate>> nested = opened_of(fs::mint_file_at<WriteCreate>(ctx, root, "objects/inner/moved"));
     if (nested.error_number != 0) {
-        fixy::report(fixy::Sink::Err, "mint_file_at of objects/moved.tmp failed (errno {})\n", nested.error_number);
+        fixy::report(fixy::Sink::Err, "mint_file_at of objects/inner/moved failed (errno {})\n", nested.error_number);
         return 1;
     }
     nested.file = fs::FileOf<WriteCreate>{};
-    if (fs::commit_atomic_at<fs::atomicity::RenameAt2NoReplace>(ctx, root, "objects/moved.tmp", "objects/inner/moved")
-            .is_err()
-        || !fs::has_entry_at(ctx, objects, "inner/moved").value_or(false)
+    if (!fs::has_entry_at(ctx, objects, "inner/moved").value_or(false)
         || fs::unlink_at(ctx, root, "objects/inner/../inner/moved").is_err()
         || fs::has_entry_at(ctx, objects, "inner/moved").value_or(true)) {
-        fixy::report(fixy::Sink::Err, "a commit or an unlink under a directory part did not act on its entry\n");
+        fixy::report(fixy::Sink::Err, "a mint or an unlink under a directory part did not act on its entry\n");
         return 1;
     }
     return 0;
@@ -830,7 +806,7 @@ int main() {
         return 0;
     }
     fs::TemporaryDirectory const scratch = std::move(made).expect("the scratch directory is made");
-    if (const int rc = mint_file_writes_syncs_and_commits(scratch); rc != 0) return rc;
+    if (const int rc = mint_file_writes_the_bytes(scratch); rc != 0) return rc;
     if (const int rc = dirfd_opens_and_flushes_the_entry(scratch); rc != 0) return rc;
     if (const int rc = full_reads_and_writes_round_trip(scratch); rc != 0) return rc;
     if (const int rc = reads_at_an_offset_and_sets_the_size(scratch); rc != 0) return rc;

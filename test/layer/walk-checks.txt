@@ -28,7 +28,7 @@ crucible/SwissTable.cpp | 0.1 | unknown
 crucible/TensorMeta.cpp | 2.5 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
 crucible/TraceRing.cpp | 0.5 | unknown
 crucible/Types.cpp | 0.3 | ::crucible
-crucible/cipher/CipherDurable.cpp | 0.0 | ::fixy::session::combinators, unknown
+crucible/cipher/CipherDurable.cpp | 0.0 | ::fixy::session::combinators
 crucible/cipher/CipherTierPromotion.cpp | 0.2 | ::fixy::session::combinators, unknown
 crucible/cipher/ComputationCache.cpp | 0.4 | ::foundation::effects::resource, ::foundation::permissions::permission_rows
 crucible/cipher/ComputationCacheFederation.cpp | 2.9 | ::fixy::session::combinators, ::fixy::tags::admitted_retags

@@ -2,8 +2,9 @@
 //
 // The negative-compile fixtures of crucible/cipher/CipherDurable.h say what
 // the gates refuse and nothing about what the mints do.  This file runs the
-// mints.  A cold writer whose commit returned ENOSYS on every call would
-// pass each fixture, and the first case here refuses it.
+// mints: each writer writes, syncs and commits its durable file.  The cold
+// writer replaces an entry, and the warm writer and the writer of HEAD keep
+// one.
 //
 // Everything runs in a scratch directory of the base (scratch_dir.h), whose
 // owner removes it at the end.  When the kernel refuses the scratch
@@ -15,7 +16,6 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Fs.h>
-#include <fixy/os/Path.h>
 #include <foundation/effects/Effect.h>
 
 #include "scratch_dir.h"
@@ -26,16 +26,13 @@
 
 namespace {
 
+namespace eff = ::foundation::effects;
+namespace fs = ::fixy::fs;
+namespace durable = ::crucible::cipher::durable;
+namespace state = ::fixy::fs::durable_state;
+
 // The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
-
-namespace eff = foundation::effects;
-namespace fs = fixy::fs;
-namespace durable = crucible::cipher::durable;
-
-namespace {
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 using IoBlockCtx =
     eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
@@ -53,143 +50,82 @@ using Payload = ::fixy::FixedArray<std::byte, kPayloadBytes>;
     return pattern;
 }
 
-// Takes the linear payload out of the result of a mint.  The match gives
-// the payload to its consumer on the value path, so no local of a leg holds
-// a linear value on an early return.
-template <typename Handle>
-[[nodiscard]] fixy::Result<Handle, foundation::os::Errno>
-opened(fixy::Result<fixy::Linear<Handle>, foundation::os::Errno> minted) noexcept {
-    using Opened = fixy::Result<Handle, foundation::os::Errno>;
-    return std::move(minted).match(
-        [](fixy::Linear<Handle> handle) noexcept -> Opened { return std::move(handle).consume(); },
-        [](foundation::os::Errno error) noexcept -> Opened { return fixy::err(error); });
-}
-
-// The error of a result, or the error number zero when it holds a value.
-template <typename T>
-[[nodiscard]] foundation::os::Errno error_of(fixy::Result<T, foundation::os::Errno> const& result) noexcept {
-    return result.err().value_or(foundation::os::Errno{});
-}
-
-// The error number of a result, or zero when it holds a value.
-template <typename T>
-[[nodiscard]] int errno_of(fixy::Result<T, foundation::os::Errno> const& result) noexcept {
-    return std::to_underlying(error_of(result));
-}
-
 // Reads a file back through the file door of fixy/os/Fs.h, and compares
 // each byte with the bytes that a writer put.
-[[nodiscard]] bool file_holds(fs::TemporaryDirectory const& scratch, fixy::CText name, const Payload& expected) {
+[[nodiscard]] bool file_holds(fs::TemporaryDirectory const& scratch, ::fixy::CText name, Payload const& expected) {
     IoBlockCtx ctx{eff::testing::test()};
-    auto reader = opened(fs::mint_file_at<fs::read_only>(ctx, scratch.ref(), name));
-    if (reader.is_err()) return false;
-    fs::FileOf<fs::read_only> const file = std::move(reader).expect("the reader opened");
-    // A failed read gives the count zero, so it returns false too.
-    auto const [read_count, readback] = ::fixy::build_fixed_array<std::byte, kPayloadBytes>(
-        [&ctx, &file](auto run) noexcept { return fs::read_full(ctx, file.ref(), std::move(run)).value_or(0); });
-    if (read_count != kPayloadBytes) return false;
-    return readback == expected;
+    return fs::mint_file_at<fs::read_only>(ctx, scratch.ref(), name)
+        .match(
+            [&ctx, &expected](::fixy::Linear<fs::FileOf<fs::read_only>> opened) {
+                fs::FileOf<fs::read_only> const file = std::move(opened).consume();
+                // A failed read gives the count zero, so it returns false too.
+                auto const [read_count, readback] =
+                    ::fixy::build_fixed_array<std::byte, kPayloadBytes>([&ctx, &file](auto run) noexcept {
+                        return fs::read_full(ctx, file.ref(), std::move(run)).value_or(0);
+                    });
+                return read_count == kPayloadBytes && readback == expected;
+            },
+            [](::foundation::os::Errno) { return false; });
 }
 
-// The cold writer, end to end.  cold_writer_stance pins Rename, and this
-// leg is what says the whole sequence — open with O_SYNC, write, fsync,
-// commit — reaches the target.  A commit body that returned ENOSYS
-// before it consulted a filesystem fails this leg.
-[[nodiscard]] int cold_writer_commit_succeeds(fs::TemporaryDirectory const& scratch) {
+// Writes pattern into the open writer, syncs it and commits it at name.
+template <class Commit>
+[[nodiscard]] ::fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
+write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::DurableFault> minted, Payload const& pattern,
+                 ::fixy::CText name) {
     IoBlockCtx ctx{eff::testing::test()};
-    const Payload pattern = pattern_of(2);
+    return std::move(minted)
+        .and_then([&ctx, &pattern](fs::DurableFile<state::Open, Commit> opened) noexcept {
+            return fs::write_full(ctx, std::move(opened), pattern.view());
+        })
+        .and_then([&ctx](fs::DurableFile<state::Written, Commit> written) noexcept {
+            return fs::sync(ctx, std::move(written));
+        })
+        .and_then([&ctx, name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
+            return fs::commit_at(ctx, std::move(synced), name);
+        });
+}
 
-    auto opened_writer = opened(durable::mint_cold_writer<>(ctx, scratch.ref(), "cold.tmp"));
-    if (opened_writer.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "mint_cold_writer failed (errno {})\n", errno_of(opened_writer));
+// The cold writer replaces an entry at its name with the whole new file.
+[[nodiscard]] int cold_writer_replaces_an_entry(fs::TemporaryDirectory const& scratch) {
+    IoBlockCtx ctx{eff::testing::test()};
+    Payload const first = pattern_of(1);
+    Payload const second = pattern_of(2);
+    if (write_and_commit(durable::mint_cold_writer(ctx, scratch.ref()), first, "cold").is_err()) {
+        ::fixy::report(::fixy::Sink::Err, "the first commit of the cold writer failed\n");
         return 1;
     }
-    auto const writer = std::move(opened_writer).expect("the cold writer opened");
-    if (auto written = fs::write_full(ctx, writer.file(), pattern.view()); written.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "writing through the cold writer failed (errno {})\n", errno_of(written));
+    if (write_and_commit(durable::mint_cold_writer(ctx, scratch.ref()), second, "cold").is_err()) {
+        ::fixy::report(::fixy::Sink::Err, "the second commit of the cold writer failed\n");
         return 1;
     }
-    if (auto synced = writer.sync(ctx); synced.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "the fsync of the cold writer failed (errno {})\n", errno_of(synced));
-        return 1;
-    }
-    const auto committed = writer.commit_atomic(ctx, scratch.ref(), "cold.tmp", "cold");
-    if (committed.is_err()) {
-        if (error_of(committed) == foundation::os::Errno::enosys) {
-            ::fixy::report(::fixy::Sink::Err,
-                           "the commit of the cold writer returned ENOSYS, so it did not reach a filesystem\n");
-        } else {
-            ::fixy::report(::fixy::Sink::Err, "the commit of the cold writer failed (errno {})\n", errno_of(committed));
-        }
-        return 1;
-    }
-    if (!file_holds(scratch, "cold", pattern)) {
-        ::fixy::report(::fixy::Sink::Err, "the cold-committed file does not hold the bytes that were written\n");
+    if (!file_holds(scratch, "cold", second)) {
+        ::fixy::report(::fixy::Sink::Err, "the cold-committed file does not hold the bytes of the second writer\n");
         return 1;
     }
     return 0;
 }
 
-// RenameAt2NoReplace refuses an existing target, and that refusal is a
-// promise the caller relied on.  This leg pins both halves: EEXIST when
-// the target exists, success when it does not.  A filesystem without
-// the flag reports EINVAL, which would be passed through too — a
-// fallback to plain rename would overwrite what the caller promised
-// not to.
-[[nodiscard]] int no_replace_commit_refuses_an_existing_target(fs::TemporaryDirectory const& scratch) {
+// The warm writer and the writer of HEAD keep an entry at their name: the
+// commit gives kept_entry, and the entry holds the bytes of the first writer.
+[[nodiscard]] int no_replace_writers_keep_an_entry(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
-    const Payload pattern = pattern_of(3);
-
-    // The occupied target exists before the commit.  The descriptor closes
-    // at the end of the block.
-    {
-        auto const occupant =
-            opened(fs::mint_file_at<fixy::atom::fs::mode<fs::open_mode::WriteCreate>>(ctx, scratch.ref(), "occupied"));
-        if (occupant.is_err()) {
-            ::fixy::report(::fixy::Sink::Err, "the occupied target could not be made\n");
-            return 1;
-        }
-    }
-
-    auto opened_writer = opened(durable::mint_warm_writer<>(ctx, scratch.ref(), "warm.tmp"));
-    if (opened_writer.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "mint_warm_writer failed (errno {})\n", errno_of(opened_writer));
+    Payload const first = pattern_of(3);
+    Payload const second = pattern_of(4);
+    auto const is_written = [](fs::ReplaceOutcome outcome) noexcept { return outcome == fs::ReplaceOutcome::written; };
+    auto const is_kept = [](fs::ReplaceOutcome outcome) noexcept { return outcome == fs::ReplaceOutcome::kept_entry; };
+    if (!write_and_commit(durable::mint_warm_writer(ctx, scratch.ref()), first, "warm").is_ok_and(is_written)
+        || !write_and_commit(durable::mint_warm_writer(ctx, scratch.ref()), second, "warm").is_ok_and(is_kept)) {
+        ::fixy::report(::fixy::Sink::Err, "the warm writer did not keep the entry at its name\n");
         return 1;
     }
-    auto const writer = std::move(opened_writer).expect("the warm writer opened");
-    if (auto written = fs::write_full(ctx, writer.file(), pattern.view()); written.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "writing through the warm writer failed (errno {})\n", errno_of(written));
+    if (!write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), first, "HEAD").is_ok_and(is_written)
+        || !write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), second, "HEAD").is_ok_and(is_kept)) {
+        ::fixy::report(::fixy::Sink::Err, "the writer of HEAD did not keep the entry at its name\n");
         return 1;
     }
-    if (auto synced = writer.sync(ctx); synced.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "the fdatasync of the warm writer failed (errno {})\n", errno_of(synced));
-        return 1;
-    }
-
-    const auto refused = writer.commit_atomic(ctx, scratch.ref(), "warm.tmp", "occupied");
-    if (refused.is_ok()) {
-        ::fixy::report(::fixy::Sink::Err, "a no-replace commit overwrote an existing target\n");
-        return 1;
-    }
-    if (error_of(refused) == foundation::os::Errno::einval) {
-        ::fixy::check::pass(
-            kTest, "[skipped] this filesystem has no RENAME_NOREPLACE; the errno is passed through as designed\n");
-        return 0;
-    }
-    if (error_of(refused) != foundation::os::Errno::eexist) {
-        ::fixy::report(::fixy::Sink::Err,
-                       "a no-replace commit onto an existing target failed with errno {} and not with EEXIST\n",
-                       errno_of(refused));
-        return 1;
-    }
-
-    if (auto committed = writer.commit_atomic(ctx, scratch.ref(), "warm.tmp", "warm"); committed.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "a no-replace commit onto a fresh target failed (errno {})\n",
-                       errno_of(committed));
-        return 1;
-    }
-    if (!file_holds(scratch, "warm", pattern)) {
-        ::fixy::report(::fixy::Sink::Err, "the warm-committed file does not hold the bytes that were written\n");
+    if (!file_holds(scratch, "warm", first) || !file_holds(scratch, "HEAD", first)) {
+        ::fixy::report(::fixy::Sink::Err, "a kept entry does not hold the bytes of the first writer\n");
         return 1;
     }
     return 0;
@@ -198,13 +134,15 @@ template <typename T>
 }  // namespace
 
 int main() {
-    fixy::Result<fs::TemporaryDirectory, foundation::os::Errno> made = crucible::test::make_scratch_directory(kTest);
+    ::fixy::Result<fs::TemporaryDirectory, ::foundation::os::Errno> made =
+        crucible::test::make_scratch_directory(kTest);
     if (made.is_err()) {
         ::fixy::report(::fixy::Sink::Err, "[skipped] cannot make a scratch directory under /tmp\n");
         return 0;
     }
-    const fs::TemporaryDirectory scratch = std::move(made).expect("the scratch directory is made");
-    if (const int rc = cold_writer_commit_succeeds(scratch); rc != 0) return rc;
-    if (const int rc = no_replace_commit_refuses_an_existing_target(scratch); rc != 0) return rc;
+    fs::TemporaryDirectory const scratch = std::move(made).expect("the scratch directory is made");
+    if (int const failed = cold_writer_replaces_an_entry(scratch); failed != 0) return failed;
+    if (int const failed = no_replace_writers_keep_an_entry(scratch); failed != 0) return failed;
+    ::fixy::check::pass(kTest, "test_cipher_durable: passed\n");
     return 0;
 }

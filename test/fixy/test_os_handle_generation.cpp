@@ -83,8 +83,8 @@ template <typename T>
     return 1;
 }
 
-// Each door of a file refuses the borrow: is_open, read_full, write_full,
-// sync and file_size.
+// Each door of a file refuses the borrow: is_open, read_full, write_full and
+// file_size.
 [[nodiscard]] int refuses_each_door(IoBlockCtx const& ctx, FileRef const& borrow, fixy::TextView route) {
     if (borrow.is_open()) return answered(route, "is_open");
     fixy::HeapArray<std::byte> buffer =
@@ -97,7 +97,6 @@ template <typename T>
     if (!refuses_with(fs::write_full(ctx, borrow, fixy::TextView{"text"}), Errno::ebadf)) {
         return answered(route, "write_full");
     }
-    if (!refuses_with(fs::sync<fs::sync_op::Fsync>(ctx, borrow), Errno::ebadf)) return answered(route, "sync");
     if (!refuses_with(fs::file_size(ctx, borrow), Errno::ebadf)) return answered(route, "file_size");
     return 0;
 }

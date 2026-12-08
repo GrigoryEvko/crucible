@@ -8545,8 +8545,8 @@ fixy_neg_compile_test(neg_os_fs_write_fault_scope_copy
   "use of deleted function"
   "a scope is the one write fault of its thread")
 
-# The rename fault of a test: the next rename of commit_atomic_at on a
-# thread fails, for a context of the test source only.
+# The rename fault of a test: the next commit of a durable file on a thread
+# fails, for a context of the test source only.
 fixy_neg_compile_test(neg_os_fs_rename_fault_arm_background_ctx
   "no matching function for call"
   "fixy::fs::RenameFaultScope::arm\\(const .*BackgroundCtx&")
@@ -8688,21 +8688,22 @@ fixy_neg_compile_test(neg_os_fs_sync_none
   "sync<fixy::fs::sync_op::None>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::File")
 
 # FsyncParentDir flushes the entries of a directory, so it takes the borrow
-# of a directory.  The fsync of a file flushes no entry, so the gate of the
-# file sync refuses the op.
+# of a directory.  The sync of a file goes through the durable file, so no
+# door of a sync takes the borrow of a file.
 fixy_neg_compile_test(neg_os_fs_sync_parent_dir_of_a_file
   "no matching function for call to .sync<fixy::fs::sync_op::FsyncParentDir>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::File"
-  "the expression .!\\(is_same_v<SyncOp, fixy::fs::sync_op::FsyncParentDir>\\) \\[with SyncOp = fixy::fs::sync_op::FsyncParentDir\\]. evaluated to .false.")
+  "mismatched types .fixy::os::kind::Directory. and .fixy::os::kind::File.")
 
 # A directory holds no read right, and its borrow is no borrow of a file, so
-# a door of a file takes no directory: neither the full read nor the sync of
-# a file.  A file of a read-only open holds no write right.
+# a door of a file takes no directory: the full read refuses it, and the sync
+# of a directory takes only FsyncParentDir.  A file of a read-only open holds
+# no write right.
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_read
   "no matching function for call to .read_full\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
   "the expression .\\(.*\\) == .* \\[with Held = .*Needed = fixy::os::RightSet::read\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_file_fsync
   "no matching function for call to .sync<fixy::fs::sync_op::Fsync>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
-  "mismatched types .fixy::os::kind::File. and .fixy::os::kind::Directory.")
+  "the expression .is_same_v<SyncOp, fixy::fs::sync_op::FsyncParentDir> \\[with SyncOp = fixy::fs::sync_op::Fsync\\]. evaluated to .false.")
 # A borrow gives no right that its handle lacks, names no temporary handle,
 # and leaves no frame (the borrow of fixy/os/Handle.h).
 fixy_neg_compile_test(neg_os_handle_restrict_adds_right
@@ -8726,27 +8727,14 @@ fixy_neg_compile_test(neg_os_fs_read_at_through_an_append_file
   "no matching function for call to .read_full_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::File"
   "the expression .\\(.*\\) == .* \\[with Held = .*Needed = \\(fixy::os::RightSet\\)5\\]. evaluated to .false.")
 
-# atomicity::None renames nothing, so the commit gate refuses it.
-fixy_neg_compile_test(neg_os_fs_commit_atomic_at_none
-  "no matching function for call to .commit_atomic_at<fixy::fs::atomicity::None>\\("
-  "the expression .!\\(is_same_v<Atomicity, fixy::fs::atomicity::None>\\) \\[with Atomicity = fixy::fs::atomicity::None\\]. evaluated to .false.")
-
-# The durable mints under a directory: a context without Block, and the
-# borrow of a directory with the sync right alone.
+# The durable log under a directory: a context without Block, and the borrow
+# of a directory with the sync right alone.
 fixy_neg_compile_test(neg_os_durable_log_mint_ctx_lacks_block
   "no matching function for call"
   "mint_durable_log_at\\(\\{anonymous\\}::IoOnlyCtx&")
 
 fixy_neg_compile_test(neg_os_durable_log_mint_lacks_create
   "no matching function for call to .mint_durable_log_at\\(\\{anonymous\\}::IoBlockCtx&"
-  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
-
-fixy_neg_compile_test(neg_os_fs_durable_truncate_at_ctx_lacks_block
-  "no matching function for call"
-  "mint_durable_truncate_file_at\\(\\{anonymous\\}::IoOnlyCtx&")
-
-fixy_neg_compile_test(neg_os_fs_durable_truncate_at_lacks_lookup
-  "no matching function for call to .mint_durable_truncate_file_at\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
 
 # ── The witness rows: one fixture for each row ─────────────────────────

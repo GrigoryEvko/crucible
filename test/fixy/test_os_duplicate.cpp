@@ -123,8 +123,8 @@ void test_a_duplicate_of_sealed_memory_maps() {
 }
 
 // A duplicate with the lookup right of a directory opens a file beneath it
-// after the first handle closed, and a duplicate of a file with the sync right
-// syncs it.
+// after the first handle closed, and a duplicate of a file with the sync
+// right reads the size of the file.
 void test_a_duplicate_of_a_directory_and_a_file_works() {
     IoBlockCtx const ctx{eff::testing::test()};
     auto opened = fs::open_root_directory(ctx, sanitized("/proc"));
@@ -141,7 +141,7 @@ void test_a_duplicate_of_a_directory_and_a_file_works() {
     fs::TemporaryFile const file = handle_of(fs::mint_temporary_file_at(ctx, parent.ref()));
     CRUCIBLE_TEST_ASSERT(kTest, file.is_open());
     auto const synced = duplicate_of(fixy::os::mint_duplicate<RightSet::sync>(ctx, file.ref()));
-    CRUCIBLE_TEST_ASSERT(kTest, fs::sync<fs::sync_op::Fsync>(ctx, synced.ref()).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, fs::file_size(ctx, synced.ref()).is_ok());
     fixy::check::pass(kTest, "  test_a_duplicate_of_a_directory_and_a_file_works: PASSED\n");
 }
 

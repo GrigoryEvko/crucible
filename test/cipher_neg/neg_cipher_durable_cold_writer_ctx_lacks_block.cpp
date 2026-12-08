@@ -1,30 +1,22 @@
-// The cold writer opens a file, so a context without Block is refused.
+// The cold writer opens a durable file, so a context without Block is
+// refused.
 
 #include <crucible/cipher/CipherDurable.h>
 
-#include <fixy/os/Path.h>
-#include <fixy/atoms/Os.h>
 #include <fixy/os/Fs.h>
-
-#include <utility>
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
 namespace durable = crucible::cipher::durable;
-namespace atom_fs = fixy::atom::fs;
-namespace src = fixy::tags::source;
 
 namespace {
-// Admits IO and Block: the row every call here needs.
-using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
-// Admits IO but NOT Block: the row of the cold init context.
+// Admits IO but not Block: the row of the cold init context.
 using IoOnlyCtx = eff::ExecCtx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
 }  // namespace
 
 int main() {
     IoOnlyCtx ctx{eff::testing::init()};
     fs::DirectoryHandle const dir{};
-    [[maybe_unused]] auto r = durable::mint_cold_writer<>(ctx, dir.ref(), "cipher-neg-cold");
+    [[maybe_unused]] auto r = durable::mint_cold_writer(ctx, dir.ref());
     return 0;
 }

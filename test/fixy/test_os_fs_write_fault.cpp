@@ -7,11 +7,10 @@
 // narrowed to a row with no Test, write through a live scope with a context of
 // the background source, and end the process at a second arm.
 //
-// The rename fault of a test: RenameFaultScope::arm makes the next rename of
-// commit_atomic_at on the calling thread fail with a stated
-// errno.  The cases spend the fault on one rename, rename through a live scope
-// with a context of the background source, and end the process at a second
-// arm.
+// The rename fault of a test: RenameFaultScope::arm makes the next commit of
+// a durable file on the calling thread fail with a stated errno.  The cases
+// spend the fault on one commit, commit through a live scope with a context
+// of the background source, and end the process at a second arm.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -63,6 +62,29 @@ constexpr ::fixy::TextView kText{"twelve bytes"};
 // True when the write gave the error.
 [[nodiscard]] bool is_error(::fixy::Result<::fixy::Unit, Errno> const& written, Errno error) {
     return written.is_err_and([error](Errno const& given) noexcept { return given == error; });
+}
+
+// Writes kText into a durable file under dir, syncs it and commits it at name
+// with the commit Commit, each step with the context ctx.
+template <class Commit, class Ctx>
+[[nodiscard]] ::fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
+commit_text(Ctx const& ctx, fs::TemporaryDirectory const& dir, ::fixy::CText name) {
+    return fs::mint_durable_file_at<Commit>(ctx, dir.ref())
+        .and_then([&ctx](fs::DurableFile<fs::durable_state::Open, Commit> opened) noexcept {
+            return fs::write_full(ctx, std::move(opened), kText);
+        })
+        .and_then([&ctx](fs::DurableFile<fs::durable_state::Written, Commit> written) noexcept {
+            return fs::sync(ctx, std::move(written));
+        })
+        .and_then([&ctx, name](fs::DurableFile<fs::durable_state::Synced, Commit> synced) noexcept {
+            return fs::commit_at(ctx, std::move(synced), name);
+        });
+}
+
+// True when the commit gave the error.
+template <class Committed>
+[[nodiscard]] bool is_fault(::fixy::Result<Committed, fs::DurableFault> const& committed, Errno error) {
+    return committed.is_err_and([error](fs::DurableFault const& fault) noexcept { return fault.error == error; });
 }
 
 // A fault with no budget fails the next write with its errno, and the write
@@ -137,37 +159,32 @@ using Replace = fs::atomicity::Rename;
     return fs::has_entry_at(kTest, dir.ref(), name).value_or(false);
 }
 
-// The rename fault fails the next rename with its errno and makes no rename.
-// It is then spent, so the rename after it passes.
+// The rename fault fails the next commit with its errno and makes no entry.
+// It is then spent, so the commit after it passes.
 void test_rename_fault_spends_one_rename() {
     fs::TemporaryDirectory const dir = make_owner();
-    { WriteFile const file = open_file(dir, "from"); }
     {
         fs::RenameFaultScope const fault = fs::RenameFaultScope::arm(kTest, fs::RenameFailure::not_supported);
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             is_error(fs::commit_atomic_at<Keep>(kTest, dir.ref(), "from", "to"), Errno::einval));
-        CRUCIBLE_TEST_ASSERT(kTest, holds_entry(dir, "from") && !holds_entry(dir, "to"));
-        CRUCIBLE_TEST_ASSERT(kTest, fs::commit_atomic_at<Keep>(kTest, dir.ref(), "from", "to").is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, is_fault(commit_text<Keep>(kTest, dir, "to"), Errno::einval));
+        CRUCIBLE_TEST_ASSERT(kTest, !holds_entry(dir, "to"));
+        CRUCIBLE_TEST_ASSERT(kTest, commit_text<Keep>(kTest, dir, "to").is_ok());
     }
-    CRUCIBLE_TEST_ASSERT(kTest, !holds_entry(dir, "from") && holds_entry(dir, "to"));
+    CRUCIBLE_TEST_ASSERT(kTest, holds_text(dir, "to", kText));
     ::fixy::check::pass(kTest, "  rename_fault_spends_one_rename: PASSED\n");
 }
 
-// A context of the background source renames through a live scope, and the
-// fault stays due for the next rename of a context of the test source.
+// A context of the background source commits through a live scope, and the
+// fault stays due for the next commit of a context of the test source.
 void test_rename_source_picks_the_fault() {
     fs::TemporaryDirectory const dir = make_owner();
-    { WriteFile const file = open_file(dir, "first"); }
-    { WriteFile const file = open_file(dir, "second"); }
     BgFileCtx const background{eff::testing::bg()};
     TestFileCtx const narrowed = kTest.in_row<FileRow>();
     {
         fs::RenameFaultScope const fault = fs::RenameFaultScope::arm(kTest, fs::RenameFailure::device_error);
-        CRUCIBLE_TEST_ASSERT(kTest, fs::commit_atomic_at<Replace>(background, dir.ref(), "first", "moved").is_ok());
-        CRUCIBLE_TEST_ASSERT(
-            kTest, is_error(fs::commit_atomic_at<Replace>(narrowed, dir.ref(), "second", "kept"), Errno::eio));
+        CRUCIBLE_TEST_ASSERT(kTest, commit_text<Replace>(background, dir, "moved").is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, is_fault(commit_text<Replace>(narrowed, dir, "kept"), Errno::eio));
     }
-    CRUCIBLE_TEST_ASSERT(kTest, holds_entry(dir, "moved") && holds_entry(dir, "second") && !holds_entry(dir, "kept"));
+    CRUCIBLE_TEST_ASSERT(kTest, holds_entry(dir, "moved") && !holds_entry(dir, "kept"));
     ::fixy::check::pass(kTest, "  rename_source_picks_the_fault:  PASSED\n");
 }
 

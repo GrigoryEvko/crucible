@@ -203,7 +203,6 @@ void expect_each_mode_refuses(fixy::TextView text, Errno of_creating = Errno::ef
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteTruncate>(kTest, root, name)) == of_creating);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<ReadWrite>(kTest, root, name)) == of_creating);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<WriteExclusive>(kTest, root, name)) == Errno::eexist);
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_durable_truncate_file_at(kTest, root, name)) == of_creating);
     bool const is_log_refused = fs::mint_durable_log_at(kTest, root, name)
                                     .match(
                                         [](fs::DurableLog log) {

@@ -412,7 +412,7 @@ write_full_test_(::foundation::os::OpenNumber descriptor, void const* first, std
 
 // Gives the error of the rename fault of the calling thread when the fault is
 // due, and spends the fault, or gives Unit (the rename fault of a test).  Only
-// commit_atomic_at and the commit of a durable file, for a context of the
+// commit_atomic_at_ and the commit of a durable file, for a context of the
 // test source, call it, before the call that makes the entry.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 take_rename_fault_() noexcept;
@@ -783,7 +783,7 @@ concept CtxFitsDirectorySync = CtxFitsSync<Ctx, SyncOp> && std::is_same_v<SyncOp
 
 // atomicity::None is refused.  It renames nothing, so a success from it
 // would say that a commit was made when none was.  A caller that needs
-// no commit does not call commit_atomic_at.
+// no commit does not call commit_atomic_at_.
 template <typename Ctx, typename Atomicity>
 concept CtxFitsCommitAtomic =
     CtxAdmitsFs<Ctx> && KnownAtomicity<Atomicity> && !std::is_same_v<Atomicity, atomicity::None>;
@@ -965,17 +965,23 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     }
 };
 
+namespace detail {
+
 // Fdatasync or Fsync of a file.  The gate refuses FsyncParentDir, which
 // takes a directory, and a file with no sync right.  The door gives EBADF for
-// the borrow of an empty handle.  Not a mint: this acts on an existing handle
-// and synthesizes nothing.
+// the borrow of an empty handle.  The door is in detail: a sync that a caller
+// can call again after a failed sync would report success for bytes that are
+// not on the disk.  A writer outside the base syncs through the durable file
+// or the durable log, whose types end a file after a failed sync.
 template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDescriptorSync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync(Ctx const&, FileRef<Rights> file) noexcept {
+sync_file_(Ctx const&, FileRef<Rights> file) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
-    return std::is_same_v<SyncOp, sync_op::Fdatasync> ? detail::sync_data_(descriptor) : detail::sync_all_(descriptor);
+    return std::is_same_v<SyncOp, sync_op::Fdatasync> ? sync_data_(descriptor) : sync_all_(descriptor);
 }
+
+}  // namespace detail
 
 // FsyncParentDir: the fsync of a directory, which flushes its entries.  It
 // takes the borrow of a directory by its own kind, so a file cannot be
@@ -1131,6 +1137,8 @@ concept CtxFitsCommitAtomicAt =
     CtxFitsCommitAtomic<Ctx, Atomicity>
     && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::create | ::fixy::os::RightSet::remove>;
 
+namespace detail {
+
 // Renames from to to, the two under dir.  Rename uses renameat, where the
 // last writer wins.  RenameAt2NoReplace uses renameat2(RENAME_NOREPLACE),
 // which fails with EEXIST when the target exists instead of overwriting it.
@@ -1139,22 +1147,26 @@ concept CtxFitsCommitAtomicAt =
 // semantics, and a silent fallback would be a commit that overwrote what it
 // promised not to.  The gate refuses None.  A context of the test source
 // takes the rename fault of its thread before the rename (the rename fault
-// of a test).  Not a mint: this renames entries and synthesizes nothing.
+// of a test).  The door is in detail: a rename checks no sync of the file at
+// from, so a writer outside the base commits through the durable file, whose
+// commit takes only a synced file.
 template <typename Atomicity, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsCommitAtomicAt<Ctx, Atomicity, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-commit_atomic_at(Ctx const&, DirectoryRef<Rights> dir, ::foundation::core::CText from,
-                 ::foundation::core::CText to) noexcept {
+commit_atomic_at_(Ctx const&, DirectoryRef<Rights> dir, ::foundation::core::CText from,
+                  ::foundation::core::CText to) noexcept {
     int const directory = ::fixy::os::detail::HandleDoor::descriptor_of(dir);
     if (directory < 0) {
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
     if constexpr (CtxHasTestSource<Ctx>) {
-        CRUCIBLE_TRY(_, detail::take_rename_fault_());
+        CRUCIBLE_TRY(_, take_rename_fault_());
     }
-    return std::is_same_v<Atomicity, atomicity::Rename> ? detail::rename_replacing_beneath_(directory, from, to)
-                                                        : detail::rename_no_replace_beneath_(directory, from, to);
+    return std::is_same_v<Atomicity, atomicity::Rename> ? rename_replacing_beneath_(directory, from, to)
+                                                        : rename_no_replace_beneath_(directory, from, to);
 }
+
+}  // namespace detail
 
 // Removes the file at path under dir.  A directory at path gives eisdir.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
@@ -1849,21 +1861,22 @@ private:
 };
 
 // Rename fault of a test
-//   A test makes the next rename of its thread fail with a stated errno, so it
-//   can test the path of a failed rename: the error of a file system with no
-//   RENAME_NOREPLACE, a full disk, or an error of the device.
+//   A test makes the next entry step of its thread fail with a stated errno,
+//   so it can test the path of a failed commit: the error of a file system
+//   with no RENAME_NOREPLACE, a full disk, or an error of the device.
 //   RenameFaultScope::arm(test, failure) starts the fault on the calling
-//   thread.  The next rename of commit_atomic_at gives the
-//   errno of failure and makes no system call, and the fault is then spent, so
-//   a rename after it runs as before.  The end of the scope ends a fault that
-//   no rename spent.
+//   thread.  The next commit of a durable file gives the errno of failure
+//   before its link or its rename, and makes no system call.  The fault is
+//   then spent, so a commit after it runs as before.  The end of the scope
+//   ends a fault that no commit spent.
 //
 //   Only a context of the test source reaches the fault (CtxHasTestSource), as
-//   for the write fault of a test: the rename door reads the fault only
-//   for such a context, under if constexpr.  The arm takes a context that owns
-//   Test.  A thread holds one rename fault at a time, and a second arm while a
-//   scope lives ends the process.  The scope does not copy or move.  The
-//   durable replace renames through commit_atomic_at, so the fault reaches it.
+//   for the write fault of a test: the commit reads the fault only for such a
+//   context, under if constexpr.  The arm takes a context that owns Test.  A
+//   thread holds one commit fault at a time, the rename fault or the sync
+//   fault, and a second arm while a scope lives ends the process.  The scope
+//   does not copy or move.  The durable replace commits through the durable
+//   file, so the fault reaches it.
 
 // The error of the next rename under the rename fault of a test.
 enum class RenameFailure : std::uint8_t {
@@ -2908,21 +2921,6 @@ split_final_path(AbsolutePath const& path) noexcept {
     CRUCIBLE_TRY(parent, sanitize_absolute_path(mint_tagged<tags::source::External>(split.parent))
                              .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
     return FinalPath{.parent = std::move(parent), .name = name};
-}
-
-// The durable and atomic_write atoms only declare intent.  The mint opens the
-// file name under dir.  The caller still calls sync<Fsync> after writing and
-// then commit_atomic_at<Rename> to move the result into place.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsFileMintAt<Ctx, Rights, ::fixy::atom::fs::mode<open_mode::WriteTruncate>,
-                               ::fixy::atom::fs::durable<sync_op::Fsync>,
-                               ::fixy::atom::fs::atomic_write<atomicity::Rename>>
-[[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<::fixy::atom::fs::mode<open_mode::WriteTruncate>>>,
-                                                ::foundation::os::Errno>
-mint_durable_truncate_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
-                              FileMode perms = FileMode::owner_read_write_others_read) noexcept {
-    return mint_file_at<::fixy::atom::fs::mode<open_mode::WriteTruncate>, ::fixy::atom::fs::durable<sync_op::Fsync>,
-                        ::fixy::atom::fs::atomic_write<atomicity::Rename>>(ctx, dir, name, perms);
 }
 
 }  // namespace fixy::fs
