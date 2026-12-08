@@ -147,6 +147,10 @@ static void test_initial_state() {
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, crucible::test::holds_no_region(ctx));
+    // A context that records has no replay to stop, so a divergence that no
+    // guard saw stops nothing and counts nothing.
+    CRUCIBLE_TEST_ASSERT(kTest, !ctx.deactivate_on_divergence());
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0 && ctx.is_recording());
 
     ::fixy::check::pass(kTest, "  test_initial_state: PASSED\n");
 }
@@ -319,10 +323,12 @@ static void test_divergence() {
     CRUCIBLE_TEST_ASSERT(kTest, replayed.is_some());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 1);
     // A divergence does not switch modes.  Falling back is the caller's
-    // decision, which the deactivate below stands in for.
+    // decision.  The stop of a divergence that no guard saw stops the replay
+    // and counts one more divergence.
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
-    ctx.deactivate();
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.deactivate_on_divergence());
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_recording());
     CRUCIBLE_TEST_ASSERT(kTest, crucible::test::holds_no_region(ctx));
     // The guard ended its lease.

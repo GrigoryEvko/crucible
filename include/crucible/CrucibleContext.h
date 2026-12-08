@@ -348,11 +348,14 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
 
     // Stops the replay at a divergence that no guard of an op saw, such as
     // a change of the numerics of the run, and counts the divergence as an
-    // advance that gives DIVERGED does.
-    void deactivate_on_divergence() {
-        CRUCIBLE_PRE(plan_.is_some());
+    // advance that gives DIVERGED does.  True when the context replayed a
+    // region and stops it.  A context that records has no replay to stop, so
+    // it counts no divergence and gives false.
+    [[nodiscard]] bool deactivate_on_divergence() {
+        if (plan_.is_none()) return false;
         diverged_count_.bump();
         deactivate();
+        return true;
     }
 
 private:

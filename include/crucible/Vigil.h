@@ -1812,9 +1812,7 @@ private:
         // lease.
         void change_numerics(FoldableNumericsHash numerics) {
             numerics_ = numerics;
-            if (!ctx_.is_compiled()) return;
-            ctx_.deactivate_on_divergence();
-            publish_recording_();
+            if (ctx_.deactivate_on_divergence()) publish_recording_();
         }
 
         // Lends the compiled scope of the context to body while the context
