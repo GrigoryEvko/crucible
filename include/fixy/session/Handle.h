@@ -938,10 +938,128 @@ concept SelectsThrough =
     WriteTransport<Transport, Resource, LabelWord> && WritesTheLabel<Transport, Resource, Choice, LoopCtx>
     && (!ChannelPole<Resource> || std::is_same_v<Transport, no_label_t>);
 
-// A branch that reads the label word of the choice.  A pole of a channel
-// moves no label word, so it has no branch.
+// A branch that reads the label word of the choice through a read of the
+// caller.
 template <typename Resource, typename Transport>
 concept BranchesThrough = (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, LabelWord>;
+
+// The steps over a pole of a channel whose table moves a label word or a
+// token (fixy/session/Admission.h, section The pole table of a channel).
+// The step takes the context Ctx of the step, and the write or the read of
+// the table moves the word or the token, so no caller writes the transport.
+template <typename T, typename R, typename Resource, typename Ctx>
+concept SendsTokenToPole =
+    (!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Token) && PoleWritesByMoveIn<Resource, Ctx, T>;
+
+template <typename T, typename R, typename Resource, typename Ctx>
+concept SendsLabelWordToPole = is_keyed_step_v<Send<T, R>> && PoleWritesIn<Resource, Ctx, LabelWord>;
+
+template <typename T, typename R, typename Resource, typename Ctx>
+concept ReceivesLabelWordFromPole = is_keyed_step_v<Recv<T, R>> && PoleReadsWordIn<Resource, Ctx>;
+
+template <typename Resource, typename Ctx>
+concept SelectsOnPole = PoleWritesIn<Resource, Ctx, LabelWord>;
+
+template <typename Resource, typename Ctx>
+concept BranchesOnPole = PoleReadsWordIn<Resource, Ctx>;
+
+// The whole gate of each step with two sources: a transport of the caller,
+// or the context of the step over a pole.  Each source passes the gates of
+// a body (FrameGates of foundation/core/DoorGates.h), which a context of
+// the step passes by its form.
+template <typename T, typename R, typename Resource, typename Source>
+concept SendsTokenOn = (SendsTokenThrough<T, R, Resource, Source> || SendsTokenToPole<T, R, Resource, Source>)
+                    && ::foundation::core::FrameGates<Source>;
+
+template <typename T, typename R, typename Resource, typename Source>
+concept SendsLabelWordOn =
+    (SendsLabelWordThrough<T, R, Resource, Source> || SendsLabelWordToPole<T, R, Resource, Source>)
+    && ::foundation::core::FrameGates<Source>;
+
+template <typename T, typename R, typename Resource, typename Source>
+concept ReceivesLabelWordOn =
+    (ReceivesLabelWordThrough<T, R, Resource, Source> || ReceivesLabelWordFromPole<T, R, Resource, Source>)
+    && ::foundation::core::FrameGates<Source>;
+
+template <typename Choice, typename Resource, typename LoopCtx, typename Source>
+concept SelectsOn = (SelectsThrough<Choice, Resource, LoopCtx, Source> || SelectsOnPole<Resource, Source>)
+                 && ::foundation::core::FrameGates<Source>;
+
+template <typename Resource, typename Source>
+concept BranchesOn =
+    (BranchesThrough<Resource, Source> || BranchesOnPole<Resource, Source>) && ::foundation::core::FrameGates<Source>;
+
+namespace detail {
+
+// Writes the word of a step: through the write of the pole table when the
+// source is a context in which that table writes a word, else through the
+// source as a transport.  A local choice over a pole gives no_label_t,
+// which takes the second arm.  The write of a table holds the context only
+// for this call.
+template <typename Resource, typename Source>
+constexpr void
+write_word_through(Source& source, Resource& resource, LabelWord word,
+                   watch::endpoint_id endpoint) noexcept(PoleWritesIn<Resource, Source, LabelWord>
+                                                         || write_is_nothrow<Source, Resource, LabelWord>()) {
+    // The calls are qualified, so argument-dependent lookup finds no
+    // overload of a different file.
+    if constexpr (PoleWritesIn<Resource, Source, LabelWord>) {
+        auto table_write = [&source](Resource& pole, LabelWord& held) noexcept -> bool {
+            return pole_table_t<Resource>::write(source, pole, held);
+        };
+        ::fixy::session::detail::write_through<LabelWord>(table_write, resource, std::move(word), endpoint);
+    } else {
+        ::fixy::session::detail::write_through<LabelWord>(source, resource, std::move(word), endpoint);
+    }
+}
+
+// True when the arguments of a step are one context in which the table of
+// the pole reads a word.
+template <typename Resource, typename... Args>
+concept ReadsPoleWordWith = sizeof...(Args) == 1 && (PoleReadsWordIn<Resource, std::remove_cvref_t<Args>> && ...);
+
+// Reads the word of a step: through the member read_word of the pole table
+// when the source is a context in which that table reads a word, else
+// through the source as a transport.
+template <typename Resource, typename Source>
+[[nodiscard]] constexpr LabelWord
+read_word_through(Source& source, Resource& resource,
+                  watch::endpoint_id endpoint) noexcept(PoleReadsWordIn<Resource, Source>
+                                                        || read_is_nothrow<Source, Resource, LabelWord>()) {
+    if constexpr (PoleReadsWordIn<Resource, Source>) {
+        auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<LabelWord> {
+            return pole_table_t<Resource>::read_word(source, pole);
+        };
+        return ::fixy::session::detail::read_through<LabelWord>(table_read, resource, endpoint);
+    } else {
+        return ::fixy::session::detail::read_through<LabelWord>(source, resource, endpoint);
+    }
+}
+
+}  // namespace detail
+
+// The refusals of a step over a pole of a channel whose table does not move
+// the word or the token of the step.
+#define CRUCIBLE_POLE_WORD_WRITE_REFUSAL                                                                              \
+    "[Pole_Owns_Its_Transport] a step over a pole of a channel writes a label word through the write of the pole "    \
+    "table of its channel (fixy/session/Admission.h), in the context of the step, and this table writes no "          \
+    "fixy::session::LabelWord in that context.  The step needs a table that writes the word.  A write of the caller " \
+    "would move the words of one channel in two ways."
+#define CRUCIBLE_POLE_WORD_READ_REFUSAL                                                                              \
+    "[Pole_Owns_Its_Transport] a step over a pole of a channel reads a label word through the member read_word of "  \
+    "the pole table of its channel (fixy/session/Admission.h), in the context of the step, and this table reads no " \
+    "fixy::session::LabelWord in that context.  The step needs a table that reads the word.  A read of the caller "  \
+    "would move the words of one channel in two ways."
+#define CRUCIBLE_POLE_SELECT_REFUSAL                                                                               \
+    "[Pole_Owns_Its_Transport] a select over a pole of a channel writes its label word through the write of the "  \
+    "pole table of its channel (fixy/session/Admission.h), in the context of the step, and a write of the caller " \
+    "would move the words of one channel in two ways.  Call select<I>(ctx) on a pole whose table writes a "        \
+    "fixy::session::LabelWord, or select<I>(no_label) on a pole that states the Local network."
+#define CRUCIBLE_POLE_TOKEN_SEND_REFUSAL                                                                             \
+    "[Pole_Owns_Its_Transport] a token send over a pole of a channel writes the marker of the token through the "    \
+    "write of the pole table of its channel (fixy/session/Admission.h), in the context of the step, and this table " \
+    "writes no marker by move in that context.  The send needs a table that moves the marker.  A write of the "      \
+    "caller would move the values of one channel in two ways."
 
 // The result of a send with a stop test (HandleFactory::send): the
 // successor, and the value when the stop test reported before the
@@ -1078,7 +1196,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
                                   Transport transport, Handler handler) {
         auto& core = core_(handle);
         const LabelWord word =
-            detail::read_through<LabelWord>(transport, core.live_resource_(), core.session_().endpoint);
+            detail::read_word_through<Resource>(transport, core.live_resource_(), core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return dispatch_<PassesIndex, Offer<Branches...>, Resource, LoopCtx, Policy, PS>(
@@ -1534,14 +1652,16 @@ public:
         "the table admits.  A transport of the caller would move the values of one channel in two ways.");
 
     // Sends a bare Permission.  The token comes from the slots of the
-    // handle, so the caller gives no value.  No pole table moves a token, so
-    // a pole of a channel refuses the send of a token.
+    // handle, so the caller gives no value.  The source of the write is the
+    // transport of the caller, or for a pole of a channel the context of the
+    // step: then the write of the pole table moves the marker by move.  A
+    // table that writes no marker refuses the send of a token.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport>
-        requires SendsTokenThrough<T, R, Resource, Transport>
+        requires SendsTokenOn<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
-         Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
+         Transport transport) noexcept((ChannelPole<Resource> || detail::write_is_nothrow<Transport, Resource, T>())
                                        && std::is_nothrow_move_constructible_v<Resource>) {
         static_assert(PayloadTransfers<T>,
                       "fixy::session::diagnostic [Payload_Not_Owned]: the payload cannot move to another thread, or it "
@@ -1557,29 +1677,37 @@ public:
         const detail::step_origin origin = core.step_origin_();
         auto [resource, held_slots] = std::move(handle).release_parts_();
         auto [token, rest] = HoldFactory::take_slot<detail::token_tag_t<T>>(std::move(held_slots));
-        detail::write_through<T>(transport, resource, std::move(token), endpoint);
+        if constexpr (ChannelPole<Resource>) {
+            auto table_write = [&transport](Resource& pole, T&& marker) noexcept -> ::fixy::Option<T> {
+                return pole_table_t<Resource>::write(transport, pole, std::move(marker));
+            };
+            detail::write_through<T>(table_write, resource, std::move(token), endpoint);
+        } else {
+            detail::write_through<T>(transport, resource, std::move(token), endpoint);
+        }
         return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                          HoldFactory::as_set<Next>(std::move(rest)), origin);
     }
 
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Arg>
-        requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Token) && ChannelPole<Resource>
-    static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&) = delete(
-        "[Pole_Owns_Its_Transport] a token send over a pole of a channel writes a token, and the pole table of its "
-        "channel (fixy/session/Admission.h) moves no token.  The send needs a pole table that moves the token.  A "
-        "write of the caller would move the values of one channel in two ways.");
+        requires(!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Token)
+                 && ChannelPole<Resource> && (!PoleWritesByMoveIn<Resource, std::remove_cvref_t<Arg>, T>)
+    static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&,
+                     Arg&&) = delete(CRUCIBLE_POLE_TOKEN_SEND_REFUSAL);
 
     // Sends the label word of a keyed message.  The returned handle stands
-    // at the value step, or past the message when its payload is void.  No
-    // pole table moves a label word, so a pole of a channel refuses a keyed
-    // send.
+    // at the value step, or past the message when its payload is void.  The
+    // source of the write is the transport of the caller, or for a pole of a
+    // channel the context of the step, and then the write of the pole table
+    // moves the word.  A table that writes no word refuses a keyed send.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport>
-        requires SendsLabelWordThrough<T, R, Resource, Transport>
+        requires SendsLabelWordOn<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
-         Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
+         Transport transport) noexcept((ChannelPole<Resource>
+                                        || detail::write_is_nothrow<Transport, Resource, LabelWord>())
                                        && std::is_nothrow_move_constructible_v<Resource>) {
         static_assert(detail::handle_admits_send_v<PS, T>,
                       "fixy::session::diagnostic [PermissionImbalance]: the permission set does not hold what the "
@@ -1590,8 +1718,7 @@ public:
         // its rule.  A call in the body would make this step an immediate
         // function, and the compiler would print no reason.
         constexpr LabelWord step_word = detail::step_wire_word_of(^^Send<T, R>);
-        LabelWord word = step_word;
-        detail::write_through<LabelWord>(transport, core.live_resource_(), std::move(word), core.session_().endpoint);
+        detail::write_word_through<Resource>(transport, core.live_resource_(), step_word, core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return step_<keyed_landing_t<Send<T, R>>, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource),
@@ -1601,10 +1728,9 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Arg>
         requires is_keyed_step_v<Send<T, R>> && ChannelPole<Resource>
-    static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&) = delete(
-        "[Pole_Owns_Its_Transport] a keyed send over a pole of a channel writes a label word, and the pole table of "
-        "its channel (fixy/session/Admission.h) moves no label word.  The send needs a pole table that moves the "
-        "label word.  A write of the caller would move the words of one channel in two ways.");
+                  && (!PoleWritesIn<Resource, std::remove_cvref_t<Arg>, LabelWord>)
+    static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&,
+                     Arg&&) = delete(CRUCIBLE_POLE_WORD_WRITE_REFUSAL);
 
     // Receives a value.  The Record of foundation/core/Record.h holds the
     // value and the handle at the continuation, and a structured binding
@@ -1731,12 +1857,13 @@ public:
     // the value step, or past the message when its payload is void.  A
     // word other than the label word of this message ends the process with
     // Keyed_Label_Word_Mismatch: the peer sent a label that this position
-    // does not accept, as a word that names no branch of an Offer does.  No
-    // pole table moves a label word, so a pole of a channel refuses a keyed
-    // receive.
+    // does not accept, as a word that names no branch of an Offer does.  The
+    // source of the read is the transport of the caller, or for a pole of a
+    // channel the context of the step, and then the read of the pole table
+    // moves the word.  A table that reads no word refuses a keyed receive.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport>
-        requires ReceivesLabelWordThrough<T, R, Resource, Transport>
+        requires ReceivesLabelWordOn<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
                                              Transport transport) {
         static_assert(detail::handle_admits_recv_v<PS, T>,
@@ -1746,7 +1873,7 @@ public:
         // A constant variable, for the reason of the keyed send above.
         constexpr LabelWord step_word = detail::step_wire_word_of(^^Recv<T, R>);
         const LabelWord word =
-            detail::read_through<LabelWord>(transport, core.live_resource_(), core.session_().endpoint);
+            detail::read_word_through<Resource>(transport, core.live_resource_(), core.session_().endpoint);
         if (word != step_word) [[unlikely]] {
             detail::report_foreign_label_word(word, step_word, type_display_text_v<Recv<T, R>>);
         }
@@ -1817,11 +1944,9 @@ public:
 
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename... Args>
-        requires is_keyed_step_v<Recv<T, R>> && ChannelPole<Resource>
-    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Args&&...) = delete(
-        "[Pole_Owns_Its_Transport] a keyed receive over a pole of a channel reads a label word, and the pole table of "
-        "its channel (fixy/session/Admission.h) moves no label word.  The receive needs a pole table that moves the "
-        "label word.  A read of the caller would move the words of one channel in two ways.");
+        requires is_keyed_step_v<Recv<T, R>> && ChannelPole<Resource> && (!detail::ReadsPoleWordWith<Resource, Args...>)
+    static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&,
+                     Args&&...) = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     // Picks branch I and signals the choice to the peer through Transport,
     // a write of a LabelWord.  The Transport receives the wire word
@@ -1834,14 +1959,17 @@ public:
     // requires-clause so that an out-of-range index reports the named
     // diagnostic instead of a bare unsatisfied-constraint message.
     //
-    // No pole table moves a label word, so a select over a pole of a
-    // channel takes only no_label, and the choice puts no word on the wire.
+    // A select over a pole of a channel takes no_label on a Local carrier,
+    // and the choice puts no word on the wire.  It also takes the context
+    // of the step when the pole table writes a word, and then the write of
+    // the table moves the word.
     template <std::size_t I, typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
               typename PS, typename Transport>
-        requires SelectsThrough<Select<Branches...>, Resource, LoopCtx, Transport>
+        requires SelectsOn<Select<Branches...>, Resource, LoopCtx, Transport>
     [[nodiscard]] static constexpr auto
     select(SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
-           Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
+           Transport transport) noexcept((SelectsOnPole<Resource, Transport>
+                                          || detail::write_is_nothrow<Transport, Resource, LabelWord>())
                                          && std::is_nothrow_move_constructible_v<Resource>) {
         using Choice = Select<Branches...>;
         static_assert(I < Choice::branch_count, "fixy::session::diagnostic [Branch_Index_Out_Of_Range]: "
@@ -1853,8 +1981,8 @@ public:
         auto& core = core_(handle);
         // The word comes from the registry and not from branch_wire_word_v,
         // so a specialization of the public spelling never reaches the wire.
-        LabelWord word = detail::branch_wire_word_of<Choice, I>();
-        detail::write_through<LabelWord>(transport, core.live_resource_(), std::move(word), core.session_().endpoint);
+        detail::write_word_through<Resource>(transport, core.live_resource_(), detail::branch_wire_word_of<Choice, I>(),
+                                             core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return enter_<Choice, I, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource), std::move(slots),
@@ -1864,10 +1992,9 @@ public:
     template <std::size_t I, typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
               typename PS, typename Transport>
         requires ChannelPole<Resource> && (!std::is_same_v<Transport, no_label_t>)
-    static void select(SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport) = delete(
-        "[Pole_Owns_Its_Transport] a select over a pole of a channel puts no label on the wire, because the pole "
-        "table of its channel (fixy/session/Admission.h) moves no label word.  Call select<I>(no_label) on a pole that "
-        "states the Local network.  A select with a label needs a pole table that moves the label word.");
+                  && (!SelectsOnPole<Resource, Transport>)
+    static void select(SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&&,
+                       Transport) = delete(CRUCIBLE_POLE_SELECT_REFUSAL);
 
     // Enters branch I of a Select without telling the peer which branch was
     // picked.  The context holds the Test capability.
@@ -1898,11 +2025,13 @@ public:
     // or past the message when its payload is void.  A word that names no
     // branch ends the process with Word_Names_No_Branch: the peer has sent a
     // label this protocol does not define, so the two endpoints no longer
-    // agree.  A select over a pole of a channel puts no label on the wire, so
-    // a pole refuses a branch.
+    // agree.  The source of the read is the transport of the caller, or for a
+    // pole of a channel the context of the step, and then the read of the
+    // pole table moves the word.  A table that reads no word refuses a
+    // branch.
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires BranchesThrough<Resource, Transport>
+        requires BranchesOn<Resource, Transport>
     static constexpr auto branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                  Transport transport, Handler handler) {
         return branch_<false>(std::move(handle), std::move(transport), std::move(handler));
@@ -1910,17 +2039,15 @@ public:
 
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires ChannelPole<Resource>
-    static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport, Handler) = delete(
-        "[Pole_Owns_Its_Transport] a branch over a pole of a channel reads a label word, and the pole table of its "
-        "channel (fixy/session/Admission.h) moves no label word: a select over a pole puts no label on the wire.  The "
-        "branch needs a pole table that moves the label word.  A test picks a branch with pick_local<I>(ctx).");
+        requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>)
+    static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport,
+                       Handler) = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     // The step of branch, with the index of the branch given to the
     // handler first, as std::integral_constant<std::size_t, I>.
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires BranchesThrough<Resource, Transport>
+        requires BranchesOn<Resource, Transport>
     static constexpr auto branch_indexed(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                          Transport transport, Handler handler) {
         return branch_<true>(std::move(handle), std::move(transport), std::move(handler));
@@ -1928,12 +2055,9 @@ public:
 
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires ChannelPole<Resource>
-    static void
-    branch_indexed(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport, Handler) = delete(
-        "[Pole_Owns_Its_Transport] a branch over a pole of a channel reads a label word, and the pole table of its "
-        "channel (fixy/session/Admission.h) moves no label word: a select over a pole puts no label on the wire.  The "
-        "branch needs a pole table that moves the label word.  A test picks a branch with pick_local<I>(ctx).");
+        requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>)
+    static void branch_indexed(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport,
+                               Handler) = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     // Enters branch I of an Offer without receiving the peer's label.  The
     // context holds the Test capability.
@@ -2435,12 +2559,12 @@ public:
         "the slots, and the set of the handle would claim a token that it does not hold.");
 
     // Sends a bare Permission.  The token comes from the slots of the
-    // handle, so the caller gives no value.  No pole table moves a token, so
-    // a pole of a channel refuses the send of a token.
+    // handle, so the caller gives no value.  A pole of a channel takes the
+    // context of the step, when its table writes the marker by move.
     template <typename Transport>
-        requires SendsTokenThrough<T, R, Resource, Transport>
+        requires SendsTokenOn<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto
-    send(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, T>()
+    send(Transport transport) && noexcept((ChannelPole<Resource> || detail::write_is_nothrow<Transport, Resource, T>())
                                           && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::send(std::move(*this), std::move(transport));
     }
@@ -2461,11 +2585,9 @@ public:
     void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename Arg>
-        requires(!is_keyed) && (slot_form == SlotForm::Token) && ChannelPole<Resource>
-    void send(Arg&&) && = delete(
-        "[Pole_Owns_Its_Transport] a token send over a pole of a channel writes a token, and the pole table of its "
-        "channel (fixy/session/Admission.h) moves no token.  The send needs a pole table that moves the token.  A "
-        "write of the caller would move the values of one channel in two ways.");
+        requires(!is_keyed) && (slot_form == SlotForm::Token)
+                 && ChannelPole<Resource> && (!PoleWritesByMoveIn<Resource, std::remove_cvref_t<Arg>, T>)
+    void send(Arg&&) && = delete(CRUCIBLE_POLE_TOKEN_SEND_REFUSAL);
 
     template <typename U, typename Transport>
         requires(!is_keyed) && (slot_form == SlotForm::Token)
@@ -2477,22 +2599,20 @@ public:
     // Sends the label word of the message through Transport, a write of a
     // LabelWord.  The peer can hold an Offer with more labels, and
     // it enters the branch of this word.  The returned handle stands at the
-    // value step, or past the message when its payload is void.  No pole
-    // table moves a label word, so a pole of a channel refuses a keyed send.
+    // value step, or past the message when its payload is void.  A pole of
+    // a channel takes the context of the step, when its table writes the
+    // word.
     template <typename Transport>
-        requires SendsLabelWordThrough<T, R, Resource, Transport>
-    [[nodiscard]] constexpr auto
-    send(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
-                                          && std::is_nothrow_move_constructible_v<Resource>) {
+        requires SendsLabelWordOn<T, R, Resource, Transport>
+    [[nodiscard]] constexpr auto send(Transport transport) && noexcept(
+        (ChannelPole<Resource> || detail::write_is_nothrow<Transport, Resource, LabelWord>())
+        && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::send(std::move(*this), std::move(transport));
     }
 
     template <typename Arg>
-        requires is_keyed && ChannelPole<Resource>
-    void send(Arg&&) && = delete(
-        "[Pole_Owns_Its_Transport] a keyed send over a pole of a channel writes a label word, and the pole table of "
-        "its channel (fixy/session/Admission.h) moves no label word.  The send needs a pole table that moves the "
-        "label word.  A write of the caller would move the words of one channel in two ways.");
+        requires is_keyed && ChannelPole<Resource> && (!PoleWritesIn<Resource, std::remove_cvref_t<Arg>, LabelWord>)
+    void send(Arg&&) && = delete(CRUCIBLE_POLE_WORD_WRITE_REFUSAL);
 
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>) && (!WriteShape<Transport, Resource, LabelWord>)
@@ -2588,21 +2708,18 @@ public:
     // the message when its payload is void.  A word other than the label
     // word of this message ends the process with Keyed_Label_Word_Mismatch:
     // the peer sent a label that this position does not accept, as a word
-    // that names no branch of an Offer does.  No pole table moves a label
-    // word, so a pole of a channel refuses a keyed receive.
+    // that names no branch of an Offer does.  A pole of a channel takes the
+    // context of the step, when its table reads the word.
     template <typename Transport>
-        requires ReceivesLabelWordThrough<T, R, Resource, Transport>
+        requires ReceivesLabelWordOn<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return HandleFactory::recv(std::move(*this), std::move(transport));
     }
 
     template <typename Arg>
-        requires is_keyed && ChannelPole<Resource>
-    void recv(Arg&&) && = delete(
-        "[Pole_Owns_Its_Transport] a keyed receive over a pole of a channel reads a label word, and the pole table of "
-        "its channel (fixy/session/Admission.h) moves no label word.  The receive needs a pole table that moves the "
-        "label word.  A read of the caller would move the words of one channel in two ways.");
+        requires is_keyed && ChannelPole<Resource> && (!PoleReadsWordIn<Resource, std::remove_cvref_t<Arg>>)
+    void recv(Arg&&) && = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, LabelWord>)
@@ -2661,19 +2778,19 @@ public:
     // diagnostic instead of a bare unsatisfied-constraint message.
     // Transport still gates overload resolution.
     // A carrier with no peer passes no_label as the Transport, so the
-    // choice puts no word on a wire (Local choices, above).  No pole table
-    // moves a label word, so a select over a pole of a channel takes only
-    // no_label.
+    // choice puts no word on a wire (Local choices, above).  A pole of a
+    // channel takes no_label on a Local carrier, or the context of the step
+    // when its table writes the word.
     template <std::size_t I, typename Transport>
-        requires SelectsThrough<Select<Branches...>, Resource, LoopCtx, Transport>
-    [[nodiscard]] constexpr auto
-    select(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
-                                            && std::is_nothrow_move_constructible_v<Resource>) {
+        requires SelectsOn<Select<Branches...>, Resource, LoopCtx, Transport>
+    [[nodiscard]] constexpr auto select(Transport transport) && noexcept(
+        (SelectsOnPole<Resource, Transport> || detail::write_is_nothrow<Transport, Resource, LabelWord>())
+        && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::template select<I>(std::move(*this), std::move(transport));
     }
 
     template <std::size_t I, typename Transport>
-        requires(!WriteShape<Transport, Resource, LabelWord>)
+        requires(!WriteShape<Transport, Resource, LabelWord>) && (!SelectsOnPole<Resource, Transport>)
     void select(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // A write of a write shape that holds a linear value by value binds to
@@ -2700,10 +2817,7 @@ public:
     template <std::size_t I, typename Transport>
         requires WriteTransport<Transport, Resource, LabelWord> && ChannelPole<Resource>
                   && (!std::is_same_v<Transport, no_label_t>)
-    void select(Transport) && = delete(
-        "[Pole_Owns_Its_Transport] a select over a pole of a channel puts no label on the wire, because the pole "
-        "table of its channel (fixy/session/Admission.h) moves no label word.  Call select<I>(no_label) on a pole that "
-        "states the Local network.  A select with a label needs a pole table that moves the label word.");
+    void select(Transport) && = delete(CRUCIBLE_POLE_SELECT_REFUSAL);
 
     // Advances the local handle without telling the peer which branch
     // was picked.  The context holds the Test capability: a test that
@@ -2782,10 +2896,10 @@ public:
     // protocol does not define, so the two endpoints no longer agree
     // and no branch can be entered safely.
     //
-    // A select over a pole of a channel puts no label on the wire, so a
-    // pole refuses a branch.
+    // A pole of a channel takes the context of the step, when its table
+    // reads the word.
     template <typename Transport, typename Handler>
-        requires BranchesThrough<Resource, Transport>
+        requires BranchesOn<Resource, Transport>
     constexpr auto branch(Transport transport, Handler handler) && {
         return HandleFactory::branch(std::move(*this), std::move(transport), std::move(handler));
     }
@@ -2795,24 +2909,18 @@ public:
     // branches can enter at the same handle type, and the index tells them
     // apart.
     template <typename Transport, typename Handler>
-        requires BranchesThrough<Resource, Transport>
+        requires BranchesOn<Resource, Transport>
     constexpr auto branch_indexed(Transport transport, Handler handler) && {
         return HandleFactory::branch_indexed(std::move(*this), std::move(transport), std::move(handler));
     }
 
     template <typename Transport, typename Handler>
-        requires ChannelPole<Resource>
-    void branch(Transport, Handler) && = delete(
-        "[Pole_Owns_Its_Transport] a branch over a pole of a channel reads a label word, and the pole table of its "
-        "channel (fixy/session/Admission.h) moves no label word: a select over a pole puts no label on the wire.  The "
-        "branch needs a pole table that moves the label word.  A test picks a branch with pick_local<I>(ctx).");
+        requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>)
+    void branch(Transport, Handler) && = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     template <typename Transport, typename Handler>
-        requires ChannelPole<Resource>
-    void branch_indexed(Transport, Handler) && = delete(
-        "[Pole_Owns_Its_Transport] a branch over a pole of a channel reads a label word, and the pole table of its "
-        "channel (fixy/session/Admission.h) moves no label word: a select over a pole puts no label on the wire.  The "
-        "branch needs a pole table that moves the label word.  A test picks a branch with pick_local<I>(ctx).");
+        requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>)
+    void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, LabelWord>)

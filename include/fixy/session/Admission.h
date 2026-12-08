@@ -1142,6 +1142,17 @@ concept PoleWritesIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::
                            { pole_table_t<Pole>::write(ctx, pole, value) } noexcept -> std::same_as<bool>;
                        };
 
+// The table of the pole writes a linear value of type T in the context Ctx,
+// such as the marker of a token: the write takes the value by move, and it
+// gives the value back while the pole has no room.
+template <typename Pole, typename Ctx, typename T>
+concept PoleWritesByMoveIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsExecCtx<Ctx>
+                          && requires(Ctx const& ctx, Pole& pole, T&& value) {
+                                 {
+                                     pole_table_t<Pole>::write(ctx, pole, static_cast<T&&>(value))
+                                 } noexcept -> std::same_as<::foundation::core::Option<T>>;
+                             };
+
 // The table of the pole reads a value of type T in the context Ctx.  The
 // receive of a pole takes the context where a receive of another Resource
 // takes its transport, so the context passes the gates of a body
@@ -1155,6 +1166,18 @@ concept PoleReadsIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::e
                               pole_table_t<Pole>::read(ctx, pole)
                           } noexcept -> std::same_as<::foundation::core::Option<T>>;
                       };
+
+// The table of the pole reads a label word in the context Ctx.  A read takes
+// no value, so it cannot overload on the type that it gives, and the read of
+// a word is the member read_word.  The write of a word is an overload of
+// write that takes a LabelWord (PoleWritesIn with T = LabelWord).
+template <typename Pole, typename Ctx>
+concept PoleReadsWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsExecCtx<Ctx>
+                       && ::foundation::core::FrameGates<Ctx> && requires(Ctx const& ctx, Pole& pole) {
+                              {
+                                  pole_table_t<Pole>::read_word(ctx, pole)
+                              } noexcept -> std::same_as<::foundation::core::Option<LabelWord>>;
+                          };
 
 // The whole gate of SessionMintDoor::open_pole: a pole of a channel held by
 // value, which a table knows, two protocols of the table whose sides agree,
