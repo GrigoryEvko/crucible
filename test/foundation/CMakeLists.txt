@@ -5197,6 +5197,14 @@ foundation_test(test_core_enum_match)
 foundation_neg_compile_test(neg_core_match_enum_missing_enumerator
   "static assertion failed: match_enum: no arm names the enumerator"
   "the enumerator seq_cst of Strength")
+# An arm of a closed enumeration names no value with no enumerator, and the
+# arms of an open enumeration name no such value two times.
+foundation_neg_compile_test(neg_core_match_enum_closed_value_without_enumerator
+  "static assertion failed: match_enum: an arm of a closed enumeration names a value that no enumerator names"
+  "so the arm never runs for it")
+foundation_neg_compile_test(neg_core_match_enum_open_value_twice
+  "static assertion failed: match_enum: the arms name one value with no enumerator two times"
+  "so only the first of them runs for it")
 foundation_neg_compile_test(neg_core_match_enum_named_twice
   "static assertion failed: match_enum: the arms name one value two times"
   "the enumerator acquire of Strength")

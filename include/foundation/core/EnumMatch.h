@@ -15,7 +15,9 @@
 //
 // Each arm names its enumerators as template arguments, and the build
 // refuses a match that leaves an enumerator of a closed enumeration with no
-// arm, or that names one value two times.  So a new enumerator breaks each
+// arm, or that names one value two times.  It also refuses an arm of a
+// closed enumeration that names a value with no enumerator, because no door
+// gives such a value.  An arm of an open enumeration can name such a value.  So a new enumerator breaks each
 // match over its enumeration, until an arm or a stated set takes it.  A set
 // is a list, and no default: a new enumerator is in no set.  The message of
 // a refusal names the enumerator.
@@ -348,6 +350,60 @@ template <class E, class... Arms>
     return coverage;
 }
 
+// The values that the arms name with no enumerator of E: whether there is
+// one, and whether one of them comes two times.  coverage_ counts such a
+// value in the slot past the enumerators, which it does not read, so this
+// pass reads them.  A value of a closed enumeration that names no enumerator
+// is no value of a door of the base, so its arm never runs for it.  A value
+// of an open enumeration that two arms name runs only the first of them.
+struct ForeignValues final {
+    bool has_value = false;
+    bool has_value_twice = false;
+};
+
+// The count of the values that an arm names, and zero for the arm otherwise.
+template <class Arm>
+[[nodiscard]] consteval std::size_t arm_value_count_() {
+    if constexpr (arm_traits_<Arm>::is_other) {
+        return 0;
+    } else {
+        return arm_named_<Arm>::count;
+    }
+}
+
+// Puts each value of the arm that names no enumerator of E at the cursor.
+template <class E, class Arm, std::size_t Count>
+consteval void put_foreign_values_(std::underlying_type_t<E> (&values)[Count], std::size_t& at) {
+    if constexpr (!arm_traits_<Arm>::is_other) {
+        for (E const value : arm_named_<Arm>::values.items) {
+            auto const raw = static_cast<std::underlying_type_t<E>>(value);
+            if (enumerator_position_<E>(raw) == enumerator_set<E>.count) values[at++] = raw;
+        }
+    }
+}
+
+// The values with no enumerator of the arms.  Quadratic in such values, and
+// linear in the named values times the logarithm of the enumerators, at
+// compile time only.
+template <class E, class... Arms>
+[[nodiscard]] consteval ForeignValues foreign_values_() {
+    constexpr std::size_t total = (arm_value_count_<Arms>() + ... + 0);
+    if constexpr (total == 0) {
+        return ForeignValues{};
+    } else {
+        std::underlying_type_t<E> values[total] = {};
+        std::size_t count = 0;
+        (put_foreign_values_<E, Arms>(values, count), ...);
+        ForeignValues found{.has_value = count != 0, .has_value_twice = false};
+        for (std::size_t first = 0; first < count; ++first) {
+            for (std::size_t second = first + 1; second < count; ++second) {
+                found.has_value_twice = found.has_value_twice || values[first] == values[second];
+            }
+        }
+        return found;
+    }
+}
+
 // The text of a refusal of the build, which a static_assert prints.
 struct MatchMessage final {
     char text[256] = {};
@@ -473,7 +529,16 @@ template <class Result, class E, class... Arms>
 template <class E, class... Arms>
 [[nodiscard]] consteval bool check_match_() {
     constexpr Coverage coverage = coverage_<E, Arms...>();
-    if constexpr (ClosedEnumeration<E> && coverage.others != 0) {
+    constexpr ForeignValues foreign = foreign_values_<E, Arms...>();
+    if constexpr (ClosedEnumeration<E> && foreign.has_value) {
+        static_assert(false, "match_enum: an arm of a closed enumeration names a value that no enumerator names, and "
+                             "no door of the base gives such a value, so the arm never runs for it");
+        return false;
+    } else if constexpr (foreign.has_value_twice) {
+        static_assert(false, "match_enum: the arms name one value with no enumerator two times, so only the first "
+                             "of them runs for it");
+        return false;
+    } else if constexpr (ClosedEnumeration<E> && coverage.others != 0) {
         static_assert(false, "match_enum: a closed enumeration takes no arm otherwise: name each enumerator in an arm");
         return false;
     } else if constexpr (OpenEnumeration<E> && coverage.others != 1) {
