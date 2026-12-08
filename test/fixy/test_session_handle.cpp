@@ -479,15 +479,15 @@ static_assert(!s::DetachReason<int>);
     // select<I> tells the peer which branch was taken; select_local<I>
     // deliberately does not, and the two names are what keep that
     // difference visible at the call site.
-    std::size_t signalled = 99;
-    auto chosen = std::move(handle).select<1>([&signalled](ValueWire&, std::size_t label) noexcept {
+    s::LabelWord signalled{99};
+    auto chosen = std::move(handle).select<1>([&signalled](ValueWire&, s::LabelWord label) noexcept {
         signalled = label;
         return true;
     });
     static_assert(std::is_same_v<typename decltype(chosen)::protocol, s::Send<Stop, s::End>>);
     auto at_end = std::move(chosen).send(Stop{}, [](ValueWire&, Stop&) noexcept { return true; });
     (void)std::move(at_end).close();
-    if (signalled != 1) {
+    if (signalled != s::LabelWord{1}) {
         std::fprintf(stderr, "select did not signal the branch index\n");
         return 1;
     }
@@ -501,7 +501,7 @@ static_assert(!s::DetachReason<int>);
 
     // The handler runs once, for the branch the peer's label names.
     const int taken = std::move(handle).branch(
-        [](ValueWire&) noexcept { return ::fixy::some(std::size_t{0}); },
+        [](ValueWire&) noexcept { return ::fixy::some(s::LabelWord{0}); },
         [](auto branch_handle) {
             using B = typename decltype(branch_handle)::protocol;
             using Message = typename decltype(branch_handle)::message_type;
@@ -555,10 +555,11 @@ static_assert(s::branch_wire_word_v<KeyedSelect, 0> == s::branch_wire_word_v<Key
               "a label keeps its word in another position");
 static_assert(s::branch_of_wire_word<KeyedOfferSwapped>(s::branch_wire_word_v<KeyedSelect, 0>) == 1);
 static_assert(s::branch_of_wire_word<KeyedOfferSwapped>(s::branch_wire_word_v<KeyedSelect, 1>) == 0);
-static_assert(s::branch_of_wire_word<KeyedOfferSwapped>(0) == s::no_branch
-                  && s::branch_of_wire_word<KeyedOfferSwapped>(1) == s::no_branch,
+static_assert(s::branch_of_wire_word<KeyedOfferSwapped>(s::LabelWord{0}) == s::no_branch
+                  && s::branch_of_wire_word<KeyedOfferSwapped>(s::LabelWord{1}) == s::no_branch,
               "a position is no word of a keyed choice");
-static_assert(s::branch_wire_word_v<PlainOffer, 1> == 1 && s::branch_of_wire_word<PlainOffer>(1) == 1);
+static_assert(s::branch_wire_word_v<PlainOffer, 1> == s::LabelWord{1}
+              && s::branch_of_wire_word<PlainOffer>(s::LabelWord{1}) == 1);
 static_assert(s::branch_of_wire_word<PlainOffer>(s::branch_wire_word_v<KeyedSelect, 0>) == s::no_branch,
               "a label word is no position");
 
@@ -572,9 +573,9 @@ struct WordQueue : ::foundation::Pinned<WordQueue> {
     std::size_t tail = 0;
 };
 
-constexpr auto push_word = [](WordQueue& queue, std::size_t word) noexcept {
+constexpr auto push_word = [](WordQueue& queue, s::LabelWord word) noexcept {
     if (queue.tail == queue.words.size()) return false;
-    queue.words[queue.tail++] = word;
+    queue.words[queue.tail++] = std::to_underlying(word);
     return true;
 };
 constexpr auto push_int = [](WordQueue& queue, int& value) noexcept {
@@ -582,9 +583,9 @@ constexpr auto push_int = [](WordQueue& queue, int& value) noexcept {
     queue.words[queue.tail++] = static_cast<std::uint64_t>(value);
     return true;
 };
-constexpr auto pop_word = [](WordQueue& queue) noexcept -> ::fixy::Option<std::size_t> {
+constexpr auto pop_word = [](WordQueue& queue) noexcept -> ::fixy::Option<s::LabelWord> {
     if (queue.head == queue.tail) return ::fixy::none;
-    return ::fixy::some(static_cast<std::size_t>(queue.words[queue.head++]));
+    return ::fixy::some(s::LabelWord{queue.words[queue.head++]});
 };
 constexpr auto pop_int = [](WordQueue& queue) noexcept -> ::fixy::Option<int> {
     if (queue.head == queue.tail) return ::fixy::none;
@@ -777,8 +778,8 @@ using PinnedLoop = s::VendorPinned<::fixy::session::VendorBackend::NV, s::Loop<P
     static_assert(std::is_same_v<typename decltype(head)::protocol, PinnedLoopBody>);
     static_assert(std::is_same_v<typename decltype(head)::loop_ctx, s::Loop<PinnedLoopBody>>);
     std::size_t labels = 0;
-    const auto push_label = [&labels](ValueWire&, std::size_t label) noexcept {
-        labels += label + 1;
+    const auto push_label = [&labels](ValueWire&, s::LabelWord label) noexcept {
+        labels += std::to_underlying(label) + 1;
         return true;
     };
     for (int round = 0; round < 3; ++round) {

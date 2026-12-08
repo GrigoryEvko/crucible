@@ -205,8 +205,8 @@ void walk(H handle, Endpoint& self);
 // each position.
 struct WordWriter {
     Endpoint* self = nullptr;
-    bool operator()(Wire&, std::size_t word) const noexcept {
-        self->send(word);
+    bool operator()(Wire&, ::fixy::session::LabelWord word) const noexcept {
+        self->send(std::to_underlying(word));
         return true;
     }
 };
@@ -222,8 +222,8 @@ struct ValueWriter {
 
 struct WordReader {
     std::uint64_t word = 0;
-    ::fixy::Option<std::size_t> operator()(Wire&) const noexcept {
-        return ::fixy::some(static_cast<std::size_t>(word));
+    ::fixy::Option<::fixy::session::LabelWord> operator()(Wire&) const noexcept {
+        return ::fixy::some(::fixy::session::LabelWord{word});
     }
 };
 

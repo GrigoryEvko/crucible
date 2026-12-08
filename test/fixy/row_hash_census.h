@@ -2010,7 +2010,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::RecoveryPathHash, kPayload},
     {^^::fixy::session::StateHash, kPayload},
     {^^::fixy::session::InnerPermSetHash, kPayload},
-    {^^::fixy::session::LabelWord, kPayload},
     {^^::fixy::session::StepKind,
      "the kind of the step of a session event: an incomplete class that an Id names, and never a value"},
     {^^::fixy::session::CipherEventOrderTag,

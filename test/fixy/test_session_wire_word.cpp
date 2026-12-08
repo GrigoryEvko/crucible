@@ -46,15 +46,15 @@ using KeyedHello = ::fixy::session::Send<::fixy::session::Labelled<Hello, int>, 
 using KeyedPick =
     ::fixy::session::Select<::fixy::session::Send<::fixy::session::Labelled<Hello, void>, ::fixy::session::End>,
                             ::fixy::session::Send<::fixy::session::Labelled<Bye, void>, ::fixy::session::End>>;
-inline constexpr std::uint64_t forged_word = 7;
+inline constexpr ::fixy::session::LabelWord forged_word{7};
 }  // namespace wire_word_probe
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test forges the wire word of a keyed step and of a branch of a keyed choice")
 namespace fixy::session {
 template <>
-inline constexpr std::uint64_t step_wire_word_v<wire_word_probe::KeyedHello> = wire_word_probe::forged_word;
+inline constexpr LabelWord step_wire_word_v<wire_word_probe::KeyedHello> = wire_word_probe::forged_word;
 template <>
-inline constexpr std::uint64_t branch_wire_word_v<wire_word_probe::KeyedPick, 0> = wire_word_probe::forged_word;
+inline constexpr LabelWord branch_wire_word_v<wire_word_probe::KeyedPick, 0> = wire_word_probe::forged_word;
 }  // namespace fixy::session
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -87,8 +87,8 @@ using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
     const BgCtx ctx{::foundation::effects::testing::bg()};
     std::uint64_t written = 0;
     auto head = s::mint_session<KeyedHello>(ctx, WordWire{&written});
-    auto at_value = std::move(head).send([](WordWire& wire, std::size_t& word) noexcept {
-        *wire.written = word;
+    auto at_value = std::move(head).send([](WordWire& wire, s::LabelWord& word) noexcept {
+        *wire.written = std::to_underlying(word);
         return true;
     });
     auto at_end = std::move(at_value).send(1, [](WordWire&, int&) noexcept { return true; });
@@ -101,15 +101,16 @@ using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
     const BgCtx ctx{::foundation::effects::testing::bg()};
     std::uint64_t written = 0;
     auto head = s::mint_session<KeyedPick>(ctx, WordWire{&written});
-    auto at_end = std::move(head).select<0>([](WordWire& wire, std::size_t& word) noexcept {
-        *wire.written = word;
+    auto at_end = std::move(head).select<0>([](WordWire& wire, s::LabelWord& word) noexcept {
+        *wire.written = std::to_underlying(word);
         return true;
     });
     static_cast<void>(std::move(at_end).close());
     return written;
 }
 
-inline constexpr std::array<std::uint64_t, 2> own_words{s::branch_wire_word_v<Menu, 0>, s::branch_wire_word_v<Menu, 1>};
+inline constexpr std::array<std::uint64_t, 2> own_words{std::to_underlying(s::branch_wire_word_v<Menu, 0>),
+                                                        std::to_underlying(s::branch_wire_word_v<Menu, 1>)};
 
 static_assert(own_words[0] == tr::label_word_of(^^s::Labelled<Hello, void>));
 static_assert(own_words[0] == (::foundation::reflect::stable_type_id(^^s::Labelled<Hello, void>) | tr::label_word_bit),
@@ -142,7 +143,8 @@ int main() {
         return 1;
     }
     const std::uint64_t sent = word_the_handle_sends();
-    if (sent != tr::label_word_of(^^s::Labelled<Hello, void>) || sent == wire_word_probe::forged_word) {
+    if (sent != tr::label_word_of(^^s::Labelled<Hello, void>)
+        || sent == std::to_underlying(wire_word_probe::forged_word)) {
         std::fprintf(stderr,
                      "test_session_wire_word: the handle sent %016llx, and a specialization of step_wire_word_v "
                      "reached the wire\n",
@@ -150,7 +152,8 @@ int main() {
         return 1;
     }
     const std::uint64_t picked = word_the_select_sends();
-    if (picked != tr::label_word_of(^^s::Labelled<Hello, void>) || picked == wire_word_probe::forged_word) {
+    if (picked != tr::label_word_of(^^s::Labelled<Hello, void>)
+        || picked == std::to_underlying(wire_word_probe::forged_word)) {
         std::fprintf(stderr,
                      "test_session_wire_word: the select sent %016llx, and a specialization of branch_wire_word_v "
                      "reached the wire\n",

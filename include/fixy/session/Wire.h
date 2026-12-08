@@ -9,6 +9,7 @@
 // choice.  A branch that is no label has no word.
 
 #include <fixy/session/Fold.h>
+#include <fixy/session/LabelWord.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -35,7 +36,7 @@ namespace fixy::session::transition {
 // label has no word, and `is_wired` is false for it.
 struct wire_word {
     bool is_wired = false;
-    std::uint64_t value = 0;
+    LabelWord value{};
 };
 
 // The word of branch `index` of the choice at the head of `choice`: the
@@ -47,8 +48,8 @@ struct wire_word {
     if (!view.is_registered || view.entry.kind != shape_kind::choice || index >= view.branches.size()) return {};
     const branch_head head = detail::head_of_branch(registry, view.branches[index]);
     if (!head.is_label) return {};
-    if (is_keyed_choice(registry, view)) return {true, head.label_word};
-    return {true, static_cast<std::uint64_t>(index)};
+    if (is_keyed_choice(registry, view)) return {true, LabelWord{head.label_word}};
+    return {true, LabelWord{static_cast<std::uint64_t>(index)}};
 }
 
 // True when the choice at the head of `choice` is a keyed choice.
@@ -66,7 +67,7 @@ struct wire_word {
 [[nodiscard]] consteval wire_word wire_word_of_step(std::meta::info registry, std::meta::info step) {
     const std::meta::info key = detail::step_label_key(registry, decompose(registry, step));
     if (key == std::meta::info{}) return {};
-    return {true, label_word_of(key)};
+    return {true, LabelWord{label_word_of(key)}};
 }
 
 }  // namespace fixy::session::transition

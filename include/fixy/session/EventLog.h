@@ -93,6 +93,7 @@
 
 #include <fixy/Mutation.h>
 #include <fixy/session/CrashCause.h>
+#include <fixy/session/LabelWord.h>
 #include <fixy/session/StepId.h>
 
 #include <foundation/ByteSeal.h>
@@ -170,13 +171,9 @@ struct InnerPermSetHash {
     std::uint64_t value = 0;
     constexpr auto operator<=>(const InnerPermSetHash&) const noexcept = default;
 };
-// The label word of the branch that a Select or an Offer of a keyed
-// choice took (fixy/session/Wire.h).  Zero in a positional
-// choice, and for a branch that is no label.
-struct LabelWord {
-    std::uint64_t value = 0;
-    constexpr auto operator<=>(const LabelWord&) const noexcept = default;
-};
+// The label word of the branch that a Select or an Offer of a keyed choice
+// took is a LabelWord of fixy/session/LabelWord.h.  It is zero in a
+// positional choice, and for a branch that is no label.
 // The step of an event is StepId of fixy/session/StepId.h.
 
 // ── The control vocabulary ──────────────────────────────────────────
@@ -405,12 +402,13 @@ public:
                                                        DeliveryFate fate = DeliveryFate::Delivered,
                                                        LabelWord label = {}) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<DeliveryFate>(static_cast<std::uint8_t>(fate)));
-        return SessionEvent{SessionOp::Select, self, peer, label.value, 0, branch, static_cast<std::uint8_t>(fate)};
+        return SessionEvent{
+            SessionOp::Select, self, peer, std::to_underlying(label), 0, branch, static_cast<std::uint8_t>(fate)};
     }
 
     [[nodiscard]] static constexpr SessionEvent offer(RoleTagId self, RoleTagId peer, std::uint8_t branch,
                                                       LabelWord label = {}) noexcept {
-        return SessionEvent{SessionOp::Offer, peer, self, label.value, 0, branch};
+        return SessionEvent{SessionOp::Offer, peer, self, std::to_underlying(label), 0, branch};
     }
 
     [[nodiscard]] static constexpr SessionEvent close(RoleTagId self, RoleTagId peer) noexcept {

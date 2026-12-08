@@ -247,8 +247,8 @@ struct Port {
 
 // A crash-watched send tries its write: the queue has no bound, so each
 // try takes the value.
-constexpr auto push_label = [](Port& port, std::size_t label) noexcept {
-    port.out->slots.push_back(label);
+constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+    port.out->slots.push_back(std::to_underlying(label));
     return true;
 };
 constexpr auto push_text = [](Port& port, Text& text) noexcept {
@@ -272,11 +272,11 @@ constexpr auto read_text = [](Port& port) noexcept -> ::fixy::Option<Text> {
     port.in->slots.pop_front();
     return ::fixy::some(Text{"abc"});
 };
-constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
     if (port.in->slots.empty()) return ::fixy::none;
     const std::uint64_t slot = port.in->slots.front();
     port.in->slots.pop_front();
-    return ::fixy::some(static_cast<std::size_t>(slot));
+    return ::fixy::some(s::LabelWord{slot});
 };
 
 // The cell of a pair watches its first role for its second role.
@@ -516,10 +516,10 @@ int run_stream_across_threads() {
             for (;;) {
                 StreamQHandle current = q.take().expect("each turn starts with a handle");
                 ::fixy::Option<StreamQHandle> next_turn = std::move(current).branch(
-                    [](WirePort& port) noexcept -> ::fixy::Option<std::size_t> {
+                    [](WirePort& port) noexcept -> ::fixy::Option<s::LabelWord> {
                         const auto word = port.in->pop();
                         if (!word) return ::fixy::none;
-                        return ::fixy::some(static_cast<std::size_t>(*word));
+                        return ::fixy::some(s::LabelWord{*word});
                     },
                     [&](auto branch) -> ::fixy::Option<StreamQHandle> {
                         using Head = typename decltype(branch)::protocol;
@@ -551,8 +551,8 @@ int run_stream_across_threads() {
         auto p = s::mint_crash_session<StreamP, P, Q>(bg_ctx(), WirePort{&to_p, &to_q}, cell_q,
                                                       s::mint_crash_writer(cell_p));
         for (int message = 0; message < kStreamMessages; ++message) {
-            auto chosen = std::move(p).select<0>([](WirePort& port, std::size_t label) noexcept {
-                port.out->push(label);
+            auto chosen = std::move(p).select<0>([](WirePort& port, s::LabelWord label) noexcept {
+                port.out->push(std::to_underlying(label));
                 return true;
             });
             auto [next, undelivered] = std::move(chosen).send(message, [](WirePort& port, int& value) noexcept {

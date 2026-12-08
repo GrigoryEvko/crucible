@@ -22,7 +22,7 @@ namespace {
 struct Hidden {};
 }  // namespace
 struct Wire {
-    std::size_t word = 0;
+    ::fixy::session::LabelWord word{};
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };
 using SendsHidden = ::fixy::session::Send<::fixy::session::PeerMsg<Q, Hidden, void>, ::fixy::session::End>;
@@ -32,7 +32,7 @@ int main() {
     using namespace neg_sess_keyed_send_label_without_identity_types;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = ::fixy::session::mint_session<SendsHidden>(ctx, Wire{});
-    auto done = std::move(head).send([](Wire& wire, std::size_t word) noexcept {
+    auto done = std::move(head).send([](Wire& wire, ::fixy::session::LabelWord word) noexcept {
         wire.word = word;
         return true;
     });

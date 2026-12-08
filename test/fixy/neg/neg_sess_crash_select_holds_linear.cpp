@@ -51,10 +51,11 @@ int main() {
     auto handle =
         s::mint_crash_session<Proto, Alice, Bob, s::ReliableSet<Bob>>(ctx, Wire{}, cell, s::mint_crash_writer(own));
     End end{7};
-    auto picked = std::move(handle).select<1>([held = std::move(end)](Wire& wire, std::size_t& word) noexcept {
-        wire.last_word = word + static_cast<std::size_t>(held.handle);
-        return true;
-    });
+    auto picked =
+        std::move(handle).select<1>([held = std::move(end)](Wire& wire, ::fixy::session::LabelWord& word) noexcept {
+            wire.last_word = std::to_underlying(word) + static_cast<std::size_t>(held.handle);
+            return true;
+        });
     (void)std::move(picked).close();
     return 0;
 }

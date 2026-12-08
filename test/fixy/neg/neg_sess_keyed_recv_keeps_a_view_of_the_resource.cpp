@@ -35,10 +35,10 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = s::mint_session<Proto>(ctx, Wire{});
     ::fixy::Option<::fixy::View<int const, 4>> kept{};
-    auto at_value = std::move(head).recv([&kept](Wire& wire) noexcept -> ::fixy::Option<std::size_t> {
+    auto at_value = std::move(head).recv([&kept](Wire& wire) noexcept -> ::fixy::Option<::fixy::session::LabelWord> {
         Wire const& lent = wire;
         kept = ::fixy::some(lent.words.view());
-        return ::fixy::some(std::size_t{0});
+        return ::fixy::some(::fixy::session::LabelWord{0});
     });
     std::move(at_value).detach(s::detach_reason::TestInstrumentation{});
     return kept.is_some() ? 1 : 0;

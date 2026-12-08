@@ -27,8 +27,9 @@ using Menu =
 
 namespace {
 
-inline constexpr std::array<std::uint64_t, 2> peer_words{s::branch_wire_word_v<wire_word_probe::Menu, 0>,
-                                                         s::branch_wire_word_v<wire_word_probe::Menu, 1>};
+inline constexpr std::array<std::uint64_t, 2> peer_words{
+    std::to_underlying(s::branch_wire_word_v<wire_word_probe::Menu, 0>),
+    std::to_underlying(s::branch_wire_word_v<wire_word_probe::Menu, 1>)};
 
 static_assert(s::is_well_formed_v<wire_word_probe::Menu>);
 

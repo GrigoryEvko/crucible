@@ -189,7 +189,7 @@ using FromPOrCrash = s::Offer<s::Recv<int, s::End>, s::Recv<s::Crash<P>, s::End>
 void r_sends_seven(Mailbox& to_q) noexcept {
     Mailbox to_r;
     Port r_port{&to_r, &to_q};
-    static_cast<void>(push_label(r_port, 0));
+    static_cast<void>(push_label(r_port, s::LabelWord{0}));
     int seven = 7;
     static_cast<void>(push_int(r_port, seven));
 }

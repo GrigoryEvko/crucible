@@ -147,7 +147,9 @@ void p_sends(CellOfP& cell_p, const CellOfQ& cell_q, Mailbox& in, Mailbox& out, 
     box.push(word);
     return true;
 }
-inline constexpr auto push_label = [](Port& port, std::size_t label) noexcept { return push_word(*port.out, label); };
+inline constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+    return push_word(*port.out, std::to_underlying(label));
+};
 inline constexpr auto push_int = [](Port& port, int& value) noexcept {
     return push_word(*port.out, static_cast<std::uint64_t>(value));
 };
@@ -180,12 +182,10 @@ inline constexpr auto read_token = [](Port& port) noexcept -> ::fixy::Option<Tok
     static_cast<void>(std::move(rest).into_permissions());
     return ::fixy::some(std::move(message));
 };
-inline constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+inline constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
     return port.in->take_first().match(
-        [](std::uint64_t const slot) noexcept {
-            return ::fixy::Option<std::size_t>::some(static_cast<std::size_t>(slot));
-        },
-        []() noexcept { return ::fixy::Option<std::size_t>{::fixy::none}; });
+        [](std::uint64_t const slot) noexcept { return ::fixy::Option<s::LabelWord>::some(s::LabelWord{slot}); },
+        []() noexcept { return ::fixy::Option<s::LabelWord>{::fixy::none}; });
 };
 
 // Runs the endpoint of a loop of one message and one crash branch to its

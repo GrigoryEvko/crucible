@@ -47,7 +47,7 @@ int main() {
         static_cast<void>(std::move(rest).into_permissions());
         return ::fixy::some(std::move(message));
     });
-    auto chosen = std::move(reply).template select<0>([](Wire&, std::size_t) noexcept { return true; });
+    auto chosen = std::move(reply).template select<0>([](Wire&, ::fixy::session::LabelWord) noexcept { return true; });
     auto sent = std::move(chosen).send(std::move(value), [](Wire&, Token&&, s::watch::wait_scope&) noexcept {});
     (void)std::move(sent.next).close();
     return 0;

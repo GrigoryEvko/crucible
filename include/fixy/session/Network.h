@@ -221,7 +221,7 @@ consteval std::uint64_t receive_word(std::meta::info from, std::meta::info label
         ::fixy::session::detail::protocol_registry,
         std::meta::substitute(^^::fixy::session::Recv, {message, ^^::fixy::session::End}));
     if (!word.is_wired) bag_walk_meets_an_unknown_node();
-    return word.value;
+    return std::to_underlying(word.value);
 }
 
 // Puts the transmissions of the run of `protocol` on the hops of `result`.

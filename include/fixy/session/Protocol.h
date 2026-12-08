@@ -783,7 +783,7 @@ namespace detail {
 // The label word that a keyed step sends or expects.  The handle reads
 // this function and not step_wire_word_v, so a specialization of the
 // public spelling changes only what its author reads, never the wire.
-[[nodiscard]] consteval std::uint64_t step_wire_word_of(std::meta::info step) {
+[[nodiscard]] consteval LabelWord step_wire_word_of(std::meta::info step) {
     return ::fixy::session::transition::wire_word_of_step(protocol_registry, step).value;
 }
 
@@ -791,7 +791,7 @@ namespace detail {
 
 template <typename P>
     requires is_keyed_step_v<P>
-inline constexpr std::uint64_t step_wire_word_v = detail::step_wire_word_of(^^P);
+inline constexpr LabelWord step_wire_word_v = detail::step_wire_word_of(^^P);
 
 // A protocol head is a position a handle can occupy.  Loop is the one
 // non-head: the factory unrolls it and positions the handle at the body.

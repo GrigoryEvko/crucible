@@ -400,22 +400,21 @@ using token_tag_t = [:std::meta::dealias(std::meta::template_arguments_of(std::m
 // label word of its message.  The peer sent a label that this position does
 // not accept, so the two endpoints do not agree on the protocol.
 [[noreturn, gnu::cold, gnu::noinline]] inline void
-report_foreign_label_word(std::uint64_t word, std::uint64_t expected, ::foundation::core::TextView protocol) noexcept {
+report_foreign_label_word(LabelWord word, LabelWord expected, ::foundation::core::TextView protocol) noexcept {
     ::foundation::core::fatal("fixy::session: diagnostic [Keyed_Label_Word_Mismatch]: a keyed reception read the "
                               "word {}, and its message has the label word {}.  The peer sent a label that this "
                               "position does not accept, so the two endpoints do not agree on the protocol {}.",
-                              word, expected, protocol);
+                              std::to_underlying(word), std::to_underlying(expected), protocol);
 }
 
 // The refusal of an Offer whose read gave a word that names none of its
 // branches.  The peer sent a label that this protocol does not define.
 [[noreturn, gnu::cold, gnu::noinline]] inline void
-report_word_names_no_branch(std::uint64_t word, std::size_t branch_count,
-                            ::foundation::core::TextView protocol) noexcept {
+report_word_names_no_branch(LabelWord word, std::size_t branch_count, ::foundation::core::TextView protocol) noexcept {
     ::foundation::core::fatal("fixy::session: diagnostic [Word_Names_No_Branch]: an Offer read the word {}, which "
                               "names none of its {} branches.  The peer sent a label that this protocol does not "
                               "define, so the two endpoints do not agree on the protocol {}.",
-                              word, branch_count, protocol);
+                              std::to_underlying(word), branch_count, protocol);
 }
 
 }  // namespace detail
@@ -809,7 +808,7 @@ constexpr void cancel_resource(std::remove_reference_t<Resource>& resource) noex
 // nothing.
 struct no_label_t {
     template <typename Resource>
-    constexpr bool operator()(Resource&, std::size_t&) const noexcept {
+    constexpr bool operator()(Resource&, LabelWord&) const noexcept {
         return true;
     }
 };
@@ -918,7 +917,7 @@ concept SendsTokenThrough = (!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> ==
 // A send of the label word of a keyed message through a write of a word.
 template <typename T, typename R, typename Resource, typename Transport>
 concept SendsLabelWordThrough =
-    is_keyed_step_v<Send<T, R>> && (!ChannelPole<Resource>) && WriteTransport<Transport, Resource, std::size_t>;
+    is_keyed_step_v<Send<T, R>> && (!ChannelPole<Resource>) && WriteTransport<Transport, Resource, LabelWord>;
 
 // A receive of a value: through a read of the caller, or over a pole of a
 // channel through the read of its pole table in the context of the step.
@@ -930,19 +929,19 @@ concept ReceivesValueFrom = (!is_keyed_step_v<Recv<T, R>>)
 // A receive of the label word of a keyed message through a read of a word.
 template <typename T, typename R, typename Resource, typename Transport>
 concept ReceivesLabelWordThrough =
-    is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>;
+    is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, LabelWord>;
 
 // A select that writes the label word of the choice, or a local choice
 // over a pole of a channel that writes no word.
 template <typename Choice, typename Resource, typename LoopCtx, typename Transport>
 concept SelectsThrough =
-    WriteTransport<Transport, Resource, std::size_t> && WritesTheLabel<Transport, Resource, Choice, LoopCtx>
+    WriteTransport<Transport, Resource, LabelWord> && WritesTheLabel<Transport, Resource, Choice, LoopCtx>
     && (!ChannelPole<Resource> || std::is_same_v<Transport, no_label_t>);
 
 // A branch that reads the label word of the choice.  A pole of a channel
 // moves no label word, so it has no branch.
 template <typename Resource, typename Transport>
-concept BranchesThrough = (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, std::size_t>;
+concept BranchesThrough = (!ChannelPole<Resource>) && ReadTransport<Transport, Resource, LabelWord>;
 
 // The result of a send with a stop test (HandleFactory::send): the
 // successor, and the value when the stop test reported before the
@@ -1067,7 +1066,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // type, or all of them void.
     template <bool PassesIndex, typename Choice, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
               typename PS, typename Handler>
-    static constexpr auto dispatch_(std::size_t word, Resource res, HoldSlots<PS> slots, detail::step_origin origin,
+    static constexpr auto dispatch_(LabelWord word, Resource res, HoldSlots<PS> slots, detail::step_origin origin,
                                     Handler handler);
 
     // The one body of branch and branch_indexed: reads the word of the
@@ -1078,8 +1077,8 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     static constexpr auto branch_(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                   Transport transport, Handler handler) {
         auto& core = core_(handle);
-        const std::size_t word =
-            detail::read_through<std::size_t>(transport, core.live_resource_(), core.session_().endpoint);
+        const LabelWord word =
+            detail::read_through<LabelWord>(transport, core.live_resource_(), core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return dispatch_<PassesIndex, Offer<Branches...>, Resource, LoopCtx, Policy, PS>(
@@ -1580,7 +1579,7 @@ public:
         requires SendsLabelWordThrough<T, R, Resource, Transport>
     [[nodiscard]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
-         Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
+         Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
                                        && std::is_nothrow_move_constructible_v<Resource>) {
         static_assert(detail::handle_admits_send_v<PS, T>,
                       "fixy::session::diagnostic [PermissionImbalance]: the permission set does not hold what the "
@@ -1590,9 +1589,9 @@ public:
         // build here with the refusal of fixy/session/Fold.h, which names
         // its rule.  A call in the body would make this step an immediate
         // function, and the compiler would print no reason.
-        constexpr std::uint64_t step_word = detail::step_wire_word_of(^^Send<T, R>);
-        std::size_t word = step_word;
-        detail::write_through<std::size_t>(transport, core.live_resource_(), std::move(word), core.session_().endpoint);
+        constexpr LabelWord step_word = detail::step_wire_word_of(^^Send<T, R>);
+        LabelWord word = step_word;
+        detail::write_through<LabelWord>(transport, core.live_resource_(), std::move(word), core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return step_<keyed_landing_t<Send<T, R>>, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource),
@@ -1745,9 +1744,9 @@ public:
                       "message closes, or the payload walk of fixy/session/Classification.h refuses the message.");
         auto& core = core_(handle);
         // A constant variable, for the reason of the keyed send above.
-        constexpr std::uint64_t step_word = detail::step_wire_word_of(^^Recv<T, R>);
-        const std::size_t word =
-            detail::read_through<std::size_t>(transport, core.live_resource_(), core.session_().endpoint);
+        constexpr LabelWord step_word = detail::step_wire_word_of(^^Recv<T, R>);
+        const LabelWord word =
+            detail::read_through<LabelWord>(transport, core.live_resource_(), core.session_().endpoint);
         if (word != step_word) [[unlikely]] {
             detail::report_foreign_label_word(word, step_word, type_display_text_v<Recv<T, R>>);
         }
@@ -1765,7 +1764,7 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop>
         requires is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>)
-              && ReadTransport<Transport, Resource, std::size_t> && PollRead<Transport, Resource, std::size_t>
+              && ReadTransport<Transport, Resource, LabelWord> && PollRead<Transport, Resource, LabelWord>
               && StepStop<Stop>
     [[nodiscard]] static constexpr auto recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
                                              Transport transport, Stop stop) {
@@ -1778,14 +1777,14 @@ public:
         using Outcome = ::foundation::core::OneOf<Stopped<Handle>, Landed>;
         auto& core = core_(handle);
         // A constant variable, for the reason of the keyed send above.
-        constexpr std::uint64_t step_word = detail::step_wire_word_of(^^Recv<T, R>);
-        ::fixy::Option<std::size_t> read =
-            detail::read_unless<std::size_t>(transport, stop, core.live_resource_(), core.session_().endpoint);
+        constexpr LabelWord step_word = detail::step_wire_word_of(^^Recv<T, R>);
+        ::fixy::Option<LabelWord> read =
+            detail::read_unless<LabelWord>(transport, stop, core.live_resource_(), core.session_().endpoint);
         // The expect stands right after the test of the same Option, so the
         // compiler folds its check.
         if (read.is_none()) [[unlikely]]
             return Outcome{Stopped<Handle>{std::move(handle)}};
-        const std::size_t word = std::move(read).expect("the read gave a word");
+        const LabelWord word = std::move(read).expect("the read gave a word");
         if (word != step_word) [[unlikely]] {
             detail::report_foreign_label_word(word, step_word, type_display_text_v<Recv<T, R>>);
         }
@@ -1800,10 +1799,11 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop>
         requires is_keyed_step_v<Recv<T, R>> && (!ChannelPole<Resource>)
-                  && DeclaredRead<Transport, Resource, std::size_t> && StepStop<Stop>
+                  && DeclaredRead<Transport, Resource, LabelWord> && StepStop<Stop>
     static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Transport, Stop) = delete(
-        "[Transport_Shape] a receive with a stop test takes a polling read, as fixy::Option<std::size_t>(Resource&).  "
-        "A declared read waits inside its call, where no stop test runs.");
+        "[Transport_Shape] a receive with a stop test takes a polling read, as "
+        "fixy::Option<fixy::session::LabelWord>(Resource&).  A declared read waits inside its call, where no stop "
+        "test runs.");
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop>
         requires is_keyed_step_v<Recv<T, R>> && ::foundation::core::LinearBody<Stop>
@@ -1824,7 +1824,7 @@ public:
         "label word.  A read of the caller would move the words of one channel in two ways.");
 
     // Picks branch I and signals the choice to the peer through Transport,
-    // a write of a std::size_t word.  The Transport receives the wire word
+    // a write of a LabelWord.  The Transport receives the wire word
     // of branch I: its label word in a keyed choice, and I in a positional
     // one.  In a keyed choice the returned handle stands at the value step
     // of the message of branch I, or past the message when its payload is
@@ -1841,7 +1841,7 @@ public:
         requires SelectsThrough<Select<Branches...>, Resource, LoopCtx, Transport>
     [[nodiscard]] static constexpr auto
     select(SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
-           Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
+           Transport transport) noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
                                          && std::is_nothrow_move_constructible_v<Resource>) {
         using Choice = Select<Branches...>;
         static_assert(I < Choice::branch_count, "fixy::session::diagnostic [Branch_Index_Out_Of_Range]: "
@@ -1853,8 +1853,8 @@ public:
         auto& core = core_(handle);
         // The word comes from the registry and not from branch_wire_word_v,
         // so a specialization of the public spelling never reaches the wire.
-        std::size_t word = detail::branch_wire_word_of<Choice, I>();
-        detail::write_through<std::size_t>(transport, core.live_resource_(), std::move(word), core.session_().endpoint);
+        LabelWord word = detail::branch_wire_word_of<Choice, I>();
+        detail::write_through<LabelWord>(transport, core.live_resource_(), std::move(word), core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return enter_<Choice, I, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource), std::move(slots),
@@ -1892,7 +1892,7 @@ public:
     }
 
     // Receives the peer's wire word through Transport, a read of a
-    // std::size_t word, then calls the handler with the handle for the
+    // LabelWord, then calls the handler with the handle for the
     // branch that the word names (branch_of_wire_word).  In a keyed choice
     // the handle of a label branch stands at the value step of its message,
     // or past the message when its payload is void.  A word that names no
@@ -2475,14 +2475,14 @@ public:
         "would claim a token that it does not hold.");
 
     // Sends the label word of the message through Transport, a write of a
-    // std::size_t word.  The peer can hold an Offer with more labels, and
+    // LabelWord.  The peer can hold an Offer with more labels, and
     // it enters the branch of this word.  The returned handle stands at the
     // value step, or past the message when its payload is void.  No pole
     // table moves a label word, so a pole of a channel refuses a keyed send.
     template <typename Transport>
         requires SendsLabelWordThrough<T, R, Resource, Transport>
     [[nodiscard]] constexpr auto
-    send(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
+    send(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
                                           && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::send(std::move(*this), std::move(transport));
     }
@@ -2495,28 +2495,25 @@ public:
         "label word.  A write of the caller would move the words of one channel in two ways.");
 
     template <typename Transport>
-        requires is_keyed && (!ChannelPole<Resource>) && (!WriteShape<Transport, Resource, std::size_t>)
-    void send(Transport) && = delete("[Transport_Shape] a write of a word either tries, as "
-                                     "bool(Resource&, std::size_t), or declares its wait, as "
-                                     "void(Resource&, std::size_t, fixy::session::watch::wait_scope&).  A write of "
-                                     "another shape can wait where the watch of fixy/session/Watch.h does not see it.");
+        requires is_keyed && (!ChannelPole<Resource>) && (!WriteShape<Transport, Resource, LabelWord>)
+    void send(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // The twins of the gates of the write of the word, as for the send of a
     // value.
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>)
-                  && ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, std::size_t>
+                  && ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>)
-                  && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, std::size_t>
+                  && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename U, typename Transport>
         requires is_keyed
     void send(U&&, Transport) && = delete("[Keyed_Label_Takes_No_Value] a Send of a PeerMsg or a Labelled is keyed: "
                                           "this step sends only its label word.  Call send(transport) with a write "
-                                          "of a std::size_t word.  The handle then stands at the value step, which "
+                                          "of a LabelWord.  The handle then stands at the value step, which "
                                           "sends the value of the payload.");
 };
 
@@ -2587,7 +2584,7 @@ public:
         "admits.  A transport of the caller would move the values of one channel in two ways.");
 
     // Reads the label word of the message through Transport, a read of a
-    // std::size_t word.  It returns the handle at the value step, or past
+    // LabelWord.  It returns the handle at the value step, or past
     // the message when its payload is void.  A word other than the label
     // word of this message ends the process with Keyed_Label_Word_Mismatch:
     // the peer sent a label that this position does not accept, as a word
@@ -2608,18 +2605,18 @@ public:
         "label word.  A read of the caller would move the words of one channel in two ways.");
 
     template <typename Transport>
-        requires is_keyed && (!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, std::size_t>)
+        requires is_keyed && (!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, LabelWord>)
     void recv(Transport) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
 
     // The twins of the gates of the read of the word, as for the receive of
     // a value.
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>)
-                  && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, std::size_t>
+                  && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void recv(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>)
-                  && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, std::size_t>
+                  && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void recv(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
@@ -2652,7 +2649,7 @@ public:
                                     "diagnostic and remediation.");
 
     // Picks branch I and signals the choice to the peer through
-    // Transport, a write of a std::size_t word.  The Transport receives the
+    // Transport, a write of a LabelWord.  The Transport receives the
     // wire word of branch I: its label word in a keyed choice, and I in a
     // positional one.  In a keyed choice the returned handle stands at the
     // value step of the message of branch I, which sends the value next, or
@@ -2670,18 +2667,14 @@ public:
     template <std::size_t I, typename Transport>
         requires SelectsThrough<Select<Branches...>, Resource, LoopCtx, Transport>
     [[nodiscard]] constexpr auto
-    select(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, std::size_t>()
+    select(Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, LabelWord>()
                                             && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::template select<I>(std::move(*this), std::move(transport));
     }
 
     template <std::size_t I, typename Transport>
-        requires(!WriteShape<Transport, Resource, std::size_t>)
-    void select(Transport) && = delete("[Transport_Shape] a write of a word either tries, as "
-                                       "bool(Resource&, std::size_t), or declares its wait, as "
-                                       "void(Resource&, std::size_t, fixy::session::watch::wait_scope&).  A write of "
-                                       "another shape can wait where the watch of fixy/session/Watch.h does not see "
-                                       "it.");
+        requires(!WriteShape<Transport, Resource, LabelWord>)
+    void select(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // A write of a write shape that holds a linear value by value binds to
     // the first overload, and one that stores a borrow outside the call to
@@ -2689,14 +2682,14 @@ public:
     // StoringBody of foundation/core/DoorGates.h).  The step calls the write
     // again while it waits for room, and a call is no consume.
     template <std::size_t I, typename Transport>
-        requires ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, std::size_t>
+        requires ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <std::size_t I, typename Transport>
-        requires ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, std::size_t>
+        requires ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <std::size_t I, typename Transport>
-        requires WriteTransport<Transport, Resource, std::size_t>
+        requires WriteTransport<Transport, Resource, LabelWord>
                   && (!WritesTheLabel<Transport, Resource, Select<Branches...>, LoopCtx>)
     void select(Transport) && = delete("[Local_Choice_Needs_A_Local_Carrier] select<I>(no_label) puts no word on "
                                        "the wire, and a peer then reads the next payload as a label.  Only a "
@@ -2705,7 +2698,7 @@ public:
                                        "select_local<I>(ctx) with a test context.");
 
     template <std::size_t I, typename Transport>
-        requires WriteTransport<Transport, Resource, std::size_t> && ChannelPole<Resource>
+        requires WriteTransport<Transport, Resource, LabelWord> && ChannelPole<Resource>
                   && (!std::is_same_v<Transport, no_label_t>)
     void select(Transport) && = delete(
         "[Pole_Owns_Its_Transport] a select over a pole of a channel puts no label on the wire, because the pole "
@@ -2777,7 +2770,7 @@ public:
                                     "diagnostic and remediation.");
 
     // Receives the peer's wire word through Transport, a read of a
-    // std::size_t word, then calls the handler with the handle for the
+    // LabelWord, then calls the handler with the handle for the
     // branch that the word names (branch_of_wire_word).  The
     // handler is invoked once per branch type and every branch must give
     // the handler the same return type, or all of them void.  In a keyed
@@ -2822,10 +2815,10 @@ public:
         "branch needs a pole table that moves the label word.  A test picks a branch with pick_local<I>(ctx).");
 
     template <typename Transport, typename Handler>
-        requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, std::size_t>)
+        requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, LabelWord>)
     void branch(Transport, Handler) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
     template <typename Transport, typename Handler>
-        requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, std::size_t>)
+        requires(!ChannelPole<Resource>) && (!ReadShape<Transport, Resource, LabelWord>)
     void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
 
     // A read of a read shape that holds a linear value by value binds to the
@@ -2835,19 +2828,19 @@ public:
     // again while no word is there, and a call is no consume.
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
-                 && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, std::size_t>
+                 && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void branch(Transport, Handler) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
-                 && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, std::size_t>
+                 && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void branch(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
-                 && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, std::size_t>
+                 && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
-                 && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, std::size_t>
+                 && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Assumes branch I without receiving the peer's label.  The context
@@ -2992,7 +2985,7 @@ constexpr auto HandleFactory::dispatch_from_(std::size_t index, Resource&& res, 
 // A word that names no branch ends the process with Word_Names_No_Branch.
 template <bool PassesIndex, typename Choice, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
           typename Handler>
-constexpr auto HandleFactory::dispatch_(std::size_t word, Resource res, HoldSlots<PS> slots, detail::step_origin origin,
+constexpr auto HandleFactory::dispatch_(LabelWord word, Resource res, HoldSlots<PS> slots, detail::step_origin origin,
                                         Handler handler) {
     const std::size_t index = branch_of_wire_word<Choice>(word);
     if (index >= Choice::branch_count) [[unlikely]] {

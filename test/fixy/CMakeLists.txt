@@ -4628,13 +4628,16 @@ fixy_neg_compile_test(neg_sess_recv_read_waits_in_secret
   ": \\[Transport_Shape\\] a read either polls, as fixy::Option<T>\\(Resource&\\)"
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Transport\\)")
 fixy_neg_compile_test(neg_sess_select_write_waits_in_secret
-  ": \\[Transport_Shape\\] a write of a word either tries, as bool\\(Resource&, std::size_t\\)"
+  ": \\[Transport_Shape\\] a write of a word either tries, as bool\\(Resource&, fixy::session::LabelWord\\)"
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches ...>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\)")
+fixy_neg_compile_test(neg_sess_select_writes_a_raw_word
+  ": \\[Transport_Shape\\] a write of a word either tries, as bool\\(Resource&, fixy::session::LabelWord\\)"
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches ...>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\)")
 fixy_neg_compile_test(neg_sess_branch_read_waits_in_secret
-  ": \\[Transport_Shape\\] a read of a word either polls, as fixy::Option<std::size_t>\\(Resource&\\)"
+  ": \\[Transport_Shape\\] a read of a word either polls, as fixy::Option<fixy::session::LabelWord>\\(Resource&\\)"
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches ...>, Resource, LoopCtx, Policy, PS>::branch\\(Transport, Handler\\)")
 fixy_neg_compile_test(neg_sess_branch_indexed_read_waits_in_secret
-  ": \\[Transport_Shape\\] a read of a word either polls, as fixy::Option<std::size_t>\\(Resource&\\)"
+  ": \\[Transport_Shape\\] a read of a word either polls, as fixy::Option<fixy::session::LabelWord>\\(Resource&\\)"
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches ...>, Resource, LoopCtx, Policy, PS>::branch_indexed\\(Transport, Handler\\)")
 #
 # Legal code that tries to defeat the crash transport, the checkpoint

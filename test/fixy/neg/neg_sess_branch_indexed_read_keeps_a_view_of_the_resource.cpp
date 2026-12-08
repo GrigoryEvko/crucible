@@ -32,10 +32,10 @@ int main() {
     auto head = s::mint_session<Choice>(ctx, Wire{});
     ::fixy::Option<::fixy::View<int const, 4>> kept{};
     std::move(head).branch_indexed(
-        [&kept](Wire& wire) noexcept -> ::fixy::Option<std::size_t> {
+        [&kept](Wire& wire) noexcept -> ::fixy::Option<::fixy::session::LabelWord> {
             Wire const& lent = wire;
             kept = ::fixy::some(lent.words.view());
-            return ::fixy::some(std::size_t{0});
+            return ::fixy::some(::fixy::session::LabelWord{0});
         },
         [](auto, auto at_end) noexcept { static_cast<void>(std::move(at_end).close()); });
     return kept.is_some() ? 1 : 0;

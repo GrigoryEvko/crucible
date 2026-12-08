@@ -66,8 +66,8 @@ struct Port {
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 
-constexpr auto push_label = [](Port& port, std::size_t label) noexcept {
-    port.out->slots.push_back(label);
+constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+    port.out->slots.push_back(std::to_underlying(label));
     return true;
 };
 constexpr auto push_int = [](Port& port, int& value) noexcept {
@@ -82,10 +82,10 @@ constexpr auto push_int = [](Port& port, int& value) noexcept {
     return word;
 }
 
-constexpr auto poll_word = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+constexpr auto poll_word = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
     const auto word = pop(port);
     if (!word) return ::fixy::none;
-    return ::fixy::some(static_cast<std::size_t>(*word));
+    return ::fixy::some(s::LabelWord{*word});
 };
 constexpr auto read_int = [](Port& port) noexcept -> ::fixy::Option<int> {
     const auto word = pop(port);
@@ -296,7 +296,7 @@ int run_crash_inside_branch_poll() {
 
         int value = -1;
         DrainHandle after = std::move(draining).branch(
-            [&barrier](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+            [&barrier](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
                 barrier.is_running.store(true, std::memory_order_release);
                 wait_for(barrier.is_released);
                 return poll_word(port);

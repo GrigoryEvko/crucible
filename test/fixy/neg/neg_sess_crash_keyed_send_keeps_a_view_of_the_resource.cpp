@@ -40,7 +40,7 @@ int main() {
     ::fixy::TestRunnerCtx const ctx{::foundation::effects::testing::test()};
     auto handle = s::mint_crash_session<Proto, Alice, Bob>(ctx, Wire{}, peer_cell, s::mint_crash_writer(own_cell));
     ::fixy::Option<::fixy::View<int const, 4>> kept{};
-    auto sent = std::move(handle).send([&kept](Wire& wire, std::size_t&) noexcept {
+    auto sent = std::move(handle).send([&kept](Wire& wire, ::fixy::session::LabelWord&) noexcept {
         Wire const& lent = wire;
         kept = ::fixy::some(lent.words.view());
         return true;

@@ -22,7 +22,7 @@ void transport_fabricates_messages_after_crash() {
     report_crash(cell_p, s::CrashCause::Abort);
     auto q = s::mint_crash_session<ProtoQ, Q, P>(bg_ctx(), Port{&to_q, &to_p}, cell_p, s::mint_crash_writer(cell_q));
     bool took_message = false;
-    std::move(q).branch([](Port&) noexcept { return ::fixy::some(std::size_t{0}); },
+    std::move(q).branch([](Port&) noexcept { return ::fixy::some(s::LabelWord{0}); },
                         [&](auto branch) noexcept {
                             using Head = typename decltype(branch)::protocol;
                             if constexpr (s::is_crash_branch_v<Head>) {
@@ -53,7 +53,7 @@ void transport_fabricates_after_queued_messages() {
     auto q = s::mint_crash_session<ProtoQ, Q, P>(bg_ctx(), Port{&to_q, &to_p}, cell_p, s::mint_crash_writer(cell_q));
     int received = 0;
     bool detected = false;
-    const auto always_a_word = [](Port&) noexcept { return ::fixy::some(std::size_t{0}); };
+    const auto always_a_word = [](Port&) noexcept { return ::fixy::some(s::LabelWord{0}); };
     const auto always_a_value = [](Port&) noexcept { return ::fixy::some(5); };
     run_loop_to_crash(
         std::move(q), always_a_word,
@@ -88,7 +88,7 @@ void crash_branch_waits_for_an_owed_message() {
     int received = 0;
     bool detected = false;
     // The message arrives only after three polls find nothing.
-    const auto late_word = [&empty_polls, &in_flight, &to_q](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+    const auto late_word = [&empty_polls, &in_flight, &to_q](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
         if (empty_polls < 3) {
             ++empty_polls;
             if (empty_polls == 3) {
@@ -143,7 +143,7 @@ void endpoint_reports_its_own_count() {
     // The queue holds the three messages, and the transport invents more
     // after them.
     const auto word_or_more = [](Port& port) noexcept {
-        return ::fixy::some(poll_label(port).value_or(std::size_t{0}));
+        return ::fixy::some(poll_label(port).value_or(s::LabelWord{0}));
     };
     const auto value_or_more = [](Port& port) noexcept { return ::fixy::some(read_int(port).value_or(99)); };
     run_loop_to_crash(

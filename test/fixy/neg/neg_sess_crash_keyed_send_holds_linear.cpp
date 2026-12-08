@@ -52,8 +52,8 @@ int main() {
     ::fixy::TestRunnerCtx const ctx{::foundation::effects::testing::test()};
     auto handle = s::mint_crash_session<Proto, Alice, Bob>(ctx, Wire{}, peer_cell, s::mint_crash_writer(own_cell));
     End end{7};
-    auto sent = std::move(handle).send([held = std::move(end)](Wire& wire, std::size_t& word) noexcept {
-        wire.last_word = word + static_cast<std::size_t>(held.handle);
+    auto sent = std::move(handle).send([held = std::move(end)](Wire& wire, ::fixy::session::LabelWord& word) noexcept {
+        wire.last_word = std::to_underlying(word) + static_cast<std::size_t>(held.handle);
         return true;
     });
     (void)std::move(sent.next).crash(s::CrashCause::Abort);

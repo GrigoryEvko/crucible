@@ -43,10 +43,11 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = s::mint_session<Proto>(ctx, Wire{});
     End end{7};
-    auto picked = std::move(head).select<1>([held = std::move(end)](Wire& wire, std::size_t& word) noexcept {
-        wire.last_word = word + static_cast<std::size_t>(held.handle);
-        return true;
-    });
+    auto picked =
+        std::move(head).select<1>([held = std::move(end)](Wire& wire, ::fixy::session::LabelWord& word) noexcept {
+            wire.last_word = std::to_underlying(word) + static_cast<std::size_t>(held.handle);
+            return true;
+        });
     (void)std::move(picked).close();
     return 0;
 }

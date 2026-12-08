@@ -47,8 +47,8 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = s::mint_session<Proto>(ctx, Wire{});
     End end{7};
-    auto at_value = std::move(head).send([held = std::move(end)](Wire& wire, std::size_t& word) noexcept {
-        wire.last_word = word + static_cast<std::size_t>(held.handle);
+    auto at_value = std::move(head).send([held = std::move(end)](Wire& wire, s::LabelWord& word) noexcept {
+        wire.last_word = std::to_underlying(word) + static_cast<std::size_t>(held.handle);
         return true;
     });
     std::move(at_value).detach(s::detach_reason::TestInstrumentation{});

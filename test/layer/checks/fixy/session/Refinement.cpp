@@ -219,9 +219,9 @@ static_assert(first_faulty_choice(reg, ^^Pick<Put<Named<LabelA, int>, Done>, Put
 static_assert(is_keyed_choice_type(reg, ^^KeyedPick) && !is_keyed_choice_type(reg, ^^Pick<Put<int, Done>>));
 static_assert((label_word_of(^^LabelA) & label_word_bit) != 0 && label_word_of(^^LabelA) != label_word_of(^^LabelB));
 static_assert(wire_word_of(reg, ^^KeyedPick, 1).is_wired
-                  && wire_word_of(reg, ^^KeyedPick, 1).value == label_word_of(^^LabelB),
+                  && std::to_underlying(wire_word_of(reg, ^^KeyedPick, 1).value) == label_word_of(^^LabelB),
               "the word of a keyed branch is the label word of its key, not its position");
-static_assert(wire_word_of(reg, ^^Pick<Put<int, Done>, Put<char, Done>>, 1).value == 1,
+static_assert(wire_word_of(reg, ^^Pick<Put<int, Done>, Put<char, Done>>, 1).value == LabelWord{1},
               "the word of a positional branch is its position");
 static_assert(!wire_word_of(reg, ^^Wait<Take<int, Done>, Take<Fault<int>, Done>>, 1).is_wired,
               "a branch that is no label has no word");
@@ -234,7 +234,7 @@ using RecvA = Take<Named<LabelA, int>, Done>;
 using KeyedWait = Wait<From<LabelA>, Take<Named<LabelA, int>, Done>, Take<Named<LabelB, int>, Done>>;
 static_assert(is_keyed_step_type(reg, ^^SendA) && !is_keyed_step_type(reg, ^^Put<int, Done>));
 static_assert(wire_word_of_step(reg, ^^SendA).is_wired
-                  && wire_word_of_step(reg, ^^SendA).value == label_word_of(^^LabelA),
+                  && std::to_underlying(wire_word_of_step(reg, ^^SendA).value) == label_word_of(^^LabelA),
               "a keyed step sends the label word of its key");
 static_assert(!wire_word_of_step(reg, ^^Put<int, Done>).is_wired, "a plain step has no word");
 static_assert(refines_plain(^^SendA, ^^KeyedPick), "a keyed step sends one label of the larger choice");

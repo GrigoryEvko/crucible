@@ -35,7 +35,7 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = s::mint_session<Proto>(ctx, Wire{});
     ::fixy::Option<::fixy::View<int const, 4>> kept{};
-    auto at_value = std::move(head).send([&kept](Wire& wire, std::size_t&) noexcept {
+    auto at_value = std::move(head).send([&kept](Wire& wire, ::fixy::session::LabelWord&) noexcept {
         Wire const& lent = wire;
         kept = ::fixy::some(lent.words.view());
         return true;

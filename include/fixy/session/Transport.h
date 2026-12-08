@@ -46,8 +46,8 @@ namespace fixy::session {
 //                                                    is there
 //   a declared read    T(Resource&, watch::wait_scope&)
 //
-// The word of a choice or of a keyed message is std::size_t, with the same
-// shapes.  When a trying write finds no room, or a polling read finds
+// The word of a choice or of a keyed message is a LabelWord of
+// fixy/session/Wire.h, with the same shapes.  When a trying write finds no room, or a polling read finds
 // nothing, the handle waits through the watch and tries again.  A declared
 // call waits inside the transport, and it calls poll() on the scope while
 // it waits.  A transport of any other shape could wait where the watch does
@@ -148,12 +148,19 @@ concept ReadShape = PollRead<F, Resource, T> || DeclaredRead<F, Resource, T>;
 template <typename F, typename Resource, typename T>
 concept ReadTransport = ReadShape<F, Resource, T> && ::foundation::core::FrameGates<F>;
 
+// The reason of the deleted twin of each step that writes a word, for a
+// write that has no write shape.
+#define CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL                                                                          \
+    "[Transport_Shape] a write of a word either tries, as bool(Resource&, fixy::session::LabelWord), or declares " \
+    "its wait, as void(Resource&, fixy::session::LabelWord, fixy::session::watch::wait_scope&).  A write of "      \
+    "another shape can wait where the watch of fixy/session/Watch.h does not see it."
+
 // The reason of the deleted twin of each step that reads a word (a label of
 // a choice or of a keyed message), for a read that has no read shape.
-#define CRUCIBLE_WORD_READ_SHAPE_REFUSAL                                                                           \
-    "[Transport_Shape] a read of a word either polls, as fixy::Option<std::size_t>(Resource&), or declares its "   \
-    "wait, as std::size_t(Resource&, fixy::session::watch::wait_scope&).  A read of another shape can wait where " \
-    "the watch of fixy/session/Watch.h does not see it."
+#define CRUCIBLE_WORD_READ_SHAPE_REFUSAL                                                                         \
+    "[Transport_Shape] a read of a word either polls, as fixy::Option<fixy::session::LabelWord>(Resource&), or " \
+    "declares its wait, as fixy::session::LabelWord(Resource&, fixy::session::watch::wait_scope&).  A read of "  \
+    "another shape can wait where the watch of fixy/session/Watch.h does not see it."
 
 namespace detail {
 
@@ -520,9 +527,8 @@ concept keyed_step_has_value_v = !std::is_void_v<keyed_value_t<typename Step::me
 
 // ── Wire words ───────────────────────────────────────────────────────
 //
-// The Transport carries a word as std::size_t, which holds the 64 bits
-// of a label word on each target this tree supports.  The check file of
-// this header pins the width.
+// The Transport carries a word as a LabelWord of fixy/session/Wire.h,
+// which holds the 64 bits of a label word.
 
 // True when each label branch of the Select or the Offer names a label
 // key, so its wire words are label words.  It is a concept, so no program
@@ -535,7 +541,7 @@ namespace detail {
 // The word of branch I.  A branch that is no label has no word, because
 // the peer never picks it: the endpoint enters it on an event.
 template <typename Choice, std::size_t I>
-consteval std::uint64_t branch_wire_word_of() {
+consteval LabelWord branch_wire_word_of() {
     constexpr ::fixy::session::transition::wire_word word =
         ::fixy::session::transition::wire_word_of(protocol_registry, ^^Choice, I);
     static_assert(word.is_wired, "fixy::session::diagnostic [Branch_Has_No_Wire_Word]: branch I of the choice is no "
@@ -563,7 +569,7 @@ inline constexpr auto wire_words_v = wire_words_of<Choice, Choice::branch_count>
 // the registry and not this spelling, so a specialization of it changes
 // only what its author reads.
 template <typename Choice, std::size_t I>
-inline constexpr std::uint64_t branch_wire_word_v = detail::branch_wire_word_of<Choice, I>();
+inline constexpr LabelWord branch_wire_word_v = detail::branch_wire_word_of<Choice, I>();
 
 inline constexpr std::size_t no_branch = static_cast<std::size_t>(-1);
 
@@ -577,12 +583,13 @@ inline constexpr std::size_t no_branch = static_cast<std::size_t>(-1);
 // Complexity: linear in the branches, each step a compare with a
 // constant.
 template <typename Choice>
-[[nodiscard]] constexpr std::size_t branch_of_wire_word(std::uint64_t word) noexcept {
+[[nodiscard]] constexpr std::size_t branch_of_wire_word(LabelWord word) noexcept {
     constexpr std::size_t count = Choice::branch_count;
     if constexpr (!is_keyed_choice_v<Choice>) {
         constexpr auto& words = detail::wire_words_v<Choice>;
-        if (word >= count || !words[static_cast<std::size_t>(word)].is_wired) return no_branch;
-        return static_cast<std::size_t>(word);
+        const std::uint64_t position = std::to_underlying(word);
+        if (position >= count || !words[static_cast<std::size_t>(position)].is_wired) return no_branch;
+        return static_cast<std::size_t>(position);
     } else {
         constexpr auto& words = detail::wire_words_v<Choice>;
         for (std::size_t index = 0; index < count; ++index) {

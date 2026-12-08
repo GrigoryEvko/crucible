@@ -39,7 +39,7 @@ int main() {
     auto handle =
         s::mint_crash_session<Proto, Alice, Bob, s::ReliableSet<Bob>>(ctx, Wire{}, cell, s::mint_crash_writer(own));
     ::fixy::Option<::fixy::View<int const, 4>> kept{};
-    auto picked = std::move(handle).select<1>([&kept](Wire& wire, std::size_t&) noexcept {
+    auto picked = std::move(handle).select<1>([&kept](Wire& wire, ::fixy::session::LabelWord&) noexcept {
         Wire const& lent = wire;
         kept = ::fixy::some(lent.words.view());
         return true;

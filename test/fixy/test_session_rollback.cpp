@@ -301,8 +301,8 @@ struct Port {
 // The two ends run on one thread, and each send comes before its receive.
 // A write tries, and the queue has no bound, so each try takes the value.
 // A read polls, so the handle never waits while the queue holds a slot.
-constexpr auto push_label = [](Port& port, std::size_t label) noexcept {
-    port.out->slots.push_back(label);
+constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+    port.out->slots.push_back(std::to_underlying(label));
     return true;
 };
 // A Text travels as its first character, which is enough to tell the
@@ -321,10 +321,9 @@ constexpr auto pop_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_
     port.in->slots.pop_front();
     return ::fixy::some(slot);
 };
-constexpr auto pop_label = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
-    return pop_slot(port).match(
-        [](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<std::size_t>(slot)); },
-        []() noexcept { return ::fixy::Option<std::size_t>{}; });
+constexpr auto pop_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+    return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
+                                []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
 constexpr auto pop_int = [](Port& port) noexcept -> ::fixy::Option<int> {
     return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(slot)); },

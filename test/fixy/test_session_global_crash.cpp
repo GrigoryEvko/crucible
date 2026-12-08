@@ -256,8 +256,8 @@ struct Port {
 
 // Every message of these binary views is keyed, so each is its label word
 // and then its value.
-constexpr auto push_label = [](Port& port, std::size_t label) noexcept {
-    port.out->slots.push_back(label);
+constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+    port.out->slots.push_back(std::to_underlying(label));
     return true;
 };
 constexpr auto push_int = [](Port& port, int& value) noexcept {
@@ -266,15 +266,19 @@ constexpr auto push_int = [](Port& port, int& value) noexcept {
 };
 // A crash-watched reception reads with no wait: the word when one is
 // queued, and no value otherwise.
-constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+constexpr auto poll_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
     if (port.in->slots.empty()) return ::fixy::none;
     const std::uint64_t slot = port.in->slots.front();
     port.in->slots.pop_front();
-    return ::fixy::some(static_cast<std::size_t>(slot));
+    return ::fixy::some(slot);
+};
+constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+    return poll_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
+                                 []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
 constexpr auto poll_int = [](Port& port) noexcept -> ::fixy::Option<int> {
-    return poll_label(port).match(
-        [](std::size_t slot) noexcept { return ::fixy::some(static_cast<int>(static_cast<std::uint32_t>(slot))); },
+    return poll_slot(port).match(
+        [](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(static_cast<std::uint32_t>(slot))); },
         []() noexcept { return ::fixy::Option<int>{}; });
 };
 
@@ -304,7 +308,8 @@ int run_sender_crashes_after_send() {
     if (p_label_lost.is_some()) ::fixy::fatal("a label to a live peer came back");
     auto [p_wait, p_value_lost] = std::move(p_value).send(11, push_int);
     if (p_value_lost.is_some()) ::fixy::fatal("a value to a live peer came back");
-    if (to_q.slots.size() != 2 || to_q.slots.front() != s::step_wire_word_v<BinaryP> || to_q.slots.back() != 11) {
+    if (to_q.slots.size() != 2 || to_q.slots.front() != std::to_underlying(s::step_wire_word_v<BinaryP>)
+        || to_q.slots.back() != 11) {
         ::fixy::fatal("the keyed send did not write its label word and then its value");
     }
     (void)std::move(p_wait).crash(s::CrashCause::Abort);

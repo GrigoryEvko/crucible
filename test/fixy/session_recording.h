@@ -52,23 +52,27 @@ struct Port {
 
 // A write tries, and the queue has no bound, so each try takes the value.
 // A read polls: the slot when one is queued, and no value otherwise.
-inline constexpr auto push_label = [](Port& port, std::size_t label) noexcept {
-    port.out->slots.push_back(label);
+inline constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+    port.out->slots.push_back(std::to_underlying(label));
     return true;
 };
 inline constexpr auto push_int = [](Port& port, int& value) noexcept {
     port.out->slots.push_back(static_cast<std::uint64_t>(value));
     return true;
 };
-inline constexpr auto pop_label = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+inline constexpr auto pop_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
     if (port.in->slots.empty()) return ::fixy::none;
     const std::uint64_t slot = port.in->slots.front();
     port.in->slots.pop_front();
-    return ::fixy::some(static_cast<std::size_t>(slot));
+    return ::fixy::some(slot);
+};
+inline constexpr auto pop_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+    return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
+                                []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
 inline constexpr auto pop_int = [](Port& port) noexcept -> ::fixy::Option<int> {
-    return pop_label(port).match([](std::size_t slot) noexcept { return ::fixy::some(static_cast<int>(slot)); },
-                                 []() noexcept { return ::fixy::Option<int>{}; });
+    return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(slot)); },
+                                []() noexcept { return ::fixy::Option<int>{}; });
 };
 
 // The roles and the labels of a keyed choice.

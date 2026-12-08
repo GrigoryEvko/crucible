@@ -14,7 +14,7 @@ struct Port {};
 // is empty, and only its type matters to a gate.
 struct HoldingWrite {
     ::foundation::core::View<int const> view{};
-    bool operator()(Port&, std::size_t& word) const noexcept { return view.size() != word; }
+    bool operator()(Port&, LabelWord& word) const noexcept { return view.size() != std::to_underlying(word); }
 };
 
 // The guarded write of a word moves the transport in, so the store check

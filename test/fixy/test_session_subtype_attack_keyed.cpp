@@ -48,7 +48,7 @@ static_assert(s::branch_wire_word_v<Permuted, 0> == s::branch_wire_word_v<Projec
 // One slot for the label word, and a queue of values in the order of the
 // writes.
 struct WordWire {
-    std::size_t word = 0;
+    s::LabelWord word{};
     std::array<int, 4> values{};
     std::size_t written = 0;
     std::size_t read = 0;
@@ -79,7 +79,7 @@ struct OffererEnd {
         return ::fixy::some(end.wire->values[end.wire->read++]);
     };
     auto picker = s::mint_session<Permuted>(ctx, PickerEnd{&wire});
-    auto chosen = std::move(picker).template select<0>([](PickerEnd& end, std::size_t word) noexcept {
+    auto chosen = std::move(picker).template select<0>([](PickerEnd& end, s::LabelWord word) noexcept {
         end.wire->word = word;
         return true;
     });
@@ -159,9 +159,10 @@ struct WideEnd {
             const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
             auto offerer = s::mint_session<s::dual_of_t<Projected>>(ctx, WideEnd{&wire});
             std::move(offerer).branch(
-                [](WideEnd& end) noexcept -> ::fixy::Option<std::size_t> {
+                [](WideEnd& end) noexcept -> ::fixy::Option<s::LabelWord> {
                     if (!end.wire->has_word.load(std::memory_order_acquire)) return ::fixy::none;
-                    return ::fixy::Option<std::size_t>::some(end.wire->word.load(std::memory_order_relaxed));
+                    return ::fixy::Option<s::LabelWord>::some(
+                        s::LabelWord{end.wire->word.load(std::memory_order_relaxed)});
                 },
                 [&received, &pop_value](auto handle) noexcept {
                     if constexpr (std::is_same_v<typename decltype(handle)::protocol, Recv<int, Recv<int, End>>>) {
@@ -186,8 +187,8 @@ struct WideEnd {
             };
             const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
             auto stepper = s::mint_session<SendsL1Step>(ctx, StepEnd{&wire});
-            auto label_value = std::move(stepper).send([](StepEnd& end, std::size_t word) noexcept {
-                end.wire->word.store(word, std::memory_order_relaxed);
+            auto label_value = std::move(stepper).send([](StepEnd& end, s::LabelWord word) noexcept {
+                end.wire->word.store(std::to_underlying(word), std::memory_order_relaxed);
                 end.wire->has_word.store(true, std::memory_order_release);
                 return true;
             });

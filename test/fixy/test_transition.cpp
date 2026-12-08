@@ -609,7 +609,8 @@ using EnvelopePickSwapped = Pick<Put<Envelope<Alice, Bye, int>, Done>, Put<Envel
 static_assert(tr::is_keyed_choice_type(reg, ^^EnvelopePick) && !tr::is_keyed_choice_type(reg, ^^Pick<Done, Ping>));
 static_assert(tr::wire_word_of(reg, ^^EnvelopePick, 0).value == tr::wire_word_of(reg, ^^EnvelopePickSwapped, 1).value,
               "a label keeps its word in another position");
-static_assert(tr::wire_word_of(reg, ^^EnvelopePick, 0).value == tr::label_word_of(^^Envelope<Alice, Hello, void>));
+static_assert(std::to_underlying(tr::wire_word_of(reg, ^^EnvelopePick, 0).value)
+              == tr::label_word_of(^^Envelope<Alice, Hello, void>));
 static_assert(tr::is_keyed_choice_type(reg, ^^Wait<Take<Envelope<Alice, Hello, int>, Done>, Take<Fault<int>, Done>>),
               "a branch that is no label does not count");
 
@@ -617,7 +618,7 @@ static_assert(tr::is_keyed_choice_type(reg, ^^Wait<Take<Envelope<Alice, Hello, i
 // pinned where foundation/reflect/Hash.h pins the id.  A position never
 // has the top bit, so a word and a position cannot be equal.
 static_assert(tr::label_word_of(^^int) == (0x038bf5d93760ba14ULL | tr::label_word_bit));
-static_assert(tr::wire_word_of(reg, ^^Pick<Done, Ping>, 1).value == 1);
+static_assert(tr::wire_word_of(reg, ^^Pick<Done, Ping>, 1).value == ::fixy::session::LabelWord{1});
 
 // Rule 4: a choice that mixes a keyed and a positional label branch.
 static_assert(tr::first_faulty_choice(reg, ^^Pick<Put<Envelope<Alice, Hello, int>, Done>, Put<int, Done>>).fault

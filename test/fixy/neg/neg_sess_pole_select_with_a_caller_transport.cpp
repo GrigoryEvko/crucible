@@ -37,7 +37,8 @@ int main() {
     using namespace pole_select_fixture;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = s::SessionMintDoor::open_pole<s::DefaultAbandonmentPolicy>(ctx, IntLog::ProducerEnd{});
-    auto at_end = std::move(head).select<1>([](IntLog::ProducerEnd&, std::size_t) noexcept { return true; });
+    auto at_end =
+        std::move(head).select<1>([](IntLog::ProducerEnd&, ::fixy::session::LabelWord) noexcept { return true; });
     std::move(at_end).detach(s::detach_reason::TestInstrumentation{});
     return 0;
 }

@@ -94,9 +94,9 @@ struct Port {
 
 // A write tries, and the queue has no bound, so each try takes the word.
 // A read polls: the next word when one is queued, and no value otherwise.
-constexpr auto write_word = [](Port& port, std::size_t word) noexcept {
+constexpr auto write_word = [](Port& port, s::LabelWord word) noexcept {
     const std::lock_guard guard{port.out->lock};
-    port.out->words.push_back(word);
+    port.out->words.push_back(std::to_underlying(word));
     return true;
 };
 constexpr auto write_int = [](Port& port, int& value) noexcept {
@@ -104,16 +104,20 @@ constexpr auto write_int = [](Port& port, int& value) noexcept {
     port.out->words.push_back(static_cast<std::uint64_t>(static_cast<std::uint32_t>(value)));
     return true;
 };
-constexpr auto read_word = [](Port& port) noexcept -> ::fixy::Option<std::size_t> {
+constexpr auto read_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
     const std::lock_guard guard{port.in->lock};
     if (port.in->words.empty()) return ::fixy::none;
-    const std::uint64_t word = port.in->words.front();
+    const std::uint64_t slot = port.in->words.front();
     port.in->words.pop_front();
-    return ::fixy::some(static_cast<std::size_t>(word));
+    return ::fixy::some(slot);
+};
+constexpr auto read_word = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+    return read_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
+                                 []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
 constexpr auto read_int = [](Port& port) noexcept -> ::fixy::Option<int> {
-    return read_word(port).match(
-        [](std::size_t word) noexcept { return ::fixy::some(static_cast<int>(static_cast<std::uint32_t>(word))); },
+    return read_slot(port).match(
+        [](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(static_cast<std::uint32_t>(slot))); },
         []() noexcept { return ::fixy::Option<int>{}; });
 };
 

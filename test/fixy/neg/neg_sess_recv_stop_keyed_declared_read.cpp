@@ -20,10 +20,12 @@ namespace neg_sess_recv_stop_keyed_declared_read_types {
 struct Carol {};
 struct Ping {};
 struct Box {
-    std::size_t word = 0;
+    ::fixy::session::LabelWord word{};
 };
 struct WaitForWord {
-    std::size_t operator()(Box& box, ::fixy::session::watch::wait_scope&) const noexcept { return box.word; }
+    ::fixy::session::LabelWord operator()(Box& box, ::fixy::session::watch::wait_scope&) const noexcept {
+        return box.word;
+    }
 };
 struct NeverStop {
     bool operator()() const noexcept { return false; }

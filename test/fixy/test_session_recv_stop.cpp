@@ -36,7 +36,7 @@ using test_session_recv_stop_keys::Ping;
 // the word when the box holds one, and counts each try.
 struct Box {
     ::fixy::FixedList<int, 1> values{};
-    ::fixy::FixedList<std::size_t, 1> words{};
+    ::fixy::FixedList<s::LabelWord, 1> words{};
     int tries = 0;
 };
 
@@ -47,7 +47,7 @@ struct TakeValue {
     }
 };
 struct TakeWord {
-    [[nodiscard]] ::fixy::Option<std::size_t> operator()(Box& box) const noexcept {
+    [[nodiscard]] ::fixy::Option<s::LabelWord> operator()(Box& box) const noexcept {
         ++box.tries;
         return box.words.take_last();
     }

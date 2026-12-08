@@ -1015,7 +1015,7 @@ public:
     // is void (keyed_landing_t).
     template <typename Inner, typename Head, typename HeadLoop, typename Frame, typename Transport>
         requires is_send_v<Head> && is_keyed_step_v<Head>
-              && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
+              && WriteTransport<Transport, typename Inner::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto send(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                              Transport transport) {
         ::foundation::linear::lend_kept(transport);
@@ -1024,7 +1024,7 @@ public:
 
     template <typename Inner, typename Head, typename HeadLoop, typename Frame, typename Transport>
         requires is_recv_v<Head> && is_keyed_step_v<Head>
-              && ReadTransport<Transport, typename Inner::resource_type, std::size_t>
+              && ReadTransport<Transport, typename Inner::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto recv(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                              Transport transport) {
         ::foundation::linear::lend_kept(transport);
@@ -1037,7 +1037,7 @@ public:
     // keyed branch, so the landing is the branch that take_branch_ reads
     // (branch_landing_t in fixy/session/Transport.h).
     template <std::size_t I, typename Inner, typename Head, typename HeadLoop, typename Frame, typename Transport>
-        requires is_select_v<Head> && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
+        requires is_select_v<Head> && WriteTransport<Transport, typename Inner::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto select(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle,
                                                Transport transport) {
         ::foundation::linear::lend_kept(transport);
@@ -1055,7 +1055,7 @@ public:
     // call owns the handler and calls it one time through the once door, so
     // the handler can hold a linear value by move.
     template <typename Inner, typename Head, typename HeadLoop, typename Frame, typename Transport, typename Handler>
-        requires is_offer_v<Head> && ReadTransport<Transport, typename Inner::resource_type, std::size_t>
+        requires is_offer_v<Head> && ReadTransport<Transport, typename Inner::resource_type, LabelWord>
     static constexpr auto branch(CheckpointHandle<Inner, Head, HeadLoop, Frame>&& handle, Transport transport,
                                  Handler handler) {
         ::foundation::linear::lend_kept(transport);
@@ -1122,28 +1122,28 @@ public:
     }
 
     template <typename Transport, typename P = Head>
-        requires is_send_v<P> && is_keyed_step_v<P> && WriteTransport<Transport, resource_t, std::size_t>
+        requires is_send_v<P> && is_keyed_step_v<P> && WriteTransport<Transport, resource_t, LabelWord>
     [[nodiscard]] constexpr auto send(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::send(std::move(*this), std::move(transport));
     }
 
     template <typename Transport, typename P = Head>
-        requires is_recv_v<P> && is_keyed_step_v<P> && ReadTransport<Transport, resource_t, std::size_t>
+        requires is_recv_v<P> && is_keyed_step_v<P> && ReadTransport<Transport, resource_t, LabelWord>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::recv(std::move(*this), std::move(transport));
     }
 
     template <std::size_t I, typename Transport, typename P = Head>
-        requires is_select_v<P> && WriteTransport<Transport, resource_t, std::size_t>
+        requires is_select_v<P> && WriteTransport<Transport, resource_t, LabelWord>
     [[nodiscard]] constexpr auto select(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::template select<I>(std::move(*this), std::move(transport));
     }
 
     template <typename Transport, typename Handler, typename P = Head>
-        requires is_offer_v<P> && ReadTransport<Transport, resource_t, std::size_t>
+        requires is_offer_v<P> && ReadTransport<Transport, resource_t, LabelWord>
     constexpr auto branch(Transport transport, Handler handler) && {
         ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::branch(std::move(*this), std::move(transport), std::move(handler));

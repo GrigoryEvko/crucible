@@ -730,7 +730,7 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // branch, in the reading of fixy/session/Transport.h.  Message branches
 // stand before the crash branches, so their indices are the first ones.
 template <typename P>
-[[nodiscard]] constexpr bool names_message_branch(std::size_t word) noexcept {
+[[nodiscard]] constexpr bool names_message_branch(LabelWord word) noexcept {
     const std::size_t index = branch_of_wire_word<P>(word);
     return index != no_branch && index < message_branch_count<P>::value;
 }
@@ -844,14 +844,14 @@ struct session_frame {
 template <typename Resource, typename Transport>
 [[nodiscard]] constexpr auto watched_word_write(const CrashCellCore* receiver_cell, Transport transport,
                                                 bool& is_written) noexcept {
-    return [receiver_cell, transport = std::move(transport), &is_written](
-               Resource& resource,
-               std::size_t& word) mutable noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, std::size_t&>)
-               -> bool {
-        if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
-        is_written = ::foundation::linear::call_lent(transport, resource, word);
-        return is_written;
-    };
+    return
+        [receiver_cell, transport = std::move(transport), &is_written](
+            Resource& resource,
+            LabelWord& word) mutable noexcept(std::is_nothrow_invocable_v<Transport&, Resource&, LabelWord&>) -> bool {
+            if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
+            is_written = ::foundation::linear::call_lent(transport, resource, word);
+            return is_written;
+        };
 }
 
 }  // namespace detail::crash_transport
@@ -1038,7 +1038,7 @@ public:
     template <typename Handle, typename Self, typename Peer, typename Reliable, typename Ctx, typename Position,
               typename Transport>
         requires is_send_v<typename Handle::protocol> && is_keyed_step_v<typename Handle::protocol>
-              && TryWrite<Transport, typename Handle::resource_type, std::size_t>
+              && TryWrite<Transport, typename Handle::resource_type, LabelWord>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] static constexpr auto send(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              Transport transport) {
@@ -1059,16 +1059,16 @@ public:
             std::conditional_t<keyed_step_has_value_v<P>, detail::crash_transport::payload_to_send<Receiver>,
                                detail::crash_transport::between_messages>;
         auto wrapped = wrap_<NextPosition>(watched, std::move(next), counts);
-        ::fixy::Option<std::size_t> undelivered =
-            is_written ? ::fixy::Option<std::size_t>{} : ::fixy::Option<std::size_t>::some(step_wire_word_v<P>);
-        return CrashSend<decltype(wrapped), std::size_t>{std::move(wrapped), std::move(undelivered)};
+        ::fixy::Option<LabelWord> undelivered =
+            is_written ? ::fixy::Option<LabelWord>{} : ::fixy::Option<LabelWord>::some(step_wire_word_v<P>);
+        return CrashSend<decltype(wrapped), LabelWord>{std::move(wrapped), std::move(undelivered)};
     }
 
     // ── select ───────────────────────────────────────────────────────
     template <std::size_t I, typename Handle, typename Self, typename Peer, typename Reliable, typename Ctx,
               typename Position, typename Transport>
         requires is_select_v<typename Handle::protocol>
-              && TryWrite<Transport, typename Handle::resource_type, std::size_t>
+              && TryWrite<Transport, typename Handle::resource_type, LabelWord>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] static constexpr auto select(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                                Transport transport) {
@@ -1159,17 +1159,18 @@ public:
                                              Poll poll) {
         using P = typename Handle::protocol;
         using Resource = typename Handle::resource_type;
-        static_assert(PollRead<Poll, Resource, std::size_t>,
-                      "fixy::session::diagnostic [Crash_Read_Must_Poll]: recv(): the read of a keyed message is not "
-                      "a polling read, fixy::Option<std::size_t>(Resource&).  A read of another shape waits inside "
-                      "the transport, where no crash is seen, so a dead peer blocks it for ever.");
+        static_assert(
+            PollRead<Poll, Resource, LabelWord>,
+            "fixy::session::diagnostic [Crash_Read_Must_Poll]: recv(): the read of a keyed message is not "
+            "a polling read, fixy::Option<fixy::session::LabelWord>(Resource&).  A read of another shape waits inside "
+            "the transport, where no crash is seen, so a dead peer blocks it for ever.");
         // The word and the value come from the role that the message names.
         using Sender = detail::crash_transport::keyed_sender_t<P, Peer>;
-        const ::fixy::Option<std::size_t> word = detail::crash_transport::await_payload<Position, Peer, Sender>(
+        const ::fixy::Option<LabelWord> word = detail::crash_transport::await_payload<Position, Peer, Sender>(
             poll, watched.inner_.resource(), *watched.frame_.peer_cell, watched.counts_.received,
             watched.inner_.watch_endpoint());
         auto next =
-            std::move(watched.inner_).recv([&word](Resource&) noexcept -> ::fixy::Option<std::size_t> { return word; });
+            std::move(watched.inner_).recv([&word](Resource&) noexcept -> ::fixy::Option<LabelWord> { return word; });
         // The count holds the messages of the watched peer only, because the
         // report of the peer counts only those.
         const detail::crash_transport::message_counts counts =
@@ -1209,14 +1210,14 @@ private:
               typename Handler>
         requires(!std::is_reference_v<Handle> && !std::is_reference_v<Handler>)
     static constexpr auto take_word_(detail::crash_transport::session_frame<Ctx> const& frame, Handle&& inner,
-                                     std::size_t word, detail::crash_transport::message_counts counts,
+                                     LabelWord word, detail::crash_transport::message_counts counts,
                                      Handler&& handler) {
         using P = typename Handle::protocol;
         if (!detail::crash_transport::names_message_branch<P>(word)) [[unlikely]]
-            detail::crash_transport::abort_on_crash_label(word,
+            detail::crash_transport::abort_on_crash_label(std::to_underlying(word),
                                                           detail::crash_transport::message_branch_count<P>::value);
         return std::move(inner).branch_indexed(
-            [word](typename Handle::resource_type&) noexcept -> ::fixy::Option<std::size_t> {
+            [word](typename Handle::resource_type&) noexcept -> ::fixy::Option<LabelWord> {
                 return ::fixy::some(word);
             },
             [frame, counts, handler = std::move(handler)]<std::size_t I>(std::integral_constant<std::size_t, I>,
@@ -1255,9 +1256,10 @@ public:
     static constexpr auto branch(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched, Poll poll,
                                  Handler handler) {
         using P = typename Handle::protocol;
-        static_assert(PollRead<Poll, typename Handle::resource_type, std::size_t>,
+        static_assert(PollRead<Poll, typename Handle::resource_type, LabelWord>,
                       "fixy::session::diagnostic [Crash_Read_Must_Poll]: branch(): the read of the word is not a "
-                      "polling read, fixy::Option<std::size_t>(Resource&).  A read of another shape waits inside "
+                      "polling read, fixy::Option<fixy::session::LabelWord>(Resource&).  A read of another shape "
+                      "waits inside "
                       "the transport, where no crash is seen, so a dead peer blocks it for ever.  Return the word "
                       "when a message is queued, and no value otherwise.");
         using OfferSender =
@@ -1273,7 +1275,7 @@ public:
         constexpr bool is_from_peer = std::is_same_v<OfferSender, Peer>;
 
         auto& resource = watched.inner_.resource();
-        ::fixy::Option<std::size_t> word{};
+        ::fixy::Option<LabelWord> word{};
         {
             // The wait ends before the handler runs, so the watch never shows
             // this thread waiting while the handler steps the branch.
@@ -1290,7 +1292,7 @@ public:
                 }
                 // A read of another shape already failed the assertion above.
                 // The read stays out of the body, so the build gives one error.
-                if constexpr (PollRead<Poll, typename Handle::resource_type, std::size_t>) {
+                if constexpr (PollRead<Poll, typename Handle::resource_type, LabelWord>) {
                     word = ::foundation::linear::call_lent(poll, resource);
                 }
                 if (word.is_some()) break;
@@ -1426,7 +1428,7 @@ public:
     // value.  The word to a crashed peer is lost, and `undelivered` then
     // holds the word.
     template <typename Transport, typename P = protocol>
-        requires is_send_v<P> && is_keyed_step_v<P> && TryWrite<Transport, resource_type, std::size_t>
+        requires is_send_v<P> && is_keyed_step_v<P> && TryWrite<Transport, resource_type, LabelWord>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] constexpr auto send(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
@@ -1434,20 +1436,21 @@ public:
     }
 
     template <typename Transport, typename P = protocol>
-        requires is_send_v<P> && is_keyed_step_v<P> && (!TryWrite<Transport, resource_type, std::size_t>)
+        requires is_send_v<P> && is_keyed_step_v<P> && (!TryWrite<Transport, resource_type, LabelWord>)
     void send(Transport) && = delete("[Crash_Write_Must_Try] the write of a word in a crash session is a trying write, "
-                                     "bool(Resource&, std::size_t).  A write of another shape waits inside the "
+                                     "bool(Resource&, fixy::session::LabelWord).  A write of another shape waits "
+                                     "inside the "
                                      "transport, where no crash is seen.");
 
     // The twins of the gates of the write of the word, as for the send of a
     // value.
     template <typename Transport, typename P = protocol>
         requires is_send_v<P> && is_keyed_step_v<P> && ::foundation::core::LinearBody<Transport>
-                  && TryWrite<Transport, resource_type, std::size_t>
+                  && TryWrite<Transport, resource_type, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename P = protocol>
         requires is_send_v<P> && is_keyed_step_v<P> && ::foundation::core::StoringBody<Transport>
-                  && TryWrite<Transport, resource_type, std::size_t>
+                  && TryWrite<Transport, resource_type, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // ── select ───────────────────────────────────────────────────────
@@ -1459,7 +1462,7 @@ public:
     // goes.  A keyed branch whose payload is void is its word alone, and
     // the successor stands past it.
     template <std::size_t I, typename Transport, typename P = protocol>
-        requires is_select_v<P> && TryWrite<Transport, resource_type, std::size_t>
+        requires is_select_v<P> && TryWrite<Transport, resource_type, LabelWord>
               && ::foundation::core::FrameGates<Transport>
     [[nodiscard]] constexpr auto select(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
@@ -1467,20 +1470,21 @@ public:
     }
 
     template <std::size_t I, typename Transport, typename P = protocol>
-        requires is_select_v<P> && (!TryWrite<Transport, resource_type, std::size_t>)
+        requires is_select_v<P> && (!TryWrite<Transport, resource_type, LabelWord>)
     void select(Transport) && = delete("[Crash_Write_Must_Try] the write of a label in a crash session is a trying "
-                                       "write, bool(Resource&, std::size_t).  A write of another shape waits inside "
+                                       "write, bool(Resource&, fixy::session::LabelWord).  A write of another shape "
+                                       "waits inside "
                                        "the transport, where no crash is seen.");
 
     // The twins of the gates of the write of the label, as for the send of a
     // value.
     template <std::size_t I, typename Transport, typename P = protocol>
         requires is_select_v<P> && ::foundation::core::LinearBody<Transport>
-                  && TryWrite<Transport, resource_type, std::size_t>
+                  && TryWrite<Transport, resource_type, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <std::size_t I, typename Transport, typename P = protocol>
         requires is_select_v<P> && ::foundation::core::StoringBody<Transport>
-                  && TryWrite<Transport, resource_type, std::size_t>
+                  && TryWrite<Transport, resource_type, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // ── recv ─────────────────────────────────────────────────────────
@@ -1543,7 +1547,8 @@ public:
 
     // ── branch ───────────────────────────────────────────────────────
     //
-    // Poll is a polling read of a word, fixy::Option<std::size_t>(Resource&).
+    // Poll is a polling read of a word, fixy::Option<LabelWord>(Resource&)
+    // with the LabelWord of fixy/session/LabelWord.h.
     // It returns a wire word when a message from the peer is queued, and no
     // value otherwise.  Between polls the decorator waits through the watch
     // and checks the peer.  A declared read would wait inside the transport,

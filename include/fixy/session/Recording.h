@@ -133,7 +133,7 @@ inline constexpr std::size_t recordable_branch_limit = 256;
 template <typename Choice, std::size_t I>
 [[nodiscard]] consteval LabelWord label_word_for_select() noexcept {
     if constexpr (is_keyed_choice_v<Choice>) {
-        return LabelWord{::fixy::session::detail::branch_wire_word_of<Choice, I>()};
+        return ::fixy::session::detail::branch_wire_word_of<Choice, I>();
     } else {
         return LabelWord{};
     }
@@ -421,12 +421,12 @@ public:
     template <typename Inner, typename Transport>
         requires is_send_v<typename Inner::protocol> && is_keyed_step_v<typename Inner::protocol>
               && (!ChannelPole<typename Inner::resource_type>)
-              && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
+              && WriteTransport<Transport, typename Inner::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using Message = typename Inner::protocol::message_type;
         bool is_delivered = false;
-        auto marked = detail::observed_write<std::size_t, typename Inner::resource_type>(
+        auto marked = detail::observed_write<LabelWord, typename Inner::resource_type>(
             std::move(transport), [&is_delivered]() noexcept { is_delivered = true; });
         auto result = std::move(recorder.inner_).send(std::move(marked));
         record_(recorder, detail::recording::event_for_send<Message>(recorder.self_, recorder.peer_,
@@ -449,7 +449,7 @@ public:
     template <typename Inner, typename Transport>
         requires is_recv_v<typename Inner::protocol> && is_keyed_step_v<typename Inner::protocol>
               && (!ChannelPole<typename Inner::resource_type>)
-              && ReadTransport<Transport, typename Inner::resource_type, std::size_t>
+              && ReadTransport<Transport, typename Inner::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         auto next = std::move(recorder.inner_).recv(std::move(transport));
@@ -473,7 +473,7 @@ public:
     // it is delivered.
     template <std::size_t I, typename Inner, typename Transport>
         requires is_select_v<typename Inner::protocol>
-              && WriteTransport<Transport, typename Inner::resource_type, std::size_t>
+              && WriteTransport<Transport, typename Inner::resource_type, LabelWord>
               && (!ChannelPole<typename Inner::resource_type> || std::is_same_v<Transport, no_label_t>)
     [[nodiscard]] static constexpr auto select(Recorded<Inner>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
@@ -486,7 +486,7 @@ public:
             return selected_<I, Inner>(recorder, std::move(next), DeliveryFate::Delivered);
         } else {
             bool is_delivered = false;
-            auto marked = detail::observed_write<std::size_t, typename Inner::resource_type>(
+            auto marked = detail::observed_write<LabelWord, typename Inner::resource_type>(
                 std::move(transport), [&is_delivered]() noexcept { is_delivered = true; });
             auto next = std::move(recorder.inner_).template select<I>(std::move(marked));
             return selected_<I, Inner>(recorder, std::move(next),
@@ -501,7 +501,7 @@ public:
     // the branch that the word names in the protocol of the wire.
     template <typename Inner, typename Reader, typename Handler>
         requires is_offer_v<typename Inner::protocol> && (!ChannelPole<typename Inner::resource_type>)
-              && ReadTransport<Reader, typename Inner::resource_type, std::size_t>
+              && ReadTransport<Reader, typename Inner::resource_type, LabelWord>
     static constexpr auto branch(Recorded<Inner>&& recorder, Reader reader, Handler handler) {
         ::foundation::linear::lend_kept(reader);
         using P = typename Inner::protocol;
@@ -511,9 +511,9 @@ public:
         static_assert(count <= detail::recording::recordable_branch_limit,
                       "fixy::session::diagnostic [Recording_Branch_Lane_Too_Small]: the event records the branch "
                       "index in one byte, and this Offer has more than 256 branches.");
-        std::optional<std::uint64_t> word;
-        auto marked = detail::observed_read<std::size_t, typename Inner::resource_type>(
-            std::move(reader), [&word](std::size_t read) noexcept { word = read; });
+        ::fixy::Option<LabelWord> word{};
+        auto marked = detail::observed_read<LabelWord, typename Inner::resource_type>(
+            std::move(reader), [&word](LabelWord read) noexcept { word = ::fixy::some(read); });
         // The closure owns the handler, the writer and the roles, so the step
         // holds no reference to the recorder.  The inner handle calls the
         // closure one time through the once door, and the closure calls the
@@ -525,9 +525,11 @@ public:
                 using Next = decltype(next);
                 // No word was read only when a crash-watched handle took the
                 // crash branch.
-                std::size_t taken = word ? branch_of_wire_word<Wire>(*word) : no_branch;
+                const bool has_word = word.is_some();
+                const LabelWord read = std::move(word).value_or(LabelWord{});
+                std::size_t taken = has_word ? branch_of_wire_word<Wire>(read) : no_branch;
                 LabelWord label{};
-                if (word && is_keyed_choice_v<Wire>) label = LabelWord{*word};
+                if (has_word && is_keyed_choice_v<Wire>) label = read;
                 if constexpr (detail::recording::is_crash_watched_shape<Inner>::value) {
                     if constexpr (is_crash_branch_v<typename Next::protocol>) {
                         using PeerRole = typename Inner::peer_role;
@@ -662,7 +664,7 @@ public:
     // send.
     template <typename Transport>
         requires is_send_v<protocol> && is_keyed_step_v<protocol> && (!ChannelPole<resource_type>)
-              && WriteTransport<Transport, resource_type, std::size_t>
+              && WriteTransport<Transport, resource_type, LabelWord>
     [[nodiscard]] constexpr auto send(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return RecordingDoor::send(std::move(*this), std::move(transport));
@@ -677,18 +679,15 @@ public:
 
     template <typename Transport>
         requires is_send_v<protocol> && is_keyed_step_v<protocol> && (!ChannelPole<resource_type>)
-                  && (!WriteShape<Transport, resource_type, std::size_t>)
-    void send(Transport) && = delete("[Transport_Shape] a write of a word either tries, as "
-                                     "bool(Resource&, std::size_t), or declares its wait, as "
-                                     "void(Resource&, std::size_t, fixy::session::watch::wait_scope&).  A write of "
-                                     "another shape can wait where the watch of fixy/session/Watch.h does not see it.");
+                  && (!WriteShape<Transport, resource_type, LabelWord>)
+    void send(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // The keyed receive reads the label word.  It gives the handle at the
     // value step, or past the message when the payload is void, and no
     // value.
     template <typename Transport>
         requires is_recv_v<protocol> && is_keyed_step_v<protocol> && (!ChannelPole<resource_type>)
-              && ReadTransport<Transport, resource_type, std::size_t>
+              && ReadTransport<Transport, resource_type, LabelWord>
     [[nodiscard]] constexpr auto recv(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return RecordingDoor::recv(std::move(*this), std::move(transport));
@@ -703,7 +702,7 @@ public:
 
     template <typename Transport>
         requires is_recv_v<protocol> && is_keyed_step_v<protocol> && (!ChannelPole<resource_type>)
-                  && (!ReadShape<Transport, resource_type, std::size_t>)
+                  && (!ReadShape<Transport, resource_type, LabelWord>)
     void recv(Transport) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
 
     // The crash record of a crash branch.
@@ -716,7 +715,7 @@ public:
     // A select over a pole of a channel takes only no_label, as the select of
     // the inner handle does.
     template <std::size_t I, typename Transport>
-        requires is_select_v<protocol> && WriteTransport<Transport, resource_type, std::size_t>
+        requires is_select_v<protocol> && WriteTransport<Transport, resource_type, LabelWord>
               && (!ChannelPole<resource_type> || std::is_same_v<Transport, no_label_t>)
     [[nodiscard]] constexpr auto select(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
@@ -724,7 +723,7 @@ public:
     }
 
     template <std::size_t I, typename Transport>
-        requires is_select_v<protocol> && WriteTransport<Transport, resource_type, std::size_t>
+        requires is_select_v<protocol> && WriteTransport<Transport, resource_type, LabelWord>
                   && ChannelPole<resource_type> && (!std::is_same_v<Transport, no_label_t>)
     void select(Transport) && = delete(
         "[Pole_Owns_Its_Transport] a select over a pole of a channel puts no label on the wire, because the pole "
@@ -732,12 +731,8 @@ public:
         "states the Local network.  A select with a label needs a pole table that moves the label word.");
 
     template <std::size_t I, typename Transport>
-        requires is_select_v<protocol> && (!WriteShape<Transport, resource_type, std::size_t>)
-    void select(Transport) && = delete("[Transport_Shape] a write of a word either tries, as "
-                                       "bool(Resource&, std::size_t), or declares its wait, as "
-                                       "void(Resource&, std::size_t, fixy::session::watch::wait_scope&).  A write of "
-                                       "another shape can wait where the watch of fixy/session/Watch.h does not see "
-                                       "it.");
+        requires is_select_v<protocol> && (!WriteShape<Transport, resource_type, LabelWord>)
+    void select(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // The label reader is whatever the inner handle takes: a polling read
     // or a declared read of a word for a plain or checkpoint handle, and a
@@ -746,7 +741,7 @@ public:
     // the branch that the word names in the protocol of the wire.
     template <typename Reader, typename Handler>
         requires is_offer_v<protocol> && (!ChannelPole<resource_type>)
-              && ReadTransport<Reader, resource_type, std::size_t>
+              && ReadTransport<Reader, resource_type, LabelWord>
     constexpr auto branch(Reader reader, Handler handler) && {
         ::foundation::linear::lend_kept(reader);
         return RecordingDoor::branch(std::move(*this), std::move(reader), std::move(handler));
@@ -760,8 +755,7 @@ public:
         "branch needs a pole table that moves the label word.  A test picks a branch with pick_local<I>(ctx).");
 
     template <typename Reader, typename Handler>
-        requires is_offer_v<protocol> && (!ChannelPole<resource_type>)
-                  && (!ReadShape<Reader, resource_type, std::size_t>)
+        requires is_offer_v<protocol> && (!ChannelPole<resource_type>) && (!ReadShape<Reader, resource_type, LabelWord>)
     void branch(Reader, Handler) && = delete(CRUCIBLE_WORD_READ_SHAPE_REFUSAL);
 
     // The close gives what the close of the inner handle gives: the Resource,
@@ -830,10 +824,10 @@ template <typename Choice>
     if (index >= Choice::branch_count) return std::nullopt;
     const auto& words = detail::wire_words_v<Choice>;
     if constexpr (is_keyed_choice_v<Choice>) {
-        const std::uint64_t expected_word = words[index].is_wired ? words[index].value : 0;
-        if (event.label_word().value != expected_word) return std::nullopt;
+        const LabelWord expected_word = words[index].is_wired ? words[index].value : LabelWord{};
+        if (event.label_word() != expected_word) return std::nullopt;
     } else {
-        if (event.label_word().value != 0) return std::nullopt;
+        if (event.label_word() != LabelWord{}) return std::nullopt;
     }
     return index;
 }

@@ -259,7 +259,7 @@ void keyed_word_to_crashed_peer_comes_back() {
         s::mint_crash_session<SendsHello, P, Q>(bg_ctx(), Port{&to_p, &to_q}, cell_q, s::mint_crash_writer(cell_p));
     auto half_sent = std::move(p).send(push_label);
     const bool is_word_back =
-        half_sent.undelivered == ::fixy::Option<std::size_t>::some(s::step_wire_word_v<SendsHello>);
+        half_sent.undelivered == ::fixy::Option<s::LabelWord>::some(s::step_wire_word_v<SendsHello>);
     std::move(half_sent.next).detach(s::detach_reason::TestInstrumentation{});
     Port queue_of_q{&to_q, &to_p};
     finish(is_word_back && poll_label(queue_of_q).is_none() ? Outcome::Correct : Outcome::Silent);
@@ -300,7 +300,9 @@ void keyed_messages_to_a_third_role_count_in_its_pair() {
     // The port of the third role: its queue takes each message of p to it.
     // A write to the third role captures the queue, which holds no pointer.
     Port third_port{&to_third, &to_third};
-    const auto push_to_third = [&to_third](Port&, std::size_t word) noexcept { return push_word(to_third, word); };
+    const auto push_to_third = [&to_third](Port&, s::LabelWord word) noexcept {
+        return push_word(to_third, std::to_underlying(word));
+    };
     const auto push_int_to_third = [&to_third](Port&, int& value) noexcept {
         return push_word(to_third, static_cast<std::uint64_t>(value));
     };
@@ -351,7 +353,9 @@ void keyed_messages_to_a_third_role_survive_the_peer_crash() {
     report_crash(cell_q, s::CrashCause::Abort);
     // A write to the third role captures the queue, which holds no pointer.
     Port third_port{&to_third, &to_third};
-    const auto push_to_third = [&to_third](Port&, std::size_t word) noexcept { return push_word(to_third, word); };
+    const auto push_to_third = [&to_third](Port&, s::LabelWord word) noexcept {
+        return push_word(to_third, std::to_underlying(word));
+    };
     const auto push_int_to_third = [&to_third](Port&, int& value) noexcept {
         return push_word(to_third, static_cast<std::uint64_t>(value));
     };
@@ -366,12 +370,13 @@ void keyed_messages_to_a_third_role_survive_the_peer_crash() {
     // the word of Accepted, in that order, and nothing more.  A part that a
     // send gives back is a part that the transport did not take, so a whole
     // queue also tells that no send gave a part back.
-    const bool is_queue_whole =
-        poll_label(third_port).value_or(0) == s::step_wire_word_v<SendsToThird>
-        && poll_label(third_port).value_or(0) == s::step_wire_word_v<s::Send<s::PeerMsg<Third, Hello, int>, s::End>>
-        && poll_label(third_port).value_or(0) == 5
-        && poll_label(third_port).value_or(0) == s::step_wire_word_v<s::Send<s::PeerMsg<Third, Accepted, void>, s::End>>
-        && poll_label(third_port).is_none();
+    const bool is_queue_whole = poll_label(third_port).value_or(s::LabelWord{}) == s::step_wire_word_v<SendsToThird>
+                             && poll_label(third_port).value_or(s::LabelWord{})
+                                    == s::step_wire_word_v<s::Send<s::PeerMsg<Third, Hello, int>, s::End>>
+                             && poll_label(third_port).value_or(s::LabelWord{}) == s::LabelWord{5}
+                             && poll_label(third_port).value_or(s::LabelWord{})
+                                    == s::step_wire_word_v<s::Send<s::PeerMsg<Third, Accepted, void>, s::End>>
+                             && poll_label(third_port).is_none();
     finish(is_queue_whole ? Outcome::Correct : Outcome::Silent);
 }
 
@@ -386,7 +391,9 @@ void reported_sender_stops_at_a_message_to_the_third_role() {
     CellOfQ cell_q;
     CellOfPForThird cell_p_for_third;
     // A write to the third role captures the queue, which holds no pointer.
-    const auto push_to_third = [&to_third](Port&, std::size_t word) noexcept { return push_word(to_third, word); };
+    const auto push_to_third = [&to_third](Port&, s::LabelWord word) noexcept {
+        return push_word(to_third, std::to_underlying(word));
+    };
     auto p = s::mint_crash_session<SendsToThird, P, Q, s::ReliableSet<Third>>(
         bg_ctx(), Port{&to_p, &to_q}, cell_q, s::mint_crash_writer(cell_p), s::mint_crash_writer(cell_p_for_third));
     report_crash(cell_p, s::CrashCause::Unknown);

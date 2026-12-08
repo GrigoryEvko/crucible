@@ -22,7 +22,8 @@ int main() {
     s::CrashCell<Alice, Bob> own_cell;
     const ::foundation::effects::detail::ctx_witnesses::BgWitness ctx{::foundation::effects::testing::bg()};
     auto handle = s::mint_crash_session<Proto, Alice, Bob>(ctx, Wire{}, peer_cell, s::mint_crash_writer(own_cell));
-    auto half_sent = std::move(handle).template select<0>([](Wire&, std::size_t) noexcept { return true; });
+    auto half_sent =
+        std::move(handle).template select<0>([](Wire&, ::fixy::session::LabelWord) noexcept { return true; });
     (void)std::move(half_sent).crash(s::CrashCause::Abort);
     return 0;
 }

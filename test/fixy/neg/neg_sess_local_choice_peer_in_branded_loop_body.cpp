@@ -31,7 +31,7 @@ using namespace neg_sess_local_choice_peer_in_branded_loop_body_types;
 using Body = s::Send<s::PeerMsg<Peer, Key, int>, s::Select<s::Send<int, s::Continue>, s::End>>;
 using Stream = s::Loop<Body>;
 
-constexpr auto count_word = [](Counter& counter, std::size_t) noexcept {
+constexpr auto count_word = [](Counter& counter, ::fixy::session::LabelWord) noexcept {
     ++counter.sent;
     return true;
 };

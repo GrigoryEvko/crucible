@@ -23,7 +23,7 @@ namespace {
 struct Hidden {};
 }  // namespace
 struct Wire {
-    std::size_t word = 0;
+    ::fixy::session::LabelWord word{};
     [[no_unique_address]] ::fixy::session::MoveOnlyResource one_holder{};
 };
 using TakesHidden = ::fixy::session::Recv<::fixy::session::PeerMsg<Q, Hidden, void>, ::fixy::session::End>;
@@ -34,7 +34,7 @@ int main() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     auto head = ::fixy::session::mint_session<TakesHidden>(ctx, Wire{});
     auto done = std::move(head).recv(
-        [](Wire& wire) noexcept -> ::fixy::Option<std::size_t> { return ::fixy::some(wire.word); });
+        [](Wire& wire) noexcept -> ::fixy::Option<::fixy::session::LabelWord> { return ::fixy::some(wire.word); });
     static_cast<void>(std::move(done).close());
     return 0;
 }

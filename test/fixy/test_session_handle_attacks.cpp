@@ -1170,13 +1170,13 @@ using HearsHello = s::Recv<s::PeerMsg<attack_tags::Speaker, attack_tags::Hello, 
 using TwoWays = s::Offer<s::Recv<int, s::End>, s::Recv<long, s::End>>;
 
 // The word 7 names no label of either protocol below.
-constexpr std::size_t kForeignWord = 7;
+constexpr s::LabelWord kForeignWord{7};
 
 [[noreturn]] void keyed_recv_reads_a_foreign_label_word() {
     const ::fixy::TestRunnerCtx ctx{eff::testing::test()};
     auto handle = s::mint_session<HearsHello>(ctx, Wire{});
     auto at_end = std::move(handle).recv(
-        [](Wire&) noexcept -> ::fixy::Option<std::size_t> { return ::fixy::some(kForeignWord); });
+        [](Wire&) noexcept -> ::fixy::Option<s::LabelWord> { return ::fixy::some(kForeignWord); });
     static_cast<void>(std::move(at_end).close());
     ::fixy::fatal("the keyed reception took a word that is not the label word of its message");
 }
@@ -1185,7 +1185,7 @@ constexpr std::size_t kForeignWord = 7;
     const ::fixy::TestRunnerCtx ctx{eff::testing::test()};
     auto handle = s::mint_session<TwoWays>(ctx, Wire{});
     std::move(handle).branch(
-        [](Wire&) noexcept -> ::fixy::Option<std::size_t> { return ::fixy::some(kForeignWord); },
+        [](Wire&) noexcept -> ::fixy::Option<s::LabelWord> { return ::fixy::some(kForeignWord); },
         [](auto branch) noexcept { std::move(branch).detach(s::detach_reason::TestInstrumentation{}); });
     ::fixy::fatal("the Offer took a word that names none of its branches");
 }

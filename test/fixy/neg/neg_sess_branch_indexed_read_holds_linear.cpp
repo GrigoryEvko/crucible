@@ -45,8 +45,8 @@ int main() {
     auto head = s::mint_session<Choice>(ctx, Wire{});
     End end{7};
     std::move(head).branch_indexed(
-        [held = std::move(end)](Wire& wire) noexcept -> ::fixy::Option<std::size_t> {
-            return ::fixy::some(wire.queued + static_cast<std::size_t>(held.handle));
+        [held = std::move(end)](Wire& wire) noexcept -> ::fixy::Option<::fixy::session::LabelWord> {
+            return ::fixy::some(::fixy::session::LabelWord{wire.queued + static_cast<std::size_t>(held.handle)});
         },
         [](auto, auto at_end) noexcept { static_cast<void>(std::move(at_end).close()); });
     return 0;
