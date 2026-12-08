@@ -253,11 +253,11 @@ void graded_trait_runs_at_run_time(Tally& checks) {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    Tally checks{test, "test_algebra_core"};
-    lattice_runs_at_run_time(checks);
-    modality_runs_at_run_time(checks);
-    graded_runs_at_run_time(checks);
-    graded_trait_runs_at_run_time(checks);
-    std::move(checks).close();
+    ::fixy::check::run_counted_checks(test, "test_algebra_core", [](Tally& checks) noexcept {
+        lattice_runs_at_run_time(checks);
+        modality_runs_at_run_time(checks);
+        graded_runs_at_run_time(checks);
+        graded_trait_runs_at_run_time(checks);
+    });
     return 0;
 }

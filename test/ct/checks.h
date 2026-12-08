@@ -244,9 +244,8 @@ int run(::fixy::os::Args const arguments, Checks&& run_checks) noexcept {
         ::fixy::report(::fixy::Sink::Err, "ct_taint: unknown mode {}\n", mode);
         return 2;
     }
-    ::fixy::check::Tally tally{kTest, "ct_taint"};
-    run_checks(tally);
-    std::move(tally).close();
+    ::fixy::check::run_counted_checks(kTest, "ct_taint",
+                                      [&run_checks](::fixy::check::Tally& tally) noexcept { run_checks(tally); });
     ::fixy::report(::fixy::Sink::Out, "ct_taint: 0 wrong results, {} memcheck errors\n", reported_errors());
     return 0;
 }

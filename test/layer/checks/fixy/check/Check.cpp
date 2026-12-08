@@ -19,35 +19,31 @@ concept CopyAssignable = requires(T& target, T const& source) { target = source;
 template <class T>
 concept MoveAssignable = requires(T& target, T&& source) { target = static_cast<T&&>(source); };
 template <class T>
-concept NoexceptMoveBuildable = requires(T&& source) {
-    { T{static_cast<T&&>(source)} } noexcept;
+concept MoveBuildable = requires(T&& source) { T{static_cast<T&&>(source)}; };
+template <class T>
+concept BuildableFromName = requires(::fixy::TextView name) { T{name}; };
+template <class Ctx>
+concept CountsChecks = requires(Ctx const& ctx, ::fixy::TextView name) {
+    ::fixy::check::run_counted_checks(ctx, name, [](Tally&) noexcept {});
 };
-template <class T, class Ctx>
-concept BuildableFrom = requires(Ctx const& ctx, ::fixy::TextView name) { T{ctx, name}; };
-template <class T, class Ctx>
-concept BuildableWithNoName = requires(Ctx const& ctx) { T{ctx}; };
 
-// A Tally is linear, and close is its drop door, so the rule must-consume
-// reads each path of a Tally.
-static_assert(::foundation::linear::is_linear_v<Tally>);
-
-// No copy and no assignment, so no failure is counted two times or lost.
+// No copy, no move and no assignment, so no failure is counted two times or
+// lost, and no Tally leaves the frame of its door.
 static_assert(!CopyBuildable<Tally>);
 static_assert(!CopyAssignable<Tally>);
 static_assert(!MoveAssignable<Tally>);
+static_assert(!MoveBuildable<Tally>);
 
-// A move gives the counts to the new Tally, and it ends nothing.
-static_assert(NoexceptMoveBuildable<Tally>);
+// Only the door builds a Tally, so each Tally ends with a read of its
+// failures, and only a context that owns the Test capability calls the door.
+static_assert(!BuildableFromName<Tally>);
+static_assert(!::foundation::linear::is_linear_v<Tally>);
+static_assert(CountsChecks<::fixy::TestRunnerCtx>);
+static_assert(!CountsChecks<::fixy::HotFgCtx>);
 
-// Only a context that owns the Test capability builds a Tally, and each
-// Tally has the name of its test.
-static_assert(BuildableFrom<Tally, ::fixy::TestRunnerCtx>);
-static_assert(!BuildableFrom<Tally, ::fixy::HotFgCtx>);
-static_assert(!BuildableWithNoName<Tally, ::fixy::TestRunnerCtx>);
-
-// The state is as wide as a count, so the class has no padding byte: the
-// name, the count of the checks, the count of the failures and the state.
-static_assert(sizeof(Tally) == sizeof(::fixy::TextView) + 3 * sizeof(unsigned long long));
+// A Tally holds the name, the count of the checks and the count of the
+// failures, with no padding byte.
+static_assert(sizeof(Tally) == sizeof(::fixy::TextView) + 2 * sizeof(unsigned long long));
 
 // The family names the domain proofs of foundation/core/Domain.h.
 inline constexpr auto each_byte_holds = [](unsigned char value) noexcept {

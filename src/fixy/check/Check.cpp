@@ -82,12 +82,7 @@ void report_failed_check_(core::TextView test_name, core::TextView condition, co
 
 void report_failed_tally_(Tally const& tally) noexcept {
     core::report(core::Sink::Err, "{}: {} of {} checks failed\n", tally.name_, tally.failures_, tally.checks_);
-    core::fatal("a check of the Tally failed, so the test fails at its close");
-}
-
-void report_unclosed_tally_(core::TextView test_name) noexcept {
-    core::report(core::Sink::Err, "{}: the Tally of the test ended with no close\n", test_name);
-    core::fatal("the Tally of the test {} ended with no close, so its failures would be lost", test_name);
+    core::fatal("a check of the Tally failed, so the test fails at its end");
 }
 
 }  // namespace fixy::check::detail

@@ -158,17 +158,17 @@ void test_a_value_after_the_next_line(::fixy::check::Tally& checks) {
 }  // namespace
 
 int main() {
-    ::fixy::check::Tally checks{kTest, "test_os_stdio"};
-    test_lines_and_the_end(checks, PartBytes{1});
-    test_lines_and_the_end(checks, PartBytes{3});
-    test_lines_and_the_end(checks, PartBytes{64});
-    test_a_newline_at_the_end(checks);
-    test_a_long_line(checks, PartBytes{1});
-    test_a_long_line(checks, PartBytes{3});
-    test_a_long_line(checks, PartBytes{64});
-    test_an_error_of_the_read(checks);
-    test_a_value_after_the_next_line(checks);
-    std::move(checks).close();
+    ::fixy::check::run_counted_checks(kTest, "test_os_stdio", [](::fixy::check::Tally& checks) noexcept {
+        test_lines_and_the_end(checks, PartBytes{1});
+        test_lines_and_the_end(checks, PartBytes{3});
+        test_lines_and_the_end(checks, PartBytes{64});
+        test_a_newline_at_the_end(checks);
+        test_a_long_line(checks, PartBytes{1});
+        test_a_long_line(checks, PartBytes{3});
+        test_a_long_line(checks, PartBytes{64});
+        test_an_error_of_the_read(checks);
+        test_a_value_after_the_next_line(checks);
+    });
     ::fixy::check::pass(kTest, "test_os_stdio: all tests passed\n");
     return 0;
 }

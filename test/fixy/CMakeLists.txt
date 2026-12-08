@@ -6836,14 +6836,12 @@ fixy_neg_compile_test(neg_check_assert_without_test_context
 fixy_neg_compile_test(neg_check_pass_without_test_context
   "no matching function for call to .pass"
   "TestContext")
-# The counting check: a Tally from a context with no Test capability, a Tally
-# that an expression builds and drops with no close, and a copy of a Tally.
+# The counting check: the door of a Tally from a context with no Test
+# capability, and a copy of the lent Tally.  The witness fixture of the Tally
+# refuses a Tally that a test builds itself.
 fixy_neg_compile_test(neg_check_tally_without_test_context
-  "no matching function for call to .fixy::check::Tally::Tally"
+  "no matching function for call to .run_counted_checks"
   "TestContext")
-fixy_neg_compile_test(neg_check_tally_dropped_with_no_close
-  "ignoring return value of .fixy::check::Tally::Tally"
-  "declared with attribute .nodiscard.")
 fixy_neg_compile_test(neg_check_tally_copy
   "use of deleted function .fixy::check::Tally::Tally\\(const fixy::check::Tally&\\)"
   "a copy would count a failure two times or lose it")

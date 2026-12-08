@@ -15,12 +15,14 @@
 //                                      the default action of signal, and
 //                                      ends the test when the child does
 //                                      not end by that signal
-//   Tally checks{test, name}           counts the failed checks of a test
+//   run_counted_checks(test, name, body)
+//                                      lends a Tally to body, which counts
+//                                      the failed checks of a test, and ends
+//                                      the test through fatal after body
+//                                      when a check failed
 //   CRUCIBLE_TEST_EXPECT(checks, cond) writes the text of cond and the site,
 //                                      and counts a failure, when cond is
 //                                      false.  The test continues
-//   std::move(checks).close()          ends the test through fatal when a
-//                                      check of the Tally failed
 //
 // fixy/check/Property.h gives the property tests and the oracle of the
 // family.  for_each_value and for_each_pair, the proofs of a property over
@@ -59,12 +61,11 @@
 //   of an end at the first one.  Then one run of the test gives each failed
 //   check.  A Tally counts the checks of one test.  CRUCIBLE_TEST_EXPECT
 //   writes "check failed: CONDITION" with the name of the test and the site
-//   of the check to standard error, and the test continues.  The close of
-//   the Tally ends the test through fatal when one check failed, so the test
-//   fails at its end.  A Tally is linear, and close is its drop door, so the
-//   rule must-consume refuses a path that does not close it.  The destructor
-//   of a Tally that was not closed ends the process with the name of its
-//   test, also in a build with no plugin.  A Tally cannot be copied, so no
+//   of the check to standard error, and the test continues.  Only the frame
+//   door run_counted_checks makes a Tally.  It lends the Tally to its body,
+//   and after the body it ends the test through fatal when one check failed,
+//   so the test fails at its end.  No path skips that end, and no part of a
+//   test holds a Tally after it.  A Tally cannot be copied or moved, so no
 //   failure is counted two times or lost.
 //
 // The header is in the layer X7_check of utils/rule-table.txt, above the
@@ -75,6 +76,7 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/Signal.h>
 #include <foundation/Linear.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
@@ -289,67 +291,39 @@ namespace detail {
 // Tally, and ends the process through fatal.
 [[noreturn, gnu::cold]] void report_failed_tally_(Tally const& tally) noexcept;
 
-// Ends the process through fatal for a Tally that ended with no close, with
-// the name of its test.
-[[noreturn, gnu::cold]] void report_unclosed_tally_(::foundation::core::TextView test_name) noexcept;
-
 }  // namespace detail
 
+// A body of run_counted_checks: it takes the lent Tally and gives nothing
+// back, it holds no linear value and stores no borrow outside its frame, and
+// it does not throw.
+template <class Body>
+concept TallyBody = ::foundation::core::FrameGates<Body> && std::is_nothrow_invocable_v<Body&, Tally&>
+                 && std::is_void_v<std::invoke_result_t<Body&, Tally&>>;
+
+template <TestContext Ctx, TallyBody Body>
+void run_counted_checks(Ctx const& test, ::foundation::core::TextView name, Body&& body) noexcept;
+
 // A count of the failed checks of one test, which continues after a failure
-// (the counting check).  The test owns the Tally, and it passes the Tally by
-// reference to each part of the test.  A check costs one increment and one
-// branch, and a failure is a cold call.
-class [[nodiscard]][[= ::foundation::linear::linear{}]] Tally final {
-    // The state is as wide as a count, so the class has no padding byte.
-    enum class State : std::uint64_t {
-        open,
-        closed
-    };
-
-    ::foundation::core::TextView name_{};
-    std::uint64_t checks_ = 0;
-    std::uint64_t failures_ = 0;
-    State state_ = State::open;
-
-    friend void detail::report_failed_tally_(Tally const& tally) noexcept;
-
+// (the counting check).  Only the frame door run_counted_checks builds a
+// Tally, in its own frame, and it lends the Tally to its body and ends it
+// when the body returns.  So no part of a test holds a Tally after its end,
+// and no Tally ends with its failures unread.  A check costs one increment
+// and one branch, and a failure is a cold call.
+class [[nodiscard]] Tally final {
 public:
-    // A Tally of the test with the name.  Only a context that owns the Test
-    // capability builds one, so a unit that ships builds none.  The
-    // constructor is nodiscard, so an expression that builds a Tally and
-    // drops it with no close is a warning.
-    template <TestContext Ctx>
-    [[nodiscard]] Tally(Ctx const& /*test*/, ::foundation::core::TextView name) noexcept : name_{name} {}
-
-    // A move gives the counts to the new Tally.  The old Tally is then closed
-    // with no check, so its destructor ends nothing.
-    [[nodiscard]] Tally(Tally&& other) noexcept
-        : name_{other.name_}, checks_{other.checks_}, failures_{other.failures_}, state_{other.state_} {
-        other.checks_ = 0;
-        other.failures_ = 0;
-        other.state_ = State::closed;
-    }
-
     Tally(Tally const&) =
         delete("a Tally counts the checks of one test: a copy would count a failure two times or lose it");
+    Tally(Tally&&) = delete("a Tally counts the checks of one test in the frame of its door");
     Tally& operator=(Tally const&) =
         delete("a Tally counts the checks of one test: a copy would count a failure two times or lose it");
     Tally& operator=(Tally&&) =
         delete("a Tally counts the checks of one test: an assignment would drop the counts of the target");
-
-    // A Tally that was not closed ends the process with the name of its test,
-    // because its failures would be lost.
-    ~Tally() {
-        if (state_ == State::open) [[unlikely]] {
-            detail::report_unclosed_tally_(name_);
-        }
-    }
+    ~Tally() = default;
 
     // Counts one check.  A failed check writes its condition and its site.
     // CRUCIBLE_TEST_EXPECT calls it with the text of the condition.
     void count(CheckOutcome outcome, ::foundation::core::TextView condition,
                ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
-        CRUCIBLE_PRE(state_ == State::open);
         ++checks_;
         if (outcome == CheckOutcome::failed) [[unlikely]] {
             ++failures_;
@@ -357,16 +331,32 @@ public:
         }
     }
 
-    // Closes the Tally.  When a check failed, writes the counts and ends the
-    // process through fatal, so the test fails at its end.
-    [[= ::foundation::linear::drop_door{}]] void close() && noexcept {
-        CRUCIBLE_PRE(state_ == State::open);
-        state_ = State::closed;
-        if (failures_ != 0) [[unlikely]] {
-            detail::report_failed_tally_(*this);
-        }
-    }
+private:
+    explicit Tally(::foundation::core::TextView name) noexcept : name_{name} {}
+
+    template <TestContext Ctx, TallyBody Body>
+    friend void run_counted_checks(Ctx const& test, ::foundation::core::TextView name, Body&& body) noexcept;
+
+    friend void detail::report_failed_tally_(Tally const& tally) noexcept;
+
+    ::foundation::core::TextView name_{};
+    std::uint64_t checks_ = 0;
+    std::uint64_t failures_ = 0;
 };
+
+// Counts the checks of the test with the name: builds a Tally, lends it to
+// the body through call_lent of foundation/Linear.h, and ends it when the
+// body returns.  When a check failed, writes the counts and ends the process
+// through fatal, so the test fails at its end.  Only a context that owns the
+// Test capability calls it, so a unit that ships counts no check.
+template <TestContext Ctx, TallyBody Body>
+void run_counted_checks(Ctx const& /*test*/, ::foundation::core::TextView name, Body&& body) noexcept {
+    Tally tally{name};
+    ::foundation::linear::call_lent(body, tally);
+    if (tally.failures_ != 0) [[unlikely]] {
+        detail::report_failed_tally_(tally);
+    }
+}
 
 }  // namespace fixy::check
 

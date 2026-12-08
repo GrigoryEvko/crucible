@@ -585,55 +585,55 @@ void test_sink_keeps_each_value() {
     static_assert(bench::sink_operand_of<ThreeBytes> == SinkOperand::Memory);
     static_assert(bench::sink_operand_of<::fixy::FixedArray<std::uint64_t, 64>> == SinkOperand::Memory);
 
-    ::fixy::check::Tally checks{kTest, "test_sink_keeps_each_value"};
-    std::uint64_t word = 0x0123456789ABCDEFULL;
-    static_assert(noexcept(bench::do_not_optimize(word)));
-    static_assert(std::is_same_v<decltype(bench::do_not_optimize(word)), void>);
-    bench::do_not_optimize(word);
-    bench::do_not_optimize(word + 1);
-    CRUCIBLE_TEST_EXPECT(checks, word == 0x0123456789ABCDEFULL);
+    ::fixy::check::run_counted_checks(kTest, "test_sink_keeps_each_value", [](::fixy::check::Tally& checks) noexcept {
+        std::uint64_t word = 0x0123456789ABCDEFULL;
+        static_assert(noexcept(bench::do_not_optimize(word)));
+        static_assert(std::is_same_v<decltype(bench::do_not_optimize(word)), void>);
+        bench::do_not_optimize(word);
+        bench::do_not_optimize(word + 1);
+        CRUCIBLE_TEST_EXPECT(checks, word == 0x0123456789ABCDEFULL);
 
-    SinkProbe probe = SinkProbe::Second;
-    bench::do_not_optimize(probe);
-    CRUCIBLE_TEST_EXPECT(checks, probe == SinkProbe::Second);
+        SinkProbe probe = SinkProbe::Second;
+        bench::do_not_optimize(probe);
+        CRUCIBLE_TEST_EXPECT(checks, probe == SinkProbe::Second);
 
-    TwoWords pair{};
-    bench::do_not_optimize(pair);
-    bench::do_not_optimize(TwoWords{});
-    CRUCIBLE_TEST_EXPECT(checks, pair.low == 5 && pair.high == 9);
+        TwoWords pair{};
+        bench::do_not_optimize(pair);
+        bench::do_not_optimize(TwoWords{});
+        CRUCIBLE_TEST_EXPECT(checks, pair.low == 5 && pair.high == 9);
 
-    // The bits of a float and of a double, so the compare is exact.
-    float ratio = 0.375f;
-    double scale = -2.25;
-    bench::do_not_optimize(ratio);
-    bench::do_not_optimize(scale);
-    CRUCIBLE_TEST_EXPECT(checks, ::fixy::bit_cast<std::uint32_t>(ratio) == ::fixy::bit_cast<std::uint32_t>(0.375f));
-    CRUCIBLE_TEST_EXPECT(checks, ::fixy::bit_cast<std::uint64_t>(scale) == ::fixy::bit_cast<std::uint64_t>(-2.25));
+        // The bits of a float and of a double, so the compare is exact.
+        float ratio = 0.375f;
+        double scale = -2.25;
+        bench::do_not_optimize(ratio);
+        bench::do_not_optimize(scale);
+        CRUCIBLE_TEST_EXPECT(checks, ::fixy::bit_cast<std::uint32_t>(ratio) == ::fixy::bit_cast<std::uint32_t>(0.375f));
+        CRUCIBLE_TEST_EXPECT(checks, ::fixy::bit_cast<std::uint64_t>(scale) == ::fixy::bit_cast<std::uint64_t>(-2.25));
 
-    ThreeBytes three{};
-    bench::do_not_optimize(three);
-    bench::do_not_optimize(ThreeBytes{});
-    CRUCIBLE_TEST_EXPECT(checks, three.first == 1 && three.second == 2 && three.third == 3);
+        ThreeBytes three{};
+        bench::do_not_optimize(three);
+        bench::do_not_optimize(ThreeBytes{});
+        CRUCIBLE_TEST_EXPECT(checks, three.first == 1 && three.second == 2 && three.third == 3);
 
-    ::fixy::FixedArray<std::uint64_t, 64> words{};
-    for (::fixy::Index<64> const index : words.indices())
-        words.set(index, index.raw() * 3);
-    bench::do_not_optimize(words);
-    ::fixy::FixedArray<std::uint64_t, 64> const& read = words;
-    bench::do_not_optimize(read);
-    for (::fixy::Index<64> const index : words.indices()) {
-        CRUCIBLE_TEST_EXPECT(checks, words.at(index) == index.raw() * 3);
-    }
+        ::fixy::FixedArray<std::uint64_t, 64> words{};
+        for (::fixy::Index<64> const index : words.indices())
+            words.set(index, index.raw() * 3);
+        bench::do_not_optimize(words);
+        ::fixy::FixedArray<std::uint64_t, 64> const& read = words;
+        bench::do_not_optimize(read);
+        for (::fixy::Index<64> const index : words.indices()) {
+            CRUCIBLE_TEST_EXPECT(checks, words.at(index) == index.raw() * 3);
+        }
 
-    // A loop that gives its sum to the form that is not const computes each
-    // sum, so the last sum is the sum of each step.
-    std::uint64_t sum = 0;
-    for (std::uint64_t step = 0; step < 1000; ++step) {
-        sum += step;
-        bench::do_not_optimize(sum);
-    }
-    CRUCIBLE_TEST_EXPECT(checks, sum == 499500u);
-    std::move(checks).close();
+        // A loop that gives its sum to the form that is not const computes each
+        // sum, so the last sum is the sum of each step.
+        std::uint64_t sum = 0;
+        for (std::uint64_t step = 0; step < 1000; ++step) {
+            sum += step;
+            bench::do_not_optimize(sum);
+        }
+        CRUCIBLE_TEST_EXPECT(checks, sum == 499500u);
+    });
 }
 
 // A row whose median call takes less than kCycleFloor cycles of the TSC is
@@ -645,27 +645,27 @@ void test_sink_keeps_each_value() {
 // body that loses its work, and its check reads the timed loop.  The input
 // sink of an object in memory changes no bit of the object.
 void test_cycle_floor_marks_a_row() {
-    ::fixy::check::Tally checks{kTest, "test_cycle_floor_marks_a_row"};
-    bench::Report lost_work{};
-    lost_work.p50_cycles = 0.49;
-    CRUCIBLE_TEST_EXPECT(checks, lost_work.is_below_cycle_floor());
-    bench::Report one_load{};
-    one_load.p50_cycles = 0.99;
-    CRUCIBLE_TEST_EXPECT(checks, !one_load.is_below_cycle_floor());
-    bench::Report at_the_floor{};
-    at_the_floor.p50_cycles = bench::kCycleFloor;
-    CRUCIBLE_TEST_EXPECT(checks, !at_the_floor.is_below_cycle_floor());
-    bench::Report not_calibrated{};
-    CRUCIBLE_TEST_EXPECT(checks, !not_calibrated.is_below_cycle_floor());
+    ::fixy::check::run_counted_checks(kTest, "test_cycle_floor_marks_a_row", [](::fixy::check::Tally& checks) noexcept {
+        bench::Report lost_work{};
+        lost_work.p50_cycles = 0.49;
+        CRUCIBLE_TEST_EXPECT(checks, lost_work.is_below_cycle_floor());
+        bench::Report one_load{};
+        one_load.p50_cycles = 0.99;
+        CRUCIBLE_TEST_EXPECT(checks, !one_load.is_below_cycle_floor());
+        bench::Report at_the_floor{};
+        at_the_floor.p50_cycles = bench::kCycleFloor;
+        CRUCIBLE_TEST_EXPECT(checks, !at_the_floor.is_below_cycle_floor());
+        bench::Report not_calibrated{};
+        CRUCIBLE_TEST_EXPECT(checks, !not_calibrated.is_below_cycle_floor());
 
-    std::uint64_t cell = 0x5A5A5A5A5A5A5A5AULL;
-    static_assert(noexcept(bench::mark_changed(cell)));
-    bench::mark_changed(cell);
-    CRUCIBLE_TEST_EXPECT(checks, cell == 0x5A5A5A5A5A5A5A5AULL);
-    TwoWords pair{};
-    bench::mark_changed(pair);
-    CRUCIBLE_TEST_EXPECT(checks, pair.low == 5 && pair.high == 9);
-    std::move(checks).close();
+        std::uint64_t cell = 0x5A5A5A5A5A5A5A5AULL;
+        static_assert(noexcept(bench::mark_changed(cell)));
+        bench::mark_changed(cell);
+        CRUCIBLE_TEST_EXPECT(checks, cell == 0x5A5A5A5A5A5A5A5AULL);
+        TwoWords pair{};
+        bench::mark_changed(pair);
+        CRUCIBLE_TEST_EXPECT(checks, pair.low == 5 && pair.high == 9);
+    });
 }
 
 // A row through measure_with holds its state for the run, calls the body on
@@ -673,15 +673,16 @@ void test_cycle_floor_marks_a_row() {
 // The count of the calls is the warmup and the timed iterations, so it is at
 // least the count of the samples.
 void test_measure_with_gives_the_state_back() {
-    ::fixy::check::Tally checks{kTest, "test_measure_with_gives_the_state_back"};
-    auto [report, calls] = bench::measure_with(bench::Run("state").samples(8).warmup(2), std::uint64_t{0},
-                                               [](std::uint64_t& count) noexcept {
-                                                   ++count;
-                                                   bench::mark_changed(count);
-                                               });
-    CRUCIBLE_TEST_EXPECT(checks, calls >= 10);
-    CRUCIBLE_TEST_EXPECT(checks, report.pct.p50 >= 0.0);
-    std::move(checks).close();
+    ::fixy::check::run_counted_checks(
+        kTest, "test_measure_with_gives_the_state_back", [](::fixy::check::Tally& checks) noexcept {
+            auto [report, calls] = bench::measure_with(bench::Run("state").samples(8).warmup(2), std::uint64_t{0},
+                                                       [](std::uint64_t& count) noexcept {
+                                                           ++count;
+                                                           bench::mark_changed(count);
+                                                       });
+            CRUCIBLE_TEST_EXPECT(checks, calls >= 10);
+            CRUCIBLE_TEST_EXPECT(checks, report.pct.p50 >= 0.0);
+        });
 }
 
 // The page offsets of the frames in which the body of a Run ran, each one
@@ -746,27 +747,29 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // stack runs at page offsets that move with the depth, so the test can see a
 // move.
 void test_row_home_holds_fixed_page_offsets() {
-    ::fixy::check::Tally checks{kTest, "test_row_home_holds_fixed_page_offsets"};
-    auto home = bench::build_row_home([]() noexcept { return FramePlaces{}; },
-                                      [](FramePlaces& places) noexcept { note_frame(places); });
-    CRUCIBLE_TEST_EXPECT(checks, page_offset_of_object(home->state) == 0);
-    bench::Run run{"frame of a home"};
-    static_cast<void>(run.samples(16).warmup(1).batch(1).no_pin());
+    ::fixy::check::run_counted_checks(
+        kTest, "test_row_home_holds_fixed_page_offsets", [](::fixy::check::Tally& checks) noexcept {
+            auto home = bench::build_row_home([]() noexcept { return FramePlaces{}; },
+                                              [](FramePlaces& places) noexcept { note_frame(places); });
+            CRUCIBLE_TEST_EXPECT(checks, page_offset_of_object(home->state) == 0);
+            bench::Run run{"frame of a home"};
+            static_cast<void>(run.samples(16).warmup(1).batch(1).no_pin());
 
-    static_cast<void>(run.measure(*home));
-    const FramePlaces home_at_top = home->state;
-    home->state = FramePlaces{};
-    static_cast<void>(measure_deeper([&run, &home]() { return run.measure(*home); }));
-    CRUCIBLE_TEST_EXPECT(checks, home_at_top.offsets.size() != 0);
-    CRUCIBLE_TEST_EXPECT(checks, has_same_places(home_at_top, home->state));
+            static_cast<void>(run.measure(*home));
+            const FramePlaces home_at_top = home->state;
+            home->state = FramePlaces{};
+            static_cast<void>(measure_deeper([&run, &home]() { return run.measure(*home); }));
+            CRUCIBLE_TEST_EXPECT(checks, home_at_top.offsets.size() != 0);
+            CRUCIBLE_TEST_EXPECT(checks, has_same_places(home_at_top, home->state));
 
-    FramePlaces plain_at_top{};
-    static_cast<void>(run.measure(plain_frame_body(plain_at_top)));
-    FramePlaces plain_deeper{};
-    static_cast<void>(measure_deeper([&run, &plain_deeper]() { return run.measure(plain_frame_body(plain_deeper)); }));
-    CRUCIBLE_TEST_EXPECT(checks, plain_at_top.offsets.size() != 0);
-    CRUCIBLE_TEST_EXPECT(checks, !has_same_places(plain_at_top, plain_deeper));
-    std::move(checks).close();
+            FramePlaces plain_at_top{};
+            static_cast<void>(run.measure(plain_frame_body(plain_at_top)));
+            FramePlaces plain_deeper{};
+            static_cast<void>(
+                measure_deeper([&run, &plain_deeper]() { return run.measure(plain_frame_body(plain_deeper)); }));
+            CRUCIBLE_TEST_EXPECT(checks, plain_at_top.offsets.size() != 0);
+            CRUCIBLE_TEST_EXPECT(checks, !has_same_places(plain_at_top, plain_deeper));
+        });
 }
 
 // The calls of the step of test_run_in_home_times_a_home, and the calls in
@@ -777,21 +780,22 @@ std::uint64_t g_home_state_misplaced = 0;
 // run_in_home builds the home of a row at a page, and times the step on the
 // state of that home.
 void test_run_in_home_times_a_home() {
-    ::fixy::check::Tally checks{kTest, "test_run_in_home_times_a_home"};
-    g_home_step_calls = 0;
-    g_home_state_misplaced = 0;
-    const bench::Report report = bench::run_in_home(
-        "home of a row", []() noexcept { return std::uint64_t{0}; },
-        [](std::uint64_t& count) noexcept {
-            ++count;
-            bench::mark_changed(count);
-            ++g_home_step_calls;
-            g_home_state_misplaced += page_offset_of_object(count) == 0 ? std::uint64_t{0} : std::uint64_t{1};
+    ::fixy::check::run_counted_checks(
+        kTest, "test_run_in_home_times_a_home", [](::fixy::check::Tally& checks) noexcept {
+            g_home_step_calls = 0;
+            g_home_state_misplaced = 0;
+            const bench::Report report = bench::run_in_home(
+                "home of a row", []() noexcept { return std::uint64_t{0}; },
+                [](std::uint64_t& count) noexcept {
+                    ++count;
+                    bench::mark_changed(count);
+                    ++g_home_step_calls;
+                    g_home_state_misplaced += page_offset_of_object(count) == 0 ? std::uint64_t{0} : std::uint64_t{1};
+                });
+            CRUCIBLE_TEST_EXPECT(checks, g_home_step_calls >= report.samples.size());
+            CRUCIBLE_TEST_EXPECT(checks, report.samples.size() != 0);
+            CRUCIBLE_TEST_EXPECT(checks, g_home_state_misplaced == 0);
         });
-    CRUCIBLE_TEST_EXPECT(checks, g_home_step_calls >= report.samples.size());
-    CRUCIBLE_TEST_EXPECT(checks, report.samples.size() != 0);
-    CRUCIBLE_TEST_EXPECT(checks, g_home_state_misplaced == 0);
-    std::move(checks).close();
 }
 
 // The number of CPUs in the affinity of the calling thread, or zero when

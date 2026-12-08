@@ -388,29 +388,29 @@ void fractional_lattice_runs_at_run_time(Tally& checks) {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    Tally checks{test, "test_lattices_core"};
-    bool_lattice_runs_at_run_time(checks);
-    trust_lattice_runs_at_run_time(checks);
-    conf_lattice_runs_at_run_time(checks);
-    qtt_semiring_runs_at_run_time(checks);
-    monotone_lattice_runs_at_run_time(checks);
-    seq_prefix_lattice_runs_at_run_time(checks);
-    staleness_semiring_runs_at_run_time(checks);
-    fractional_lattice_runs_at_run_time(checks);
+    ::fixy::check::run_counted_checks(test, "test_lattices_core", [](Tally& checks) noexcept {
+        bool_lattice_runs_at_run_time(checks);
+        trust_lattice_runs_at_run_time(checks);
+        conf_lattice_runs_at_run_time(checks);
+        qtt_semiring_runs_at_run_time(checks);
+        monotone_lattice_runs_at_run_time(checks);
+        seq_prefix_lattice_runs_at_run_time(checks);
+        staleness_semiring_runs_at_run_time(checks);
+        fractional_lattice_runs_at_run_time(checks);
 
-    // Each regime built at runtime with non-constant operands.
-    int value = 7;  // deliberately not constexpr
-    RefinedInt refined{test_authority::key(), value, fl::BoolLattice<pred_positive>::bottom()};
-    MonotonicU64 monotonic{static_cast<std::uint64_t>(value)};
-    AppendOnlyLog log = AppendOnlyLog::at_bottom();
-    StaleU64 stale{test_authority::key(), static_cast<std::uint64_t>(value),
-                   fl::staleness::at(static_cast<std::uint64_t>(value))};
-    SharedU64 shared{test_authority::key(), static_cast<std::uint64_t>(value), fl::Rational{1, 2}};
-    CRUCIBLE_TEST_EXPECT(checks, refined.peek() == value);
-    CRUCIBLE_TEST_EXPECT(checks, monotonic.grade() == static_cast<std::uint64_t>(value));
-    CRUCIBLE_TEST_EXPECT(checks, log.grade().length == 0);
-    CRUCIBLE_TEST_EXPECT(checks, stale.grade().value == static_cast<std::uint64_t>(value));
-    CRUCIBLE_TEST_EXPECT(checks, shared.grade() == fl::Rational{2, 4});
-    std::move(checks).close();
+        // Each regime built at runtime with non-constant operands.
+        int value = 7;  // deliberately not constexpr
+        RefinedInt refined{test_authority::key(), value, fl::BoolLattice<pred_positive>::bottom()};
+        MonotonicU64 monotonic{static_cast<std::uint64_t>(value)};
+        AppendOnlyLog log = AppendOnlyLog::at_bottom();
+        StaleU64 stale{test_authority::key(), static_cast<std::uint64_t>(value),
+                       fl::staleness::at(static_cast<std::uint64_t>(value))};
+        SharedU64 shared{test_authority::key(), static_cast<std::uint64_t>(value), fl::Rational{1, 2}};
+        CRUCIBLE_TEST_EXPECT(checks, refined.peek() == value);
+        CRUCIBLE_TEST_EXPECT(checks, monotonic.grade() == static_cast<std::uint64_t>(value));
+        CRUCIBLE_TEST_EXPECT(checks, log.grade().length == 0);
+        CRUCIBLE_TEST_EXPECT(checks, stale.grade().value == static_cast<std::uint64_t>(value));
+        CRUCIBLE_TEST_EXPECT(checks, shared.grade() == fl::Rational{2, 4});
+    });
     return 0;
 }

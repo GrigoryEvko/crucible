@@ -652,30 +652,29 @@ void test_source_position_parser(Tally& checks) {
 }  // namespace
 
 int main() {
-    Tally checks{kTest, "test_diag"};
-    test_runtime_smoke();
-    test_catalog_floor(checks);
-    test_accessor_runtime_coverage(checks);
-    test_categories_array(checks);
-    test_enumerate_categories_order(checks);
-    test_accessor_strings_match_tag_fields(checks);
-    test_insights_runtime(checks);
+    ::fixy::check::run_counted_checks(kTest, "test_diag", [](Tally& checks) noexcept {
+        test_runtime_smoke();
+        test_catalog_floor(checks);
+        test_accessor_runtime_coverage(checks);
+        test_categories_array(checks);
+        test_enumerate_categories_order(checks);
+        test_accessor_strings_match_tag_fields(checks);
+        test_insights_runtime(checks);
 
-    test_default_sink_installed(checks);
-    test_custom_sink_install_and_route(checks);
-    test_null_sink_drops_silently(checks);
-    test_all_categories_route_through_sink(checks);
-    test_long_input_reaches_sink_once(checks);
-    test_empty_strings_handled(checks);
-    test_sink_install_round_trips(checks);
-    test_report_violation_at_captures_location(checks);
-    test_macro_captures_location(checks);
-    test_abort_emitters_reach_sink_then_abort(kTest);
+        test_default_sink_installed(checks);
+        test_custom_sink_install_and_route(checks);
+        test_null_sink_drops_silently(checks);
+        test_all_categories_route_through_sink(checks);
+        test_long_input_reaches_sink_once(checks);
+        test_empty_strings_handled(checks);
+        test_sink_install_round_trips(checks);
+        test_report_violation_at_captures_location(checks);
+        test_macro_captures_location(checks);
+        test_abort_emitters_reach_sink_then_abort(kTest);
 
-    test_default_sink_emits_text();
-    test_json_violation_record_shape(checks);
-    test_source_position_parser(checks);
-
-    std::move(checks).close();
+        test_default_sink_emits_text();
+        test_json_violation_record_shape(checks);
+        test_source_position_parser(checks);
+    });
     return 0;
 }

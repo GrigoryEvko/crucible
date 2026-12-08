@@ -1446,6 +1446,10 @@ witness <fixy/check/Property.h> private | fixy::check::PropertyPlan | fixy::chec
 # reads.  Its constructor is private, and only the runner of
 # fixy/check/Property.h takes the words of a failed run from Philox.
 witness <fixy/check/Property.h> private | fixy::check::ChoiceWords | fixy::check::ChoiceWords{forge::rvalue<foundation::effects::Alloc>(), foundation::core::ElementCount{0}, forge::rvalue<fixy::check::RunOrigin>()}
+# A Tally counts the checks of one test, and its end reads its failures.  Its
+# constructor from the name of the test is private, and only the frame door
+# run_counted_checks builds one, so each Tally ends with that read.
+witness <fixy/check/Check.h> private | fixy::check::Tally | fixy::check::Tally{forge::rvalue<foundation::core::TextView>()}
 # A TSC reader reads the counter of the core that its pin names.  Its one
 # door is mint_tsc_reader, which refuses a pin that is not in force on the
 # calling thread.

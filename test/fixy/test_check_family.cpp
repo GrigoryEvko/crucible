@@ -147,30 +147,30 @@ void other_end_than_the_signal_is_refused(::fixy::TestRunnerCtx const& test) {
     pass(test, "  other_end_than_the_signal_is_refused: PASSED\n");
 }
 
-// A Tally whose checks hold closes with no end of the test.
-void tally_of_held_checks_closes(::fixy::TestRunnerCtx const& test) {
-    ::fixy::check::Tally checks{test, "tally_of_held_checks"};
-    int const answer = 42;
-    CRUCIBLE_TEST_EXPECT(checks, answer == 42);
-    CRUCIBLE_TEST_EXPECT(checks, sum_of<40, 2>() == 42);
-    std::move(checks).close();
-    pass(test, "  tally_of_held_checks_closes: PASSED\n");
+// A Tally whose checks hold ends with no end of the test.
+void tally_of_held_checks_ends_quietly(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::run_counted_checks(test, "tally_of_held_checks", [](::fixy::check::Tally& checks) noexcept {
+        int const answer = 42;
+        CRUCIBLE_TEST_EXPECT(checks, answer == 42);
+        CRUCIBLE_TEST_EXPECT(checks, sum_of<40, 2>() == 42);
+    });
+    pass(test, "  tally_of_held_checks_ends_quietly: PASSED\n");
 }
 
 // The checks of a Tally in a child: the first fails, the second holds, and
-// the third fails with the commas of a template argument list.  The close
-// then ends the child.
+// the third fails with the commas of a template argument list.  The end of
+// the door then ends the child.
 void run_two_failed_checks(::fixy::TestRunnerCtx const& test) noexcept {
-    ::fixy::check::Tally checks{test, "tally_of_failed_checks"};
-    int const answer = 41;
-    CRUCIBLE_TEST_EXPECT(checks, answer == 42);
-    CRUCIBLE_TEST_EXPECT(checks, answer == 41);
-    CRUCIBLE_TEST_EXPECT(checks, sum_of<40, 1>() == 42);
-    std::move(checks).close();
+    ::fixy::check::run_counted_checks(test, "tally_of_failed_checks", [](::fixy::check::Tally& checks) noexcept {
+        int const answer = 41;
+        CRUCIBLE_TEST_EXPECT(checks, answer == 42);
+        CRUCIBLE_TEST_EXPECT(checks, answer == 41);
+        CRUCIBLE_TEST_EXPECT(checks, sum_of<40, 1>() == 42);
+    });
 }
 
 // A failed check writes its condition and its site, the test continues to
-// the next check, and the close ends the test with the counts.
+// the next check, and the end of the door ends the test with the counts.
 void tally_of_failed_checks_ends_at_close(::fixy::TestRunnerCtx const& test) {
     expect_dies(
         test, [&test] noexcept { run_two_failed_checks(test); },
@@ -184,45 +184,8 @@ void tally_of_failed_checks_ends_at_close(::fixy::TestRunnerCtx const& test) {
     expect_dies(test, [&test] noexcept { run_two_failed_checks(test); }, ::fixy::TextView{"test_check_family.cpp:"});
     expect_dies(
         test, [&test] noexcept { run_two_failed_checks(test); },
-        ::fixy::TextView{"a check of the Tally failed, so the test fails at its close"});
+        ::fixy::TextView{"a check of the Tally failed, so the test fails at its end"});
     pass(test, "  tally_of_failed_checks_ends_at_close: PASSED\n");
-}
-
-// A Tally that ends with no close ends the process with the name of its
-// test, also when each of its checks held.  The drop door of
-// foundation/Linear.h ends a linear value that the rule must-consume sees
-// as consumed, and the destructor of the Tally still refuses it.
-void tally_with_no_close_ends_the_test(::fixy::TestRunnerCtx const& test) {
-    auto const drop_with_no_close = [&test] noexcept {
-        ::fixy::check::Tally checks{test, "tally_with_no_close"};
-        CRUCIBLE_TEST_EXPECT(checks, sum_of<40, 2>() == 42);
-        ::foundation::linear::drop(std::move(checks));
-    };
-    expect_dies(test, drop_with_no_close,
-                ::fixy::TextView{"tally_with_no_close: the Tally of the test ended with no close"});
-    expect_dies(test, drop_with_no_close,
-                ::fixy::TextView{
-                    "the Tally of the test tally_with_no_close ended with no close, so its failures would be lost"});
-    pass(test, "  tally_with_no_close_ends_the_test: PASSED\n");
-}
-
-// A move gives the counts to the new Tally, and the old one ends nothing.
-void tally_move_carries_the_counts(::fixy::TestRunnerCtx const& test) {
-    ::fixy::check::Tally first{test, "tally_move"};
-    CRUCIBLE_TEST_EXPECT(first, sum_of<40, 2>() == 42);
-    ::fixy::check::Tally second{std::move(first)};
-    CRUCIBLE_TEST_EXPECT(second, sum_of<41, 1>() == 42);
-    std::move(second).close();
-    expect_dies(
-        test,
-        [&test] noexcept {
-            ::fixy::check::Tally failing{test, "tally_move_of_a_failure"};
-            CRUCIBLE_TEST_EXPECT(failing, sum_of<40, 1>() == 42);
-            ::fixy::check::Tally moved{std::move(failing)};
-            std::move(moved).close();
-        },
-        ::fixy::TextView{"tally_move_of_a_failure: 1 of 1 checks failed"});
-    pass(test, "  tally_move_carries_the_counts: PASSED\n");
 }
 
 // run_of gives a new array of the arena that holds the values in order.  Each
@@ -259,10 +222,8 @@ int main() {
     exit_with_text_is_refused(test);
     death_by_a_signal(test);
     other_end_than_the_signal_is_refused(test);
-    tally_of_held_checks_closes(test);
+    tally_of_held_checks_ends_quietly(test);
     tally_of_failed_checks_ends_at_close(test);
-    tally_with_no_close_ends_the_test(test);
-    tally_move_carries_the_counts(test);
     run_of_holds_the_values(test);
     pass(test, "test_check_family: PASSED\n");
     return 0;
