@@ -41,6 +41,13 @@ Measured rules
         system time.  On 2026-10-12, a compile of 6.6 s of CPU time used
         69.2 s of system time and no user time.  Then a limit of 60 s stopped
         it.  A link of 0.4 s used 16.1 s before a limit of 15 s stopped it.
+        So the line gives the user and the system CPU time of the step, the
+        load average of one minute at its start and at its end, and the
+        memory pressure of the host at its end when the host gives it
+        (MEMORY_PRESSURE_FILE, the some and full averages of 10 s).  A high
+        system time with memory pressure tells a host short of memory.  A
+        high user time tells a compiler that ran long.  The subcommand reads
+        the host only for such a line.
         The limit is only for a step that does not end, and it is far above
         such times.
         On a GitHub runner, the step gets no limit, and a step past its
@@ -157,6 +164,9 @@ LINK_CPU_LIMIT_S = 150
 CPU_LIMITS_S = {"compile": COMPILE_CPU_LIMIT_S, "link": LINK_CPU_LIMIT_S}
 # The check that the line of a step at its CPU limit names.  The step meter gives the line, and no rule holds it.
 LIMIT_CHECK = "loop-step"
+# The memory pressure of the host (the pressure stall information of Linux), which the line of a step at its CPU limit
+# gives (the measured rules).
+MEMORY_PRESSURE_FILE = "/proc/pressure/memory"
 # The name of the program of a compile command that runs ccache (cmake/Ccache.cmake uses the same rule).
 CCACHE_NAME = "ccache"
 # The variable that makes ccache run the compiler and store its object again, for a hit with no cost (a hit with no
@@ -262,6 +272,68 @@ def cpu_limit(step: str) -> tuple[int, str]:
     return CPU_LIMITS_S[step], f"the hard stop for a {step} that does not end"
 
 
+def parse_memory_pressure(text: str) -> tuple[float, float] | None:
+    """Return the some and the full average of 10 s of a memory pressure file, in percent, or None.
+
+    A line of the file is `some avg10=A avg60=B avg300=C total=D`, and the
+    second line starts with `full`.  A text with no such two lines gives None.
+
+    Args:
+        text: The text of MEMORY_PRESSURE_FILE
+    """
+    found: dict[str, float] = {}
+    for line in text.splitlines():
+        kind, _, rest = line.partition(" ")
+        for word in rest.split():
+            key, _, value = word.partition("=")
+            if key == "avg10":
+                try:
+                    found[kind] = float(value)
+                except ValueError:
+                    return None
+    if "some" not in found or "full" not in found:
+        return None
+    return found["some"], found["full"]
+
+
+def read_host() -> tuple[float | None, tuple[float, float] | None]:
+    """Return the load average of one minute and the memory pressure of the host at this time, each None when unread.
+
+    The cost is one read of /proc/loadavg and one of MEMORY_PRESSURE_FILE.  Only the line of a step at its CPU limit
+    reads them.
+    """
+    try:
+        load: float | None = os.getloadavg()[0]
+    except OSError:
+        load = None
+    try:
+        with open(MEMORY_PRESSURE_FILE, encoding="ascii") as stream:
+            pressure = parse_memory_pressure(stream.read())
+    except (OSError, ValueError):
+        pressure = None
+    return load, pressure
+
+
+def host_words(run: cost_meter.Measurement, load_at_end: float | None, pressure: tuple[float, float] | None) -> str:
+    """Return the sentences of the line of a step at its CPU limit about its CPU time and the host (the measured rules).
+
+    Args:
+        run: The measurement of the step, with the load average at its start, or -1 when the meter read none
+        load_at_end: The load average of one minute at the end of the step, or None
+        pressure: The some and the full memory pressure of 10 s at the end of the step in percent, or None
+    """
+    start = f"{run.load:.1f}" if run.load >= 0 else "unknown"
+    end = f"{load_at_end:.1f}" if load_at_end is not None else "unknown"
+    sentences = [
+        f"It used {run.user_s:.1f} s of user CPU and {run.system_s:.1f} s of system CPU",
+        f"The load average of one minute was {start} at its start and {end} at its end, on {os.cpu_count()} CPUs",
+        f"The host gives no memory pressure ({MEMORY_PRESSURE_FILE})"
+        if pressure is None
+        else f"The memory pressure of the last 10 s was {pressure[0]:.2f} % some and {pressure[1]:.2f} % full",
+    ]
+    return ".  ".join(sentences)
+
+
 def judge(step: str, output: str, run: cost_meter.Measurement, budget: dict[str, float],
           subject: str = "") -> tuple[str, tuple[str, str, str] | None]:
     """Decide the result of one step and the one line to print.
@@ -285,7 +357,7 @@ def judge(step: str, output: str, run: cost_meter.Measurement, budget: dict[str,
                               f"{cost_meter.LIMIT_CLOCK_PART:.0%} of the hard limit of {run.cpu_limit_s} s of each "
                               f"of its processes, {limit_words}.  The operating system stops a process at that limit "
                               f"on a clock that can run ahead of the measured CPU time, so the limit probably stopped "
-                              f"it")
+                              f"it.  {host_words(run, *read_host())}")
         return "failed", None
     is_over = step in budget and cost_budget.verdict(run.peak_gb, budget[step], None) == cost_budget.ERROR
     if is_over and cost_budget.is_judged(build_item(output)):

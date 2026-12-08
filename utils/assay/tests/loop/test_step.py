@@ -925,14 +925,49 @@ def run_step_limit(verdicts: Verdicts) -> None:
                 result == "failed"
                 and line is not None
                 and line[:2] == ("error", step_meter.LIMIT_CHECK)
-                and "hard limit of 1 s" in line[2],
+                and "hard limit of 1 s" in line[2]
+                and f"It used {cpu_s:.1f} s of user CPU and 0.0 s of system CPU" in line[2]
+                and "The load average of one minute was 210.0 at its start and " in line[2],
             )
         early = cost_meter.Measurement(1, 0.3, 0.0, 0.3, 1024, 1.0, 1.0, 1)
         expect(
             "a compile that failed after less than half of its limit of 1 s gets no line of the limit",
             step_meter.judge("compile", "out", early, budget) == ("failed", None),
         )
+    run_host_words(expect)
     run_hit_judge(expect)
+
+
+def run_host_words(expect: Callable[[str, bool], None]) -> None:
+    """The words of the line of a step at its CPU limit about its CPU time, the load and the memory pressure."""
+    some = "some avg10=12.50 avg60=3.00 avg300=1.00 total=123456"
+    pressure = f"{some}\nfull avg10=4.25 avg60=1.00 avg300=0.50 total=6543\n"
+    expect(
+        "the memory pressure gives the some and the full average of 10 s",
+        step_meter.parse_memory_pressure(pressure) == (12.5, 4.25),
+    )
+    expect(
+        "a memory pressure with no full line, or with a value that is not a number, gives no pressure",
+        step_meter.parse_memory_pressure(pressure.splitlines()[0]) is None
+        and step_meter.parse_memory_pressure(pressure.replace("12.50", "x")) is None
+        and step_meter.parse_memory_pressure("") is None,
+    )
+    stopped = cost_meter.Measurement(-9, 12.0, 1019.0, 1100.0, 1024, 230.0, 1.0, 600)
+    words = step_meter.host_words(stopped, 250.5, (12.5, 4.25))
+    expect(
+        f"the words give the user and the system CPU time, the load at the start and at the end, and the pressure: "
+        f"{words}",
+        "It used 12.0 s of user CPU and 1019.0 s of system CPU" in words
+        and "was 230.0 at its start and 250.5 at its end" in words
+        and "12.50 % some and 4.25 % full" in words
+        and not words.endswith("."),
+    )
+    unread = step_meter.host_words(cost_meter.Measurement(-9, 1.0, 0.0, 1.0, 1024, -1.0, 1.0, 1), None, None)
+    expect(
+        f"a load that the meter did not read is unknown, and a host with no pressure file says so: {unread}",
+        "was unknown at its start and unknown at its end" in unread
+        and f"no memory pressure ({step_meter.MEMORY_PRESSURE_FILE})" in unread,
+    )
 
 
 def run_hit_judge(expect: Callable[[str, bool], None]) -> None:
