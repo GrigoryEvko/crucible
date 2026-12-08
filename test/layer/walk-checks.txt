@@ -151,6 +151,7 @@ foundation/core/Columns.cpp | unmeasured | ::foundation::transfer::door_probe_co
 foundation/core/Immortal.cpp | unmeasured | unknown
 foundation/core/KeyWalk.cpp | unmeasured | unknown
 foundation/core/Keyed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/LapSealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LendTable.cpp | unmeasured | ::foundation::alloc, ::foundation::core, ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Link.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/LiveList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

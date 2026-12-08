@@ -1082,6 +1082,8 @@ inline constexpr StatedZero kZeros[] = {
      "a door of CyclicBuffer to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ColumnsFrameKeyDoor,
      "a door of the columns of one count to the key of the frame doors: static members only, never a value"},
+    {^^::foundation::core::LapSealedFrameKeyDoor,
+     "a door of a holder of laps to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::KeyedMintFrameKeyDoor,
      "a door of the mint of a holder to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::ThreadTasksFrameKeyDoor,
@@ -1497,6 +1499,8 @@ inline constexpr StatedZero kZeros[] = {
      "an object that no code changes after its construction: it holds the object and makes no claim about it"},
     {^^::foundation::core::BuildSealed,
      "the tag of the build constructor of a Sealed: it is empty, makes no claim and is never a value in a signature"},
+    {^^::foundation::core::LapSealed,
+     "the slots of the laps of sealed objects: it holds the objects and makes no claim about them"},
     {^^::foundation::core::SegmentList,
      "an append-only list of elements in segments on the heap: it holds storage and makes no claim about what the "
      "elements hold"},
