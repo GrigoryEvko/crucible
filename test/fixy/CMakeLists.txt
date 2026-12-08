@@ -7913,6 +7913,11 @@ set_tests_properties(copy_imports PROPERTIES LABELS "fixy")
 fixy_neg_compile_test(neg_owned_mmap_view_of_temporary
   "use of deleted function .void fixy::OwnedMmap<Tag, Prot, Share, Brand>::view\\(\\) && .with T = int"
   "a View of a temporary mapping dangles when the mapping unmaps")
+# The bytes of a mapping come from outside the program, so the element of a
+# view holds a value for each bit pattern: a closed enumeration does not fit.
+fixy_neg_compile_test(neg_owned_mmap_view_closed_enumeration
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadWrite, fixy::mmap::share::Anonymous, \\{anonymous\\}::RegionBrand>::view<foundation::core::ParseErrorKind>\\(\\)."
+  "required for the satisfaction of .BitValid<")
 fixy_neg_compile_test(neg_owned_mmap_view_proof_element
   "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadWrite, fixy::mmap::share::Anonymous, \\{anonymous\\}::RegionBrand>::view<foundation::lifetime::detail::HoldsProof>\\(\\)."
   "required for the satisfaction of .ImplicitLifetimeThroughout<typename std::remove_const<[A-Za-z_][A-Za-z0-9_]*>::type>. .with T = foundation::lifetime::detail::HoldsProof.")

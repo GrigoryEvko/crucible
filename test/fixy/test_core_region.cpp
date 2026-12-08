@@ -380,10 +380,39 @@ void expect_fill_of_window(fixy::View<T> run, T background, T value) {
     CRUCIBLE_FATAL_INVARIANT(position == run.size());
 }
 
+// fill writes the value into each element of a window of the run of a
+// HeapArray and into no other element.  The array starts with background in
+// each element.  A bool and a closed enumeration take this run, because a
+// View of a mapping holds only an element with a value for each bit pattern
+// (BitValid), and the pages of a mapping hold no value that such an element
+// wrote.
+template <class T>
+void expect_fill_of_heap_window(T background, T value) {
+    fixy::HeapArray<T> array =
+        fixy::mint_heap_array(eff::testing::test().alloc, fixy::ElementCount{page_bytes}, background);
+    auto [is_filled, back] = fixy::with_mut(std::move(array), [value](auto run) noexcept {
+        return fixy::take_window(std::move(run), 10, 20)
+            .match(
+                [value](auto window) noexcept {
+                    fixy::fill(std::move(window), value);
+                    return true;
+                },
+                [] noexcept { return false; });
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_filled);
+    std::size_t position = 0;
+    for (T const& element : back) {
+        bool const is_in_window = position >= 10 && position < 30;
+        CRUCIBLE_FATAL_INVARIANT(element == (is_in_window ? value : background));
+        ++position;
+    }
+    CRUCIBLE_FATAL_INVARIANT(position == page_bytes);
+}
+
 // The fill of elements of one byte and of a wider element.  A byte, a
 // record of one byte, a bool and an enumeration of one byte take the
-// memset.  Each element type gets a fresh page, so no element starts its
-// lifetime over the bytes of a different type.
+// memset.  Each element type of a mapping gets a fresh page, so no element
+// starts its lifetime over the bytes of a different type.
 void test_fill() {
     IoBlockCtx const ctx{eff::testing::test()};
     auto const owner = perm::mint_permission_root<ScratchRegion>();
@@ -392,13 +421,9 @@ void test_fill() {
                                         std::uint8_t{0x11}, std::uint8_t{0xA5});
     auto tint_region = map_region(ctx, owner, page_bytes);
     expect_fill_of_window<Tint>(tint_region.view<Tint>().expect("a page holds whole records"), Tint{3}, Tint{200});
-    auto flag_region = map_region(ctx, owner, page_bytes);
-    fixy::View<bool> flags = flag_region.view<bool>().expect("a page holds whole bools");
-    expect_fill_of_window<bool>(flags, false, true);
-    expect_fill_of_window<bool>(flags, true, false);
-    auto shade_region = map_region(ctx, owner, page_bytes);
-    expect_fill_of_window<Shade>(shade_region.view<Shade>().expect("a page holds whole shades"), Shade::light,
-                                 Shade::bright);
+    expect_fill_of_heap_window<bool>(false, true);
+    expect_fill_of_heap_window<bool>(true, false);
+    expect_fill_of_heap_window<Shade>(Shade::light, Shade::bright);
     auto word_region = map_region(ctx, owner, page_bytes);
     expect_fill_of_window<std::uint32_t>(word_region.view<std::uint32_t>().expect("a page holds whole words"),
                                          std::uint32_t{0x01020304}, std::uint32_t{0xDEADBEEF});

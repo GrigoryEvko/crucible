@@ -1227,7 +1227,7 @@ public:
     // position are the refusals of the engine (ReplayEngine::resolve_slot_address).
     // Complexity: O(outputs of the op).
     template <class T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] InputView<T> input_view(InputPosition position) const& {
         CrucibleContext const& context = *context_;
         CRUCIBLE_TRY(sid, context.engine_.resolve_slot_(position));
@@ -1242,7 +1242,7 @@ public:
     // token.  Complexity:
     // O(outputs of the op).
     template <class T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_view(MatchedOp const& op, InputPosition position) const& {
         const ::fixy::View<const SlotId> inputs = op.entry().input_slot_ids();
         CRUCIBLE_PRE(position.raw() < inputs.size());
@@ -1272,7 +1272,7 @@ public:
     // O(outputs) for the windows, O(outputs^2) for the check of overlap, and
     // the cost of body.
     template <class T, class Body>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] auto with_output_views(Body&& body) & {
         CrucibleContext& context = *context_;
         return context.output_windows_(*plan_).and_then(

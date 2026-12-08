@@ -461,14 +461,17 @@ concept CtxFitsForeignRegionMap =
 
 // The gate of OwnedMmap::view.  The view starts the lifetime of its
 // elements over the bytes of the mapping, so each subobject of an element
-// is an implicit-lifetime type.  A page is aligned to at least 4096 bytes,
-// so an element of a larger alignment is refused.  A view that writes
-// needs a protection that writes.
+// is an implicit-lifetime type.  The bytes come from a file, from a peer or
+// from the kernel, and no T of the program wrote them, so an element holds a
+// value for each bit pattern of its bytes (BitValid of
+// foundation/core/Scalar.h): no bool and no closed enumeration.  A page is
+// aligned to at least 4096 bytes, so an element of a larger alignment is
+// refused.  A view that writes needs a protection that writes.
 template <typename Prot, typename T>
-concept MappingViewElement =
-    MappedProt<Prot> && ::foundation::core::ViewElement<T>
-    && ::foundation::lifetime::ImplicitLifetimeThroughout<std::remove_const_t<T>> && (alignof(T) <= 4096)
-    && (std::is_const_v<T> || (prot_bits_of(^^Prot) & ::foundation::os::kProtectWrite) != 0);
+concept MappingViewElement = MappedProt<Prot> && ::foundation::core::ViewElement<T>
+                          && ::foundation::lifetime::ImplicitLifetimeThroughout<std::remove_const_t<T>>
+                          && ::foundation::core::BitValid<std::remove_const_t<T>> && (alignof(T) <= 4096)
+                          && (std::is_const_v<T> || (prot_bits_of(^^Prot) & ::foundation::os::kProtectWrite) != 0);
 
 // A word that another writer of a shared mapping stores and a reader loads
 // whole: an unsigned integer of at most eight bytes whose atomic load needs
@@ -483,11 +486,13 @@ using MappingOffset = ::foundation::core::Quantity<::foundation::core::unit::Byt
 // A record that another writer of a shared mapping stores: a class of whole
 // words of eight bytes, which a reader copies one word at a time (the shared
 // view below).  Each subobject is an implicit-lifetime type, so a copy of its
-// words makes a record.
+// words makes a record, and each bit pattern of the words is a value of the
+// record (BitValid), because the other writer is no code of the program.
 template <typename T>
 concept SharedRecord =
     std::is_class_v<T> && std::is_trivially_copyable_v<T> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
-    && (sizeof(T) % sizeof(std::uint64_t) == 0) && (alignof(T) % alignof(std::uint64_t) == 0) && (sizeof(T) <= 256);
+    && ::foundation::core::BitValid<T> && (sizeof(T) % sizeof(std::uint64_t) == 0)
+    && (alignof(T) % alignof(std::uint64_t) == 0) && (sizeof(T) <= 256);
 
 // An element of a shared view: a word or a record.
 template <typename T>

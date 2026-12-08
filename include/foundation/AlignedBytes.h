@@ -646,10 +646,11 @@ concept KeyedFixedWindowBody = WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
                             && core::ReachesNoLoanKey<Body, Brand> && ::foundation::linear::HoldsNoLinearValue<Body>
                             && core::StoresNoBorrowOutside<Body>;
 
-// The element of the windows of a keyed frame.
+// The element of the windows of a keyed frame, as the element of the windows
+// of a block (the windows).
 template <class T, std::size_t N>
 concept KeyedWindowElement =
-    (N <= max_block_windows) && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>;
+    (N <= max_block_windows) && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>;
 
 // The result of a frame door of the windows of a block, for windows of the
 // form of a list and for a static count of windows.
@@ -665,10 +666,16 @@ using fixed_window_return_t =
 // The frame doors of the windows of a block (the definitions below).
 // AlignedBytesFrameKeyDoor names them as friends, so these declarations stand
 // before the door, and the default argument of the brand belongs to them.
+//
+// The element of a window has one writer (UniqueTarget), a lifetime that
+// starts over bytes, and a value for each bit pattern of its bytes (BitValid
+// of foundation/core/Scalar.h).  The bytes of a block hold the values that
+// fill or write gave them, and no T wrote them, so a bool or a closed
+// enumeration there would hold a value that its type does not have.
 template <class T, class... Refused, std::size_t N, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
-         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
          && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
          && core::FrameResult<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
@@ -677,8 +684,9 @@ with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& win
 
 template <class T, class... Refused, std::size_t N, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && (N <= max_block_windows) && core::UniqueTarget<T>
-         && lifetime::ImplicitLifetimeThroughout<T> && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
+         && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>
@@ -732,7 +740,7 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
 class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameKeyDoor> {
     template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
-             && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>
+             && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
              && std::is_nothrow_invocable_v<Body&&, FixedList<ViewMut<T, Fresh>, N>&>
              && FrameResult<std::invoke_result_t<Body&&, FixedList<ViewMut<T, Fresh>, N>&>, Fresh>
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
@@ -741,7 +749,7 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
         -> ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>;
     template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
-             && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>
+             && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
              && ::foundation::detail::WindowBody<Body&&, ViewMut<T, Fresh>, N>
              && FrameResult<::foundation::detail::window_body_result_t<Body&&, ViewMut<T, Fresh>, N>, Fresh>
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
@@ -840,7 +848,7 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
 // cost of the body.
 template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
-         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T>
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
          && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
          && core::FrameResult<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
@@ -1028,8 +1036,9 @@ lend_tested_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t>
 // pairs.  Complexity: N tests and N(N-1)/2 compares, with N at most
 // max_block_windows, and the cost of the body.
 template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
-    requires(sizeof...(Refused) == 0) && (N <= max_block_windows) && core::UniqueTarget<T>
-         && lifetime::ImplicitLifetimeThroughout<T> && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
+         && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N>>
@@ -1068,6 +1077,16 @@ void with_mut_windows(AlignedBytes& block, core::FixedArray<ByteWindow, N> const
 template <class T, class... Refused, class Windows, class Body>
     requires(!::foundation::linear::HoldsNoLinearValue<Body>)
 void with_mut_windows(AlignedBytes&& block, Windows const& windows, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// An element with a bit pattern that is no value, such as a bool or a closed
+// enumeration, binds to this overload, for the windows of a list and of a
+// static count, so the refusal gives its reason.
+template <class T, class... Refused, class Windows, class Body>
+    requires lifetime::ImplicitLifetimeThroughout<T> && (!core::BitValid<T>)
+              && ::foundation::linear::HoldsNoLinearValue<Body>
+void with_mut_windows(AlignedBytes&& block, Windows const& windows, Body&& body) =
+    delete("the bytes of a block hold values that no element wrote, so the element of a window holds a value for each "
+           "bit pattern (BitValid): read a bool or an enumeration as its integer, and decode it with enum_from");
 
 // ── The keyed block ────────────────────────────────────────────────────────
 

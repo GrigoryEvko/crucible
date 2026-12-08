@@ -2575,6 +2575,12 @@ foundation_neg_compile_test(neg_aligned_bytes_windows_of_named_block
 foundation_neg_compile_test(neg_aligned_bytes_static_window_view_leaves_frame
   "use of deleted function .void foundation::with_mut_windows"
   "the result of a frame door leaves the frame, so it holds no reference and no address")
+# The bytes of a block hold values that no element wrote, so the element of a
+# window holds a value for each bit pattern: a bool binds to the deleted
+# overload.
+foundation_neg_compile_test(neg_aligned_bytes_window_of_bool
+  "use of deleted function .void foundation::with_mut_windows"
+  "the element of a window holds a value for each bit pattern")
 foundation_neg_compile_test(neg_aligned_bytes_static_windows_too_many
   "use of deleted function .void foundation::with_mut_windows"
   "with_mut_windows takes at most max_block_windows windows")

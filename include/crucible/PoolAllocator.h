@@ -357,9 +357,10 @@ public:
     // external slot with no registered View, for a slot of no byte, and for
     // bytes that hold no whole count of T or whose first byte is not aligned for
     // T.  The read starts the lifetime of the elements of T over the bytes, with
-    // their values.  Complexity: O(1).
+    // their values.  A kernel or a front end wrote the bytes, and no T of the
+    // program, so each bit pattern of T is a value (BitValid).  Complexity: O(1).
     template <class T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] ::fixy::Option<::fixy::View<T const>> slot_view(SlotId sid, InitializedView const&) const& noexcept {
         using Found = ::fixy::Option<::fixy::View<T const>>;
         const ::fixy::Option<::fixy::View<uint8_t>> found = find_bytes_(sid);
