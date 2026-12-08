@@ -943,7 +943,9 @@ CITED_RUN = re.compile(rf"{gate.RUN_MARK}\d{{{gate.RUN_WIDTH}}}")
 # The start of a line of the verdict of a request that names a flaky test (the flaky tests).
 FLAKY_MARK = "loop land: FLAKY, "
 # The first line of the refusal of a request whose red run gives only ledger rows of guard tests (the confirmation).
-LEDGER_LEAD = "loop land: REJECTED, the build gives a count above a row of a ledger, so the gate refuses after one red run"
+LEDGER_LEAD = (
+    "loop land: REJECTED, the build gives a count above a row of a ledger, so the gate refuses after one red run"
+)
 # The directory of the ledgers and their suffix (the merge).
 LEDGER_PREFIX = "utils/ledgers/"
 LEDGER_SUFFIX = ".txt"
