@@ -213,11 +213,11 @@ void test_stage_reads_a_holder_of_the_caller() {
     ::fixy::BgDrainCtx const coordinator{::foundation::effects::testing::bg()};
     auto direct = cc::mint_pipeline(
         coordinator, cc::mint_stage<&reading_stage>(stage_ctx, ReadingConsumer{holder}, ReadingProducer{}));
-    std::move(direct).run(coordinator);
+    CRUCIBLE_FATAL_INVARIANT(std::move(direct).run(coordinator).is_ok());
     auto joined = cc::mint_pipeline(
         coordinator, cc::mint_stage<&reading_stage>(stage_ctx, ReadingConsumer{holder}, ReadingProducer{}));
     auto body = [pipeline = std::move(joined)](::fixy::BgDrainCtx const& run_ctx) mutable noexcept {
-        std::move(pipeline).run(run_ctx);
+        CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(run_ctx).is_ok());
     };
     CRUCIBLE_FATAL_INVARIANT(ft::run_joined(coordinator, ft::ThreadOptions{}, std::move(body)).is_ok());
 }

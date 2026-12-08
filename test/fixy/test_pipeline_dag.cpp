@@ -640,7 +640,7 @@ static void test_diamond_dag_runtime() {
     const fixy::BgDrainCtx coordinator{::foundation::effects::testing::bg()};
     auto pipeline = cc::mint_pipeline_dag(coordinator, Diamond<1>{}, std::move(fan_out), std::move(left),
                                           std::move(right), std::move(fan_in));
-    std::move(pipeline).run(coordinator);
+    CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(coordinator).is_ok());
 
     require(dag_calls.read() == 4, "the diamond did not run each of its four stages one time");
 }

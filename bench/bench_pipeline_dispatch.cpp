@@ -185,7 +185,7 @@ static void run_in_order(StageList<Stages...> /*stages*/) noexcept {
 // thread per stage.
 template <class... Stages>
 static void run_through_router(StageList<Stages...> /*stages*/) noexcept {
-    cc::mint_pipeline(kCoordinator, mint_bench_stage<Stages>()...).run(kCoordinator);
+    CRUCIBLE_FATAL_INVARIANT(cc::mint_pipeline(kCoordinator, mint_bench_stage<Stages>()...).run(kCoordinator).is_ok());
 }
 
 static void fill_inputs() {

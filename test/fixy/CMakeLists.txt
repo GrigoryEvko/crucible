@@ -6549,7 +6549,7 @@ fixy_neg_compile_test(neg_pipeline_copied
   "Pipeline holds move-only Stages")
 fixy_neg_compile_test(neg_pipeline_run_on_an_lvalue
   "as .this. argument discards qualifiers"
-  "in call to .void fixy::concurrent::Pipeline<Stages>::run\\(const RunCtx&\\) &&")
+  "in call to .foundation::core::Result<foundation::core::Unit, foundation::os::Errno> fixy::concurrent::Pipeline<Stages>::run\\(const RunCtx&\\) &&")
 
 # The inline opt-in, on three axes.  The first is the claim a stage
 # makes about itself: opting in without a stated working set is refused

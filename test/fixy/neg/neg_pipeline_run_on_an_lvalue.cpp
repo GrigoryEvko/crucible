@@ -30,6 +30,6 @@ int main() {
     const fixy::BgDrainCtx coordinator{::foundation::effects::testing::bg()};
     auto pipeline = fixy::concurrent::mint_pipeline(coordinator, std::move(stage));
 
-    pipeline.run(coordinator);
+    static_cast<void>(pipeline.run(coordinator).is_ok());
     return 0;
 }

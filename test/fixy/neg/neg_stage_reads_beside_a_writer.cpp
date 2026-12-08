@@ -48,7 +48,7 @@ int main() {
     auto stage = cc::mint_stage<&reading_stage>(ctx, Consumer{holder}, Producer{});
     auto pipeline = cc::mint_pipeline(coordinator, std::move(stage));
     auto body = [pipeline = std::move(pipeline)](::fixy::BgDrainCtx const& run_ctx) mutable noexcept {
-        std::move(pipeline).run(run_ctx);
+        static_cast<void>(std::move(pipeline).run(run_ctx).is_ok());
     };
     static_cast<void>(
         ::fixy::thread::run_beside(coordinator, ::fixy::thread::ThreadOptions{}, std::move(body), [&holder] noexcept {

@@ -353,7 +353,7 @@ void attacks_end_the_process(::fixy::TestRunnerCtx const& test) {
                                              ctx, std::move(link_in), std::move(sink_out));
                                      auto pipeline =
                                          c::mint_pipeline(coordinator, std::move(writes_link), std::move(drains_link));
-                                     std::move(pipeline).run(coordinator);
+                                     CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(coordinator).is_ok());
                                  });
                          });
         });

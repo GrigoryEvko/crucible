@@ -228,7 +228,7 @@ struct PipelineRun {
         auto const stage = [&bg]() noexcept { return cc::mint_stage<&pinned_stage>(bg, PinConsumer{}, PinProducer{}); };
         auto pipeline = cc::mint_pipeline(bg, stage(), stage(), stage(), stage(), stage(), stage(), stage(), stage(),
                                           stage(), stage(), stage(), stage());
-        std::move(pipeline).run(bg);
+        CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(bg).is_ok());
     }
 };
 
@@ -297,7 +297,7 @@ void unpinned_stage(PinConsumer&&, PinProducer&&) noexcept {
     const ::fixy::BgDrainCtx coordinator{eff::testing::bg()};
     auto pipeline = cc::mint_pipeline(coordinator, cc::mint_stage<&unpinned_stage>(ctx, PinConsumer{}, PinProducer{}),
                                       cc::mint_stage<&unpinned_stage>(ctx, PinConsumer{}, PinProducer{}));
-    std::move(pipeline).run(coordinator);
+    CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(coordinator).is_ok());
     if (std::uint32_t const seen = claims_seen_by_unpinned_stages.load_acquire(); seen != 0) {
         ::fixy::report(::fixy::Sink::Err, "the stages of a run that cannot pin saw {} claimed CPUs\n", seen);
         return 1;

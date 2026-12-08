@@ -40,7 +40,7 @@ void run_reading_stage(Route const& route) noexcept {
     ::fixy::BgDrainCtx const coordinator{::foundation::effects::testing::bg()};
     auto stage = cc::mint_stage<&reading_stage>(ctx, Consumer{route}, Producer{});
     auto pipeline = cc::mint_pipeline(coordinator, std::move(stage));
-    std::move(pipeline).run(coordinator);
+    static_cast<void>(std::move(pipeline).run(coordinator).is_ok());
 }
 }  // namespace
 int main() {

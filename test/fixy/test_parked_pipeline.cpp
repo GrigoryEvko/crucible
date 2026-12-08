@@ -205,7 +205,8 @@ void run_parked_pipeline(::fixy::BgLoadCtx const& ctx, fixy::Atomic<std::uint64_
         auto sink = SummarySink{fixy::to(items)};
         auto collector =
             cc::mint_stage<&collect_squares<SquareIn, decltype(sink)>>(ctx, std::move(from_squares), std::move(sink));
-        cc::mint_pipeline(ctx, std::move(source), std::move(squarer), std::move(collector)).run(ctx);
+        CRUCIBLE_FATAL_INVARIANT(
+            cc::mint_pipeline(ctx, std::move(source), std::move(squarer), std::move(collector)).run(ctx).is_ok());
     };
 
     cc::with_ends(

@@ -756,14 +756,18 @@ public:
     // The class that holds this runner checks the context of the caller
     // against its own gate before it calls here.  The context also gives the
     // authority to read the affinity mask of the caller.
+    // The run gives the error number of a stage thread that did not start.
+    // Then no stage ran (the errors of fixy/os/ThreadTasks.h), and each stage
+    // ends with the runner.
     template <class Ctx>
         requires CtxStartsStageThreads<Ctx>
-    void run_stages(Ctx const& ctx) && noexcept {
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    run_stages(Ctx const& ctx) && noexcept {
         if (will_run_inline()) {
             std::move(*this).run_inline_(std::index_sequence_for<Stages...>{});
-        } else {
-            std::move(*this).run_threaded_(ctx, std::index_sequence_for<Stages...>{});
+            return ::foundation::core::Unit{};
         }
+        return std::move(*this).run_threaded_(ctx, std::index_sequence_for<Stages...>{});
     }
 
 private:
@@ -809,10 +813,12 @@ private:
     // CPU, and a mask that the caller sets after the first run still applies.
     // The run gives its CPUs back after the join.  The threads start and join
     // in src/fixy/os/ThreadTasks.cpp, the door of fixy/os/ThreadTasks.h.  The
-    // stages wait on each other, so when no stage thread starts, the process
-    // ends.
+    // stages wait on each other, so the run gives the error of a stage thread
+    // that did not start, and then no stage ran.  The CPUs go back in each
+    // case.
     template <class Ctx, std::size_t... Is>
-    void run_threaded_(Ctx const& ctx, std::index_sequence<Is...>) && noexcept {
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    run_threaded_(Ctx const& ctx, std::index_sequence<Is...>) && noexcept {
         auto affinity_cpus = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, sizeof...(Is)>);
         affinity_cpus.with_mut([&ctx](auto cpus) noexcept {
             claim_stage_cpus(*process_stage_cpu_claims(), caller_affinity_(ctx),
@@ -826,12 +832,12 @@ private:
         ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
             ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
             &run_threaded_stage_<Stages>}...};
-        ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
-                                                 ::fixy::thread::ThreadOptions{})
-            .expect("Pipeline: no stage thread started.  The stages wait on each other, so the pipeline cannot run "
-                    "them on the calling thread");
+        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
+            ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
+                                                     ::fixy::thread::ThreadOptions{});
         affinity_cpus.with_mut(
             [](auto cpus) noexcept { give_back_stage_cpus(*process_stage_cpu_claims(), std::move(cpus)); });
+        return started;
     }
 
     ::foundation::core::Record<Stages...> stages_;
@@ -911,11 +917,13 @@ public:
     // The caller presents its own context, and the gate of the mint runs
     // again on it.  A pipeline can move to another thread after the mint,
     // so the context of the mint says nothing about the thread that starts
-    // the stages.
+    // the stages.  The run gives the error number of a stage thread that did
+    // not start, and then no stage ran.
     template <::foundation::effects::IsExecCtx RunCtx>
         requires CtxFitsPipeline<RunCtx, Stages...>
-    void run(RunCtx const& ctx) && noexcept {
-        static_cast<runner_type&&>(*this).run_stages(ctx);
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    run(RunCtx const& ctx) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx);
     }
 
 private:
@@ -984,11 +992,13 @@ public:
     PipelineDag(PipelineDag&&) noexcept = default;
     PipelineDag& operator=(PipelineDag&&) noexcept = default;
 
-    // As for a linear pipeline, the caller presents its own context.
+    // As for a linear pipeline, the caller presents its own context, and the
+    // run gives the error number of a stage thread that did not start.
     template <::foundation::effects::IsExecCtx RunCtx>
         requires CtxFitsPipelineDag<RunCtx, graph_type>
-    void run(RunCtx const& ctx) && noexcept {
-        static_cast<runner_type&&>(*this).run_stages(ctx);
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    run(RunCtx const& ctx) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx);
     }
 
 private:

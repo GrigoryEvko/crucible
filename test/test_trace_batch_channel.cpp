@@ -245,7 +245,7 @@ void run_batch_pipeline(::fixy::BgLoadCtx const& ctx, ::fixy::Atomic<std::uint64
         auto sink = SummarySink{::fixy::to(batches), ::fixy::to(ops)};
         auto reader = cc::mint_stage<&read_batches<decltype(from_writer), decltype(sink)>>(ctx, std::move(from_writer),
                                                                                            std::move(sink));
-        cc::mint_pipeline(ctx, std::move(writer), std::move(reader)).run(ctx);
+        CRUCIBLE_FATAL_INVARIANT(cc::mint_pipeline(ctx, std::move(writer), std::move(reader)).run(ctx).is_ok());
     };
 
     cc::with_ends(start, std::move(start_out), std::move(start_in),

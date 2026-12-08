@@ -563,7 +563,7 @@ void threaded_sink(In&& in, Out&& out) noexcept {
             ::fixy::report(::fixy::Sink::Err, "the pipeline of drain loops runs inline\n");
             ++failures;
         }
-        std::move(pipeline).run(coordinator);
+        CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(coordinator).is_ok());
 
         failures += stage_failures.load_acquire();
         if (sink_received.load_acquire() != kPipelineItems) {

@@ -176,7 +176,7 @@ static void test_small_pipeline_runs_inline() {
     auto s1 = cc::mint_stage<&small_b>(ctx, Consumer<1536>{}, Producer<1536>{});
     auto s2 = cc::mint_stage<&small_c>(ctx, Consumer<1536>{}, Producer<1536>{});
     auto p = cc::mint_pipeline(coordinator, std::move(s0), std::move(s1), std::move(s2));
-    std::move(p).run(coordinator);
+    CRUCIBLE_FATAL_INVARIANT(std::move(p).run(coordinator).is_ok());
 
     require(calls.load(std::memory_order_relaxed) == 3, "small pipeline should run all three stages");
     require(main_thread_calls.load(std::memory_order_relaxed) == 3,
@@ -192,7 +192,7 @@ static void test_holder_stages_build_their_holders() {
     auto s0 = cc::mint_stage<&holder_stage>(ctx, Consumer<1 * KiB>{}, Producer<1 * KiB>{});
     auto s1 = cc::mint_stage<&holder_ctx_stage>(ctx, Consumer<1536>{}, Producer<1536>{});
     auto p = cc::mint_pipeline(coordinator, std::move(s0), std::move(s1));
-    std::move(p).run(coordinator);
+    CRUCIBLE_FATAL_INVARIANT(std::move(p).run(coordinator).is_ok());
     CRUCIBLE_FATAL_INVARIANT(holder_ctx_calls.load_acquire() == 1);
 }
 
@@ -210,7 +210,7 @@ static void test_large_pipeline_spawns_threads() {
     auto s3 = cc::mint_stage<&large>(ctx, Consumer<10 * MiB>{}, Producer<10 * MiB>{});
     auto s4 = cc::mint_stage<&large>(ctx, Consumer<10 * MiB>{}, Producer<10 * MiB>{});
     auto p = cc::mint_pipeline(coordinator, std::move(s0), std::move(s1), std::move(s2), std::move(s3), std::move(s4));
-    std::move(p).run(coordinator);
+    CRUCIBLE_FATAL_INVARIANT(std::move(p).run(coordinator).is_ok());
 
     require(calls.load(std::memory_order_relaxed) == 5, "large pipeline should run all five stages");
     require(main_thread_calls.load(std::memory_order_relaxed) == 0,
@@ -277,7 +277,7 @@ static void test_threaded_stages_stay_in_the_caller_mask() {
     auto s0 = cc::mint_stage<&pinned_body>(bg, Consumer<10 * MiB>{}, Producer<10 * MiB>{});
     auto s1 = cc::mint_stage<&pinned_body>(bg, Consumer<10 * MiB>{}, Producer<10 * MiB>{});
     auto p = cc::mint_pipeline(bg, std::move(s0), std::move(s1));
-    std::move(p).run(bg);
+    CRUCIBLE_FATAL_INVARIANT(std::move(p).run(bg).is_ok());
 
     require(std::move(prior).restore().is_ok(), "cannot restore the affinity mask of the caller");
     require(pinned_calls.load(std::memory_order_acquire) == kPinnedStages, "each pinned stage should run once");

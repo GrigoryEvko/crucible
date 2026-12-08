@@ -395,6 +395,7 @@ test/fixy/ | c-library-object | 6 | - | -
 test/fixy/ | door-header | 8 | - | -
 test/fixy/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
 test/fixy/ | opted-out | 7 | ORACLE: a limit of the address space makes the C library refuse a thread start | a test region of an ORACLE: a child of the thread door test limits its address space with setrlimit, so a thread start fails
+test/fixy/ | opted-out | 3 | ORACLE: a limit of the threads of the user makes the C library refuse a thread start | a test region of an ORACLE: a child of the fork test limits the threads of its user with setrlimit, so a thread start fails
 test/fixy/ | opted-out | 1 | ORACLE: sched_getcpu of the C library is the oracle of the current CPU | the raw measurements of the bench harness and of two benches, and the C library as the oracle of the door of the current CPU and of Fixed and Padded
 test/fixy/ | opted-out | 22 | ORACLE: the C library reports the attributes of the calling thread | -
 test/fixy/ | opted-out | 4 | ORACLE: the PyTorch tables, and the F16C instructions under each MXCSR state | the storage float tests read the PyTorch tables through #embed, run the conversion instructions and the half casts of the host, and take the arguments of main
@@ -449,6 +450,7 @@ test/fixy/ | raw-function-pointer | 30 | - | -
 test/fixy/ | raw-new-delete | 9 | - | -
 test/fixy/ | raw-pointer-object | 113 | - | -
 test/fixy/ | region | 1 | ORACLE: a limit of the address space makes the C library refuse a thread start | a test region of an ORACLE: a child of the thread door test limits its address space with setrlimit, so a thread start fails
+test/fixy/ | region | 1 | ORACLE: a limit of the threads of the user makes the C library refuse a thread start | a test region of an ORACLE: a child of the fork test limits the threads of its user with setrlimit, so a thread start fails
 test/fixy/ | region | 1 | ORACLE: sched_getcpu of the C library is the oracle of the current CPU | the raw measurements of the bench harness and of two benches, and the C library as the oracle of the door of the current CPU and of Fixed and Padded
 test/fixy/ | region | 2 | ORACLE: the C library reports the attributes of the calling thread | -
 test/fixy/ | region | 1 | ORACLE: the PyTorch tables, and the F16C instructions under each MXCSR state | the storage float tests read the PyTorch tables through #embed, run the conversion instructions and the half casts of the host, and take the arguments of main

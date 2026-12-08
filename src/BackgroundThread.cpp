@@ -1381,7 +1381,13 @@ void BackgroundThread::run_pipeline_(::fixy::BgLoadCtx const& ctx) noexcept {
                 && marked.channels[4].capacity == Pipeline::GraphPublishChannel::channel_capacity;
         }());
 
-        std::move(pipeline).run(ctx);
+        // The pipeline is the background of the process, and it has no other
+        // arm, so a stage thread that did not start ends the process here.
+        std::move(pipeline).run(ctx).match([](::fixy::Unit /*ran*/) noexcept {},
+                                           [](::foundation::os::Errno /*refused*/) noexcept {
+                                               ::fixy::fatal("the background pipeline could not start its stage "
+                                                             "threads");
+                                           });
     };
 
     // A frame door of each channel opens its two ends and gives them to its
