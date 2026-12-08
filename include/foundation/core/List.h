@@ -362,8 +362,8 @@ class IndexOrder;
 
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
-class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
-     [[= ::foundation::lifetime::no_start_over_bytes{}]][[= equal_parts{}]] FixedList final
+class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
+                   [[= ::foundation::lifetime::no_start_over_bytes{}]][[= equal_parts{}]] FixedList final
     : public RunReadVerbs<FixedList<T, N>, T, dynamic_extent, N, ReadVerbSet::all_verbs> {
     detail::ListSlots<T, N> slots_{};
     detail::IndexWord<N> count_ = 0;
@@ -714,28 +714,28 @@ public:
     using element_type = T;
 
     // The empty list.
-    constexpr FixedList() noexcept = default;
+    [[nodiscard]] constexpr FixedList() noexcept = default;
 
-    constexpr FixedList(FixedList const&) noexcept
+    [[nodiscard]] constexpr FixedList(FixedList const&) noexcept
         requires detail::BytewiseListElement<T>
     = default;
-    constexpr FixedList(FixedList const& other) noexcept
+    [[nodiscard]] constexpr FixedList(FixedList const& other) noexcept
         requires(!detail::BytewiseListElement<T> && std::is_nothrow_copy_constructible_v<T>)
     {
         copy_each_(other);
     }
 
-    constexpr FixedList(FixedList&&) noexcept
+    [[nodiscard]] constexpr FixedList(FixedList&&) noexcept
         requires detail::BytewiseListElement<T>
     = default;
     // A move of an element that moves as its bytes and has no end, such as a
     // ViewMut, copies the bytes of the slots, and the source is then empty.
-    constexpr FixedList(FixedList&& other) noexcept
+    [[nodiscard]] constexpr FixedList(FixedList&& other) noexcept
         requires(!detail::BytewiseListElement<T> && detail::ByteMovedListElement<T>)
         : slots_{static_cast<detail::ListSlots<T, N>&&>(other.slots_)}, count_{other.count_} {
         other.count_ = 0;
     }
-    constexpr FixedList(FixedList&& other) noexcept
+    [[nodiscard]] constexpr FixedList(FixedList&& other) noexcept
         requires(!detail::BytewiseListElement<T> && !detail::ByteMovedListElement<T>)
     {
         move_each_(other);

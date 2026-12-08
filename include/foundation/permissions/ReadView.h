@@ -407,12 +407,12 @@ public:
     // user-provided in the Identity, so std::bit_cast refuses the loan and the
     // ABI passes it by value in memory.  The annotation no_start_over_bytes
     // refuses the checked lifetime start.
-    constexpr ReadLoan(ReadLoan&&) noexcept = default;
+    [[nodiscard]] constexpr ReadLoan(ReadLoan&&) noexcept = default;
     constexpr ReadLoan& operator=(ReadLoan&&) noexcept = default;
     ~ReadLoan() = default;
 
 private:
-    constexpr explicit ReadLoan(::foundation::core::Identity identity) noexcept : identity_{identity} {}
+    [[nodiscard]] constexpr explicit ReadLoan(::foundation::core::Identity identity) noexcept : identity_{identity} {}
 
     // The Identity of the mint, which no code builds from bytes (its seal).
     ::foundation::core::UniqueIdentity identity_;
@@ -449,14 +449,15 @@ public:
     // A move empties the source, so the old name of a moved parked token gives
     // no token back.  The token that it holds is an empty class and keeps no
     // record of a move, so the Identity is the one record.
-    constexpr LentPermission(LentPermission&& other) noexcept
+    [[nodiscard]] constexpr LentPermission(LentPermission&& other) noexcept
         : parked_{std::move(other.parked_)}, identity_{std::move(other.identity_)} {}
     LentPermission&
     operator=(LentPermission&&) = delete("a LentPermission binds one loan. Assignment would drop the token it holds");
     ~LentPermission() = default;
 
 private:
-    constexpr LentPermission(Permission<Tag, Brand>&& token, ::foundation::core::Identity identity) noexcept
+    [[nodiscard]] constexpr LentPermission(Permission<Tag, Brand>&& token,
+                                           ::foundation::core::Identity identity) noexcept
         : parked_{std::move(token)}, identity_{identity} {}
 
     [[no_unique_address]] Permission<Tag, Brand> parked_;

@@ -601,7 +601,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     friend struct detail::SpscSplitDoor<Owner, Brand>;
     friend class SpscSplit<Owner, Brand>;
 
-    constexpr explicit SpscSideToken(::foundation::core::Identity split) noexcept : split_{split} {}
+    [[nodiscard]] constexpr explicit SpscSideToken(::foundation::core::Identity split) noexcept : split_{split} {}
 
     // The Identity of the split of the mint, which no code builds from bytes
     // (its seal).  A move of the token empties it, so the old name of a moved
@@ -612,7 +612,7 @@ public:
     SpscSideToken(SpscSideToken const&) = delete("a side token is the authority over one side: a copy would give a "
                                                  "second holder of the side");
     SpscSideToken& operator=(SpscSideToken const&) = delete("a side token is the authority over one side");
-    constexpr SpscSideToken(SpscSideToken&&) noexcept = default;
+    [[nodiscard]] constexpr SpscSideToken(SpscSideToken&&) noexcept = default;
     constexpr SpscSideToken& operator=(SpscSideToken&&) noexcept = default;
     ~SpscSideToken() = default;
 };

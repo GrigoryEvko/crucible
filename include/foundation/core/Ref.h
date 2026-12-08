@@ -1339,15 +1339,15 @@ concept BoxWordBody = BoxWordCallable<Body, T> && FrameGates<Body>;
 // payload (foundation/Transfer.h, rule 6).
 template <BoxPayload T, class Authority>
     requires std::is_class_v<Authority>
-class[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
-     [[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
+                   [[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
     template <BoxPayload U>
     friend class Box;
     friend class BoxCell<T, Authority>;
 
     T* object_ = nullptr;
 
-    constexpr explicit BoxWord(T* object) noexcept : object_{object} {}
+    [[nodiscard]] constexpr explicit BoxWord(T* object) noexcept : object_{object} {}
 
     // Gives the object to the Box of a claim, and the word is then empty.
     [[nodiscard]][[= ::foundation::linear::detach_door{}]] constexpr T* detach_() && noexcept {
@@ -1358,11 +1358,11 @@ class[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_ov
 
 public:
     // The empty word.
-    constexpr BoxWord() noexcept = default;
+    [[nodiscard]] constexpr BoxWord() noexcept = default;
 
     // The move leaves the source empty, so a claim of the moved name ends the
     // process and frees no object a second time.
-    constexpr BoxWord(BoxWord&& other) noexcept : object_{other.object_} { other.object_ = nullptr; }
+    [[nodiscard]] constexpr BoxWord(BoxWord&& other) noexcept : object_{other.object_} { other.object_ = nullptr; }
 
     BoxWord(BoxWord const&) = delete("a word names its object alone: a copy would let two claims free the object");
     BoxWord&
@@ -1573,7 +1573,7 @@ public:
     // specialization-home refuses it in each build.
     template <class... Args>
         requires CompleteBoxPayload<T> && std::constructible_from<T, Args&&...>
-    explicit Box(detail::BoxKey const& /*key*/, Args&&... args) noexcept
+    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, Args&&... args) noexcept
         : Core{State{::new(detail::heap_allocate_(::foundation::alloc::Layout::of<T>()))
                          T(static_cast<Args&&>(args)...)}} {}
 
@@ -1586,7 +1586,7 @@ public:
     template <std::size_t Size, std::size_t Align, class... Args>
         requires CompleteBoxPayload<T> && (Size == sizeof(T)) && (Align == alignof(T))
               && std::constructible_from<T, Args&&...>
-    explicit Box(detail::BoxKey const& /*key*/, Hole<Size, Align>&& hole, Args&&... args) noexcept
+    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, Hole<Size, Align>&& hole, Args&&... args) noexcept
         : Core{State{::new(std::move(hole).detach_()) T(static_cast<Args&&>(args)...)}} {}
 
     // Takes the storage of the size and the alignment of T from the
@@ -1597,7 +1597,7 @@ public:
     template <class Build>
         requires CompleteBoxPayload<T> && std::is_nothrow_invocable_v<Build&&>
               && std::same_as<std::invoke_result_t<Build&&>, T>
-    explicit Box(detail::BoxKey const& /*key*/, detail::BoxBuild /*form*/, Build&& build) noexcept
+    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, detail::BoxBuild /*form*/, Build&& build) noexcept
         : Core{State{::new(detail::heap_allocate_(::foundation::alloc::Layout::of<T>()))
                          T(::foundation::linear::call_lent(static_cast<Build&&>(build)))}} {}
 
@@ -1607,7 +1607,7 @@ public:
     // specialization of this constructor is a specialization of Box outside
     // its home, as above.
     template <class Authority>
-    explicit Box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& /*key*/) noexcept
+    [[nodiscard]] explicit Box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& /*key*/) noexcept
         : Core{State{claimed_(std::move(word).detach_())}} {}
 
     // Gives the object to a word of the authority of the key, and the Box
@@ -1633,7 +1633,7 @@ public:
     // member read of a node that holds this Box, which is still open.  A Box
     // that a unit names early is thus not linear, and the end of its object
     // stops the build when the payload is linear.
-    Box(Box&&) noexcept = default;
+    [[nodiscard]] Box(Box&&) noexcept = default;
     Box& operator=(Box&&) noexcept
         requires(!is_linear_box<T>)
     = default;
@@ -2176,18 +2176,18 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetim
 public:
     // Takes Size bytes at the alignment Align from the allocation door.
     // Only mint_hole holds the key.
-    explicit Hole(detail::HoleKey const& /*key*/) noexcept
+    [[nodiscard]] explicit Hole(detail::HoleKey const& /*key*/) noexcept
         : Core{State{detail::heap_allocate_(detail::hole_layout_<Size, Align>)}} {}
 
     // Ends the object of a Box of the exact size and alignment, and takes
     // its storage.  The Box is then empty.  Only mint_hole holds the key.
     template <BoxPayload T>
         requires(sizeof(T) == Size && alignof(T) == Align)
-    explicit Hole(detail::HoleKey const& /*key*/, Box<T>&& box) noexcept : Core{State{box.vacate_()}} {}
+    [[nodiscard]] explicit Hole(detail::HoleKey const& /*key*/, Box<T>&& box) noexcept : Core{State{box.vacate_()}} {}
 
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // Hole.
-    Hole(Hole&&) noexcept = default;
+    [[nodiscard]] Hole(Hole&&) noexcept = default;
     Hole& operator=(Hole&&) noexcept = default;
 
     Hole(Hole const&) = delete("a Hole owns its storage alone: a copy would free the storage two times");

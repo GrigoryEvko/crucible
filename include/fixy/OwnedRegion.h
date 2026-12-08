@@ -163,7 +163,7 @@ public:
 
     Disjoint(Disjoint const&) = delete("a second receipt would let one split authorize two rebuilds");
     Disjoint& operator=(Disjoint const&) = delete("a second receipt would let one split authorize two rebuilds");
-    constexpr Disjoint(Disjoint&&) noexcept = default;
+    [[nodiscard]] constexpr Disjoint(Disjoint&&) noexcept = default;
     constexpr Disjoint& operator=(Disjoint&&) noexcept = default;
     ~Disjoint() = default;
 
@@ -173,7 +173,7 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     // The door.  mint_split holds the key; nothing else does.
-    constexpr explicit Disjoint(detail::split_mint_t) noexcept {}
+    [[nodiscard]] constexpr explicit Disjoint(detail::split_mint_t) noexcept {}
 
     template <typename U, typename UTag, typename UBrand>
     friend class OwnedRegion;
@@ -318,7 +318,8 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]] OwnedRegion
 
     [[no_unique_address]] ::foundation::permissions::Permission<Tag, Brand> perm_;
 
-    constexpr OwnedRegion(T* base, std::size_t count, ::foundation::permissions::Permission<Tag, Brand>&& p) noexcept
+    [[nodiscard]] constexpr OwnedRegion(T* base, std::size_t count,
+                                        ::foundation::permissions::Permission<Tag, Brand>&& p) noexcept
         : Core{State{base, count}}, perm_{std::move(p)} {}
 
     // split_into builds sub-regions whose tag differs from its own.
@@ -362,7 +363,7 @@ public:
     // Record therefore covers no byte of the whole that recombine rebuilds,
     // and recombine aborts on the Record.  The use-after-move guard sees a
     // moved name, but not a moved part of a Record.
-    constexpr OwnedRegion(OwnedRegion&&) noexcept = default;
+    [[nodiscard]] constexpr OwnedRegion(OwnedRegion&&) noexcept = default;
     // An assignment would write over the Permission of the target, and the
     // move assignment of a Permission does nothing, so the token of the old
     // region would leave through no door.  A Permission records no state, so

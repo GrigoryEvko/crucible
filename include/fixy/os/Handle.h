@@ -773,7 +773,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     // The one door is depart() of the owner.
-    explicit HandleInTransit(int descriptor) noexcept : descriptor_{EndAsTheOwner{}, descriptor} {}
+    [[nodiscard]] explicit HandleInTransit(int descriptor) noexcept : descriptor_{EndAsTheOwner{}, descriptor} {}
 
     friend owner_type;
 
@@ -788,7 +788,7 @@ public:
     operator=(HandleInTransit const&) = delete("a transit carries one descriptor: a copy would give it to two Handles");
 
     // A move takes the descriptor, and the source holds none.
-    HandleInTransit(HandleInTransit&&) noexcept = default;
+    [[nodiscard]] HandleInTransit(HandleInTransit&&) noexcept = default;
     HandleInTransit& operator=(HandleInTransit&&) =
         delete("a transit ends in its arrive: an assignment would end the transit that it replaces");
     ~HandleInTransit() = default;

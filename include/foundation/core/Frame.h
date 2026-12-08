@@ -467,13 +467,13 @@ public:
     // The key of a holder of its own key, with the key of the frame doors
     // that only FrameDoor builds.  Only HolderKey of
     // foundation/core/KeyedMint.h builds a loan key.
-    constexpr explicit LoanKey(detail::FrameKey const& /*key*/) noexcept {}
+    [[nodiscard]] constexpr explicit LoanKey(detail::FrameKey const& /*key*/) noexcept {}
 
     LoanKey(LoanKey const&) =
         delete("a loan key opens one frame at a time: a copy would open a second frame of an owner");
     LoanKey& operator=(LoanKey const&) =
         delete("a loan key opens one frame at a time: a copy would open a second frame of an owner");
-    constexpr LoanKey(LoanKey&&) noexcept = default;
+    [[nodiscard]] constexpr LoanKey(LoanKey&&) noexcept = default;
     constexpr LoanKey& operator=(LoanKey&&) noexcept = default;
     ~LoanKey() = default;
 };

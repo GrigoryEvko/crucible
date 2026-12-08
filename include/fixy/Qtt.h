@@ -421,8 +421,9 @@ private:
 
     template <typename... Args>
         requires std::is_constructible_v<T, Args...>
-    constexpr explicit Qtt(std::in_place_t, Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>
-                                                                     && std::is_nothrow_move_constructible_v<T>)
+    [[nodiscard]] constexpr explicit Qtt(std::in_place_t,
+                                         Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>
+                                                                  && std::is_nothrow_move_constructible_v<T>)
         : impl_{key_{}, T(std::forward<Args>(args)...), pinned_grade()} {}
 
     template <class U, class... Args>
@@ -436,7 +437,7 @@ private:
 public:
     Qtt(const Qtt&) = delete("Linear<T> and Affine<T> are move-only; use std::move or drop()");
     Qtt& operator=(const Qtt&) = delete("Linear<T> and Affine<T> are move-only; use std::move or drop()");
-    Qtt(Qtt&&)
+    [[nodiscard]] Qtt(Qtt&&)
         requires(!is_niche_tracked_)
     = default;
     ~Qtt()
@@ -446,7 +447,7 @@ public:
     // A move of a wrapper with the state in the niche leaves the empty value
     // in the source, so the end of the source is silent and a later use of
     // the source is caught.
-    constexpr Qtt(Qtt&& other) noexcept
+    [[nodiscard]] constexpr Qtt(Qtt&& other) noexcept
         requires is_niche_tracked_
         : impl_{static_cast<graded_type&&>(other.impl_)} {
         other.mark_niche_consumed_();

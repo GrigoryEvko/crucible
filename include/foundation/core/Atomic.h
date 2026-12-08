@@ -868,13 +868,16 @@ public:
     using brand_type = Brand;
 
     // A writer of the run-time id, with the key that only the mint makes.
-    constexpr SoleWriter(sole_writer_key const& /*key*/, std::uint64_t identity) noexcept : identity_{identity} {}
+    [[nodiscard]] constexpr SoleWriter(sole_writer_key const& /*key*/, std::uint64_t identity) noexcept
+        : identity_{identity} {}
 
     SoleWriter(SoleWriter const&) = delete("SoleWriter: a copy gives the cell a second writer, and load_owned then "
                                            "reads a value that a different thread stores.  Move the writer.");
     SoleWriter& operator=(SoleWriter const&) = delete("SoleWriter: a copy gives the cell a second writer.");
 
-    constexpr SoleWriter(SoleWriter&& other) noexcept : identity_{other.identity_} { other.identity_ = 0; }
+    [[nodiscard]] constexpr SoleWriter(SoleWriter&& other) noexcept : identity_{other.identity_} {
+        other.identity_ = 0;
+    }
 
     // The source gives its id up before the target takes it, so a self move
     // keeps the id.

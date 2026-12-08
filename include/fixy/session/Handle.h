@@ -511,8 +511,8 @@ concept CancellableResource = requires(std::remove_reference_t<Resource>& resour
 // lifetime start of foundation/Lifetime.h refuses the class, so no start over
 // bytes forges a handle.
 template <typename Proto, typename Derived = void, AbandonmentPolicy Policy = DefaultAbandonmentPolicy>
-class[[= ::foundation::linear::linear_when<Policy::checks_abandonment && !is_terminal_state_v<Proto>>]]
-     [[= ::foundation::lifetime::no_start_over_bytes{}]] SessionHandleBase {
+class [[nodiscard]][[= ::foundation::linear::linear_when<Policy::checks_abandonment && !is_terminal_state_v<Proto>>]]
+                   [[= ::foundation::lifetime::no_start_over_bytes{}]] SessionHandleBase {
     [[no_unique_address]] Policy tracker_;
 
 protected:
@@ -594,16 +594,17 @@ public:
 
     [[nodiscard]] static constexpr bool is_terminal() noexcept { return is_terminal_state_v<Proto>; }
 
-    constexpr SessionHandleBase() noexcept = default;
+    [[nodiscard]] constexpr SessionHandleBase() noexcept = default;
 
     // A derived class gives the site of the mint of its caller
     // (MintSite::handle_site), so the site names the place of the call of
     // the mint and no line of the framework.
-    constexpr explicit SessionHandleBase(HandleSite site) noexcept : tracker_{site} {}
+    [[nodiscard]] constexpr explicit SessionHandleBase(HandleSite site) noexcept : tracker_{site} {}
 
     // The handle family passes the record that fixy/session/Watch.h keeps
     // for the session.  A decorator passes none.
-    constexpr SessionHandleBase(HandleSite site, watch::session_ref session) noexcept : tracker_{site, session} {}
+    [[nodiscard]] constexpr SessionHandleBase(HandleSite site, watch::session_ref session) noexcept
+        : tracker_{site, session} {}
 
     // A handle is linear, and a handle on the heap can outlive every path
     // that ends its protocol.  The class refuses the new-expression, as
@@ -682,7 +683,9 @@ public:
     // cannot see.  A step builds the next handle by move construction, and a
     // caller assigns it to a different object, so the compiler folds the
     // compare in each steady loop of a send (test/shape/session_send.cpp).
-    constexpr SessionHandleBase(SessionHandleBase&& other) noexcept { tracker_.move_from(other.tracker_); }
+    [[nodiscard]] constexpr SessionHandleBase(SessionHandleBase&& other) noexcept {
+        tracker_.move_from(other.tracker_);
+    }
 
     constexpr SessionHandleBase& operator=(SessionHandleBase&& other) noexcept {
         if (this == &other) [[unlikely]]

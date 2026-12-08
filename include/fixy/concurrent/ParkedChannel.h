@@ -161,9 +161,9 @@ template <class Item>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
     PushRefused final {
 public:
-    PushRefused(Item&& item, PushRefusal why) noexcept : item_{std::move(item)}, why_{why} {}
+    [[nodiscard]] PushRefused(Item&& item, PushRefusal why) noexcept : item_{std::move(item)}, why_{why} {}
 
-    PushRefused(PushRefused&&) noexcept = default;
+    [[nodiscard]] PushRefused(PushRefused&&) noexcept = default;
     PushRefused(PushRefused const&) = delete("a refusal holds the one item of a push");
     PushRefused& operator=(PushRefused const&) = delete("a refusal holds the one item of a push");
     PushRefused& operator=(PushRefused&&) = delete("a refusal holds the one item of a push");
@@ -318,7 +318,7 @@ public:
         ::foundation::ChannelBinding<ParkedChannel> channel_;
         inner_token inner_;
 
-        LaneToken(ParkedChannel& channel, inner_token&& inner) noexcept
+        [[nodiscard]] LaneToken(ParkedChannel& channel, inner_token&& inner) noexcept
             : channel_{channel, ::foundation::BindingKey<ParkedChannel>{}}, inner_{static_cast<inner_token&&>(inner)} {}
         friend class ParkedChannel;
 
@@ -340,7 +340,7 @@ public:
         LaneToken(LaneToken const&) = delete("a lane token is the authority of the one producer of its lane, and a "
                                              "copy would give a second producer");
         LaneToken& operator=(LaneToken const&) = delete("a lane token names one lane of one channel for its life");
-        LaneToken(LaneToken&&) noexcept = default;
+        [[nodiscard]] LaneToken(LaneToken&&) noexcept = default;
         LaneToken& operator=(LaneToken&&) = delete("a lane token names one lane of one channel for its life");
         ~LaneToken() = default;
 
@@ -399,12 +399,12 @@ public:
         ~HandleKey() = default;
     };
 
-    class[[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ProducerEnd
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ProducerEnd
         : private ::fixy::detail::ConsumeTracker<::foundation::algebra::lattices::QttGrade::One, ProducerEnd> {
         typename Channel::ProducerEnd inner_;
         ::foundation::core::Ref<ParkedChannel, typename Channel::brand_type> channel_;
 
-        ProducerEnd(typename Channel::ProducerEnd&& inner, ParkedChannel& channel) noexcept
+        [[nodiscard]] ProducerEnd(typename Channel::ProducerEnd&& inner, ParkedChannel& channel) noexcept
             : inner_{std::move(inner)}, channel_{::foundation::core::to(channel)} {}
         friend class ParkedChannel;
 
@@ -423,7 +423,7 @@ public:
 
         ProducerEnd(ProducerEnd const&) = delete("a parked producer end owns the producer token");
         ProducerEnd& operator=(ProducerEnd const&) = delete("a parked producer end owns the producer token");
-        ProducerEnd(ProducerEnd&&) noexcept = default;
+        [[nodiscard]] ProducerEnd(ProducerEnd&&) noexcept = default;
         ProducerEnd& operator=(ProducerEnd&&) = delete("a parked producer end binds to one channel for its life");
         ~ProducerEnd() = default;
 
@@ -660,12 +660,12 @@ public:
         }
     };
 
-    class[[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ConsumerEnd
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ConsumerEnd
         : private ::fixy::detail::ConsumeTracker<::foundation::algebra::lattices::QttGrade::One, ConsumerEnd> {
         typename Channel::ConsumerEnd inner_;
         ::foundation::core::Ref<ParkedChannel, typename Channel::brand_type> channel_;
 
-        ConsumerEnd(typename Channel::ConsumerEnd&& inner, ParkedChannel& channel) noexcept
+        [[nodiscard]] ConsumerEnd(typename Channel::ConsumerEnd&& inner, ParkedChannel& channel) noexcept
             : inner_{std::move(inner)}, channel_{::foundation::core::to(channel)} {}
         friend class ParkedChannel;
 
@@ -684,7 +684,7 @@ public:
 
         ConsumerEnd(ConsumerEnd const&) = delete("a parked consumer end owns the consumer token");
         ConsumerEnd& operator=(ConsumerEnd const&) = delete("a parked consumer end owns the consumer token");
-        ConsumerEnd(ConsumerEnd&&) noexcept = default;
+        [[nodiscard]] ConsumerEnd(ConsumerEnd&&) noexcept = default;
         ConsumerEnd& operator=(ConsumerEnd&&) = delete("a parked consumer end binds to one channel for its life");
         ~ConsumerEnd() = default;
 
@@ -1023,12 +1023,12 @@ private:
 // builds a key.  Each claim door takes the key of the frame doors, so only
 // build_handle_ of that key has a key to give here.
 template <class Channel, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ParkedProducerHandle
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ParkedProducerHandle
     : private Channel::ProducerEnd {
     using End = typename Channel::ProducerEnd;
 
 public:
-    explicit ParkedProducerHandle(typename Channel::template HandleKey<End>&& key) noexcept
+    [[nodiscard]] explicit ParkedProducerHandle(typename Channel::template HandleKey<End>&& key) noexcept
         : End{std::move(key.end_)} {}
 
     using brand_type = typename End::brand_type;
@@ -1039,7 +1039,7 @@ public:
     static constexpr std::size_t channel_capacity = End::channel_capacity;
     static constexpr std::size_t per_call_working_set = End::per_call_working_set;
 
-    ParkedProducerHandle(ParkedProducerHandle&&) noexcept = default;
+    [[nodiscard]] ParkedProducerHandle(ParkedProducerHandle&&) noexcept = default;
     ParkedProducerHandle(ParkedProducerHandle const&) = delete("a parked producer handle owns the producer token");
     ParkedProducerHandle&
     operator=(ParkedProducerHandle const&) = delete("a parked producer handle owns the producer token");
@@ -1125,12 +1125,12 @@ public:
 // constructor takes the end out of a key of a parked handle, for the reason
 // of the producer handle.
 template <class Channel, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ParkedConsumerHandle
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ParkedConsumerHandle
     : private Channel::ConsumerEnd {
     using End = typename Channel::ConsumerEnd;
 
 public:
-    explicit ParkedConsumerHandle(typename Channel::template HandleKey<End>&& key) noexcept
+    [[nodiscard]] explicit ParkedConsumerHandle(typename Channel::template HandleKey<End>&& key) noexcept
         : End{std::move(key.end_)} {}
 
     using brand_type = typename End::brand_type;
@@ -1141,7 +1141,7 @@ public:
     static constexpr std::size_t channel_capacity = End::channel_capacity;
     static constexpr std::size_t per_call_working_set = End::per_call_working_set;
 
-    ParkedConsumerHandle(ParkedConsumerHandle&&) noexcept = default;
+    [[nodiscard]] ParkedConsumerHandle(ParkedConsumerHandle&&) noexcept = default;
     ParkedConsumerHandle(ParkedConsumerHandle const&) = delete("a parked consumer handle owns the consumer token");
     ParkedConsumerHandle&
     operator=(ParkedConsumerHandle const&) = delete("a parked consumer handle owns the consumer token");

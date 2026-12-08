@@ -319,11 +319,11 @@ enum class StageStep : uint8_t {
 // of the stage, so the input holds no context.  The input owes the consume of
 // its handle, and the stage closes it.
 template <class Consumer>
-class[[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] StageInput {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] StageInput {
     Consumer inner_;
     ::fixy::Ref<BackgroundThread> owner_;
 
-    StageInput(Consumer&& inner, BackgroundThread& owner) noexcept
+    [[nodiscard]] StageInput(Consumer&& inner, BackgroundThread& owner) noexcept
         : inner_{std::move(inner)}, owner_{::fixy::erase_brand(::fixy::to(owner))} {}
     friend struct ::crucible::BackgroundThread;
 
@@ -342,7 +342,7 @@ public:
         return inner_.channel_identity();
     }
 
-    StageInput(StageInput&&) noexcept = default;
+    [[nodiscard]] StageInput(StageInput&&) noexcept = default;
     StageInput(const StageInput&) = delete("a stage input owns the linear consumer end of its channel");
     StageInput& operator=(const StageInput&) = delete("a stage input owns the linear consumer end of its channel");
     StageInput& operator=(StageInput&&) = delete("a stage input binds to one channel for life");

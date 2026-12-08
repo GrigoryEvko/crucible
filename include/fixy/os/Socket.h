@@ -488,7 +488,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    explicit StreamReadHalf(int descriptor) noexcept : descriptor_{Close{}, descriptor} {}
+    [[nodiscard]] explicit StreamReadHalf(int descriptor) noexcept : descriptor_{Close{}, descriptor} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
     [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
@@ -517,7 +517,7 @@ public:
     operator=(StreamReadHalf const&) = delete("a half carries one descriptor: a copy would give it two owners");
 
     // A move takes the descriptor, and the source holds none.
-    StreamReadHalf(StreamReadHalf&&) noexcept = default;
+    [[nodiscard]] StreamReadHalf(StreamReadHalf&&) noexcept = default;
     StreamReadHalf&
     operator=(StreamReadHalf&&) = delete("a half ends at its door: an assignment would end the half that it replaces");
     ~StreamReadHalf() = default;
@@ -568,7 +568,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    explicit StreamWriteHalf(int descriptor) noexcept : descriptor_{ShutDownAndClose{}, descriptor} {}
+    [[nodiscard]] explicit StreamWriteHalf(int descriptor) noexcept : descriptor_{ShutDownAndClose{}, descriptor} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
     [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
@@ -597,7 +597,7 @@ public:
     operator=(StreamWriteHalf const&) = delete("a half carries one descriptor: a copy would give it two owners");
 
     // A move takes the descriptor, and the source holds none.
-    StreamWriteHalf(StreamWriteHalf&&) noexcept = default;
+    [[nodiscard]] StreamWriteHalf(StreamWriteHalf&&) noexcept = default;
     StreamWriteHalf&
     operator=(StreamWriteHalf&&) = delete("a half ends at its door: an assignment would end the half that it replaces");
 

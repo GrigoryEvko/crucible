@@ -153,15 +153,15 @@ private:
     };
 
 public:
-    class[[= ::foundation::linear::linear{}]] ProducerEnd {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]] ProducerEnd {
         // The move clears the binding, so a moved-from handle cannot
         // append or drain through the Permission it no longer holds.  The
         // binding names the wrapper, which holds the log and the claims.
         ::foundation::ChannelBinding<PermissionedMetaLog> ch_;
         [[no_unique_address]] ::foundation::permissions::Permission<producer_tag, Brand> perm_;
 
-        constexpr ProducerEnd(PermissionedMetaLog& wrapper,
-                              ::foundation::permissions::Permission<producer_tag, Brand>&& perm) noexcept
+        [[nodiscard]] constexpr ProducerEnd(PermissionedMetaLog& wrapper,
+                                            ::foundation::permissions::Permission<producer_tag, Brand>&& perm) noexcept
             : ch_{wrapper, ::foundation::BindingKey<PermissionedMetaLog>{}}, perm_{std::move(perm)} {}
         friend class PermissionedMetaLog;
 
@@ -180,7 +180,7 @@ public:
             delete("MetaLog ProducerEnd owns the Producer Permission — copy would duplicate the linear token");
         ProducerEnd& operator=(const ProducerEnd&) =
             delete("MetaLog ProducerEnd owns the Producer Permission — assignment would overwrite the linear token");
-        constexpr ProducerEnd(ProducerEnd&&) noexcept = default;
+        [[nodiscard]] constexpr ProducerEnd(ProducerEnd&&) noexcept = default;
         ProducerEnd& operator=(ProducerEnd&&) = delete(
             "MetaLog ProducerEnd binds to one MetaLog for life — rebinding would orphan the original Permission");
 
@@ -246,12 +246,12 @@ public:
     // holding it is the only writer of the tail.  The head index is read with
     // get, which acquires against the producer's release and is what makes
     // the appended records visible.
-    class[[= ::foundation::linear::linear{}]] ConsumerEnd {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]] ConsumerEnd {
         ::foundation::ChannelBinding<PermissionedMetaLog> ch_;
         [[no_unique_address]] ::foundation::permissions::Permission<consumer_tag, Brand> perm_;
 
-        constexpr ConsumerEnd(PermissionedMetaLog& wrapper,
-                              ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept
+        [[nodiscard]] constexpr ConsumerEnd(PermissionedMetaLog& wrapper,
+                                            ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept
             : ch_{wrapper, ::foundation::BindingKey<PermissionedMetaLog>{}}, perm_{std::move(perm)} {}
         friend class PermissionedMetaLog;
 
@@ -285,7 +285,7 @@ public:
             delete("MetaLog ConsumerEnd owns the Consumer Permission — copy would duplicate the linear token");
         ConsumerEnd& operator=(const ConsumerEnd&) =
             delete("MetaLog ConsumerEnd owns the Consumer Permission — assignment would overwrite the linear token");
-        constexpr ConsumerEnd(ConsumerEnd&&) noexcept = default;
+        [[nodiscard]] constexpr ConsumerEnd(ConsumerEnd&&) noexcept = default;
         ConsumerEnd& operator=(ConsumerEnd&&) = delete(
             "MetaLog ConsumerEnd binds to one MetaLog for life — rebinding would orphan the original Permission");
 
@@ -415,11 +415,11 @@ private:
 // No argument is linear, so the handle marks its own end (foundation/
 // Linear.h).
 template <typename UserTag, ::foundation::brand::IsFreshBrand Brand, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear{}]] MetaLogProducerHandle
+class [[nodiscard]][[= ::foundation::linear::linear{}]] MetaLogProducerHandle
     : private PermissionedMetaLog<UserTag, Brand>::ProducerEnd {
     using End = typename PermissionedMetaLog<UserTag, Brand>::ProducerEnd;
 
-    explicit MetaLogProducerHandle(End&& end) noexcept : End{std::move(end)} {}
+    [[nodiscard]] explicit MetaLogProducerHandle(End&& end) noexcept : End{std::move(end)} {}
     friend class ::fixy::concurrent::ChannelFrameKey;
 
 public:
@@ -431,7 +431,7 @@ public:
     using scope_type = Scope;
     static constexpr ::fixy::session::Network session_network = End::session_network;
 
-    MetaLogProducerHandle(MetaLogProducerHandle&&) noexcept = default;
+    [[nodiscard]] MetaLogProducerHandle(MetaLogProducerHandle&&) noexcept = default;
     MetaLogProducerHandle(MetaLogProducerHandle const&) =
         delete("a MetaLog producer handle owns the producer permission, and a copy would duplicate the linear token");
     MetaLogProducerHandle&
@@ -449,11 +449,11 @@ public:
 // The consumer handle of a frame of a log (the frame doors), as
 // MetaLogProducerHandle is for the producer.
 template <typename UserTag, ::foundation::brand::IsFreshBrand Brand, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear{}]] MetaLogConsumerHandle
+class [[nodiscard]][[= ::foundation::linear::linear{}]] MetaLogConsumerHandle
     : private PermissionedMetaLog<UserTag, Brand>::ConsumerEnd {
     using End = typename PermissionedMetaLog<UserTag, Brand>::ConsumerEnd;
 
-    explicit MetaLogConsumerHandle(End&& end) noexcept : End{std::move(end)} {}
+    [[nodiscard]] explicit MetaLogConsumerHandle(End&& end) noexcept : End{std::move(end)} {}
     friend class ::fixy::concurrent::ChannelFrameKey;
 
 public:
@@ -465,7 +465,7 @@ public:
     using scope_type = Scope;
     static constexpr ::fixy::session::Network session_network = End::session_network;
 
-    MetaLogConsumerHandle(MetaLogConsumerHandle&&) noexcept = default;
+    [[nodiscard]] MetaLogConsumerHandle(MetaLogConsumerHandle&&) noexcept = default;
     MetaLogConsumerHandle(MetaLogConsumerHandle const&) =
         delete("a MetaLog consumer handle owns the consumer permission, and a copy would duplicate the linear token");
     MetaLogConsumerHandle&

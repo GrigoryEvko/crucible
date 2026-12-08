@@ -152,7 +152,7 @@ public:
     // each such name, as a second reference parameter that names one object.
     // A self move keeps the block.  The move is user-provided, so the ABI
     // passes a block by value in memory.
-    constexpr LocalBlock(LocalBlock&& other) noexcept : address_{other.address_} {
+    [[nodiscard]] constexpr LocalBlock(LocalBlock&& other) noexcept : address_{other.address_} {
         other.address_ = ::foundation::alloc::AddressWord{};
     }
     constexpr LocalBlock& operator=(LocalBlock&& other) noexcept {
@@ -169,7 +169,8 @@ public:
 private:
     friend class HeapScope<Brand>;
 
-    constexpr explicit LocalBlock(::foundation::alloc::AddressWord address) noexcept : address_{address} {}
+    [[nodiscard]] constexpr explicit LocalBlock(::foundation::alloc::AddressWord address) noexcept
+        : address_{address} {}
 
     ::foundation::alloc::AddressWord address_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};

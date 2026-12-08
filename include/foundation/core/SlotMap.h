@@ -717,7 +717,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     using Core = OwnerCore<State, SlotMap>;
 
     // The slots of a mint.  Only the mints call it.
-    constexpr explicit SlotMap(State const& state) noexcept : Core{state} {}
+    [[nodiscard]] constexpr explicit SlotMap(State const& state) noexcept : Core{state} {}
 
     // The empty map of slots slots: one allocation of the values, the stack
     // of the free indexes and the generations.  No slot holds a value, and no
@@ -822,13 +822,13 @@ public:
 
     // The empty map of no slot.  It holds no storage, and each insert gives
     // Full.
-    constexpr SlotMap() noexcept = default;
+    [[nodiscard]] constexpr SlotMap() noexcept = default;
 
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // map.  The assignment ends each value that this map holds after it takes
     // the slots of other, so other can live in one of those values.  The
     // assignment drops the values, so a map of a linear value has none.
-    constexpr SlotMap(SlotMap&&) noexcept = default;
+    [[nodiscard]] constexpr SlotMap(SlotMap&&) noexcept = default;
     constexpr SlotMap& operator=(SlotMap&&) noexcept
         requires DroppablePayload<T>
     = default;

@@ -979,14 +979,14 @@ public:
     using element_type = T;
 
     // The empty list.  It holds no storage.
-    constexpr SegmentList() noexcept = default;
+    [[nodiscard]] constexpr SegmentList() noexcept = default;
 
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // list.  The assignment ends each element that this list holds after it
     // takes the segments of other, so other can live in one of those elements.
     // The assignment drops the elements, so a list of a linear element has
     // none.
-    constexpr SegmentList(SegmentList&&) noexcept = default;
+    [[nodiscard]] constexpr SegmentList(SegmentList&&) noexcept = default;
     constexpr SegmentList& operator=(SegmentList&&) noexcept
         requires DroppablePayload<T>
     = default;

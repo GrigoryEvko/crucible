@@ -30,13 +30,14 @@ struct Full final {
 // trivially copyable either.
 template <class T>
     requires(::foundation::linear::is_linear_type(^^T))
-class[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] Full<T> final {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] Full<T>
+    final {
     T value_;
 
 public:
-    constexpr explicit Full(T value) noexcept : value_{static_cast<T&&>(value)} {}
+    [[nodiscard]] constexpr explicit Full(T value) noexcept : value_{static_cast<T&&>(value)} {}
 
-    constexpr Full(Full&&) noexcept = default;
+    [[nodiscard]] constexpr Full(Full&&) noexcept = default;
     constexpr Full& operator=(Full&&) noexcept = default;
     Full(Full const&) = delete("a Full holds a linear value, and a copy of the Full would copy the value");
     Full& operator=(Full const&) = delete("a Full holds a linear value, and a copy of the Full would copy the value");

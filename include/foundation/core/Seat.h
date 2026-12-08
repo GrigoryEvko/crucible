@@ -162,7 +162,7 @@ private:
         payload_ = static_cast<T&&>(next);
     }
 
-    constexpr Seat(MintKey, T&& value) noexcept : payload_(static_cast<T&&>(value)) {}
+    [[nodiscard]] constexpr Seat(MintKey, T&& value) noexcept : payload_(static_cast<T&&>(value)) {}
 
     friend constexpr Seat mint_seat<T>(T value) noexcept;
 
@@ -175,7 +175,7 @@ public:
 
     // A move of a Seat moves its payload into the new Seat.  The old Seat then
     // holds the moved payload, and its end ends that payload.
-    constexpr Seat(Seat&& source) noexcept : payload_(static_cast<T&&>(source.payload_)) {}
+    [[nodiscard]] constexpr Seat(Seat&& source) noexcept : payload_(static_cast<T&&>(source.payload_)) {}
 
     constexpr ~Seat() = default;
 

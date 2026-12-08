@@ -1075,14 +1075,14 @@ public:
     // Permission itself befriends nobody.  The constraint keeps a split
     // statement from reaching a federation peer token through a split or
     // a combine.
-    explicit constexpr Permission(perm_mint_key) noexcept
+    [[nodiscard]] explicit constexpr Permission(perm_mint_key) noexcept
         requires(!IsFederatedPeerTag<Tag>)
     {}
 
     // The sole route to a federation peer token.  Only an admission
     // makes the key, after a handshake verifies, and the key builds no
     // other token.
-    explicit constexpr Permission(federation_admission_key) noexcept
+    [[nodiscard]] explicit constexpr Permission(federation_admission_key) noexcept
         requires IsFederatedPeerTag<Tag>
     {}
 
@@ -1113,7 +1113,7 @@ public:
     // static rule use-after-move refuses a use of a moved-from local token,
     // and that rule is the one check of this case.  A Capability and a
     // SoleWriter record the move and end the process at a later use.
-    constexpr Permission(Permission&&) noexcept = default;
+    [[nodiscard]] constexpr Permission(Permission&&) noexcept = default;
     constexpr Permission& operator=(Permission&&) noexcept { return *this; }
     ~Permission() = default;
 

@@ -212,9 +212,10 @@ template <class Handle>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
     SwapRefused final {
 public:
-    constexpr SwapRefused(Handle&& current, SwapError why) noexcept : current_{std::move(current)}, why_{why} {}
+    [[nodiscard]] constexpr SwapRefused(Handle&& current, SwapError why) noexcept
+        : current_{std::move(current)}, why_{why} {}
 
-    constexpr SwapRefused(SwapRefused&&) noexcept = default;
+    [[nodiscard]] constexpr SwapRefused(SwapRefused&&) noexcept = default;
     SwapRefused(SwapRefused const&) = delete("a refusal holds the one handle of the old path");
     SwapRefused& operator=(SwapRefused const&) = delete("a refusal holds the one handle of the old path");
     SwapRefused& operator=(SwapRefused&&) = delete("a refusal holds the one handle of the old path");

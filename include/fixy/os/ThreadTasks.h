@@ -508,16 +508,16 @@ using start_error_t =
 // process: no correct run reaches it, so no door drops a body.  The body is a
 // plain member, so the end of the slot ends the moved body in place.
 template <typename Body>
-class[[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^Body)>]]
-     [[= ::foundation::lifetime::no_start_over_bytes{}]] FrameSlot final {
+class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^Body)>]]
+                   [[= ::foundation::lifetime::no_start_over_bytes{}]] FrameSlot final {
 public:
-    constexpr explicit FrameSlot(Body&& body) noexcept : held_(static_cast<Body&&>(body)) {}
+    [[nodiscard]] constexpr explicit FrameSlot(Body&& body) noexcept : held_(static_cast<Body&&>(body)) {}
     FrameSlot(FrameSlot const&) = delete("a frame slot holds its body one time");
     FrameSlot& operator=(FrameSlot const&) = delete("a frame slot holds its body one time");
     FrameSlot& operator=(FrameSlot&&) = delete("a frame slot keeps its body in one place");
 
     // A move gives the body to the new slot and leaves the source empty.
-    constexpr FrameSlot(FrameSlot&& source) noexcept
+    [[nodiscard]] constexpr FrameSlot(FrameSlot&& source) noexcept
         : held_(static_cast<Body&&>(source.held_)), is_full_{source.is_full_} {
         source.is_full_ = false;
     }

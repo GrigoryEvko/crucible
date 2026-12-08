@@ -135,7 +135,7 @@ struct [[nodiscard]][[= ::foundation::linear::linear{}]] Transferable {
     // and the ABI passes it in registers when the move of the payload is
     // trivial.  An assignment would drop the token of the target.  The check
     // file of this header asserts the three facts.
-    constexpr Transferable(Transferable&&) noexcept = default;
+    [[nodiscard]] constexpr Transferable(Transferable&&) noexcept = default;
     Transferable& operator=(Transferable&&) =
         delete("Transferable carries a linear token, and an assignment would drop the token of the target");
     ~Transferable() = default;
@@ -148,7 +148,7 @@ private:
 
     // The message holds the token of the slots, with the brand that the
     // protocol names.
-    constexpr Transferable(T v, ::foundation::permissions::Permission<Tag, Brand>&& p) noexcept(
+    [[nodiscard]] constexpr Transferable(T v, ::foundation::permissions::Permission<Tag, Brand>&& p) noexcept(
         std::is_nothrow_move_constructible_v<T>)
         : value_{std::move(v)}, perm_{std::move(p)} {}
 
@@ -165,7 +165,7 @@ struct [[nodiscard]][[= ::foundation::linear::linear{}]] Returned {
     Returned(const Returned&) = delete("Returned carries a linear token. A copy is a second owner");
     Returned& operator=(const Returned&) = delete("Returned carries a linear token. A copy is a second owner");
     // The move has the shape of the move of Transferable.
-    constexpr Returned(Returned&&) noexcept = default;
+    [[nodiscard]] constexpr Returned(Returned&&) noexcept = default;
     Returned& operator=(Returned&&) =
         delete("Returned carries a linear token, and an assignment would drop the token of the target");
     ~Returned() = default;
@@ -177,7 +177,7 @@ private:
     friend class HoldFactory;
 
     // The token comes from the slots, as it does for Transferable.
-    constexpr Returned(T v, ::foundation::permissions::Permission<Tag, Brand>&& p) noexcept(
+    [[nodiscard]] constexpr Returned(T v, ::foundation::permissions::Permission<Tag, Brand>&& p) noexcept(
         std::is_nothrow_move_constructible_v<T>)
         : value_{std::move(v)}, perm_{std::move(p)} {}
 
@@ -201,7 +201,7 @@ struct [[nodiscard]][[= ::foundation::linear::linear{}]] Borrowed {
     // A move empties the loan of the source (foundation/permissions/ReadView.h),
     // so the marker is not trivially copyable, and the ABI passes it in memory.
     // The check file of this header asserts that no move is trivial.
-    constexpr Borrowed(Borrowed&&) noexcept = default;
+    [[nodiscard]] constexpr Borrowed(Borrowed&&) noexcept = default;
     Borrowed& operator=(Borrowed&&) = delete("Borrowed holds one read loan for its whole life");
     ~Borrowed() = default;
 
@@ -212,7 +212,7 @@ private:
     friend class HoldFactory;
 
     // The loan has the brand of the token that the lender parks.
-    constexpr Borrowed(T v, ::foundation::permissions::ReadLoan<Tag, Brand>&& loan) noexcept(
+    [[nodiscard]] constexpr Borrowed(T v, ::foundation::permissions::ReadLoan<Tag, Brand>&& loan) noexcept(
         std::is_nothrow_move_constructible_v<T>)
         : value_{std::move(v)}, loan_{std::move(loan)} {}
 
@@ -238,7 +238,7 @@ struct [[nodiscard]][[= ::foundation::linear::linear{}]] Released {
     // write over the loan of the target, and the move assignment of a loan
     // ends no loan.  So the loan of the target would leave through no door,
     // and its lender would wait for it with no end.
-    constexpr Released(Released&&) noexcept = default;
+    [[nodiscard]] constexpr Released(Released&&) noexcept = default;
     Released& operator=(Released&&) =
         delete("Released carries one read loan back, and an assignment would drop the loan of the target");
     ~Released() = default;
@@ -250,7 +250,7 @@ private:
     friend class HoldFactory;
 
     // The loan has the brand of the loan of Borrowed.
-    constexpr Released(T v, ::foundation::permissions::ReadLoan<Tag, Brand>&& loan) noexcept(
+    [[nodiscard]] constexpr Released(T v, ::foundation::permissions::ReadLoan<Tag, Brand>&& loan) noexcept(
         std::is_nothrow_move_constructible_v<T>)
         : value_{std::move(v)}, loan_{std::move(loan)} {}
 

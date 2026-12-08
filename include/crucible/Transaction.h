@@ -172,7 +172,7 @@ private:
     template <uint32_t, OwnerProof, TxRegionKey, ::foundation::brand::IsBrand>
     friend class TransactionLog;
 
-    constexpr TxDraft(::fixy::Index<N> slot, uint64_t claim, ::foundation::core::Identity log) noexcept
+    [[nodiscard]] constexpr TxDraft(::fixy::Index<N> slot, uint64_t claim, ::foundation::core::Identity log) noexcept
         : slot_{slot}, claim_{claim}, log_{log} {}
 
     // The end of the draft.  Only the log calls it.

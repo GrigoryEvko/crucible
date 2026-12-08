@@ -2497,14 +2497,15 @@ public:
     using element_type = T;
 
     // The empty array: no element and no storage.
-    constexpr HeapArray() noexcept = default;
+    [[nodiscard]] constexpr HeapArray() noexcept = default;
 
     // A copy of fill in each element of fresh storage at the alignment Align,
     // with the key that only HeapArrayDoor builds.  Fresh storage of no
     // element gives the empty array.  The loop runs a cursor to the end of
     // the storage, as the loop of the BuildEach constructor does.
     // Complexity: O(count) copies.
-    explicit HeapArray(detail::HeapArrayKey const& /*key*/, FreshHeapElements<T, Align> fresh, T const& fill) noexcept
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, FreshHeapElements<T, Align> fresh,
+                                     T const& fill) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
         std::size_t const count = fresh.count();
@@ -2529,8 +2530,8 @@ public:
     template <class Init>
         requires std::is_nothrow_invocable_v<Init&, std::size_t>
               && std::same_as<std::invoke_result_t<Init&, std::size_t>, T>
-    explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::BuildEachTag /*tag*/,
-                       FreshHeapElements<T, Align> fresh, Init& init) noexcept {
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::BuildEachTag /*tag*/,
+                                     FreshHeapElements<T, Align> fresh, Init& init) noexcept {
         std::size_t const count = fresh.count();
         if (count == 0) {
             return;
@@ -2547,7 +2548,8 @@ public:
 
     // A copy of each element of source, in order.  Complexity: one
     // allocation and O(source.size()) copies.
-    explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::CopyTag /*tag*/, View<T const> source) noexcept
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::CopyTag /*tag*/,
+                                     View<T const> source) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
         std::size_t const count = source.size();
@@ -2568,8 +2570,8 @@ public:
     // element of an implicit-lifetime type with no write.  Each bit pattern
     // of T is a value, so each element holds the value of its zero bytes.
     // Complexity: one write of count * sizeof(T) bytes.
-    explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::ZeroTag /*tag*/,
-                       FreshHeapElements<T, Align> fresh) noexcept
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::ZeroTag /*tag*/,
+                                     FreshHeapElements<T, Align> fresh) noexcept
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
     {
         std::size_t const count = fresh.count();
@@ -2594,8 +2596,8 @@ public:
     template <class Writer>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && RegionCopyElement<T>
               && std::is_nothrow_invocable_v<Writer&, WriteLease<T>&>
-    explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/, FreshHeapElements<T, Align> fresh,
-                       Writer& writer) noexcept {
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/,
+                                     FreshHeapElements<T, Align> fresh, Writer& writer) noexcept {
         std::size_t const count = fresh.count();
         T* const first = std::move(fresh).take_storage();
         WriteLease<T> lease{key, first, count};
@@ -2612,7 +2614,7 @@ public:
     // it takes other, so other can live in one of those elements.  The
     // assignment drops the elements, so an array of a linear element has
     // none.
-    constexpr HeapArray(HeapArray&&) noexcept = default;
+    [[nodiscard]] constexpr HeapArray(HeapArray&&) noexcept = default;
     constexpr HeapArray& operator=(HeapArray&&) noexcept
         requires DroppablePayload<T>
     = default;
@@ -3105,7 +3107,7 @@ public:
     using element_type = T;
 
     // The empty array: no element and no storage.
-    constexpr MaskedArray() noexcept = default;
+    [[nodiscard]] constexpr MaskedArray() noexcept = default;
 
     // count elements from their default constructor, in new storage at the
     // alignment Align, with the key that only HeapArrayDoor builds.  The mint
@@ -3113,7 +3115,7 @@ public:
     // and under each contract semantic, because a count of zero gives the
     // mask of each bit, and at_masked would then read past the storage.
     // Complexity: one allocation and O(count) constructions.
-    explicit MaskedArray(detail::HeapArrayKey const& /*key*/, std::size_t count) noexcept
+    [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, std::size_t count) noexcept
         requires std::is_nothrow_default_constructible_v<T>
     {
         if (!detail::is_masked_array_count_(count)) [[unlikely]] {
@@ -3131,7 +3133,7 @@ public:
     // it takes other, so other can live in one of those elements.  The
     // assignment drops the elements, so an array of a linear element has
     // none.
-    constexpr MaskedArray(MaskedArray&&) noexcept = default;
+    [[nodiscard]] constexpr MaskedArray(MaskedArray&&) noexcept = default;
     constexpr MaskedArray& operator=(MaskedArray&&) noexcept
         requires DroppablePayload<T>
     = default;

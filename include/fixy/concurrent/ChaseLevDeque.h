@@ -320,7 +320,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::transfe
 
     // Takes the claim of the owner for the life of the deque, so a second
     // OwnerEnd of one deque ends the process here.
-    explicit OwnerEnd(ChaseLevDeque& deque) noexcept : deque_{bind_(deque)} {
+    [[nodiscard]] explicit OwnerEnd(ChaseLevDeque& deque) noexcept : deque_{bind_(deque)} {
         deque_->owner_claim_.take("a second OwnerEnd of one work-stealing deque.  Mint the ends of a deque one time.");
     }
 
@@ -336,7 +336,7 @@ public:
     OwnerEnd& operator=(OwnerEnd const&) = delete("an OwnerEnd names one deque for its life");
     // A move gives the deque to the target and leaves the source empty, so a
     // door of the source ends the process and writes no bottom.
-    OwnerEnd(OwnerEnd&&) noexcept = default;
+    [[nodiscard]] OwnerEnd(OwnerEnd&&) noexcept = default;
     OwnerEnd& operator=(OwnerEnd&&) = delete("an OwnerEnd names one deque for its life");
     ~OwnerEnd() = default;
 

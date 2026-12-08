@@ -121,10 +121,10 @@ public:
         // kernel of a slot come from one insert.  The handle is linear
         // (foundation/Linear.h).  Its door is publish(), which ends it, so
         // each claim ends with a kernel that a reader can find.
-        class[[= ::foundation::linear::linear{}]] WriterHandle {
+        class [[nodiscard]][[= ::foundation::linear::linear{}]] WriterHandle {
             ::fixy::Ref<KernelCacheSlot> slot_;
 
-            constexpr explicit WriterHandle(KernelCacheSlot& slot) noexcept
+            [[nodiscard]] constexpr explicit WriterHandle(KernelCacheSlot& slot) noexcept
                 : slot_{::fixy::erase_brand(::fixy::to(slot))} {}
 
             friend class KernelCacheSlot;
@@ -137,7 +137,7 @@ public:
             // copyable, and the ABI passes it in a register.  An assignment
             // would drop the claim of the target.  The check file of this
             // header asserts the three facts.
-            constexpr WriterHandle(WriterHandle&&) noexcept = default;
+            [[nodiscard]] constexpr WriterHandle(WriterHandle&&) noexcept = default;
             WriterHandle& operator=(WriterHandle&&) = delete(
                 "a WriterHandle is the one writer of its slot, and an assignment would drop the claim of the target");
             ~WriterHandle() = default;

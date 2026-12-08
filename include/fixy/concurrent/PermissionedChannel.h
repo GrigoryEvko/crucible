@@ -1197,7 +1197,7 @@ public:
         // life (the writers of fixy/concurrent/LaneRing.h).
         typename parts::lane proof_;
 
-        LaneToken(PermissionedChannel& channel, lane_index lane) noexcept
+        [[nodiscard]] LaneToken(PermissionedChannel& channel, lane_index lane) noexcept
             : channel_{channel, ::foundation::BindingKey<PermissionedChannel>{}},
               proof_{PermissionedChannel::prove_lane_(lane)} {}
         friend class PermissionedChannel;
@@ -1230,7 +1230,7 @@ public:
         LaneToken(LaneToken const&) = delete("a lane token is the authority of the one producer of its lane, and a "
                                              "copy would give a second producer");
         LaneToken& operator=(LaneToken const&) = delete("a lane token names one lane of one channel for its life");
-        LaneToken(LaneToken&&) noexcept = default;
+        [[nodiscard]] LaneToken(LaneToken&&) noexcept = default;
         LaneToken& operator=(LaneToken&&) = delete("a lane token names one lane of one channel for its life");
 
         // The end of a token that opened no producer ends its lane, as a
@@ -1264,7 +1264,7 @@ public:
         return mint_lane_tokens_();
     }
 
-    class[[= ::foundation::linear::linear_when<Form == ChannelForm::wire>]] ProducerEnd {
+    class [[nodiscard]][[= ::foundation::linear::linear_when<Form == ChannelForm::wire>]] ProducerEnd {
         // The move clears the binding, so a moved-from handle cannot push: a
         // defaulted move of an empty Permission is a no-op, and a reference
         // or a plain pointer would let the source and the target both go on
@@ -1277,16 +1277,18 @@ public:
         // in another form.  Each constructor builds it.
         [[no_unique_address]] typename parts::lane lane_;
 
-        constexpr ProducerEnd(PermissionedChannel& channel, typename parts::producer_share&& share) noexcept
+        [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel,
+                                            typename parts::producer_share&& share) noexcept
             requires(Form == ChannelForm::wire)
             : ch_{channel, ::foundation::BindingKey<PermissionedChannel>{}},
               share_{std::move(share)},
               lane_{::foundation::core::index<0>()} {}
-        constexpr ProducerEnd(PermissionedChannel& channel, typename parts::producer_share&& share) noexcept
+        [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel,
+                                            typename parts::producer_share&& share) noexcept
             requires(Form == ChannelForm::merge)
             : ch_{channel.side_.bind()}, share_{std::move(share)}, lane_{::foundation::core::index<0>()} {}
-        constexpr ProducerEnd(PermissionedChannel& channel, typename parts::producer_share&& share,
-                              typename parts::lane&& lane) noexcept
+        [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel, typename parts::producer_share&& share,
+                                            typename parts::lane&& lane) noexcept
             requires(Form == ChannelForm::lanes)
             : ch_{channel.side_.bind()}, share_{std::move(share)}, lane_{std::move(lane)} {}
         friend class PermissionedChannel;
@@ -1336,7 +1338,7 @@ public:
             delete("ProducerEnd owns the producer token or one pool share — copy would duplicate it");
         ProducerEnd& operator=(const ProducerEnd&) =
             delete("ProducerEnd owns the producer token or one pool share — assignment would overwrite it");
-        constexpr ProducerEnd(ProducerEnd&&) noexcept = default;
+        [[nodiscard]] constexpr ProducerEnd(ProducerEnd&&) noexcept = default;
         ProducerEnd& operator=(ProducerEnd&&) = delete(
             "ProducerEnd binds to ONE channel for life — rebinding would orphan the original token "
             "and silently allow a second producer to coexist");
@@ -1412,14 +1414,15 @@ public:
         }
     };
 
-    class[[= ::foundation::linear::linear{}]] ConsumerEnd : public detail::consumer_pops<Form, T, ConsumerEnd> {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]] ConsumerEnd
+        : public detail::consumer_pops<Form, T, ConsumerEnd> {
         // A binding that the move clears, for the same reason as in
         // ProducerEnd.
         ::foundation::ChannelBinding<PermissionedChannel> ch_;
         [[no_unique_address]] ::foundation::permissions::Permission<consumer_tag, Brand> perm_;
 
-        constexpr ConsumerEnd(PermissionedChannel& channel,
-                              ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept
+        [[nodiscard]] constexpr ConsumerEnd(PermissionedChannel& channel,
+                                            ::foundation::permissions::Permission<consumer_tag, Brand>&& perm) noexcept
             : ch_{channel, ::foundation::BindingKey<PermissionedChannel>{}}, perm_{std::move(perm)} {}
         friend class PermissionedChannel;
         friend class detail::consumer_pops<Form, T, ConsumerEnd>;
@@ -1465,7 +1468,7 @@ public:
             delete("ConsumerEnd owns the Consumer Permission — copy would duplicate the linear token");
         ConsumerEnd& operator=(const ConsumerEnd&) =
             delete("ConsumerEnd owns the Consumer Permission — assignment would overwrite the linear token");
-        constexpr ConsumerEnd(ConsumerEnd&&) noexcept = default;
+        [[nodiscard]] constexpr ConsumerEnd(ConsumerEnd&&) noexcept = default;
         ConsumerEnd& operator=(ConsumerEnd&&) = delete(
             "ConsumerEnd binds to ONE channel for life — rebinding would orphan the original Permission "
             "and silently allow a second consumer to coexist, and the pop of each ring has one consumer");
@@ -1869,8 +1872,8 @@ public:
         // The channel of the lease, and no channel after a move.
         ::foundation::ChannelBinding<PermissionedChannel> channel_;
 
-        ProducerLease(PermissionedChannel& channel,
-                      ::foundation::permissions::ExclusiveLease<producer_tag, Brand>&& root) noexcept
+        [[nodiscard]] ProducerLease(PermissionedChannel& channel,
+                                    ::foundation::permissions::ExclusiveLease<producer_tag, Brand>&& root) noexcept
             : root_{std::move(root)}, channel_{channel, ::foundation::BindingKey<PermissionedChannel>{}} {}
         friend class PermissionedChannel;
 
@@ -1894,7 +1897,7 @@ public:
         ProducerLease(ProducerLease const&) =
             delete("a lease is the one producer root of its channel out of the pool, and a copy is a second");
         ProducerLease& operator=(ProducerLease const&) = delete("a lease names one channel for its life");
-        ProducerLease(ProducerLease&&) noexcept = default;
+        [[nodiscard]] ProducerLease(ProducerLease&&) noexcept = default;
         ProducerLease&
         operator=(ProducerLease&&) = delete("an assignment over a live lease would end it with no deposit");
         ~ProducerLease() = default;
@@ -2150,11 +2153,11 @@ private:
 // linear value, so the handle marks its own end, and the drop door ends it
 // (foundation/Linear.h).
 template <class Channel, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear_when<Channel::ProducerEnd::channel_form == ChannelForm::wire>]] ProducerHandle
-    : private Channel::ProducerEnd {
+class [[nodiscard]][[= ::foundation::linear::linear_when<Channel::ProducerEnd::channel_form == ChannelForm::wire>]]
+    ProducerHandle : private Channel::ProducerEnd {
     using End = typename Channel::ProducerEnd;
 
-    explicit ProducerHandle(End&& end) noexcept : End{std::move(end)} {}
+    [[nodiscard]] explicit ProducerHandle(End&& end) noexcept : End{std::move(end)} {}
     friend class ChannelFrameKey;
 
 public:
@@ -2168,7 +2171,7 @@ public:
     static constexpr ChannelForm channel_form = End::channel_form;
     static constexpr std::size_t channel_capacity = End::channel_capacity;
 
-    ProducerHandle(ProducerHandle&&) noexcept = default;
+    [[nodiscard]] ProducerHandle(ProducerHandle&&) noexcept = default;
     ProducerHandle(ProducerHandle const&) =
         delete("a producer handle owns the producer token or one pool share, and a copy would duplicate it");
     ProducerHandle& operator=(ProducerHandle const&) =
@@ -2249,10 +2252,10 @@ public:
 // channel on the scope brand of one call of a frame door, as ProducerHandle
 // is for the producer.  The consumer end of each form is linear.
 template <class Channel, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear{}]] ConsumerHandle : private Channel::ConsumerEnd {
+class [[nodiscard]][[= ::foundation::linear::linear{}]] ConsumerHandle : private Channel::ConsumerEnd {
     using End = typename Channel::ConsumerEnd;
 
-    explicit ConsumerHandle(End&& end) noexcept : End{std::move(end)} {}
+    [[nodiscard]] explicit ConsumerHandle(End&& end) noexcept : End{std::move(end)} {}
     friend class ChannelFrameKey;
 
 public:
@@ -2266,7 +2269,7 @@ public:
     static constexpr ChannelForm channel_form = End::channel_form;
     static constexpr std::size_t channel_capacity = End::channel_capacity;
 
-    ConsumerHandle(ConsumerHandle&&) noexcept = default;
+    [[nodiscard]] ConsumerHandle(ConsumerHandle&&) noexcept = default;
     ConsumerHandle(ConsumerHandle const&) =
         delete("a consumer handle owns the consumer token, and a copy would duplicate the linear token");
     ConsumerHandle& operator=(ConsumerHandle const&) =

@@ -301,10 +301,11 @@ public:
         }
     }
 
-    class[[= ::foundation::linear::linear_when<Form == ChannelForm::wire>]] ProducerEnd {
+    class [[nodiscard]][[= ::foundation::linear::linear_when<Form == ChannelForm::wire>]] ProducerEnd {
         typename cell_channel::ProducerEnd cells_;
 
-        explicit ProducerEnd(typename cell_channel::ProducerEnd&& cells) noexcept : cells_{std::move(cells)} {}
+        [[nodiscard]] explicit ProducerEnd(typename cell_channel::ProducerEnd&& cells) noexcept
+            : cells_{std::move(cells)} {}
         friend class CarrierChannel;
 
     public:
@@ -327,7 +328,7 @@ public:
             delete("ProducerEnd owns the producer token or one pool share — copy would duplicate it");
         ProducerEnd& operator=(ProducerEnd const&) =
             delete("ProducerEnd owns the producer token or one pool share — assignment would overwrite it");
-        ProducerEnd(ProducerEnd&&) noexcept = default;
+        [[nodiscard]] ProducerEnd(ProducerEnd&&) noexcept = default;
         ProducerEnd& operator=(ProducerEnd&&) =
             delete("ProducerEnd binds to ONE channel for life — rebinding would orphan the original token");
         ~ProducerEnd() = default;
@@ -378,11 +379,12 @@ public:
         }
     };
 
-    class[[= ::foundation::linear::linear{}]] ConsumerEnd
+    class [[nodiscard]][[= ::foundation::linear::linear{}]] ConsumerEnd
         : public detail::carrier_consumer_pops<Form, value_type, ConsumerEnd> {
         typename cell_channel::ConsumerEnd cells_;
 
-        explicit ConsumerEnd(typename cell_channel::ConsumerEnd&& cells) noexcept : cells_{std::move(cells)} {}
+        [[nodiscard]] explicit ConsumerEnd(typename cell_channel::ConsumerEnd&& cells) noexcept
+            : cells_{std::move(cells)} {}
         friend class CarrierChannel;
         friend class detail::carrier_consumer_pops<Form, value_type, ConsumerEnd>;
 
@@ -427,7 +429,7 @@ public:
             delete("ConsumerEnd owns the Consumer Permission — copy would duplicate the linear token");
         ConsumerEnd& operator=(ConsumerEnd const&) =
             delete("ConsumerEnd owns the Consumer Permission — assignment would overwrite the linear token");
-        ConsumerEnd(ConsumerEnd&&) noexcept = default;
+        [[nodiscard]] ConsumerEnd(ConsumerEnd&&) noexcept = default;
         ConsumerEnd& operator=(ConsumerEnd&&) =
             delete("ConsumerEnd binds to ONE channel for life — rebinding would orphan the original Permission");
         ~ConsumerEnd() = default;
@@ -525,14 +527,15 @@ public:
                        [[= ::foundation::transfer::not_shareable{}]] ProducerLease final {
         typename cell_channel::ProducerLease cells_;
 
-        explicit ProducerLease(typename cell_channel::ProducerLease&& cells) noexcept : cells_{std::move(cells)} {}
+        [[nodiscard]] explicit ProducerLease(typename cell_channel::ProducerLease&& cells) noexcept
+            : cells_{std::move(cells)} {}
         friend class CarrierChannel;
 
     public:
         ProducerLease(ProducerLease const&) =
             delete("a lease is the one producer root of its channel out of the pool, and a copy is a second");
         ProducerLease& operator=(ProducerLease const&) = delete("a lease names one channel for its life");
-        ProducerLease(ProducerLease&&) noexcept = default;
+        [[nodiscard]] ProducerLease(ProducerLease&&) noexcept = default;
         ProducerLease&
         operator=(ProducerLease&&) = delete("an assignment over a live lease would end it with no deposit");
         ~ProducerLease() = default;

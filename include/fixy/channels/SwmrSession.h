@@ -274,14 +274,14 @@ public:
                 T const& initial) noexcept
         : snapshot_{initial}, reader_pool_{std::move(reader_root)} {}
 
-    class[[= ::foundation::linear::linear{}]] WriterEnd {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]] WriterEnd {
         // The move clears the binding, so a moved-from writer cannot
         // publish while the permission lives in the handle it moved to.
         ::foundation::ChannelBinding<SwmrSession> session_;
         [[no_unique_address]] ::foundation::permissions::Permission<writer_tag, writer_brand> perm_;
 
-        constexpr WriterEnd(SwmrSession& session,
-                            ::foundation::permissions::Permission<writer_tag, writer_brand>&& perm) noexcept
+        [[nodiscard]] constexpr WriterEnd(
+            SwmrSession& session, ::foundation::permissions::Permission<writer_tag, writer_brand>&& perm) noexcept
             : session_{session, ::foundation::BindingKey<SwmrSession>{}}, perm_{std::move(perm)} {}
 
         // A moved-from handle holds no claim, so only the bound one gives
@@ -304,7 +304,7 @@ public:
 
         WriterEnd(WriterEnd const&) = delete("SwmrSession::WriterEnd owns the linear writer permission");
         WriterEnd& operator=(WriterEnd const&) = delete("SwmrSession::WriterEnd owns the linear writer permission");
-        constexpr WriterEnd(WriterEnd&&) noexcept = default;
+        [[nodiscard]] constexpr WriterEnd(WriterEnd&&) noexcept = default;
         // An assignment would write over the writer token of the target, and
         // the move assignment of a Permission does nothing, so the token of
         // the target would leave through no door.
@@ -482,10 +482,10 @@ private:
 // the session, which is no linear value, so the handle marks its own end
 // (foundation/Linear.h).
 template <class Swmr, ::foundation::brand::IsBrand Scope>
-class[[= ::foundation::linear::linear{}]] WriterHandle : private Swmr::WriterEnd {
+class [[nodiscard]][[= ::foundation::linear::linear{}]] WriterHandle : private Swmr::WriterEnd {
     using End = typename Swmr::WriterEnd;
 
-    explicit WriterHandle(End&& end) noexcept : End{std::move(end)} {}
+    [[nodiscard]] explicit WriterHandle(End&& end) noexcept : End{std::move(end)} {}
     friend class SwmrFrameKey;
 
 public:
@@ -498,7 +498,7 @@ public:
     // The scope brand of the frame of the handle.
     using scope_type = Scope;
 
-    WriterHandle(WriterHandle&&) noexcept = default;
+    [[nodiscard]] WriterHandle(WriterHandle&&) noexcept = default;
     WriterHandle(WriterHandle const&) = delete("a writer handle owns the linear writer permission");
     WriterHandle& operator=(WriterHandle const&) = delete("a writer handle owns the linear writer permission");
     WriterHandle& operator=(WriterHandle&&) = delete(

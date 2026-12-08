@@ -323,7 +323,7 @@ public:
 
     // A move gives the counts to the new Tally.  The old Tally is then closed
     // with no check, so its destructor ends nothing.
-    Tally(Tally&& other) noexcept
+    [[nodiscard]] Tally(Tally&& other) noexcept
         : name_{other.name_}, checks_{other.checks_}, failures_{other.failures_}, state_{other.state_} {
         other.checks_ = 0;
         other.failures_ = 0;

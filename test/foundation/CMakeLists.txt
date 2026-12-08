@@ -2848,6 +2848,14 @@ crucible_property_test(test_core_one_of)
 foundation_test(test_core_choice_oracle)
 crucible_property_test(test_core_choice_oracle)
 
+# Each constructor of an Option and of a marked linear class is [[nodiscard]],
+# so a temporary that an expression statement drops is a compile error.
+foundation_neg_compile_test(neg_core_option_temporary_discarded
+  "ignoring return value of .constexpr foundation::core::Option<T>::Option\\(\\)"
+  "declared with attribute .nodiscard.")
+foundation_neg_compile_test(neg_core_heap_array_temporary_discarded
+  "ignoring return value of .constexpr foundation::core::HeapArray<T, Align>::HeapArray\\(\\)"
+  "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_option_reference_payload
   "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
   "the expression .is_object_v<T> \\[with T = int&\\]. evaluated to .false.")

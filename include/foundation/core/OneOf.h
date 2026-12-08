@@ -199,7 +199,7 @@ public:
     template <class U>
         requires ::foundation::reflect::OccursIn<std::remove_cvref_t<U>, Ts...>
               && std::constructible_from<std::remove_cvref_t<U>, U&&>
-    constexpr OneOf(U&& value) noexcept(std::is_nothrow_constructible_v<std::remove_cvref_t<U>, U&&>)
+    [[nodiscard]] constexpr OneOf(U&& value) noexcept(std::is_nothrow_constructible_v<std::remove_cvref_t<U>, U&&>)
         : slot_{detail::AlternativeAt<::foundation::reflect::index_of_v<std::remove_cvref_t<U>, Ts...>>{},
                 static_cast<U&&>(value)} {}
 

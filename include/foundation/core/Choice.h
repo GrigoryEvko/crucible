@@ -2239,14 +2239,16 @@ class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<Hold
     detail::OptionSlot<T> slot_;
 
     template <class U>
-    constexpr Option(detail::SomeTag tag, U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
+    [[nodiscard]] constexpr Option(detail::SomeTag tag, U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
         : slot_{tag, static_cast<U&&>(value)} {}
 
 public:
     // The two constructors of an empty Option carry the annotation empties,
     // so the rule must-consume reads an Option that they build as empty.
-    [[= ::foundation::linear::empties{}]] constexpr Option() noexcept = default;
-    [[= ::foundation::linear::empties{}]] constexpr Option(NoValue) noexcept {}
+    // Each constructor is [[nodiscard]], so a discarded temporary of an
+    // Option, also Option<T>{}, is a compile error.
+    [[= ::foundation::linear::empties{}]] [[nodiscard]] constexpr Option() noexcept = default;
+    [[= ::foundation::linear::empties{}]] [[nodiscard]] constexpr Option(NoValue) noexcept {}
 
     template <class F>
     Option(Err<F>) = delete("a Result carries an error that an Option drops: write std::move(result).ok()");
@@ -3818,15 +3820,18 @@ class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<Hold
     }
 
 public:
-    constexpr Result(T value) noexcept : slot_{detail::AlternativeAt<1>{}, static_cast<T&&>(value)} {}
-    constexpr Result(Err<E> error) noexcept : slot_{detail::AlternativeAt<0>{}, static_cast<E&&>(error.error_)} {}
+    // Each constructor is [[nodiscard]], so a discarded temporary of a Result
+    // is a compile error.
+    [[nodiscard]] constexpr Result(T value) noexcept : slot_{detail::AlternativeAt<1>{}, static_cast<T&&>(value)} {}
+    [[nodiscard]] constexpr Result(Err<E> error) noexcept
+        : slot_{detail::AlternativeAt<0>{}, static_cast<E&&>(error.error_)} {}
 
     // The error of a callee converts to the error of the caller, so
     // `return err(net_error);` and a propagated error need no match.  The
     // conversion is implicit and does not throw.
     template <ErrorValue F>
         requires ErrorConvertsTo<F, E>
-    constexpr Result(Err<F> error) noexcept
+    [[nodiscard]] constexpr Result(Err<F> error) noexcept
         : slot_{detail::AlternativeAt<0>{}, converted_error_<F>(static_cast<F&&>(error.error_))} {}
 
     template <class F>

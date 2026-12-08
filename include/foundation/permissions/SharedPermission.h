@@ -326,7 +326,8 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // The Identity of the pool, which no code builds from bytes (its seal).
     ::foundation::core::UniqueIdentity identity_;
 
-    ExclusiveLease(Permission<Tag, Brand>&& exclusive, SharedPermissionPool<Tag, Brand> const& pool) noexcept
+    [[nodiscard]] ExclusiveLease(Permission<Tag, Brand>&& exclusive,
+                                 SharedPermissionPool<Tag, Brand> const& pool) noexcept
         : exclusive_{std::move(exclusive)}, identity_{pool.identity_} {}
     friend class SharedPermissionPool<Tag, Brand>;
 
@@ -337,7 +338,7 @@ public:
     ExclusiveLease(ExclusiveLease const&) = delete("a lease is the one exclusive of its pool, and a copy is a second");
     ExclusiveLease&
     operator=(ExclusiveLease const&) = delete("a lease is the one exclusive of its pool, and a copy is a second");
-    ExclusiveLease(ExclusiveLease&&) noexcept = default;
+    [[nodiscard]] ExclusiveLease(ExclusiveLease&&) noexcept = default;
     ExclusiveLease& operator=(ExclusiveLease&&) = delete("an assignment over a live lease would end it with no door");
     ~ExclusiveLease() = default;
 
