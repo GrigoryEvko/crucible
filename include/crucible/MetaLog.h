@@ -36,6 +36,7 @@
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 
@@ -514,11 +515,15 @@ public:
         log.tail_.rewind(consumer);
         state.cached_tail.reset_under_quiescence();
         state.own_head.reset_under_quiescence(::fixy::WideStart::zero());
-        CRUCIBLE_POST(0, log.head_.get() == 0);
-        CRUCIBLE_POST(0, log.tail_.get() == 0);
-        CRUCIBLE_POST(0, consumer.state_.own_tail.get() == 0);
-        CRUCIBLE_POST(0, state.cached_tail.get() == 0);
-        CRUCIBLE_POST(0, state.own_head.get() == 0);
+        // The resets above state each counter, so the check is an oracle of
+        // the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return log.head_.get() == 0 && log.tail_.get() == 0 && consumer.state_.own_tail.get() == 0
+                    && state.cached_tail.get() == 0 && state.own_head.get() == 0;
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // Copies the published run into dst, one record for each element of dst,
@@ -712,8 +717,11 @@ private:
         const MetaIndex result{h};
         // The index is the one from before the publish. The one after it
         // would name the slot past the block just written, and every reader
-        // would skip the block.
-        CRUCIBLE_POST(result, result.raw() == h);
+        // would skip the block.  The construction states it, so the check is
+        // an oracle of the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle([&] noexcept { return result.raw() == h; },
+                                           ::foundation::core::OracleKind::restated_write, here);
         // n is at least one after the test of zero and at most CAPACITY by
         // the type of the run, so the check of the step folds away.
         return ::fixy::Option<FilledRun>::some(

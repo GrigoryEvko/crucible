@@ -69,6 +69,7 @@
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Oracle.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 
@@ -378,7 +379,11 @@ struct alignas(crucible::warden::kHugePageBytes) CRUCIBLE_OWNER TraceRing {
             const uint32_t shift = i * kScalarTypeBits;
             const uint32_t others = uint32_t{packed_scalar_types()} & ~(uint32_t{0x3} << shift);
             set_packed_scalar_types(static_cast<uint16_t>(others | (uint32_t{::fixy::bit_cast<uint8_t>(t)} << shift)));
-            CRUCIBLE_POST(0, get_scalar_type(i) == t);
+            // The store of the packed word states the slot, so the check of
+            // the round trip is an oracle of the test builds.
+            static constexpr ::foundation::core::Site here{};
+            ::foundation::core::require_oracle([&] noexcept { return get_scalar_type(i) == t; },
+                                               ::foundation::core::OracleKind::restated_write, here);
         }
 
         // The tags of the five slots, two bits for each slot, slot 0 in the
@@ -666,11 +671,15 @@ public:
         consumer.state_.own_tail.reset_under_quiescence(::fixy::WideStart::zero());
         producer.state_.cached_tail.reset_under_quiescence();
         producer.state_.own_head.reset_under_quiescence(::fixy::WideStart::zero());
-        CRUCIBLE_POST(0, ring.head_.get() == 0);
-        CRUCIBLE_POST(0, ring.tail_.get() == 0);
-        CRUCIBLE_POST(0, consumer.state_.own_tail.get() == 0);
-        CRUCIBLE_POST(0, producer.state_.cached_tail.get() == 0);
-        CRUCIBLE_POST(0, producer.state_.own_head.get() == 0);
+        // The resets above state each counter, so the check is an oracle of
+        // the test builds.
+        static constexpr ::foundation::core::Site here{};
+        ::foundation::core::require_oracle(
+            [&] noexcept {
+                return ring.head_.get() == 0 && ring.tail_.get() == 0 && consumer.state_.own_tail.get() == 0
+                    && producer.state_.cached_tail.get() == 0 && producer.state_.own_head.get() == 0;
+            },
+            ::foundation::core::OracleKind::restated_write, here);
     }
 
     // head and tail are read at different instants while both threads run, so
