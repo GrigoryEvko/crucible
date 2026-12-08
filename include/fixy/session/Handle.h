@@ -3264,24 +3264,32 @@ concept ForkedEndpointBody =
 
 }  // namespace detail
 
-// The whole gate of a fork-shaped channel: two runnable sides whose
-// permission flow closes, a context that admits the row of each side and
-// may start the fork, two admitted Resources of one priority, a relation
-// between the sides, and a body for each side that returns its endpoint
-// at End.
+// The gate of a fork-shaped channel before its bodies: the context gate
+// (CtxFitsForkedChannel of fixy/session/Admission.h), two admitted
+// Resources of one priority, and a relation between the sides.  The mints
+// and their refused twins state it by its name.
+template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename SelfTag, typename PeerTag,
+          typename ResourceSelf, typename ResourcePeer>
+concept CtxFitsForkedEnds =
+    CtxFitsForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
+    && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+    && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer>;
+
+// The whole gate of a fork-shaped channel: the gate of its ends, and a
+// body for each side that returns its endpoint at End.
 template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename Brand, typename SelfTag,
           typename PeerTag, typename Policy, typename ResourceSelf, typename ResourcePeer, typename SelfBody,
           typename PeerBody>
 concept CtxFitsForkedSides =
-    WellFormedRunnableProtocol<SelfProto> && WellFormedRunnableProtocol<PeerProto>
-    && PermissionFlowCloses<SelfProto, ::foundation::permissions::EmptyPermSet>
-    && PermissionFlowCloses<PeerProto, ::foundation::permissions::EmptyPermSet>
-    && CtxAdmitsChannelRow<Ctx, SelfProto, PeerProto>
-    && ::fixy::concurrent::CtxFitsPermissionFork<Ctx, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
-    && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
-    && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer>
+    CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
     && detail::ForkedEndpointBody<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
     && detail::ForkedEndpointBody<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>;
+
+// The whole gate of a test channel: the context gate (CtxFitsTestChannel
+// of fixy/session/Admission.h), and two admitted Resources of one priority.
+template <typename Ctx, typename Proto, typename ResourceA, typename ResourceB>
+concept CtxFitsTestEnds = CtxFitsTestChannel<Ctx, Proto> && PlainSessionResource<ResourceA>
+                       && PlainSessionResource<ResourceB> && ChannelEndsShareAPriority<ResourceA, ResourceB>;
 
 // The two ends of a test channel of mint_test_channel: the end at the
 // protocol over the first Resource, and the end at its dual over the second
@@ -3449,8 +3457,7 @@ public:
     // mint_test_channel: the two endpoints of one channel to one caller, for
     // a context that holds the Test capability.
     template <typename Proto, AbandonmentPolicy Policy, typename Ctx, typename ResourceA, typename ResourceB>
-        requires CtxFitsTestChannel<Ctx, Proto> && PlainSessionResource<ResourceA> && PlainSessionResource<ResourceB>
-              && ChannelEndsShareAPriority<ResourceA, ResourceB>
+        requires CtxFitsTestEnds<Ctx, Proto, ResourceA, ResourceB>
     [[nodiscard]] static constexpr auto open_test_channel(Ctx const&, ResourceA resource_a, ResourceB resource_b,
                                                           MintSite site) noexcept {
         detail::channel_records records{};

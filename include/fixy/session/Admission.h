@@ -970,14 +970,16 @@ concept CtxFitsPermissionedSession = sizeof...(Tokens) != 0 && CtxFitsSessionFro
 template <typename Ctx, typename SelfProto, typename PeerProto>
 concept CtxAdmitsChannelRow = CtxAdmitsProtocolRow<Ctx, SelfProto> && CtxAdmitsProtocolRow<Ctx, PeerProto>;
 
-// The context gate of the fork-shaped mint: two runnable local
-// protocols, one the dual of the other, a context that admits the row of
-// each side, and a fork that the context may start.
-template <typename Ctx, typename Proto, typename Parent, typename SelfTag, typename PeerTag>
-concept CtxFitsForkedChannel = WellFormedRunnableProtocol<Proto> && WellFormedRunnableProtocol<dual_of_t<Proto>>
-                            && PermissionFlowCloses<Proto, ::foundation::permissions::EmptyPermSet>
-                            && PermissionFlowCloses<dual_of_t<Proto>, ::foundation::permissions::EmptyPermSet>
-                            && CtxAdmitsChannelRow<Ctx, Proto, dual_of_t<Proto>>
+// The context gate of a fork-shaped mint: two runnable local protocols
+// whose permission flow closes, a context that admits the row of each side,
+// and a fork that the context may start.  The relation between the two
+// sides is a gate of its own (ChannelSidesAgree below, or the async
+// relation of fixy/session/AsyncChannel.h).
+template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename SelfTag, typename PeerTag>
+concept CtxFitsForkedChannel = WellFormedRunnableProtocol<SelfProto> && WellFormedRunnableProtocol<PeerProto>
+                            && PermissionFlowCloses<SelfProto, ::foundation::permissions::EmptyPermSet>
+                            && PermissionFlowCloses<PeerProto, ::foundation::permissions::EmptyPermSet>
+                            && CtxAdmitsChannelRow<Ctx, SelfProto, PeerProto>
                             && ::fixy::concurrent::CtxFitsPermissionFork<Ctx, Parent, SelfTag, PeerTag>;
 
 // The context gate of mint_test_channel of fixy/session/Mint.h, the one

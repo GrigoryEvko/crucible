@@ -65,51 +65,11 @@ concept CtxFitsSession = CtxFitsSessionFrom<Ctx, Proto, Resource>;
 
 // Returns the first handle of Proto over the Resource, with the empty
 // permission set.  A Proto that starts with a Loop is unrolled one
-// iteration.
-//
-// The body static_asserts repeat the checks of the gate.  They fire only
-// if a route reaches the body without the gate, and their text explains a
-// refusal that the gate states only as a boolean.
+// iteration.  The gate is the gate of the door member
+// SessionMintDoor::open, stated by its name.
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource>
     requires CtxFitsSession<Ctx, Proto, Resource>
 [[nodiscard]] constexpr auto mint_session(Ctx const& ctx, Resource resource, MintSite site = {}) noexcept {
-    static_assert(is_well_formed_v<Proto>, "fixy::session::diagnostic [Protocol_Ill_Formed]: "
-                                           "protocol is ill-formed.  Most likely cause: a Continue "
-                                           "appears outside any enclosing Loop<Body>.  Every Continue must "
-                                           "have a Loop above it in the protocol tree.");
-
-    // is_well_formed refuses an empty choice too.  This assertion names
-    // the fault, and the assertion above gives the general refusal.
-    static_assert(!is_empty_choice_v<Proto>, "fixy::session::diagnostic [Empty_Choice_Combinator]: "
-                                             "mint_session<Proto> — Proto contains a "
-                                             "reachable empty Select<> / Offer<> / Offer<Sender<R>> "
-                                             "(top-level or nested under Send/Recv/Loop/branch).  "
-                                             "Cannot construct a runnable handle: Select<> has "
-                                             "no branch for select<I>() to choose; Offer<> has no label "
-                                             "the peer can signal.  The trait walks recursively so "
-                                             "nested empties are caught at mint time, not at the "
-                                             "eventual select<I>() / recv() that hits the dead-end.  "
-                                             "Subtyping refuses an empty choice as well, because a "
-                                             "substitute of that type never sends.  Add one branch or "
-                                             "more at every reachable choice position, for example "
-                                             "Select<Send<Stop, End>>.");
-
-    static_assert(SessionResource<Resource>, "fixy::session::diagnostic [SessionResource_Refused]: "
-                                             "mint_session<Proto>(ctx, resource): the Resource must be a "
-                                             "value the handle owns, or an lvalue reference to a type "
-                                             "derived from foundation::Pinned<T>.  A value that can be "
-                                             "copied must be fixy::SelfContained: a copy of a Resource that "
-                                             "reaches a channel is a second channel to the peer.  Either: "
-                                             "(a) give the Resource a [[no_unique_address]] "
-                                             "fixy::session::MoveOnlyResource member, or (b) make the "
-                                             "channel Pinned and pass it by lvalue reference.  A raw "
-                                             "pointer, a function pointer and a std::reference_wrapper are "
-                                             "refused.  An rvalue-reference Resource binds to a temporary "
-                                             "and is refused too.");
-
-    static_assert(!std::is_same_v<Proto, Continue>, "fixy::session::diagnostic [Continue_Without_Loop]: "
-                                                    "Continue cannot be the top-level protocol.");
-
     // Forwarding `site` keeps the caller's site in the abandonment
     // diagnostic and in the record of the watch, although the unroll inserts
     // an intermediate handle whose own default location would otherwise win.

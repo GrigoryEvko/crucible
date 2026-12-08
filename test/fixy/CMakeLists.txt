@@ -3668,7 +3668,7 @@ fixy_neg_compile_test(neg_sess_forked_channel_body_stores_a_borrow
 # payload whose row the context does not hold is refused.
 fixy_neg_compile_test(neg_sess_forked_channel_row_outside_ctx
   "no matching function for call to .mint_forked_channel<forked_row_fixture::Proto, forked_row_fixture::Left, forked_row_fixture::Right>"
-  "satisfaction of .CtxAdmitsChannelRow<Ctx, Proto, typename fixy::session::detail::dual_view<[A-Za-z0-9]+>::type>."
+  "satisfaction of .CtxAdmitsChannelRow<Ctx, SelfProto, PeerProto>."
   "satisfaction of .CtxAdmitsProtocolRow<Ctx, SelfProto>. .with Ctx = .*SelfProto = fixy::session::Send<foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::IO>, int>, fixy::session::End>.")
 fixy_neg_compile_test(neg_sess_test_channel_row_outside_ctx
   "no matching function for call to .mint_test_channel<test_row_fixture::Proto>"

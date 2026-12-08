@@ -110,10 +110,8 @@ void mint_channel(ResourceA, ResourceB) noexcept =
 template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
           typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
           typename SelfBody, typename PeerBody>
-    requires CtxFitsForkedChannel<Ctx, Proto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
-          && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
-          && detail::ForkedEndpointBody<SelfBody, Proto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
-          && detail::ForkedEndpointBody<PeerBody, dual_of_t<Proto>, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+    requires CtxFitsForkedSides<Ctx, Proto, dual_of_t<Proto>, Parent, Brand, SelfTag, PeerTag, Policy, ResourceSelf,
+                                ResourcePeer, SelfBody, PeerBody>
 [[nodiscard]] ::foundation::permissions::Permission<Parent, Brand>
 mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                     ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
@@ -132,8 +130,7 @@ mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent
 template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
           typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
           typename SelfBody, typename PeerBody>
-    requires CtxFitsForkedChannel<Ctx, Proto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
-              && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+    requires CtxFitsForkedEnds<Ctx, Proto, dual_of_t<Proto>, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && (::foundation::core::LinearBody<SelfBody> || ::foundation::core::LinearBody<PeerBody>)
               && detail::ForkedEndpointCall<SelfBody, Proto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
               && detail::ForkedEndpointCall<PeerBody, dual_of_t<Proto>, ResourcePeer, Policy, PeerTag, Brand, Ctx>
@@ -147,8 +144,7 @@ void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<P
 template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
           typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
           typename SelfBody, typename PeerBody>
-    requires CtxFitsForkedChannel<Ctx, Proto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
-              && PlainSessionResource<ResourcePeer> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+    requires CtxFitsForkedEnds<Ctx, Proto, dual_of_t<Proto>, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && ::foundation::core::ArmsHoldNoLinearValue<SelfBody, PeerBody>
               && (::foundation::core::StoringBody<SelfBody> || ::foundation::core::StoringBody<PeerBody>)
               && detail::ForkedEndpointCall<SelfBody, Proto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
@@ -160,11 +156,11 @@ void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<P
 // The two ends of one channel to one caller, for a test that drives the
 // two sides on one thread.  The context gate, CtxFitsTestChannel of
 // fixy/session/Admission.h, admits only a context that holds the Test
-// capability.
+// capability.  The mint and its door state one gate, CtxFitsTestEnds of
+// fixy/session/Handle.h.
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename ResourceA,
           typename ResourceB>
-    requires CtxFitsTestChannel<Ctx, Proto> && PlainSessionResource<ResourceA> && PlainSessionResource<ResourceB>
-          && ChannelEndsShareAPriority<ResourceA, ResourceB>
+    requires CtxFitsTestEnds<Ctx, Proto, ResourceA, ResourceB>
 [[nodiscard]] constexpr auto mint_test_channel(Ctx const& ctx, ResourceA resource_a, ResourceB resource_b,
                                                MintSite site = {}) noexcept {
     return detail::late_door_t<SessionMintDoor, Proto>::template open_test_channel<Proto, Policy>(

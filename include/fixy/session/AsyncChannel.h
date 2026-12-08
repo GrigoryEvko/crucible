@@ -69,14 +69,10 @@ namespace fixy::session {
 // refine the dual of that side, because the peer drops the exit.
 template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename SelfTag, typename PeerTag,
           typename ResourceSelf, typename ResourcePeer>
-concept CtxFitsAsyncForkedChannel =
-    WellFormedRunnableProtocol<SelfProto> && WellFormedRunnableProtocol<PeerProto>
-    && PermissionFlowCloses<SelfProto, ::foundation::permissions::EmptyPermSet>
-    && PermissionFlowCloses<PeerProto, ::foundation::permissions::EmptyPermSet>
-    && CtxAdmitsChannelRow<Ctx, SelfProto, PeerProto> && StatesOneChannelCapacity<ResourceSelf, ResourcePeer>
-    && SubtypeAsync<SelfProto, dual_of_t<PeerProto>, ResourceSelf>
-    && SubtypeAsync<PeerProto, dual_of_t<SelfProto>, ResourcePeer>
-    && ::fixy::concurrent::CtxFitsPermissionFork<Ctx, Parent, SelfTag, PeerTag>;
+concept CtxFitsAsyncForkedChannel = CtxFitsForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag>
+                                 && StatesOneChannelCapacity<ResourceSelf, ResourcePeer>
+                                 && SubtypeAsync<SelfProto, dual_of_t<PeerProto>, ResourceSelf>
+                                 && SubtypeAsync<PeerProto, dual_of_t<SelfProto>, ResourcePeer>;
 
 // Makes a channel whose self side runs SelfProto and whose peer side runs
 // PeerProto, and starts the two sides on two threads.  The call returns
@@ -86,10 +82,8 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
           AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Parent, typename Brand,
           typename ResourceSelf, typename ResourcePeer, typename SelfBody, typename PeerBody>
     requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
-          && PlainSessionResource<ResourceSelf> && PlainSessionResource<ResourcePeer>
-          && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
-          && detail::ForkedEndpointBody<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
-          && detail::ForkedEndpointBody<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+          && CtxFitsForkedSides<Ctx, SelfProto, PeerProto, Parent, Brand, SelfTag, PeerTag, Policy, ResourceSelf,
+                                ResourcePeer, SelfBody, PeerBody>
 [[nodiscard]] ::foundation::permissions::Permission<Parent, Brand>
 mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                           ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
@@ -108,8 +102,7 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
           AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Parent, typename Brand,
           typename ResourceSelf, typename ResourcePeer, typename SelfBody, typename PeerBody>
     requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
-              && PlainSessionResource<ResourceSelf> && PlainSessionResource<ResourcePeer>
-              && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+              && CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && (::foundation::core::LinearBody<SelfBody> || ::foundation::core::LinearBody<PeerBody>)
               && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
               && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>
@@ -124,8 +117,7 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
           AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Parent, typename Brand,
           typename ResourceSelf, typename ResourcePeer, typename SelfBody, typename PeerBody>
     requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
-              && PlainSessionResource<ResourceSelf> && PlainSessionResource<ResourcePeer>
-              && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
+              && CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && ::foundation::core::ArmsHoldNoLinearValue<SelfBody, PeerBody>
               && (::foundation::core::StoringBody<SelfBody> || ::foundation::core::StoringBody<PeerBody>)
               && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
