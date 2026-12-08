@@ -41,9 +41,15 @@
 // that the caller did not move (CRUCIBLE_NAMED_OWNER_REFUSAL).
 // It also holds the reason of a body of the read frame of a Box that reaches
 // a writer of a Box of its type (CRUCIBLE_BOX_WRITER_BODY_REFUSAL).
+//
+// The arm door call_arm is the one door through which a borrow match calls an
+// arm that gets a reference into its receiver.  Its gate refuses an arm that
+// reaches a writer of an object of the class of the receiver, with the reason
+// CRUCIBLE_ARM_WRITER_REFUSAL.
 
 #include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/TypeWalk.h>
 
 #include <type_traits>
 
@@ -162,5 +168,35 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object, "    \
     "through a capture or an argument, so code in the body could end the object that the body reads: give the body " \
     "the other Box as const, and write the Box before or after the frame"
+
+// The reason of the twin of call_arm: the arm reaches a writer of an object of
+// the class of the receiver of a borrow match.
+#define CRUCIBLE_ARM_WRITER_REFUSAL                                                                     \
+    "an arm of a borrow match reaches a writer of an object of the type of the sum, so it can end the " \
+    "payload that it borrows: capture by name only the parts that the arm writes, as const where it "   \
+    "reads, or copy a small payload out of the sum before the write"
+
+// The arm door.  A borrow match calls each arm that gets a reference into its
+// receiver through this function.  The gate refuses an arm that reaches a
+// writer of an object of the class of the receiver: through a capture by
+// reference, a pointer, a borrow or this.  It judges by type, so it also
+// refuses an arm that writes a second sum of that class, the alias route.  A
+// static sum is outside the gate.  The call goes on through call_lent, which
+// refuses an arm that holds a linear value.  The receiver names the object
+// that the match lends, and the door reads no byte of it.
+template <class Receiver, class Arm, class... Arguments>
+    requires ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>
+[[= ::foundation::linear::arm_door{}]] CRUCIBLE_INLINE constexpr decltype(auto)
+    call_arm(Receiver const& /*receiver*/, Arm&& arm,
+             Arguments&&... arguments) noexcept(std::is_nothrow_invocable_v<Arm&&, Arguments&&...>) {
+    return ::foundation::linear::call_lent(static_cast<Arm&&>(arm), static_cast<Arguments&&>(arguments)...);
+}
+
+// An arm that reaches a writer of the sum binds to this overload, so the
+// refusal gives its reason.
+template <class Receiver, class Arm, class... Arguments>
+    requires(!ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>)
+constexpr void call_arm(Receiver const& receiver, Arm&& arm,
+                        Arguments&&... arguments) = delete(CRUCIBLE_ARM_WRITER_REFUSAL);
 
 }  // namespace foundation::core

@@ -130,6 +130,11 @@ struct once_door final {};
 // and the rule must-consume reads no body at such a call.
 struct lent_door final {};
 
+// The annotation of call_arm of foundation/core/DoorGates.h, the one door
+// through which a borrow match calls an arm that gets a reference into its
+// receiver.
+struct arm_door final {};
+
 // The annotation of a function of the base that reaches a payload in storage
 // that it owns, or in its erased frame.  The rule must-consume reads a call of
 // such a function on the way to a move, and a move in its body, as no move out
