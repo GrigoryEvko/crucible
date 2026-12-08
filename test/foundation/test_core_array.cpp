@@ -416,26 +416,37 @@ void add_ten(FixedArray<int, 2>& array, Index<2> at) noexcept {
     array.update(at, [](int& element) noexcept { element += 10; });
 }
 
+// The arrays of the nested updates.  The arm gate of update refuses a body
+// that captures a writer of the array, so a body reaches its array through a
+// static.  Each array takes one use in a process.
+[[nodiscard]] FixedArray<Noted, 2>& static_noted() noexcept {
+    static FixedArray<Noted, 2> noted{};
+    return noted;
+}
+
+[[nodiscard]] FixedArray<int, 2>& static_numbers() noexcept {
+    static FixedArray<int, 2> numbers{};
+    return numbers;
+}
+
 // A nested update of the same element, through a helper that no gate sees,
 // loses its step: the outer door puts back its own copy.  A nested update of
 // another element keeps its step.  A build with the test oracles ends the
 // process on a lost step of a trivially copyable element.
 void test_fixed_array_update_loses_a_nested_step(::fixy::TestRunnerCtx const& test) {
-    FixedArray<Noted, 2> noted{};
-    noted.update(index<0>(), [&noted](Noted& element) noexcept {
-        add_ten(noted, index<0>());
-        add_ten(noted, index<1>());
+    static_noted().update(index<0>(), [](Noted& element) noexcept {
+        add_ten(static_noted(), index<0>());
+        add_ten(static_noted(), index<1>());
         element.value += 1;
     });
-    CRUCIBLE_TEST_ASSERT(test, noted.at(index<0>()).value == 1 && noted.at(index<1>()).value == 10);
+    CRUCIBLE_TEST_ASSERT(test, static_noted().at(index<0>()).value == 1 && static_noted().at(index<1>()).value == 10);
 
     auto const lose_a_step = [] noexcept {
-        FixedArray<int, 2> numbers{};
-        numbers.update(index<0>(), [&numbers](int& element) noexcept {
-            add_ten(numbers, index<0>());
+        static_numbers().update(index<0>(), [](int& element) noexcept {
+            add_ten(static_numbers(), index<0>());
             element += 1;
         });
-        return numbers.at(index<0>());
+        return static_numbers().at(index<0>());
     };
     if constexpr (::foundation::has_test_oracles) {
         ::fixy::check::expect_dies(

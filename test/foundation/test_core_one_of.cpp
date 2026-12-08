@@ -273,21 +273,27 @@ using BoxedReading = OneOf<::foundation::core::Box<Handle>, Refusal>;
 
 void replace_reading(BoxedReading& target) noexcept { target = BoxedReading{Refusal::full}; }
 
+// The OneOf of the death.  The arm gate of a borrow match refuses an arm that
+// captures a writer of its sum, so the arm reaches the OneOf through a static.
+// The death runs in a child, which makes its own OneOf.
+[[nodiscard]] BoxedReading& static_reading() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static BoxedReading held = box_handle(81);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return held;
+}
+
 // The borrow match of an owning OneOf counts its lend, so a move assignment
 // in a callee of the arm ends the process.  That stop is the subject of the
-// test, so the PROBE region keeps the call, which the rule borrow-match
-// refuses.  After the match, the same assignment keeps its value.  The write
+// test.  After the match, the same assignment keeps its value.  The write
 // in the match runs in a child through expect_dies of the Check family.
 void test_lent_alternative_write_aborts(TestRunnerCtx const& test) {
     expect_dies(
         test,
         [] noexcept {
-            BoxedReading held = box_handle(81);
-            static_cast<void>(held.match(
-                [&held](::foundation::core::Box<Handle> const& handle) noexcept {
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a sum stops a write in a callee of the arm")
-                    replace_reading(held);
-                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            static_cast<void>(static_reading().match(
+                [](::foundation::core::Box<Handle> const& handle) noexcept {
+                    replace_reading(static_reading());
                     return ::foundation::core::with_view(handle,
                                                          [](Handle const& payload) noexcept { return payload.value; });
                 },

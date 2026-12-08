@@ -582,35 +582,34 @@ using BoxedResult = ::foundation::core::Result<Box<Handle>, Refusal>;
 
 void replace_result(BoxedResult& target) noexcept { target = BoxedResult{::foundation::core::err(Refusal::closed)}; }
 
-// A borrow match of one Option whose arm moves a second Option out.  A caller
-// that gives one Option for the two parameters ends the payload that the arm
-// borrows.
-[[nodiscard]] int match_and_take(Option<Handle> const& held, Option<Handle>& alias) noexcept {
-    return held.match(
-        [&alias](Handle const& handle) noexcept {
-            Option<Handle> const taken{static_cast<Option<Handle>&&>(alias)};
-            return handle.value + (taken.is_some() ? 1 : 0);
-        },
-        [] noexcept { return 0; });
+// The sums of the deaths.  The arm gate of a borrow match (call_arm of
+// foundation/core/DoorGates.h) refuses an arm that captures a writer of its
+// sum, so an arm of a death reaches its sum through a static.  Each death runs
+// in a child, which makes its own sum, and the parent makes none.
+[[nodiscard]] Option<Handle>& static_handle() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static Option<Handle> held = Option<Handle>::some(Handle{71});
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return held;
+}
+
+[[nodiscard]] BoxedResult& static_result() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static BoxedResult held = box_handle(75);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return held;
 }
 
 // The owning storage counts the lend of the borrow match, and a write that
-// ends the payload in that time ends the process.  A write through a second
-// reference escapes the rule borrow-match.  The rule refuses a write in a
-// callee of the arm, and a build without the plugin compiles it.  So the
-// PROBE regions keep those calls: the stop at run time is the subject of the
-// test.  Each Option lives in the body of its death test, which runs in a
-// child.
+// ends the payload in that time ends the process.  The stop at run time is
+// the subject of the test.
 void test_lent_write_aborts() {
     expect_dies(
         test_context(),
         [] noexcept {
-            Option<Handle> held = Option<Handle>::some(Handle{71});
-            static_cast<void>(held.match(
-                [&held](Handle const& handle) noexcept {
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a sum stops a write in a callee of the arm")
-                    clear_handle(held);
-                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            static_cast<void>(static_handle().match(
+                [](Handle const& handle) noexcept {
+                    clear_handle(static_handle());
                     return handle.value;
                 },
                 [] noexcept { return 0; }));
@@ -622,22 +621,9 @@ void test_lent_write_aborts() {
     expect_dies(
         test_context(),
         [] noexcept {
-            Option<Handle> held = Option<Handle>::some(Handle{72});
-            static_cast<void>(match_and_take(held, held));
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: a write ends the payload of a sum while a borrow match lends that payload to "
-            "an arm"});
-
-    expect_dies(
-        test_context(),
-        [] noexcept {
-            BoxedResult held = box_handle(75);
-            static_cast<void>(held.match(
-                [&held](Box<Handle> const& handle) noexcept {
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a sum stops a write in a callee of the arm")
-                    replace_result(held);
-                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            static_cast<void>(static_result().match(
+                [](Box<Handle> const& handle) noexcept {
+                    replace_result(static_result());
                     return ::foundation::core::with_view(handle,
                                                          [](Handle const& payload) noexcept { return payload.value; });
                 },
@@ -1071,18 +1057,15 @@ void test_result_combinators() {
 
 // A test reads its part through a const reference and counts the lend, as
 // the borrow match does.  A write that ends the payload while holds runs
-// ends the process.  That stop is the subject of the test, so the PROBE
-// regions keep the calls that the rule borrow-match refuses.
+// ends the process.  That stop is the subject of the test.  Each arm reaches
+// its sum through a static.
 void test_combinator_lend_aborts() {
     expect_dies(
         test_context(),
         [] noexcept {
-            Option<Handle> held = Option<Handle>::some(Handle{76});
-            static_cast<void>(held.is_some_and([&held](Handle const& handle) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a sum stops a write in a callee of the arm")
-                clear_handle(held);
-                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                return handle.value == 76;
+            static_cast<void>(static_handle().is_some_and([](Handle const& handle) noexcept {
+                clear_handle(static_handle());
+                return handle.value == 71;
             }));
         },
         ::foundation::core::TextView{
@@ -1091,13 +1074,10 @@ void test_combinator_lend_aborts() {
     expect_dies(
         test_context(),
         [] noexcept {
-            BoxedResult held = box_handle(77);
-            static_cast<void>(held.is_ok_and([&held](Box<Handle> const& handle) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a sum stops a write in a callee of the arm")
-                replace_result(held);
-                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            static_cast<void>(static_result().is_ok_and([](Box<Handle> const& handle) noexcept {
+                replace_result(static_result());
                 return ::foundation::core::with_view(
-                    handle, [](Handle const& payload) noexcept { return payload.value == 77; });
+                    handle, [](Handle const& payload) noexcept { return payload.value == 75; });
             }));
         },
         ::foundation::core::TextView{
@@ -1436,12 +1416,9 @@ void test_named_option_doors_abort() {
     expect_dies(
         test_context(),
         [] noexcept {
-            Option<Handle> held = Option<Handle>::some(Handle{78});
-            static_cast<void>(held.match(
-                [&held](Handle const& handle) noexcept {
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a sum stops a write in a callee of the arm")
-                    replace_handle(held);
-                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            static_cast<void>(static_handle().match(
+                [](Handle const& handle) noexcept {
+                    replace_handle(static_handle());
                     return handle.value;
                 },
                 [] noexcept { return 0; }));

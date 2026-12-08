@@ -79,27 +79,40 @@ void add_ten(Ring& ring, ::fixy::Index<4> slot) noexcept {
     ring.update(slot, [](std::uint64_t& element) noexcept { element += 10; });
 }
 
+// The rings of the nested updates.  The arm gate of update refuses a body that
+// captures a writer of the ring, so a body reaches its ring through a static.
+// Each ring takes one use in a process.
+[[nodiscard]] Ring& static_ring() noexcept {
+    static Ring ring{};
+    return ring;
+}
+
+[[nodiscard]] Ring& static_lost_ring() noexcept {
+    static Ring lost{};
+    return lost;
+}
+
 // A helper that claims a slot while a body of update runs finds whole elements.
 // An update of the same slot loses its step, and a build with the test oracles
 // ends the process there.
 [[nodiscard]] int update_loses_a_nested_step() {
-    Ring ring{};
+    Ring& ring = static_ring();
     ring.push(std::uint64_t{1});
     ring.push(std::uint64_t{2});
     ::fixy::Index<4> const newest = ring.slot_back(::fixy::index<0>());
     ::fixy::Index<4> const older = ring.slot_back(::fixy::index<1>());
-    ring.update(newest, [&ring, older](std::uint64_t& element) noexcept {
-        add_ten(ring, older);
+    ring.update(newest, [older](std::uint64_t& element) noexcept {
+        add_ten(static_ring(), older);
         element += 5;
     });
     if (value_back(ring, ::fixy::index<0>()) != 7 || value_back(ring, ::fixy::index<1>()) != 11) return 1;
 
     auto const lose_a_step = [] noexcept {
-        Ring lost{};
+        Ring& lost = static_lost_ring();
         lost.push(std::uint64_t{1});
         ::fixy::Index<4> const slot = lost.slot_back(::fixy::index<0>());
-        lost.update(slot, [&lost, slot](std::uint64_t& element) noexcept {
-            add_ten(lost, slot);
+        lost.update(slot, [slot](std::uint64_t& element) noexcept {
+            add_ten(static_lost_ring(), slot);
             element += 5;
         });
         return value_back(lost, ::fixy::index<0>());

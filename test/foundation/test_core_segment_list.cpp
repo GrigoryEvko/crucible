@@ -15,6 +15,7 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/List.h>
@@ -647,6 +648,17 @@ Reentrant::Reentrant(Reentrant&& other) noexcept : home{other.home}, action{Move
     }
 }
 
+// The list of a death.  The arm gate of append_with refuses a body that
+// captures a writer of the list, so the body reaches the list through a
+// static.  Each death runs in a child, which makes its own list, and the
+// parent makes none.
+[[nodiscard]] SegmentList<std::uint64_t>& static_list() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static SegmentList<std::uint64_t> list{};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return list;
+}
+
 // An append, a move, a drain and the end of a list from code of an element in
 // an append end the process, before the list gives the slot to a second
 // element and before its storage goes.  The first element and a later one take
@@ -664,10 +676,9 @@ void test_element_code_in_an_append_dies() {
         ::fixy::check::expect_dies(
             kTest,
             [&fill] noexcept {
-                SegmentList<std::uint64_t> list;
-                fill(list);
-                list.append_with(kAlloc, [&list](std::size_t) noexcept {
-                    through(list).append(kAlloc, 2);
+                fill(static_list());
+                static_list().append_with(kAlloc, [](std::size_t) noexcept {
+                    through(static_list()).append(kAlloc, 2);
                     return std::uint64_t{1};
                 });
             },
@@ -675,10 +686,9 @@ void test_element_code_in_an_append_dies() {
         ::fixy::check::expect_dies(
             kTest,
             [&fill] noexcept {
-                SegmentList<std::uint64_t> list;
-                fill(list);
-                list.append_with(kAlloc, [&list](std::size_t) noexcept {
-                    through(list) = SegmentList<std::uint64_t>{};
+                fill(static_list());
+                static_list().append_with(kAlloc, [](std::size_t) noexcept {
+                    through(static_list()) = SegmentList<std::uint64_t>{};
                     return std::uint64_t{1};
                 });
             },
@@ -686,10 +696,9 @@ void test_element_code_in_an_append_dies() {
         ::fixy::check::expect_dies(
             kTest,
             [&fill] noexcept {
-                SegmentList<std::uint64_t> list;
-                fill(list);
-                list.append_with(kAlloc, [&list](std::size_t) noexcept {
-                    std::move(through(list)).drain([](std::uint64_t) noexcept {});
+                fill(static_list());
+                static_list().append_with(kAlloc, [](std::size_t) noexcept {
+                    std::move(through(static_list())).drain([](std::uint64_t) noexcept {});
                     return std::uint64_t{1};
                 });
             },

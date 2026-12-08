@@ -272,11 +272,6 @@ constexpr ::foundation::core::TextView kLentChange{
 
 [[gnu::noipa]] void take_from(SmallList<std::uint64_t, 4>& list) noexcept { static_cast<void>(list.take_last()); }
 
-[[gnu::noipa]] void move_from(SmallList<std::uint64_t, 4>& list) noexcept {
-    SmallList<std::uint64_t, 4> const taken{std::move(list)};
-    static_cast<void>(taken.size());
-}
-
 [[nodiscard]] SmallList<std::uint64_t, 4> list_of_two() noexcept {
     SmallList<std::uint64_t, 4> list = mint_small_list<std::uint64_t, 4>(Maximum{8});
     list.append(allocation(), 1).expect("the list is below its maximum");
@@ -284,41 +279,25 @@ constexpr ::foundation::core::TextView kLentChange{
     return list;
 }
 
-// An append, a take and a move while a frame door lends the elements end the
-// process, also when the inline slots have room.  That stop is the subject of
-// the test, so the PROBE regions keep the two calls that the rule
-// borrow-match refuses.
+// The list of the death.  The arm gate of a frame door refuses a body that
+// captures a writer of the list, so the body reaches it through a static.
+// The death runs in a child, which makes its own list.
+[[nodiscard]] SmallList<std::uint64_t, 4>& static_list() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static SmallList<std::uint64_t, 4> list = list_of_two();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return list;
+}
+
+// A take while a frame door lends the elements ends the process, also when
+// the inline slots have room.  test_core_grow_lend reads the append and the
+// move of a lent list.
 void test_lent_list_refuses_changes(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            SmallList<std::uint64_t, 4> list = list_of_two();
-            static_cast<void>(list.with_view([&list](View<std::uint64_t const> run) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a list stops a change in a callee of the frame")
-                append_to(list);
-                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                return run.size();
-            }));
-        },
-        kLentChange);
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            SmallList<std::uint64_t, 4> list = list_of_two();
-            static_cast<void>(list.with_view([&list](View<std::uint64_t const> run) noexcept {
-                take_from(list);
-                return run.size();
-            }));
-        },
-        kLentChange);
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            SmallList<std::uint64_t, 4> list = list_of_two();
-            static_cast<void>(list.with_view([&list](View<std::uint64_t const> run) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count of a list stops a change in a callee of the frame")
-                move_from(list);
-                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            static_cast<void>(static_list().with_view([](View<std::uint64_t const> run) noexcept {
+                take_from(static_list());
                 return run.size();
             }));
         },

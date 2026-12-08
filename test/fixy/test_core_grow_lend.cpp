@@ -7,12 +7,14 @@
 // (foundation/core/Frame.h) is such a move.  More than 255 lends of one owner
 // end the process too, and append_self refuses a window outside its text.
 //
-// The rule borrow-match refuses a callee that ends an owner of the lent
-// storage.  The stop at run time is the subject of the test, so a PROBE
-// region keeps each such call: the append, the move and the freeze.
+// The arm gate of a frame door (call_arm of foundation/core/DoorGates.h)
+// refuses a body that captures a writer of the owner, so a body of the test
+// reaches its owner through a static, in a PROBE region.  The stop at run time
+// is the subject of the test.
 //
 // Each death runs in a child process through expect_dies of the Check
-// family, which requires SIGABRT and the text of the refusal.  The controls
+// family, which requires SIGABRT and the text of the refusal.  Each child
+// makes its own static owner.  The controls
 // then show that the same changes run after the frame, and that 255 nested
 // lends of a const owner run.
 
@@ -101,69 +103,74 @@ template <class Owner>
         [&owner, depth](auto view) noexcept { return depth == 1 ? view.size() : lend_nested(owner, depth - 1); });
 }
 
+// The static owners of the deaths.  The parent process makes none of them.
+[[nodiscard]] IntList& static_list() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static IntList list = small_list();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return list;
+}
+
+[[nodiscard]] core::GrowText& static_text() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static core::GrowText text = small_text();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return text;
+}
+
+[[nodiscard]] core::FixedList<IntList, 1>& static_held() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static core::FixedList<IntList, 1> held{};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return held;
+}
+
 void append_from_callee() noexcept {
-    IntList list = small_list();
-    static_cast<void>(list.with_view([&list](core::View<int const> view) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count stops a change of a growable owner in a callee of a frame")
-        append_to(list);
-        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    static_cast<void>(static_list().with_view([](core::View<int const> view) noexcept {
+        append_to(static_list());
         return view.size();
     }));
 }
 
 void clear_from_callee() noexcept {
-    IntList list = small_list();
-    static_cast<void>(list.with_view([&list](core::View<int const> view) noexcept {
-        clear(list);
+    static_cast<void>(static_list().with_view([](core::View<int const> view) noexcept {
+        clear(static_list());
         return view.size();
     }));
 }
 
 void move_from_callee() noexcept {
-    IntList list = small_list();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count stops a change of a growable owner in a callee of a frame")
-    static_cast<void>(
-        list.with_view([&list](core::View<int const> view) noexcept { return move_out(list) + view.size(); }));
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    static_cast<void>(static_list().with_view(
+        [](core::View<int const> view) noexcept { return move_out(static_list()) + view.size(); }));
 }
 
 void text_append_from_callee() noexcept {
-    core::GrowText text = small_text();
-    static_cast<void>(text.with_view([&text](::fixy::TextView characters) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count stops a change of a growable owner in a callee of a frame")
-        append_to(text);
-        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    static_cast<void>(static_text().with_view([](::fixy::TextView characters) noexcept {
+        append_to(static_text());
         return characters.size();
     }));
 }
 
 void freeze_from_callee() noexcept {
-    core::GrowText text = small_text();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the lend count stops a change of a growable owner in a callee of a frame")
-    static_cast<void>(text.with_view(
-        [&text](::fixy::TextView characters) noexcept { return freeze_text(text) + characters.size(); }));
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    static_cast<void>(static_text().with_view(
+        [](::fixy::TextView characters) noexcept { return freeze_text(static_text()) + characters.size(); }));
 }
 
 void end_from_callee() noexcept {
-    core::FixedList<IntList, 1> held{};
-    static_cast<void>(held.append(small_list()));
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the end of a growable owner in the body of its frame ends the process")
-    for (IntList const& list : std::as_const(held).view()) {
-        static_cast<void>(list.with_view([&held](core::View<int const> view) noexcept {
-            drop(held);
+    static_cast<void>(static_held().append(small_list()));
+    for (IntList const& list : std::as_const(static_held()).view()) {
+        static_cast<void>(list.with_view([](core::View<int const> view) noexcept {
+            drop(static_held());
             return view.size();
         }));
     }
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // A callee of a frame door takes the lent list into the frame of with_mut.
 // The move would give the lent storage to a second frame.
 void unique_frame_from_callee() noexcept {
-    IntList list = small_list();
-    static_cast<void>(
-        list.with_view([&list](core::View<int const> view) noexcept { return frame_of(list) + view.size(); }));
+    static_cast<void>(static_list().with_view(
+        [](core::View<int const> view) noexcept { return frame_of(static_list()) + view.size(); }));
 }
 
 // The 256th nested lend of one owner, past the count of one byte.

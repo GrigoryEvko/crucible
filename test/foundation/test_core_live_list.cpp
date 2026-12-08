@@ -14,6 +14,7 @@
 #include <fixy/check/Property.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -255,6 +256,17 @@ void test_make_reads_the_list() {
     }
 }
 
+// The list of a death.  The arm gate of append_with refuses a body that
+// captures a writer of the list, so the body reaches the list through a
+// static.  Each death runs in a child, which makes its own list, and the
+// parent makes none.
+[[nodiscard]] Live<std::uint64_t>& static_list() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    static Live<std::uint64_t> list{};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return list;
+}
+
 // An append from code of an element in an append ends the process, before the
 // list gives the slot to a second element.  The first element and a later one
 // take the same road.
@@ -265,12 +277,11 @@ void test_element_code_in_an_append_dies() {
         ::fixy::check::expect_dies(
             kTest,
             [held] noexcept {
-                Live<std::uint64_t> list;
                 for (std::uint64_t value = 0; value != held; ++value) {
-                    ListWriter::append(list, value);
+                    ListWriter::append(static_list(), value);
                 }
-                ListWriter::append_with(list, [&list](std::size_t) noexcept {
-                    ListWriter::append(through(list), std::uint64_t{2});
+                ListWriter::append_with(static_list(), [](std::size_t) noexcept {
+                    ListWriter::append(through(static_list()), std::uint64_t{2});
                     return std::uint64_t{1};
                 });
             },
@@ -278,11 +289,10 @@ void test_element_code_in_an_append_dies() {
         ::fixy::check::expect_dies(
             kTest,
             [held] noexcept {
-                Live<std::uint64_t> list;
                 FixedArray<std::uint64_t, 2> const run{std::uint64_t{7}, std::uint64_t{8}};
-                ListWriter::append_each(list, run.view().window(0, held).expect("held is at most two"));
-                ListWriter::append_with(list, [&list, &run](std::size_t) noexcept {
-                    ListWriter::append_each(through(list), View<std::uint64_t const>{run.view()});
+                ListWriter::append_each(static_list(), run.view().window(0, held).expect("held is at most two"));
+                ListWriter::append_with(static_list(), [&run](std::size_t) noexcept {
+                    ListWriter::append_each(through(static_list()), View<std::uint64_t const>{run.view()});
                     return std::uint64_t{1};
                 });
             },
