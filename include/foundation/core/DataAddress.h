@@ -182,11 +182,35 @@ public:
     }
 };
 
+namespace detail {
+
+// An absent pad scalar of a DataAddress: an empty class, one type for each
+// width, so that two absent scalars of one DataAddress take no byte.
+template <std::size_t Width>
+struct NoPadScalar final {};
+
+// The pad scalar of the width of Scalar when Present, and no byte when not.
+template <bool Present, class Scalar>
+using pad_scalar_t = std::conditional_t<Present, Scalar, NoPadScalar<sizeof(Scalar)>>;
+
+}  // namespace detail
+
+// The pad bytes after the device are named scalars of one, two and four
+// bytes, as the count of the pad bytes needs, in that order.  The device
+// starts at byte 8, so each scalar sits at a multiple of its width, and the
+// pad ends at byte 16.  A pad of scalars keeps a copy of a DataAddress in two
+// registers.  A pad that is an array, or a struct of the scalars, makes GCC
+// copy the value through the stack, and a value built in parts then pays a
+// stall of the store forwarding at the load of the whole.
 template <DeviceIdentity Device>
 class DataAddress {
+    static constexpr std::size_t pad_bytes = sizeof(void*) - sizeof(Device);
+
     RunAddress address_;
     Device device_{};
-    FixedArray<unsigned char, sizeof(void*) - sizeof(Device)> pad_{};
+    [[no_unique_address]] detail::pad_scalar_t<(pad_bytes & 1U) != 0, std::uint8_t> pad_byte_{};
+    [[no_unique_address]] detail::pad_scalar_t<(pad_bytes & 2U) != 0, std::uint16_t> pad_half_{};
+    [[no_unique_address]] detail::pad_scalar_t<(pad_bytes & 4U) != 0, std::uint32_t> pad_word_{};
 
 public:
     // The address on device.  The address is never null, so the pair needs
