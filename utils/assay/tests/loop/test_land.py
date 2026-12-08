@@ -642,6 +642,58 @@ def finding_gate(root: Path, seen: list[tuple[gate.Candidate, bool]]) -> land.Ch
     return check
 
 
+def ledger_gate(root: Path, seen: list[tuple[gate.Candidate, bool]]) -> land.Check:
+    """Return a planted gate whose red run fails only guard_plugin and gives one ledger row for each word of base.txt.
+
+    The base gives no word, so only a request makes the run red.  The gate keeps each call.
+    """
+
+    def check(candidate: gate.Candidate, is_retry: bool) -> gate.Verdict:
+        seen.append((candidate, is_retry))
+        shown = git.show(root, candidate.commit, "base.txt")
+        files = shown.decode("utf-8").split() if shown is not None else []
+        items = tuple(f"debug: guard_plugin: {name}:3 [must-consume]" for name in files)
+        problems = ("debug: red alone too: guard_plugin",) if items else ()
+        rows = tuple(f"  {name} | detail-use | 1 | - | REASON" for name in files)
+        return gate.Verdict(("debug",), problems, 1.0, items=items, rows=rows)
+
+    return check
+
+
+def ledger_refusal_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the refusal of a request whose red run gives only ledger rows of guard tests: no second run, no run alone."""
+    root = work / "repo-ledger-refusal"
+    planted_repository(root)
+    (root / "base.txt").write_text("", encoding="utf-8")
+    base = git.commit_all(root, "Give the base no finding")
+    edit = land.Edit("base.txt", land.REPLACE, "", "include/r1.h\n")
+    seen: list[tuple[gate.Candidate, bool]] = []
+    decisions, _ = bare_landing(root, [request_of(("Add a counted finding",), (edit,))], ledger_gate(root, seen))
+    lines = [line.content for line in decisions[1].lines] if 1 in decisions else []
+    expect(
+        f"a request whose red run gives only ledger rows of guard tests is refused after the run of the batch and the "
+        f"run of the base, with no second run of its tree.  The gate ran {len(seen)} times, and the refusal gives "
+        f"{lines}",
+        len(seen) == 2
+        and 1 in decisions
+        and decisions[1].status == ExitCode.FINDINGS
+        and lines[:1] == [land.LEDGER_LEAD]
+        and "loop land: REJECTED, debug: red alone too: guard_plugin" in lines
+        and "  include/r1.h | detail-use | 1 | - | REASON" in lines
+        and git.head(root) == base,
+    )
+    expect(
+        "a red run of a test that is not a guard test is not a ledger refusal, also with rows",
+        not land.is_ledger_refusal(
+            gate.Verdict(("debug",), ("p",), 1.0, items=("debug: test_a",), rows=("  a | k | 1 | - | REASON",))
+        ),
+    )
+    expect(
+        "a red run of guard tests with no row is not a ledger refusal",
+        not land.is_ledger_refusal(gate.Verdict(("debug",), ("p",), 1.0, items=("debug: guard_plugin",))),
+    )
+
+
 def item_cases(expect: testing.Expect, work: Path) -> None:
     """Hold the comparison of the failing items of a batch and of its base: one rule on a different file, and more files.
 
@@ -787,6 +839,7 @@ def red_base_cases(expect: testing.Expect) -> None:
             and not any("red with no request" in line.content for line in decisions[1].lines),
         )
         item_cases(expect, work)
+        ledger_refusal_cases(expect, work)
     first, second = (
         gate.Verdict(
             ("debug",),

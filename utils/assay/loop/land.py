@@ -320,6 +320,11 @@ Confirmation
         run.
       * A red run refuses the request with the problems of that run.  A test
         that is red alone too in the two runs then refuses the request.
+    A red run whose failing items are only guard tests, and which gives
+    ledger rows, refuses its request with no second run and no run alone
+    (is_ledger_refusal()).  A guard test reads the build, and the build of
+    one tree gives the same count each time.  So a second run gives no new
+    fact, and the rows of the refusal tell the author what to write.
     A run of a different tree cannot show that a problem repeats.  An
     example is a request that needs an accepted request of the batch, such
     as a test of a module of that request.
@@ -937,6 +942,8 @@ LOGS_MARK = "LOGS"
 CITED_RUN = re.compile(rf"{gate.RUN_MARK}\d{{{gate.RUN_WIDTH}}}")
 # The start of a line of the verdict of a request that names a flaky test (the flaky tests).
 FLAKY_MARK = "loop land: FLAKY, "
+# The first line of the refusal of a request whose red run gives only ledger rows of guard tests (the confirmation).
+LEDGER_LEAD = "loop land: REJECTED, the build gives a count above a row of a ledger, so the gate refuses after one red run"
 # The directory of the ledgers and their suffix (the merge).
 LEDGER_PREFIX = "utils/ledgers/"
 LEDGER_SUFFIX = ".txt"
@@ -2357,6 +2364,18 @@ def repository_of(queued: Queued) -> Path:
     return Path(queued.common) if queued.common else queued.root
 
 
+def is_ledger_refusal(verdict: gate.Verdict) -> bool:
+    """Return True when each failing item of a red run is a guard test and the run gives ledger rows (the confirmation).
+
+    A guard test reads the build, and the build of one tree gives the same count each time.  So a second run of the
+    tree and a run alone give no new fact for such a refusal.  Complexity: linear in the count of the items.
+    """
+    if not verdict.rows or not verdict.items:
+        return False
+    tests = (item.split(": ", 2)[1] if item.count(": ") >= 1 else "" for item in verdict.items)
+    return all(test.startswith(gate.RULE_TEST_PREFIX) for test in tests)
+
+
 def shown_item(verdict: gate.Verdict, item: str) -> str:
     """Return one failing item of a verdict with LOGS_MARK as the replacement of the directory of its logs."""
     return item.replace(verdict.logs, LOGS_MARK) if verdict.logs else item
@@ -3124,6 +3143,9 @@ class BatchLanding:
             accepted: The accepted part
             red_run: The index of the run that made the request the red part
         """
+        if is_ledger_refusal(self.runs[red_run].verdict):
+            self.reject(queued, red_run, LEDGER_LEAD)
+            return None
         links, lost = self.compose_chain(accepted, [queued])
         if lost:
             return None
