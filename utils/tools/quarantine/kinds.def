@@ -577,13 +577,23 @@ CRUCIBLE_KIND(linear_assign_over_live, "assign-over-live", must_consume, by_rule
 // A move assignment of an object from itself: the target and the source name
 // one object.  It is an error in each mode.
 CRUCIBLE_KIND(linear_self_move, "self-move", must_consume, each_mode, place, directory, no_owner)
-// A linear temporary that the code discards.
+// A linear temporary that the code discards.  Each class of the base with the
+// mark linear or linear_when states [[nodiscard]], and so does each constructor
+// of it that is not deleted.  So the compiler refuses a dropped call result and
+// a dropped T{} of such a class in each build.  The kind keeps the rest: a cast
+// to void, which no attribute refuses, and a class with no [[nodiscard]], such
+// as a class that is linear by its parts.  Reflection reads no standard
+// attribute, so no gate can check that a class states it.
 CRUCIBLE_KIND(linear_discarded_temporary, "discarded-temporary", must_consume, by_rule, entity, directory, no_owner)
 // A function with a goto or a label.
 CRUCIBLE_KIND(linear_unanalyzed, "unanalyzed", must_consume, by_rule, entity, directory, no_owner)
 // A linear sum, such as an Option of a linear payload, that can end with its
 // payload (option-unconsumed), and a temporary of one that the code discards
-// (option-discarded) (the sums of linear.cpp).
+// (option-discarded) (the sums of linear.cpp).  Option, Result and OneOf, and
+// each constructor of Option and Result, state [[nodiscard]], so the compiler
+// refuses a dropped temporary of one in each build.  option-discarded keeps a
+// cast to void and a sum class with the mark sum that states no [[nodiscard]],
+// for the reason of discarded-temporary.
 CRUCIBLE_KIND(linear_option_unconsumed, "option-unconsumed", must_consume, each_mode, entity, directory, no_owner)
 CRUCIBLE_KIND(linear_option_discarded, "option-discarded", must_consume, each_mode, entity, directory, no_owner)
 // A door that needs an empty sum on a sum that each path shows full
@@ -597,7 +607,10 @@ CRUCIBLE_KIND(linear_option_static, "option-static", must_consume, each_mode, en
 // An object of static or thread storage duration whose type is or holds a
 // linear value by value and holds no linear sum, such as a token (the sum
 // holders of linear.cpp).  Each finding of the five option kinds and of
-// static-linear is an error in each mode.
+// static-linear is an error in each mode.  option-static and static-linear stay
+// whole in the plugin.  C++ states no storage duration in a type, and a census
+// of a check unit through reflection sees no static local, no static member of
+// an instance of a class template and no static of a source file.
 CRUCIBLE_KIND(linear_static_value, "static-linear", must_consume, each_mode, entity, directory, no_owner)
 // A function that moves a linear value out of a parameter that its caller
 // lends, a reference that is not const or the object of a plain member
