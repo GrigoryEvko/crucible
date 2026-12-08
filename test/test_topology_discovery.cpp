@@ -90,7 +90,9 @@ static void test_lspci_and_graph_materialization() {
     bool const is_graph_read = snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, graph.node_count() == 3);
         CRUCIBLE_TEST_ASSERT(kTest, graph.edge_count() == 2);
-        topology::TopologyEdge const edge = graph.edge_by_id(topology::EdgeId{0}).expect("the graph holds edge 0");
+        topology::TopologyEdge const edge =
+            graph.edge_by_id(::fixy::mint_refined_constant<topology::named_id, topology::EdgeId{0}>())
+                .expect("the graph holds edge 0");
         CRUCIBLE_TEST_ASSERT(kTest, edge.kind == topology::LinkKind::PciE);
         CRUCIBLE_TEST_ASSERT(kTest, edge.peer == topology::NodeId{1});
         return true;

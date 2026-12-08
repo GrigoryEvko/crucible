@@ -35,6 +35,16 @@ namespace topology = crucible::topology;
 namespace cog = crucible::cog;
 namespace eff = ::fixy;
 
+// The named edge id and the named node id of a constant position.
+template <std::uint32_t Position>
+[[nodiscard]] consteval topology::NamedEdgeId named_edge() noexcept {
+    return ::fixy::mint_refined_constant<topology::named_id, topology::EdgeId{Position}>();
+}
+template <std::uint32_t Position>
+[[nodiscard]] consteval topology::NamedNodeId named_node() noexcept {
+    return ::fixy::mint_refined_constant<topology::named_id, topology::NodeId{Position}>();
+}
+
 // The log spelling of the three enums comes from reflection.  The pins
 // hold the spellings a log reader matches on, and the counts the size of
 // each enum; a new enumerator moves a count and fails here.
@@ -171,27 +181,27 @@ static void test_snapshot_graph_round_trip() {
         CRUCIBLE_TEST_ASSERT(kTest, g.nodes().size() == 3);
         CRUCIBLE_TEST_ASSERT(kTest, g.edges().size() == 4);
 
-        topology::TopologyEdge const e0 = g.edge_by_id(topology::EdgeId{0}).expect("the graph holds edge 0");
+        topology::TopologyEdge const e0 = g.edge_by_id(named_edge<0>()).expect("the graph holds edge 0");
         CRUCIBLE_TEST_ASSERT(kTest, e0.kind == topology::LinkKind::PciE);
         CRUCIBLE_TEST_ASSERT(kTest, e0.peer == topology::NodeId{1});
         CRUCIBLE_TEST_ASSERT(kTest, e0.bandwidth_bytes_per_sec.value() == std::uint64_t{32} * 1024 * 1024 * 1024);
 
-        topology::TopologyEdge const e3 = g.edge_by_id(topology::EdgeId{3}).expect("the graph holds edge 3");
+        topology::TopologyEdge const e3 = g.edge_by_id(named_edge<3>()).expect("the graph holds edge 3");
         CRUCIBLE_TEST_ASSERT(kTest, e3.peer == topology::NodeId{1});
 
-        CRUCIBLE_TEST_ASSERT(kTest, g.edge_by_id(topology::EdgeId{42}).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, g.edge_by_id(named_edge<42>()).is_none());
 
         auto incident = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<topology::EdgeId, 8>);
-        auto found = incident.with_mut(
-            [&g](auto run) noexcept { return g.edges_incident_on(topology::NodeId{1}, std::move(run)); });
+        auto found =
+            incident.with_mut([&g](auto run) noexcept { return g.edges_incident_on(named_node<1>(), std::move(run)); });
         // The middle node is named as the far end of both links, once
         // from each side.
         CRUCIBLE_TEST_ASSERT(kTest, found == 2);
         CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<0>()) == topology::EdgeId{0});
         CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<1>()) == topology::EdgeId{3});
 
-        auto found_on_end_node = incident.with_mut(
-            [&g](auto run) noexcept { return g.edges_incident_on(topology::NodeId{0}, std::move(run)); });
+        auto found_on_end_node =
+            incident.with_mut([&g](auto run) noexcept { return g.edges_incident_on(named_node<0>(), std::move(run)); });
         // An end node is named by one half-edge only.
         CRUCIBLE_TEST_ASSERT(kTest, found_on_end_node == 1);
         CRUCIBLE_TEST_ASSERT(kTest, incident.read(index<0>()) == topology::EdgeId{1});

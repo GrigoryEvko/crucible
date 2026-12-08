@@ -1703,7 +1703,13 @@ crucible_neg_compile_test(neg_topology_graph_test_ctx_refused
     "CtxFitsTopologyGraph<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Test")
 crucible_neg_compile_test(neg_topology_edges_incident_on_named_view_mut
     "use of deleted function .foundation::core::ViewMut<T, Brand, Extent>::ViewMut\\(const foundation::core::ViewMut<T, Brand, Extent>&\\) \\[with T = crucible::topology::EdgeId.*\\].: a ViewMut is the one writer of its run: a copy would be a second writer"
-    "initializing argument 2 of .constexpr std::size_t crucible::topology::TopologyGraph::edges_incident_on\\(crucible::topology::NodeId, foundation::core::ViewMut<crucible::topology::EdgeId, Brand, Extent>\\) const")
+    "initializing argument 2 of .constexpr std::size_t crucible::topology::TopologyGraph::edges_incident_on\\(crucible::topology::NamedNodeId, foundation::core::ViewMut<crucible::topology::EdgeId, Brand, Extent>\\) const")
+crucible_neg_compile_test(neg_topology_edge_by_id_raw_id
+    "cannot convert .crucible::topology::EdgeId. to .crucible::topology::NamedEdgeId."
+    "initializing argument 1 of .constexpr foundation::core::Option<crucible::topology::TopologyEdge> crucible::topology::TopologyGraph::edge_by_id\\(crucible::topology::NamedEdgeId\\) const.")
+crucible_neg_compile_test(neg_topology_named_node_of_none
+    "no matching function for call to .mint_refined_constant<crucible::topology::named_id, crucible::topology::NodeId::none\\(\\)>\\(\\)."
+    "required for the satisfaction of .AdmittedConstant<Pred, Value>. \\[with Pred = crucible::topology::IsNamedId\\{\\}. Value = crucible::topology::NodeId\\{4294967295\\}\\]")
 crucible_neg_compile_test(neg_topology_graph_body_returns_view
     "use of deleted function .void crucible::topology::DiscoverySnapshot<MaxNodes, MaxEdges>::with_graph\\(const Ctx&, Body&&\\) const"
     "the result of a body of with_graph leaves the frame of the graph, so it holds no view and no reference")

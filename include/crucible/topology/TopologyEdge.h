@@ -7,6 +7,7 @@
 
 #include <crucible/cog/Calibrated.h>
 #include <fixy/Core.h>
+#include <fixy/Refined.h>
 
 #include <compare>
 #include <cstdint>
@@ -39,6 +40,24 @@ struct NodeId {
 
     constexpr auto operator<=>(NodeId const&) const = default;
 };
+
+// The predicate of an id that names an entry of a table: the id is not the
+// none sentinel of its type.
+struct IsNamedId {
+    template <class Id>
+        requires requires(Id const& id) { id.is_none(); }
+    constexpr bool operator()(Id const& id) const noexcept {
+        return !id.is_none();
+    }
+};
+
+inline constexpr IsNamedId named_id{};
+
+// An edge id and a node id that are not none.  A query of a graph takes such
+// an id, so it does no check of the sentinel.  A record field keeps EdgeId
+// and NodeId, whose none marks an edge or a parent that is not known yet.
+using NamedEdgeId = ::fixy::Refined<named_id, EdgeId>;
+using NamedNodeId = ::fixy::Refined<named_id, NodeId>;
 
 // The count of the positions of a run of a graph.
 using RunCount = ::fixy::Quantity<::fixy::unit::Element, std::uint32_t>;

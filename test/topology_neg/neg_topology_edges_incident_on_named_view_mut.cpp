@@ -17,7 +17,8 @@ int main() {
     return snapshot.with_graph(ctx, [](topology::TopologyGraph const& graph) noexcept {
         auto incident = ::fixy::mint_keyed(::fixy::fixed_array_owner<topology::EdgeId, 4>);
         return incident.with_mut([&graph](auto run) noexcept -> int {
-            return static_cast<int>(graph.edges_incident_on(topology::NodeId{0}, run));
+            return static_cast<int>(
+                graph.edges_incident_on(::fixy::mint_refined_constant<topology::named_id, topology::NodeId{0}>(), run));
         });
     });
 }

@@ -70,10 +70,9 @@ public:
 
     // A copy of the edge with the id, or no value.  Complexity: linear in
     // the edges.
-    [[nodiscard]] constexpr ::fixy::Option<TopologyEdge> edge_by_id(EdgeId id) const noexcept {
-        CRUCIBLE_PRE(!id.is_none());
+    [[nodiscard]] constexpr ::fixy::Option<TopologyEdge> edge_by_id(NamedEdgeId id) const noexcept {
         for (TopologyEdge const& edge : edges_) {
-            if (edge.id == id) return ::fixy::some(edge);
+            if (edge.id == id.value()) return ::fixy::some(edge);
         }
         return ::fixy::none;
     }
@@ -83,14 +82,13 @@ public:
     // can exceed the number of ids written.  Each id past the end of out is
     // dropped.  Complexity: linear in the edges.
     template <class Brand, std::size_t Extent>
-    [[nodiscard]] constexpr std::size_t edges_incident_on(NodeId node,
+    [[nodiscard]] constexpr std::size_t edges_incident_on(NamedNodeId node,
                                                           ::fixy::ViewMut<EdgeId, Brand, Extent> out) const noexcept {
-        CRUCIBLE_PRE(!node.is_none());
         std::size_t found = 0;
         auto cursor = out.begin();
         auto const end = out.end();
         for (TopologyEdge const& edge : edges_) {
-            if (edge.peer == node) {
+            if (edge.peer == node.value()) {
                 if (cursor != end) {
                     *cursor = edge.id;
                     ++cursor;
