@@ -5590,6 +5590,7 @@ foundation_neg_compile_test(neg_byte_view_drops_const
 foundation_test(test_core_array)
 crucible_property_test(test_core_array)
 foundation_test(test_core_window_stack)
+foundation_test(test_core_lap_sealed)
 foundation_test(test_core_algorithms)
 crucible_property_test(test_core_algorithms)
 foundation_test(test_core_iteration)
@@ -6208,6 +6209,19 @@ foundation_neg_compile_test(neg_core_sealed_of_lent_list
 foundation_neg_compile_test(neg_core_sealed_of_linear_list
   "template constraint failure for .template<class T>  requires  SealableObject<T> class foundation::core::Sealed."
   "required for the satisfaction of .DroppablePayload<T>. \\[with T = foundation::core::SegmentList<")
+
+# The Ref of a lap of a LapSealed lives only in the body of its door: the
+# result of the body holds no borrow, the body stores the Ref in no captured
+# object, and no code in the body starts a second lap.
+foundation_neg_compile_test(neg_core_lap_sealed_ref_leaves_body
+  "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
+  "the result of a frame door leaves the frame")
+foundation_neg_compile_test(neg_core_lap_sealed_ref_stored_in_member
+  "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_lap_sealed_next_lap_inside_body
+  "use of deleted function .void foundation::core::LapSealed<T, N>::with_next_lap"
+  "a body of a door of a keyed holder reaches the holder or an object that holds it")
 
 # A LiveList agrees with an oracle around each edge of its segments for each of
 # its appends, and one writer appends while three readers compare each prefix

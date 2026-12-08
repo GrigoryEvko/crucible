@@ -311,6 +311,7 @@ class KeyedMintFrameKeyDoor;
 class ThreadTasksFrameKeyDoor;
 class ParallelForFrameKeyDoor;
 class LaneRingFrameKeyDoor;
+class LapSealedFrameKeyDoor;
 class ArenaFrameDoor;
 
 namespace detail {
@@ -357,6 +358,7 @@ class FrameDoor final : ::foundation::NoObject<FrameDoor> {
     friend class ::foundation::core::ThreadTasksFrameKeyDoor;
     friend class ::foundation::core::ParallelForFrameKeyDoor;
     friend class ::foundation::core::LaneRingFrameKeyDoor;
+    friend class ::foundation::core::LapSealedFrameKeyDoor;
     friend class ::foundation::core::ArenaFrameDoor;
 
     [[nodiscard]] CRUCIBLE_INLINE static constexpr FrameKey key() noexcept { return FrameKey{}; }

@@ -555,6 +555,7 @@ home owner foundation::core::ArenaFrameDoor include/foundation/core/ArenaFrame.h
 home owner foundation::core::ParallelForFrameKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a parallel loop to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to ParallelForRunner, for the runs of the shards
 home owner foundation::core::GrainRangeKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a grain loop to the constructor of a range of grains: GrainRange befriends it, and its one definition gives a range with no check only to ParallelForRunner, which checks the plan, the run and each output one time for each call and cuts the grains
 home owner foundation::core::LaneRingFrameKeyDoor include/fixy/concurrent/LaneRing.h | the door of a ring of lanes to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to LaneRing, for the run of its lanes
+home owner foundation::core::LapSealedFrameKeyDoor include/foundation/core/LapSealed.h | the door of a holder of laps to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to LapSealed, to end the Sealed of a slot of its own array and to start the next one there
 
 home combine foundation::reflect::combine_ids include/foundation/reflect/Mix.h | row_hash folds through one body of combine_ids, and a copy of the salt, of the shift mix or of fmix64 can drift from it with no failed check
 
@@ -1113,6 +1114,7 @@ witness <foundation/core/Columns.h> private | foundation::core::ColumnRows<forge
 witness <foundation/AlignedBytes.h> deleted | foundation::core::AlignedBytesFrameKeyDoor | foundation::core::AlignedBytesFrameKeyDoor{}
 witness <foundation/core/Array.h> deleted | foundation::core::ArrayFrameKeyDoor | foundation::core::ArrayFrameKeyDoor{}
 witness <foundation/core/KeyedMint.h> deleted | foundation::core::KeyedMintFrameKeyDoor | foundation::core::KeyedMintFrameKeyDoor{}
+witness <foundation/core/LapSealed.h> deleted | foundation::core::LapSealedFrameKeyDoor | foundation::core::LapSealedFrameKeyDoor{}
 # A ViewMut, the chunks of its split and a RefMut come only from a frame door
 # or a split, so no pointer, no count and no object that a caller holds become
 # a unique borrow.  Each constructor takes the key that only FrameDoor builds.
