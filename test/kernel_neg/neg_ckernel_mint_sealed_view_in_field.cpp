@@ -20,7 +20,7 @@
 [[maybe_unused]] static auto anchor_sealed_view_mint(crucible::CKernelTable& table) {
     const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
     table.seal(test);
-    return table.mint_sealed_view();
+    return table.mint_sealed_view().expect("the table is sealed");
 }
 
 // The audit reads the layout from the declaration, so the class needs no

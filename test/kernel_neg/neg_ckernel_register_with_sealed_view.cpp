@@ -17,7 +17,7 @@ int main() {
     const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
     crucible::CKernelTable t;
     t.seal(test);
-    auto sv = t.mint_sealed_view();
+    auto sv = t.mint_sealed_view().expect("the table is sealed");
 
     // No register_op(SealedView, ...) overload exists.  The typed
     // overload takes MutableView, and Sealed cannot convert to Mutable.

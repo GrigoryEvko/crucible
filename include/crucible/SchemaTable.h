@@ -502,9 +502,11 @@ public:
         return ::fixy::Option<MutableView>::some(::fixy::erase_brand(::fixy::mint_view<schema_state::Mutable>(*this)));
     }
 
-    [[nodiscard]] SealedView mint_sealed_view() const noexcept {
-        CRUCIBLE_PRE(is_sealed());
-        return ::fixy::erase_brand(::fixy::mint_view<schema_state::Sealed>(*this));
+    // The sealed view for a reader that did not seal the table, or no value
+    // while the table is open.
+    [[nodiscard]] ::fixy::Option<SealedView> mint_sealed_view() const noexcept {
+        if (!is_sealed()) return ::fixy::none;
+        return ::fixy::Option<SealedView>::some(::fixy::erase_brand(::fixy::mint_view<schema_state::Sealed>(*this)));
     }
 
     // Takes the write section of this table, or gives no value when the

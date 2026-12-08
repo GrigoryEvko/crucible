@@ -531,9 +531,11 @@ static void test_lookup_works_post_seal() {
     const auto mv = t.mint_mutable_view(kVigilForeground).expect("an open table mints a mutable view");
     reg(t, mv, S(H(0x111), "aten::sum"));
     reg(t, mv, S(H(0x222), "aten::mean"));
+    // An open table gives no sealed view.
+    CRUCIBLE_TEST_ASSERT(kTest, t.mint_sealed_view().is_none());
     t.seal(kTest);
 
-    const auto sv = t.mint_sealed_view();
+    const auto sv = t.mint_sealed_view().expect("a sealed table gives a sealed view");
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.lookup(sv, H(0x111)), "aten::sum"));
     CRUCIBLE_TEST_ASSERT(kTest, eq(t.short_name(H(0x222)), "mean"));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 2);

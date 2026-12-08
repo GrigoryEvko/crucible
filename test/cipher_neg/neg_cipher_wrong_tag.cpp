@@ -16,7 +16,7 @@
     const ::fixy::TestRunnerCtx store_ctx{::foundation::effects::testing::test()};
     crucible::SchemaTable st;
     st.seal(store_ctx);
-    auto st_view = st.mint_sealed_view();
+    auto st_view = st.mint_sealed_view().expect("the table is sealed");
 
     (void)c.store(
         store_ctx, st_view,

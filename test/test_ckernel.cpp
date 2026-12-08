@@ -234,12 +234,14 @@ int main() {
         CRUCIBLE_TEST_ASSERT(test, was_mm_registered);
         const bool was_norm_registered = register_in_section(t, mv, SchemaHash{0x222}, CKernelId::LAYER_NORM);
         CRUCIBLE_TEST_ASSERT(test, was_norm_registered);
+        // An open table gives no sealed view.
+        CRUCIBLE_TEST_ASSERT(test, t.mint_sealed_view().is_none());
         t.seal(kTest);
         CRUCIBLE_TEST_ASSERT(test, t.classify(SchemaHash{0x111}) == CKernelId::GEMM_MM);
         CRUCIBLE_TEST_ASSERT(test, t.classify(SchemaHash{0x222}) == CKernelId::LAYER_NORM);
         CRUCIBLE_TEST_ASSERT(test, t.classify(SchemaHash{0xBAD}) == CKernelId::OPAQUE);
-        // Minting a sealed view is permitted once the table is sealed.
-        (void)t.mint_sealed_view();
+        // A reader that did not seal the table gets a sealed view after the seal.
+        CRUCIBLE_TEST_ASSERT(test, t.mint_sealed_view().is_some());
     }
 
     // The global table outlives this function, so it is returned to a
