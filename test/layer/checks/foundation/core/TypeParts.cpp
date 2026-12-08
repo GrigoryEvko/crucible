@@ -510,7 +510,30 @@ static_assert(held_brands_v<core::EpochArena<Owner::Scratch>> == bit_of_(HeldBra
 static_assert(held_brands_v<Holding<Holding<core::BumpArena<Owner::Bump>>>> == bit_of_(HeldBrand::member_arena));
 static_assert(held_brands_v<core::Ref<Holding<core::EpochArena<Owner::Scratch>>, ViewerBrand>> == 0);
 static_assert(held_brands_v<Stamp<CRUCIBLE_SCOPE_BRAND>> == bit_of_(HeldBrand::scope));
+static_assert(held_brands_v<Stamp<CRUCIBLE_FRESH_BRAND>> == bit_of_(HeldBrand::fresh));
 static_assert(held_brands_v<Owner> == 0);
+
+// A fresh brand is the closure type of CRUCIBLE_FRESH_BRAND or a
+// specialization with such an argument at each depth.  A scope brand is no
+// fresh brand.
+[[nodiscard]] consteval bool reads_fresh_brands() {
+    using Fresh = CRUCIBLE_FRESH_BRAND;
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return core::detail::is_fresh_brand_(^^Fresh) && core::detail::is_fresh_brand_(^^Stamp<Fresh>)
+        && core::detail::is_fresh_brand_(^^Stamp<Stamp<Fresh> const>) && !core::detail::is_fresh_brand_(^^Scope)
+        && !core::detail::is_fresh_brand_(^^Stamp<Scope>) && !core::detail::is_fresh_brand_(^^Owner);
+}
+static_assert(reads_fresh_brands());
+
+// A class nested in a specialization holds the fresh brand that a type
+// argument of the specialization gives, so its member check admits it.
+template <class Brand>
+struct Channel {
+    struct End {
+        Stamp<Brand> stamp{};
+    };
+};
+static_assert(core::detail::type_parts_v<Channel<CRUCIBLE_FRESH_BRAND>::End>.member_start == 0);
 static_assert(held_brands_v<int> == 0);
 
 }  // namespace member_brand_checks

@@ -361,63 +361,79 @@ struct TypeParts {
     return element == ^^unsigned char || element == ^^char || element == ^^signed char || element == ^^std::byte;
 }
 
-[[nodiscard]] consteval bool is_scope_brand_(std::meta::info type);
+[[nodiscard]] consteval bool is_marked_brand_(std::meta::info type, std::meta::info mark);
 
-// True when a type argument of the specialization is a scope brand.
-[[nodiscard]] consteval bool names_scope_brand_(std::meta::info specialization) {
+// True when a type argument of the specialization is a brand with the mark.
+[[nodiscard]] consteval bool names_marked_brand_(std::meta::info specialization, std::meta::info mark) {
     std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(specialization);
     std::meta::info const* const first = arguments.data();
     std::size_t const count = arguments.size();
     for (std::size_t index = 0; index < count; ++index) {
-        if (std::meta::is_type(first[index]) && is_scope_brand_(std::meta::dealias(first[index]))) return true;
+        if (std::meta::is_type(first[index]) && is_marked_brand_(std::meta::dealias(first[index]), mark)) return true;
     }
     return false;
 }
 
-// The kept answer of is_scope_brand_ for one class: a specialization answers
-// by its type arguments, and a closure by the mark of its call operator.
-template <class Class>
-consteval bool is_kept_scope_brand_() {
+// The kept answer of is_marked_brand_ for one class and one mark: a
+// specialization answers by its type arguments, and a closure by the mark of
+// its call operator.
+template <class Class, class Mark>
+consteval bool is_kept_marked_brand_() {
     if constexpr (std::meta::has_template_arguments(^^Class)) {
-        return names_scope_brand_(^^Class);
+        return names_marked_brand_(^^Class, ^^Mark);
     } else if constexpr (requires { &Class::operator(); }) {
-        return std::meta::annotations_of_with_type(^^Class::operator(), ^^::foundation::brand::scope_brand).size() != 0;
+        return std::meta::annotations_of_with_type(^^Class::operator(), ^^Mark).size() != 0;
     } else {
         return false;
     }
 }
 
-template <class Class>
-inline constexpr bool is_scope_brand_v = is_kept_scope_brand_<Class>();
+template <class Class, class Mark>
+inline constexpr bool is_marked_brand_v = is_kept_marked_brand_<Class, Mark>();
 
-// The class that a pointer to a scope brand converts to, and a pointer to no
-// other class.
-struct ScopeBrandTest final {
+// The class that a pointer to a brand with the mark converts to, and a pointer
+// to no other class.
+template <class Mark>
+struct MarkedBrandTest final {
     template <class Class>
-        requires(is_scope_brand_v<Class>)
-    consteval ScopeBrandTest(Class*) noexcept {}
+        requires(is_marked_brand_v<Class, Mark>)
+    consteval MarkedBrandTest(Class*) noexcept {}
 };
 
-// True for a scope brand: the closure type of CRUCIBLE_SCOPE_BRAND, whose call
-// operator holds the mark foundation::brand::scope_brand, or a class template
+// True for a brand with the mark: the closure type of a brand macro of
+// foundation/Brand.h whose call operator holds the mark, or a class template
 // specialization with such a type argument at each depth, such as the brand of
-// a view of a walk of rows.  This is the one rule of a scope brand in the
-// base, and each gate and walk that asks the question reads it.  A scope brand
-// has no name, so the test reads no named class.  A specialization has no name
-// either, and it answers by its arguments alone, so the test reads no member
-// of it.  So a named class and a specialization whose own call operator holds
-// the mark are no scope brand: CRUCIBLE_SCOPE_BRAND writes a closure, and the
-// rule brand-escape of the quarantine plugin reads only a closure with the
-// mark.  The test reads the class with its const and its volatile removed: a
-// cv-qualified class has no identifier and no template arguments of its own,
-// and a cv-qualifier changes no brand.  An incomplete class is no brand.  The
-// read is the read of is_plain_class_ with the constraint of ScopeBrandTest.
-// Complexity: linear in the type arguments at each depth.
-[[nodiscard]] consteval bool is_scope_brand_(std::meta::info type) {
+// a view of a walk of rows.  The marks are scope_brand of CRUCIBLE_SCOPE_BRAND
+// and fresh_brand of CRUCIBLE_FRESH_BRAND (is_scope_brand_, is_fresh_brand_).
+// This is the one rule of a marked brand in the base, and each gate and walk
+// that asks the question reads it.  Such a brand has no name, so the test
+// reads no named class.  A specialization has no name either, and it answers
+// by its arguments alone, so the test reads no member of it.  So a named class
+// and a specialization whose own call operator holds the mark are no such
+// brand: a brand macro writes a closure, and the rule brand-escape of the
+// quarantine plugin reads only a closure with the mark.  The test reads the
+// class with its const and its volatile removed: a cv-qualified class has no
+// identifier and no template arguments of its own, and a cv-qualifier changes
+// no brand.  An incomplete class is no brand.  The read is the read of
+// is_plain_class_ with the constraint of MarkedBrandTest.  Complexity: linear
+// in the type arguments at each depth.
+[[nodiscard]] consteval bool is_marked_brand_(std::meta::info type, std::meta::info mark) {
     std::meta::info const bare = std::meta::remove_cv(type);
     if (!std::meta::is_class_type(bare) || std::meta::has_identifier(bare)) return false;
     if (!std::meta::is_complete_type(bare)) return false;
-    return std::meta::is_convertible_type(std::meta::add_pointer(bare), ^^ScopeBrandTest);
+    std::meta::info const marks[] = {mark};
+    return std::meta::is_convertible_type(std::meta::add_pointer(bare),
+                                          std::meta::substitute(^^MarkedBrandTest, marks));
+}
+
+// True for a scope brand (is_marked_brand_).
+[[nodiscard]] consteval bool is_scope_brand_(std::meta::info type) {
+    return is_marked_brand_(type, ^^::foundation::brand::scope_brand);
+}
+
+// True for a fresh brand (is_marked_brand_).
+[[nodiscard]] consteval bool is_fresh_brand_(std::meta::info type) {
+    return is_marked_brand_(type, ^^::foundation::brand::fresh_brand);
 }
 
 // The refusal of a class with more than wide_part_room parts.  Only the list of
@@ -1120,11 +1136,13 @@ consteval void list_family_members_(PartList<Room>& list, std::meta::info type) 
 
 // The brands that a value of one class holds, one bit each, for the member
 // check of a named class (check_member_brands_): an epoch brand, an arena of a
-// member tag that the value holds as an owner, and a scope brand.
+// member tag that the value holds as an owner, a scope brand and a fresh
+// brand.
 enum class HeldBrand : unsigned char {
     epoch = 1,
     member_arena = 2,
     scope = 4,
+    fresh = 8,
 };
 
 [[nodiscard]] consteval unsigned char bit_of_(HeldBrand brand) { return static_cast<unsigned char>(brand); }
@@ -1312,7 +1330,8 @@ struct HeldMemberArenaTest final {
 // owner: the class itself, and a type argument of a class that states no
 // borrow, at each depth, such as the payload of an Option or of a Box.  A
 // reference, a pointer and a borrow name an arena that a different object
-// holds.  A scope brand as for is_scope_brand_.  A class that is not complete
+// holds.  A scope brand as for is_scope_brand_, and a fresh brand as for
+// is_fresh_brand_.  A class that is not complete
 // at the first read holds the brands of its type arguments alone.  The reads
 // of the type arguments ask the kept answers of their classes.  The fields of
 // a closure and of a class inside a function body take the walk of
@@ -1322,6 +1341,7 @@ template <class Class>
 consteval unsigned char read_held_brands_() {
     constexpr std::meta::info type = ^^Class;
     unsigned char bits = is_scope_brand_(type) ? bit_of_(HeldBrand::scope) : 0;
+    if (is_fresh_brand_(type)) bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::fresh));
     if (is_epoch_brand_(type)) return static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
     if (named_epoch_brand_v<Class> != std::meta::info{}) {
         bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
@@ -1461,6 +1481,34 @@ consteval bool refuse_scope_member_() {
 template <std::meta::info Member>
 inline constexpr bool scope_member_refusal_ = refuse_scope_member_<Member>();
 
+template <std::meta::info Member>
+consteval bool refuse_fresh_member_() {
+    static_assert(Member == std::meta::info{},
+                  "brand: a member of this named class holds the fresh brand of one mint site (CRUCIBLE_FRESH_BRAND "
+                  "of foundation/Brand.h), so the brand leaves the scope of the code that minted it.  Keep the value "
+                  "in a local of that code, or make the class a template over the brand.  The next message names the "
+                  "member");
+    static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
+    return false;
+}
+
+template <std::meta::info Member>
+inline constexpr bool fresh_member_refusal_ = refuse_fresh_member_<Member>();
+
+// True for a class nested in a class template specialization, at each depth.
+// A fresh brand in a member of such a class can be a type argument of the
+// enclosing specialization, which the code that names the specialization
+// gives.
+[[nodiscard]] consteval bool is_in_specialization_(std::meta::info type) {
+    std::meta::info scope = type;
+    while (std::meta::has_parent(scope)) {
+        scope = std::meta::parent_of(scope);
+        if (!std::meta::is_type(scope)) return false;
+        if (std::meta::has_template_arguments(scope)) return true;
+    }
+    return false;
+}
+
 // Stops the build with the refusal for the member.
 consteval void stop_at_member_(std::meta::info refusal, std::meta::info member) {
     std::meta::info const arguments[] = {std::meta::reflect_constant(member)};
@@ -1468,17 +1516,19 @@ consteval void stop_at_member_(std::meta::info refusal, std::meta::info member) 
 }
 
 // Stops the build when a data member of the named class holds a brand that a
-// member of the class cannot hold: a scope brand, an epoch brand that the class
-// does not name as its member brand_type, and an arena of a member tag that is
-// no member of the arena type itself, whose tag is no nested class of the
-// class, or whose tag a second member names.  Each nested member tag of the
-// class names one member.  The check reads the members that list_parts_ read,
-// one test of a kept answer for each member that names a class, and the
-// members of the class for its nested tags.  The kinds scope-static,
-// arena-member and epoch-member of the quarantine plugin read the rest: a
-// static and a local object, a specialization, a class with no name, and a
-// class that no walk reads.  Complexity: linear in the members of the class,
-// and in the type arguments of each member that holds a brand.
+// member of the class cannot hold: a scope brand, a fresh brand when no
+// enclosing class is a specialization (is_in_specialization_), an epoch brand
+// that the class does not name as its member brand_type, and an arena of a
+// member tag that is no member of the arena type itself, whose tag is no
+// nested class of the class, or whose tag a second member names.  Each nested
+// member tag of the class names one member.  The check reads the members that
+// list_parts_ read, one test of a kept answer for each member that names a
+// class, and the members of the class for its nested tags.  The kinds
+// scope-static, escaped-member, arena-member and epoch-member of the
+// quarantine plugin read the rest: a static and a local object, a
+// specialization, a class with no name, and a class that no walk reads.
+// Complexity: linear in the members of the class, and in the type arguments of
+// each member that holds a brand, and in the depth of the enclosing classes.
 consteval void check_member_brands_(std::meta::info type, std::vector<std::meta::info> const& members) {
     std::vector<std::meta::info> named_tags;
     std::meta::info carried{};
@@ -1490,6 +1540,7 @@ consteval void check_member_brands_(std::meta::info type, std::vector<std::meta:
         std::meta::info const named = named_class_(declared);
         if (named == std::meta::info{} || !holds_brand_(named, ^^HeldBrandTest)) continue;
         if (is_scope_brand_(named)) stop_at_member_(^^scope_member_refusal_, member);
+        if (is_fresh_brand_(named) && !is_in_specialization_(type)) stop_at_member_(^^fresh_member_refusal_, member);
         if (holds_brand_(named, ^^HeldEpochTest)) {
             if (!has_carried) {
                 carried = named_epoch_brand_of_(type);

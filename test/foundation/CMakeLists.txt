@@ -5381,6 +5381,12 @@ foundation_neg_compile_test(neg_core_member_holds_a_scope_brand
 foundation_neg_compile_test(neg_core_member_holds_a_nested_scope_brand
   "static assertion failed: brand: a member of this named class holds a scope brand"
   "static assertion failed: Holder::stamp")
+foundation_neg_compile_test(neg_core_member_holds_a_fresh_brand
+  "static assertion failed: brand: a member of this named class holds the fresh brand of one mint site"
+  "static assertion failed: Holder::stamp")
+foundation_neg_compile_test(neg_core_member_holds_a_nested_fresh_brand
+  "static assertion failed: brand: a member of this named class holds the fresh brand of one mint site"
+  "static assertion failed: Holder::stamp")
 foundation_neg_compile_test(neg_core_member_holds_an_unstated_epoch_brand
   "static assertion failed: brand: a member of this class holds an epoch brand"
   "static assertion failed: Holder::stamp"
