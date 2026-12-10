@@ -2711,7 +2711,13 @@ public:
                       "run_in_row_beside: a capture of the continuation reaches a BackgroundThread, such as a handle "
                       "of it.  The continuation gets the thread that it shares with the run");
         BackgroundThread& thread = held_();
-        auto run = [&thread](::fixy::BgLoadCtx const& bg) noexcept { thread.run_in_row_(bg); };
+        // The body is the entry of a pipeline thread, as the entry of start_
+        // is: it takes the background context of its thread from the door, so
+        // no context crosses from the caller.
+        auto run = [&thread]() noexcept {
+            const ::fixy::BgLoadCtx bg{::foundation::effects::host::BackgroundOwner::mint_background_context()};
+            thread.run_in_row_(bg);
+        };
         auto beside = [&thread, owned = std::move(continuation)]() mutable noexcept {
             std::move(owned)(static_cast<BackgroundThread const&>(thread));
             thread.stop_requested.signal();

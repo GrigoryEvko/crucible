@@ -43,7 +43,7 @@ using BoxRefused = cc::PushRefused<ItemBox>;
 // The turns of the pause after the producers report their wait.
 constexpr std::uint64_t kSettleTurns = 60000;
 
-[[nodiscard]] eff::cap::Nondet nondet_of(::fixy::BgLoadCtx const& ctx) noexcept {
+[[nodiscard]] eff::cap::Nondet nondet_of(auto const& ctx) noexcept {
     return eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
 }
 
@@ -133,7 +133,7 @@ void expect_three_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
     MergeCount const count =
         cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &opened](auto consumer) noexcept {
             auto feed = [&channel, &opened](std::uint64_t producer) noexcept {
-                return [&channel, &opened, producer](::fixy::BgLoadCtx const& bg) noexcept {
+                return [&channel, &opened, producer](auto const& bg) noexcept {
                     static_cast<void>(expect_lent(
                         cc::with_producer(channel, nondet_of(bg), [&bg, &opened, producer](auto handle) noexcept {
                             static_cast<void>(opened.fetch_add_acq_rel(1));
@@ -146,7 +146,7 @@ void expect_three_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
                         })));
                 };
             };
-            auto drain = [owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+            auto drain = [owned = std::move(consumer)](auto const& bg) mutable noexcept {
                 ::crucible::test::PhiloxStream delays{71};
                 MergeCount got{};
                 NextPlaces next{};
@@ -184,7 +184,7 @@ void expect_a_consumer_close_wakes_each_parked_producer(::fixy::BgLoadCtx const&
     std::uint64_t const gone =
         cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &waiting](auto consumer) noexcept {
             auto wait_to_push = [&channel, &waiting](std::uint64_t producer) noexcept {
-                return [&channel, &waiting, producer](::fixy::BgLoadCtx const& bg) noexcept {
+                return [&channel, &waiting, producer](auto const& bg) noexcept {
                     return expect_lent(
                         cc::with_producer(channel, nondet_of(bg), [&bg, &waiting, producer](auto handle) noexcept {
                             std::uint64_t place = 0;
@@ -201,8 +201,7 @@ void expect_a_consumer_close_wakes_each_parked_producer(::fixy::BgLoadCtx const&
                         }));
                 };
             };
-            auto close_after_the_waits = [&waiting,
-                                          owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+            auto close_after_the_waits = [&waiting, owned = std::move(consumer)](auto const& bg) mutable noexcept {
                 wait_until(waiting, kProducers);
                 for (std::uint64_t turn = 0; turn < kSettleTurns; ++turn) {
                     CRUCIBLE_SPIN_PAUSE;
@@ -233,7 +232,7 @@ void expect_two_box_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx)
     MergeCount const count =
         cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &opened](auto consumer) noexcept {
             auto feed = [&channel, &opened](std::uint64_t producer) noexcept {
-                return [&channel, &opened, producer](::fixy::BgLoadCtx const& bg) noexcept {
+                return [&channel, &opened, producer](auto const& bg) noexcept {
                     static_cast<void>(expect_lent(
                         cc::with_producer(channel, nondet_of(bg), [&bg, &opened, producer](auto handle) noexcept {
                             static_cast<void>(opened.fetch_add_acq_rel(1));
@@ -248,7 +247,7 @@ void expect_two_box_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx)
                         })));
                 };
             };
-            auto drain = [owned = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+            auto drain = [owned = std::move(consumer)](auto const& bg) mutable noexcept {
                 ::crucible::test::PhiloxStream delays{81};
                 MergeCount got{};
                 NextPlaces next{};

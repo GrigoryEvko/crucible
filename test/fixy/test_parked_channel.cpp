@@ -74,7 +74,7 @@ void settle() noexcept {
     }
 }
 
-[[nodiscard]] eff::cap::Nondet nondet_of(::fixy::BgLoadCtx const& ctx) noexcept {
+[[nodiscard]] eff::cap::Nondet nondet_of(auto const& ctx) noexcept {
     return eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
 }
 
@@ -112,7 +112,7 @@ void wait_until_taken(::fixy::Atomic<std::uint64_t> const& taken, std::uint64_t 
 // Pushes items from next with try_push until the ring refuses one.  The result
 // is the refusal, and next is then the item that the ring refused.
 template <class Producer>
-[[nodiscard]] cc::PushRefusal fill(::fixy::BgLoadCtx const& ctx, Producer& producer, Item& next) noexcept {
+[[nodiscard]] cc::PushRefusal fill(auto const& ctx, Producer& producer, Item& next) noexcept {
     for (;;) {
         PushResult const pushed = producer.try_push(ctx, next);
         if (pushed.is_err()) {
@@ -167,8 +167,7 @@ struct Received {
 // The producer can push its last item after that pop and then close, so a
 // closed stream gets one more pop, which keeps that item.
 template <class Consumer, class Clock>
-[[nodiscard]] ReceiveResult take_once(::fixy::BgLoadCtx const& ctx, Clock const& clock, Consumer& consumer,
-                                      PopDoor door) noexcept {
+[[nodiscard]] ReceiveResult take_once(auto const& ctx, Clock const& clock, Consumer& consumer, PopDoor door) noexcept {
     if (door == PopDoor::receive_waiting) return consumer.template receive_waiting<ParkAtOnce>(ctx);
     if (door == PopDoor::receive_waiting_until) {
         ::fixy::futex::Deadline const deadline =
@@ -189,7 +188,7 @@ template <class Consumer, class Clock>
 // before each stride item that leaves the producer an item to park on, so
 // the pop of that item must notify room.
 template <class Parked, class Consumer>
-[[nodiscard]] Received receive_each(::fixy::BgLoadCtx const& ctx, Parked const& channel, Consumer& consumer,
+[[nodiscard]] Received receive_each(auto const& ctx, Parked const& channel, Consumer& consumer,
                                     ConsumerPlan const& plan) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     ::crucible::test::PhiloxStream delays{plan.seed};
@@ -229,7 +228,7 @@ void expect_each_item_through_a_full_wire(::fixy::BgLoadCtx const& ctx, Consumer
     cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                   [&ctx, &channel, &plan](auto producer, auto consumer) noexcept {
                       static_assert(!ReceivesOnACount<decltype(consumer)>);
-                      auto push_each = [handle = std::move(producer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                      auto push_each = [handle = std::move(producer)](auto const& bg) mutable noexcept {
                           for (Item item = 0; item < kItems; ++item) {
                               CRUCIBLE_FATAL_INVARIANT(handle.template push_waiting<ParkAtOnce>(bg, item).is_ok());
                           }
@@ -265,33 +264,31 @@ void expect_a_slow_producer_wakes_a_parked_consumer(::fixy::BgLoadCtx const& ctx
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
     // The count of the items that the consumer took, for the producer.
     ::fixy::Atomic<std::uint64_t> taken{0};
-    cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
-                  [&ctx, &channel, &taken](auto producer, auto consumer) noexcept {
-                      auto push_slowly = [&channel, &taken,
-                                          handle = std::move(producer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
-                          ::crucible::test::PhiloxStream delays{21};
-                          eff::cap::Nondet const nondet = nondet_of(bg);
-                          for (Item item = 0; item < kItems; ++item) {
-                              if (item % kParkStride != 0) {
-                                  CRUCIBLE_FATAL_INVARIANT(handle.template push_waiting<ParkAtOnce>(bg, item).is_ok());
-                                  delay(delays);
-                                  continue;
-                              }
-                              wait_until_taken(taken, item);
-                              wait_for_a_parked_consumer(channel, nondet);
-                              bool const is_try_push = (item / kParkStride) % 2 == 0;
-                              PushResult const pushed = is_try_push
-                                                          ? handle.try_push(bg, item)
-                                                          : handle.template push_waiting<ParkAtOnce>(bg, item);
-                              CRUCIBLE_FATAL_INVARIANT(pushed.is_ok());
-                              wait_until_taken(taken, item + 1);
-                          }
-                          wait_until_taken(taken, kItems);
-                          wait_for_a_parked_consumer(channel, nondet);
-                          std::move(handle).close(bg);
-                      };
-                      auto values =
-                          ::fixy::thread::run_beside(
+    cc::with_ends(
+        channel, std::move(producer_perm), std::move(consumer_perm),
+        [&ctx, &channel, &taken](auto producer, auto consumer) noexcept {
+            auto push_slowly = [&channel, &taken, handle = std::move(producer)](auto const& bg) mutable noexcept {
+                ::crucible::test::PhiloxStream delays{21};
+                eff::cap::Nondet const nondet = nondet_of(bg);
+                for (Item item = 0; item < kItems; ++item) {
+                    if (item % kParkStride != 0) {
+                        CRUCIBLE_FATAL_INVARIANT(handle.template push_waiting<ParkAtOnce>(bg, item).is_ok());
+                        delay(delays);
+                        continue;
+                    }
+                    wait_until_taken(taken, item);
+                    wait_for_a_parked_consumer(channel, nondet);
+                    bool const is_try_push = (item / kParkStride) % 2 == 0;
+                    PushResult const pushed =
+                        is_try_push ? handle.try_push(bg, item) : handle.template push_waiting<ParkAtOnce>(bg, item);
+                    CRUCIBLE_FATAL_INVARIANT(pushed.is_ok());
+                    wait_until_taken(taken, item + 1);
+                }
+                wait_until_taken(taken, kItems);
+                wait_for_a_parked_consumer(channel, nondet);
+                std::move(handle).close(bg);
+            };
+            auto values = ::fixy::thread::run_beside(
                               ctx, ::fixy::thread::ThreadOptions{}, std::move(push_slowly),
                               [&ctx, &taken, owned = std::move(consumer)]() mutable noexcept {
                                   Received got{};
@@ -308,10 +305,10 @@ void expect_a_slow_producer_wakes_a_parked_consumer(::fixy::BgLoadCtx const& ctx
                                   return got;
                               })
                               .expect("the thread door starts a producer");
-                      Received const received = values.at(::fixy::index<1>());
-                      CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
-                      CRUCIBLE_FATAL_INVARIANT(received.count == kItems);
-                  });
+            Received const received = values.at(::fixy::index<1>());
+            CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
+            CRUCIBLE_FATAL_INVARIANT(received.count == kItems);
+        });
 }
 
 // A producer that parks on a full ring ends with ConsumerGone when the
@@ -328,7 +325,7 @@ void expect_consumer_gone_ends_a_parked_producer(::fixy::BgLoadCtx const& ctx) {
     cc::with_ends(
         channel, std::move(producer_perm), std::move(consumer_perm),
         [&ctx, &channel](auto producer, auto consumer) noexcept {
-            auto fill_then_wait = [handle = std::move(producer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+            auto fill_then_wait = [handle = std::move(producer)](auto const& bg) mutable noexcept {
                 Item item = 0;
                 bool const is_full = fill(bg, handle, item) == cc::PushRefusal::Full;
                 bool const is_gone =
@@ -362,7 +359,7 @@ void expect_a_parked_producer_waits_through_a_consumer_release(::fixy::BgLoadCtx
     // consumer below, so a defect fails the test and does not hang it.
     ::fixy::Atomic<bool> is_producer_done{false};
     auto fill_then_wait = [&channel, &is_producer_done,
-                           token = std::move(producer_perm)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                           token = std::move(producer_perm)](auto const& bg) mutable noexcept {
         bool const is_pushed = cc::with_producer(channel, std::move(token), [&bg](auto producer) noexcept {
             Item item = 0;
             bool const is_full = fill(bg, producer, item) == cc::PushRefusal::Full;
@@ -438,7 +435,7 @@ void expect_a_producer_parks_before_the_first_consumer(::fixy::BgLoadCtx const& 
     // defect fails the test and does not hang it.
     ::fixy::Atomic<bool> is_producer_done{false};
     auto fill_then_push = [&channel, &is_producer_done,
-                           token = std::move(producer_perm)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                           token = std::move(producer_perm)](auto const& bg) mutable noexcept {
         bool const is_each_pushed = cc::with_producer(channel, std::move(token), [&bg](auto producer) noexcept {
             Item item = 0;
             bool is_pushed = fill(bg, producer, item) == cc::PushRefusal::Full;
@@ -483,26 +480,26 @@ void expect_release_keeps_the_stream_open(::fixy::BgLoadCtx const& ctx) {
         CRUCIBLE_FATAL_INVARIANT(producer.try_push(ctx, Item{0}).is_ok());
         return std::move(producer).release();
     });
-    cc::with_consumer(
-        channel, std::move(consumer_perm),
-        [&ctx, &channel, held = std::move(returned)](auto consumer) mutable noexcept {
-            auto push_late = [&channel, token = std::move(held)](::fixy::BgLoadCtx const& bg) mutable noexcept {
-                cc::with_producer(channel, std::move(token), [&bg](auto producer) noexcept {
-                    CRUCIBLE_FATAL_INVARIANT(producer.try_push(bg, Item{1}).is_ok());
-                    std::move(producer).close(bg);
-                });
-            };
-            auto values = ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(push_late),
-                                                     [&ctx, &channel, owned = std::move(consumer)]() mutable noexcept {
-                                                         Received const got = receive_each(
-                                                             ctx, channel, owned,
-                                                             ConsumerPlan{.pace = Pace::with_delays, .seed = 41});
-                                                         std::move(owned).close(ctx);
-                                                         return got.count == 2 && got.is_ordered;
-                                                     })
-                              .expect("the thread door starts a producer");
-            CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<1>()));
-        });
+    cc::with_consumer(channel, std::move(consumer_perm),
+                      [&ctx, &channel, held = std::move(returned)](auto consumer) mutable noexcept {
+                          auto push_late = [&channel, token = std::move(held)](auto const& bg) mutable noexcept {
+                              cc::with_producer(channel, std::move(token), [&bg](auto producer) noexcept {
+                                  CRUCIBLE_FATAL_INVARIANT(producer.try_push(bg, Item{1}).is_ok());
+                                  std::move(producer).close(bg);
+                              });
+                          };
+                          auto values = ::fixy::thread::run_beside(
+                                            ctx, ::fixy::thread::ThreadOptions{}, std::move(push_late),
+                                            [&ctx, &channel, owned = std::move(consumer)]() mutable noexcept {
+                                                Received const got =
+                                                    receive_each(ctx, channel, owned,
+                                                                 ConsumerPlan{.pace = Pace::with_delays, .seed = 41});
+                                                std::move(owned).close(ctx);
+                                                return got.count == 2 && got.is_ordered;
+                                            })
+                                            .expect("the thread door starts a producer");
+                          CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<1>()));
+                      });
 }
 
 // The timed receive gives NoItem::Empty at its deadline when no producer

@@ -122,7 +122,7 @@ void check_try_of_a_held_lock_runs_no_body(::fixy::BgLoadCtx const& bg) {
     spin::BlockingLocked<Counts, CountTag, kCountLevel> locked{};
     ::fixy::Atomic<bool> is_held{false};
     ::fixy::Atomic<bool> is_tried{false};
-    auto holder = [&locked, &is_held, &is_tried](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto holder = [&locked, &is_held, &is_tried](auto const& ctx) noexcept {
         locked.with(ctx, [&is_held, &is_tried](Counts& counts) noexcept {
             ++counts.added;
             is_held.store_release(true);
@@ -131,7 +131,7 @@ void check_try_of_a_held_lock_runs_no_body(::fixy::BgLoadCtx const& bg) {
             }
         });
     };
-    auto trier = [&locked, &is_held, &is_tried](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto trier = [&locked, &is_held, &is_tried](auto const& ctx) noexcept {
         while (!is_held.load_acquire()) {
             CRUCIBLE_SPIN_PAUSE;
         }
@@ -152,7 +152,7 @@ void check_try_of_a_held_lock_runs_no_body(::fixy::BgLoadCtx const& bg) {
 void check_blocking_lock_excludes(::fixy::BgLoadCtx const& bg) {
     constexpr std::uint64_t per_thread = 20000;
     spin::BlockingLocked<Counts, CountTag, kCountLevel> locked{};
-    auto adder = [&locked](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto adder = [&locked](auto const& ctx) noexcept {
         for (std::uint64_t step = 0; step < per_thread; ++step) {
             locked.with(ctx, [](Counts& counts) noexcept { ++counts.added; });
         }

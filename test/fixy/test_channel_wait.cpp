@@ -72,7 +72,7 @@ enum class Lane : std::uint8_t {
 // the context of the call of run_beside.
 template <class Producer>
 [[nodiscard]] auto make_producer(cc::EventCount& events, Producer&& producer, Lane lane, std::uint64_t seed) noexcept {
-    return [&events, lane, seed, handle = std::move(producer)](::fixy::BgLoadCtx const& ctx) mutable noexcept {
+    return [&events, lane, seed, handle = std::move(producer)](auto const& ctx) mutable noexcept {
         auto const lane_bit = static_cast<Item>(lane);
         ::crucible::test::PhiloxStream delays{seed + lane_bit};
         for (Item item = 0; item < kItems; ++item) {
@@ -213,8 +213,7 @@ void expect_each_item_through_a_full_wire(::fixy::BgLoadCtx const& ctx, std::uin
                       static_assert(CanPushWaiting<decltype(producer), cc::Spin, ::fixy::HotFgCtx>);
                       static_assert(!CanPushWaiting<decltype(producer), ParkAtOnce, ::fixy::HotFgCtx>);
                       static_assert(CanPushWaiting<decltype(producer), ParkAtOnce, ::fixy::BgLoadCtx>);
-                      auto push_each = [&items, &room,
-                                        handle = std::move(producer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                      auto push_each = [&items, &room, handle = std::move(producer)](auto const& bg) mutable noexcept {
                           for (Item item = 0; item < kItems; ++item) {
                               cc::push_waiting<Policy>(bg, handle, room, item);
                               items.notify_one(bg);

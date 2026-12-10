@@ -389,7 +389,9 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transf
     : public HeldAtoms<typename Source::template permitted_as<Row>> {
 public:
     using source_type = Source;
-    static constexpr auto level = Level;
+    // A thread source of a thread door names a brand of a lambda type, which
+    // has no linkage, so a unit that reads no level would warn on the member.
+    [[maybe_unused]] static constexpr auto level = Level;
 
     template <template <Effect...> class R>
     using permitted_as = typename Source::template permitted_as<R>;

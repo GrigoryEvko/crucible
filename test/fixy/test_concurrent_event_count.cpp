@@ -44,13 +44,13 @@ constexpr std::uint64_t kLongDeadlineNanos = 10000U * kMillisecond;
 using ParkAtOnce = cc::SpinThenPark<0>;
 using SpinFirst = cc::SpinThenPark<2000>;
 
-[[nodiscard]] Deadline deadline_after(::fixy::BgLoadCtx const& ctx, std::uint64_t bound_nanos) noexcept {
+[[nodiscard]] Deadline deadline_after(auto const& ctx, std::uint64_t bound_nanos) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     return Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), bound_nanos)
         .expect("the monotonic clock gives a reading");
 }
 
-[[nodiscard]] bool has_waiters(::fixy::BgLoadCtx const& ctx, EventCount const& events) noexcept {
+[[nodiscard]] bool has_waiters(auto const& ctx, EventCount const& events) noexcept {
     return events.has_waiters(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx));
 }
 
@@ -192,7 +192,7 @@ void expect_no_lost_wake(::fixy::BgLoadCtx const& ctx, std::uint64_t seed) {
     EventCount events{};
     core::Atomic<std::uint32_t> published{0};
     core::Atomic<std::uint32_t> late_rounds{0};
-    auto producer = [&published, &events, seed](::fixy::BgLoadCtx const& thread_ctx) noexcept {
+    auto producer = [&published, &events, seed](auto const& thread_ctx) noexcept {
         ::crucible::test::PhiloxStream delays{seed};
         for (std::uint32_t round = 1; round <= kRounds; ++round) {
             std::uint64_t const draw = delays.below(100);
@@ -204,7 +204,7 @@ void expect_no_lost_wake(::fixy::BgLoadCtx const& ctx, std::uint64_t seed) {
             events.notify_one(thread_ctx);
         }
     };
-    auto consumer = [&](::fixy::BgLoadCtx const& thread_ctx) noexcept {
+    auto consumer = [&](auto const& thread_ctx) noexcept {
         for (std::uint32_t round = 1; round <= kRounds; ++round) {
             auto const is_published = [&published, round]() noexcept { return published.load_acquire() >= round; };
             if (cc::wait_for<Policy>(thread_ctx, events, is_published, deadline_after(thread_ctx, kLongDeadlineNanos))
@@ -228,7 +228,7 @@ void expect_no_lost_wake_of_two_waiters(::fixy::BgLoadCtx const& ctx, std::uint6
     EventCount events{};
     core::Atomic<std::uint32_t> published{0};
     core::Atomic<std::uint32_t> late_rounds{0};
-    auto producer = [&published, &events, seed](::fixy::BgLoadCtx const& thread_ctx) noexcept {
+    auto producer = [&published, &events, seed](auto const& thread_ctx) noexcept {
         ::crucible::test::PhiloxStream delays{seed};
         for (std::uint32_t round = 1; round <= kRounds; ++round) {
             for (std::uint64_t turn = delays.below(3000); turn > 0; --turn) {
@@ -238,7 +238,7 @@ void expect_no_lost_wake_of_two_waiters(::fixy::BgLoadCtx const& ctx, std::uint6
             events.notify_all(thread_ctx);
         }
     };
-    auto consumer = [&](::fixy::BgLoadCtx const& thread_ctx) noexcept {
+    auto consumer = [&](auto const& thread_ctx) noexcept {
         for (std::uint32_t round = 1; round <= kRounds; ++round) {
             auto const is_published = [&published, round]() noexcept { return published.load_acquire() >= round; };
             if (cc::wait_for<ParkAtOnce>(thread_ctx, events, is_published,

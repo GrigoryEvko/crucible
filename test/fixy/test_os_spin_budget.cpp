@@ -181,7 +181,7 @@ struct StreamDrain {
 
     // The thread calls the drain one time as an rvalue, and the drain ends
     // its handle at the drop door.
-    [[nodiscard]] Received operator()(::fixy::BgLoadCtx const& thread_ctx) && noexcept {
+    [[nodiscard]] Received operator()(auto const& thread_ctx) && noexcept {
         Received received{};
         eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(thread_ctx);
         auto const sleeper = spin::mint_bounded_sleep<kSleepNanos>(thread_ctx);

@@ -117,7 +117,7 @@ void wait_for(RelaxedWord const& word) noexcept {
 }
 
 // The device /dev/null under devices, which must open.
-[[nodiscard]] NullDevice open_null(BgCtx const& ctx, fs::DirectoryHandle const& devices) {
+[[nodiscard]] NullDevice open_null(auto const& ctx, fs::DirectoryHandle const& devices) {
     return fs::mint_character_device_at<fs::DeviceAccess::read_only>(ctx, devices.ref(), "null")
         .expect("/dev/null opens for a read")
         .consume();
@@ -132,7 +132,7 @@ constexpr std::size_t kOpenTries = 64;
 // lowest free number, so a number that a different part of the process freed
 // below the first number comes first.  It closes the descriptor with the first number
 // through the C library, and gives true when it found and closed it.
-[[nodiscard]] bool open_again_and_close(BgCtx const& ctx, fs::DirectoryHandle const& devices, int first_number,
+[[nodiscard]] bool open_again_and_close(auto const& ctx, fs::DirectoryHandle const& devices, int first_number,
                                         std::size_t tries_left) {
     if (tries_left == 0) return false;
     NullDevice null = open_null(ctx, devices);
@@ -151,7 +151,7 @@ constexpr std::size_t kOpenTries = 64;
     // it after the join, so the result gives the two bodies no edge.
     foundation::core::Atomic<bool> has_read{false};
     foundation::core::Atomic<bool> has_closed{false};
-    auto first = [&](BgCtx const& thread_ctx) noexcept {
+    auto first = [&](auto const& thread_ctx) noexcept {
         int first_number = -1;
         {
             NullDevice const null = open_null(thread_ctx, devices);
@@ -164,7 +164,7 @@ constexpr std::size_t kOpenTries = 64;
         }
         closed.publish_relaxed(static_cast<std::uint64_t>(first_number) + 1U);
     };
-    auto second = [&](BgCtx const& thread_ctx) noexcept {
+    auto second = [&](auto const& thread_ctx) noexcept {
         wait_for(closed);
         int const first_number = static_cast<int>(closed.read_relaxed() - 1U);
         has_closed.store_release(open_again_and_close(thread_ctx, devices, first_number, kOpenTries));

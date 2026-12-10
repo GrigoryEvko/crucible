@@ -541,7 +541,7 @@ inline constexpr bool kIsLanes<Lanes> = true;
 // ring counts its end.
 template <class Ring>
 [[nodiscard]] auto make_producer(Run<Ring>& run, LaneIndex lane, Schedule schedule) noexcept {
-    return [&run, lane, schedule](::fixy::BgLoadCtx const& ctx) noexcept {
+    return [&run, lane, schedule](auto const& ctx) noexcept {
         ::crucible::test::PhiloxStream delays{schedule.seed * 16 + lane.raw()};
         for (std::uint64_t place = 0; place < kLengths.at(lane); ++place) {
             delay(delays, schedule.shape);
@@ -582,7 +582,7 @@ template <class Ring>
 // of fixy/concurrent/LaneRing.h), so it wakes each producer too.
 template <class Ring>
 [[nodiscard]] auto make_consumer(Run<Ring>& run, Schedule schedule) noexcept {
-    return [&run, schedule](::fixy::BgLoadCtx const& ctx) noexcept {
+    return [&run, schedule](auto const& ctx) noexcept {
         ::crucible::test::PhiloxStream delays{schedule.seed * 16 + 15};
         for (;;) {
             Item code = kEmpty;

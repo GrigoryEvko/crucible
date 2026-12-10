@@ -116,7 +116,7 @@ struct Waits {
     c::EventCount room{};
     ::fixy::Atomic<bool> is_stopped{false};
 
-    void stop(::fixy::BgLoadCtx const& ctx) noexcept {
+    void stop(auto const& ctx) noexcept {
         is_stopped.store_release(true);
         items.notify_all(ctx);
         room.notify_all(ctx);
@@ -143,7 +143,7 @@ private:
 // wait ends at the first push that goes in, and then the consumer wakes.  It
 // gives false when the case stopped before the push went in.
 template <class Push>
-[[nodiscard]] bool push_waiting(::fixy::BgLoadCtx const& ctx, Waits& waits, Push&& push) noexcept {
+[[nodiscard]] bool push_waiting(auto const& ctx, Waits& waits, Push&& push) noexcept {
     bool is_pushed = false;
     c::wait_for<WaitPolicy>(ctx, waits.room, [&push, &is_pushed, &waits]() noexcept {
         is_pushed = push();
@@ -159,7 +159,7 @@ template <class Push>
 // also ends when the case stopped, and the caller reads that from the state
 // of its pop.
 template <class Pop>
-void pop_waiting(::fixy::BgLoadCtx const& ctx, Waits& waits, Pop&& pop) noexcept {
+void pop_waiting(auto const& ctx, Waits& waits, Pop&& pop) noexcept {
     c::wait_for<WaitPolicy>(ctx, waits.items, [&pop, &waits]() noexcept { return pop() || waits.should_stop(); });
     waits.room.notify_all(ctx);
 }
@@ -426,7 +426,7 @@ void plain_pop_after_a_deferred_pop() noexcept {
 // end that it read finds each item that the producer pushed.  A consumer that
 // waits for an item that the ring lost thus ends at the end of the producer.
 template <class Pop>
-[[nodiscard]] ::fixy::Option<int> pop_or_end(::fixy::BgLoadCtx const& ctx, Waits& waits,
+[[nodiscard]] ::fixy::Option<int> pop_or_end(auto const& ctx, Waits& waits,
                                              ::fixy::Atomic<bool> const& has_producer_ended, Pop&& pop) noexcept {
     ::fixy::Option<int> item = ::fixy::none;
     pop_waiting(ctx, waits, [&item, &has_producer_ended, &pop]() noexcept {
@@ -453,15 +453,14 @@ template <class Pop>
     for (int turn = 0; turn < kTurns; ++turn) {
         const int first = turn * kPerTurn;
         ::fixy::Atomic<bool> has_producer_ended{false};
-        auto producer = [&ring, &waits, &has_producer_ended, first](::fixy::BgLoadCtx const& bg) noexcept {
+        auto producer = [&ring, &waits, &has_producer_ended, first](auto const& bg) noexcept {
             for (int i = first; i < first + kPerTurn; ++i) {
                 if (!push_waiting(bg, waits, [&ring, i]() noexcept { return ring.try_push(i); })) break;
             }
             has_producer_ended.store_release(true);
             waits.items.notify_all(bg);
         };
-        auto consumer = [&ring, &waits, &next_expected, &has_producer_ended,
-                         first](::fixy::BgLoadCtx const& bg) noexcept {
+        auto consumer = [&ring, &waits, &next_expected, &has_producer_ended, first](auto const& bg) noexcept {
             while (next_expected < first + kPerTurn) {
                 ::fixy::Option<int> item =
                     pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept { return ring.try_pop(); });
@@ -498,14 +497,14 @@ template <class Pop>
     Waits waits{};
     ::fixy::Atomic<bool> has_producer_ended{false};
     int next_expected = 0;
-    auto producer = [&ring, &waits, &has_producer_ended](::fixy::BgLoadCtx const& bg) noexcept {
+    auto producer = [&ring, &waits, &has_producer_ended](auto const& bg) noexcept {
         for (int i = 0; i < kItems; ++i) {
             if (!push_waiting(bg, waits, [&ring, i]() noexcept { return ring.try_push(i); })) break;
         }
         has_producer_ended.store_release(true);
         waits.items.notify_all(bg);
     };
-    auto consumer = [&ring, &waits, &next_expected, &has_producer_ended](::fixy::BgLoadCtx const& bg) noexcept {
+    auto consumer = [&ring, &waits, &next_expected, &has_producer_ended](auto const& bg) noexcept {
         while (next_expected < kItems) {
             ::fixy::Option<int> item = pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept {
                 ::fixy::Option<int> popped = ring.try_pop_deferred<kInterval>();
@@ -645,7 +644,7 @@ struct ProvenOwner final {
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
     ::fixy::Atomic<bool> has_producer_ended{false};
-    auto producer = [&proven, &waits, &has_producer_ended](::fixy::BgLoadCtx const& bg) noexcept {
+    auto producer = [&proven, &waits, &has_producer_ended](auto const& bg) noexcept {
         for (int i = 0; i < kItems; ++i) {
             bool const is_pushed = push_waiting(
                 bg, waits, [&proven, i]() noexcept { return proven.try_push_proven(ProvenOwner::producer(), i); });
@@ -655,7 +654,7 @@ struct ProvenOwner final {
         waits.items.notify_all(bg);
     };
     int next_expected = 0;
-    auto consumer = [&proven, &waits, &next_expected, &has_producer_ended](::fixy::BgLoadCtx const& bg) noexcept {
+    auto consumer = [&proven, &waits, &next_expected, &has_producer_ended](auto const& bg) noexcept {
         while (next_expected < kItems) {
             fixy::Option<int> item = pop_or_end(bg, waits, has_producer_ended, [&proven]() noexcept {
                 return proven.try_pop_proven(ProvenOwner::consumer());

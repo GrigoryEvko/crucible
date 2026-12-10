@@ -97,16 +97,24 @@
 //     other threads of the parent.
 //
 // Context of a body
-//     A body of run_joined takes no argument, or the context of the call as
+//     A body of run_joined takes no argument, or the context of its thread as
 //     its one parameter.  A body that needs a context takes it there and
 //     captures none, so no context of one thread reaches the body through a
-//     capture (foundation/Closure.h).  The context owns Bg or Init, which
-//     names no thread, so each thread of the call can use it.  The door
-//     gives one context to each thread at the same time, so a body takes the
-//     context only when the context is Shareable (foundation/Transfer.h).  A
-//     context that holds the branded source of one thread is not Shareable,
-//     and the door refuses a body that takes it.  The caller waits until each
-//     thread has joined, so the context outlives each body.
+//     capture (foundation/Closure.h).  The thread of a body mints the context
+//     of that body from the context of the call, and gives it to the body
+//     only: body_context_t<Ctx, Site, I>, the row of the context of the call
+//     and the brand child_thread<brand of the caller, Site, I>
+//     (foundation/effects/Ctx.h).  The context of the body exists only on its
+//     thread, and the context of the call never leaves the caller.  Site is
+//     the scope brand of the call, a defaulted last template parameter, so
+//     the bodies of two call sites have two brands, and the result of the
+//     call holds no value of the brand (foundation/core/ScopeMint.h).
+//
+//     A brand is a type, so it tells apart the bodies of two call sites and
+//     the bodies of two indexes of one call.  It does not tell apart two runs
+//     of one call site: the bodies of the same index of a call in a loop have
+//     one brand.  The context of a body proves a thread of that body of that
+//     call site, not one thread.
 //
 // Holders of a body
 //     A door mints no key for a body.  A body that opens frames of an owner
@@ -226,6 +234,7 @@
 //     continuation does not run.
 
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/Brand.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -240,6 +249,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
@@ -341,11 +351,20 @@ struct ThreadOptions {
     ThreadPlacement placement = ThreadPlacement::SharedMask;
 };
 
-// A context that may start threads: one that owns Bg or Init.
+// A context that may start threads: one that owns Bg or Init, over a source
+// from which a door mints the context of each child thread.
 template <typename Ctx>
 concept CtxStartsThreads =
     ::foundation::effects::IsExecCtx<Ctx>
-    && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>;
+    && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>
+    && ::foundation::effects::CtxGivesThreadContexts<Ctx>;
+
+// The context of the body of the index Index of one call of a thread door at
+// the call site Site, from the context Ctx of the call (the context of a
+// body).  It has the row of Ctx and the brand of the thread of that body.
+template <typename Ctx, typename Site, std::size_t Index>
+using body_context_t = ::foundation::effects::child_context_t<
+    Ctx, ::foundation::effects::child_thread<::foundation::effects::brand_of_t<Ctx>, Site, Index>>;
 
 namespace detail {
 
@@ -410,12 +429,11 @@ void join_thread_task(std::uint64_t handle) noexcept;
 // no error.
 void name_calling_thread(ThreadName const& name) noexcept;
 
-// True when a body of run_joined takes the context of the call, and the
-// context is Shareable (the context of a body).  The door calls each body as
-// an rvalue (the bodies by move).
+// True when a body of run_joined takes the context Ctx of its thread (the
+// context of a body).  The door calls each body as an rvalue (the bodies by
+// move).
 template <typename Ctx, typename Body>
-inline constexpr bool takes_context_ =
-    std::is_nothrow_invocable_v<Body, Ctx const&> && ::foundation::transfer::Shareable<Ctx>;
+inline constexpr bool takes_context_ = std::is_nothrow_invocable_v<Body, Ctx const&>;
 
 // The forms of a body of run_joined and run_beside: no argument, or the
 // context (the context of a body).
@@ -466,8 +484,8 @@ concept JoinedValue = ::foundation::transfer::Sendable<Value> && ::foundation::c
 // the slot live in the frame of the door, which waits for each thread (the
 // context of a body, the bodies by move, the results).  The thread writes the
 // slot of the body and the slot of the value, so their addresses are erased
-// addresses.  The thread only reads the context, so its address is a pointer
-// to const.
+// addresses.  The thread reads the context of the call only to mint the
+// context of its body, so its address is a pointer to const.
 struct joined_body_ {
     ::foundation::core::ErasedAddress body{};
     void const* ctx = nullptr;
@@ -556,20 +574,24 @@ private:
 namespace detail {
 
 // Calls the body one time with the context that it takes, and gives its value.
-// The body moves from the frame of the door into the once door call_once of
-// foundation/Linear.h on the thread of the body, which calls it one time and
-// ends it.
-template <typename Ctx, typename Body>
-[[nodiscard]] joined_result_t_<Ctx, Body> call_joined_body_(Body&& body, Ctx const& ctx) noexcept {
-    constexpr JoinedForm form = joined_form_<Ctx, Body>();
+// A body that takes a context gets the context BodyCtx of its thread, which
+// this thread mints from the context of the call, so the context of a body
+// exists only on its thread.  The body moves from the frame of the door into
+// the once door call_once of foundation/Linear.h on the thread of the body,
+// which calls it one time and ends it.
+template <typename Ctx, typename BodyCtx, typename Body>
+[[nodiscard]] joined_result_t_<BodyCtx, Body> call_joined_body_(Body&& body, Ctx const& ctx) noexcept {
+    constexpr JoinedForm form = joined_form_<BodyCtx, Body>();
     if constexpr (form == JoinedForm::context) {
-        if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
-            ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
+        BodyCtx const body_ctx =
+            ::foundation::effects::detail::mint_thread_context_<::foundation::effects::brand_of_t<BodyCtx>>(ctx);
+        if constexpr (std::is_void_v<raw_joined_result_t_<BodyCtx, Body>>) {
+            ::foundation::linear::call_once(static_cast<Body&&>(body), body_ctx);
             return ::foundation::core::Unit{};
         } else {
-            return ::foundation::linear::call_once(static_cast<Body&&>(body), ctx);
+            return ::foundation::linear::call_once(static_cast<Body&&>(body), body_ctx);
         }
-    } else if constexpr (std::is_void_v<raw_joined_result_t_<Ctx, Body>>) {
+    } else if constexpr (std::is_void_v<raw_joined_result_t_<BodyCtx, Body>>) {
         ::foundation::linear::call_once(static_cast<Body&&>(body));
         return ::foundation::core::Unit{};
     } else {
@@ -581,13 +603,13 @@ template <typename Ctx, typename Body>
 // and writes its value.  The slot is empty after the take, so the door reads
 // that the thread took the body (the bodies by move).  A body that moves
 // storage: only this thread empties the slot of the erased frame.
-template <typename Ctx, typename Body>
+template <typename Ctx, typename BodyCtx, typename Body>
 [[= ::foundation::linear::moves_own_storage{}]] void
     run_joined_body_(::foundation::core::ErasedAddress frame) noexcept {
-    using Value = joined_result_t_<Ctx, Body>;
+    using Value = joined_result_t_<BodyCtx, Body>;
     joined_body_ const& joined = ::foundation::core::detail::restore_erased_<joined_body_>(frame);
     ::foundation::core::detail::restore_erased_<::foundation::core::Option<Value>>(joined.value) =
-        ::foundation::core::Option<Value>::some(call_joined_body_<Ctx, Body>(
+        ::foundation::core::Option<Value>::some(call_joined_body_<Ctx, BodyCtx, Body>(
             std::move(::foundation::core::detail::restore_erased_<FrameSlot<Body>>(joined.body)).take(),
             *static_cast<Ctx const*>(joined.ctx)));
 }
@@ -612,44 +634,87 @@ run_in_fork_child(Ctx const& /*init*/, void (*hook)() noexcept) noexcept {
     return detail::run_in_fork_child_(hook);
 }
 
-// A body of run_joined for a call with the context Ctx: an object that is not
-// a reference and not const, that runs as an rvalue with no argument or with
-// the context (the context of a body, the bodies by move), and whose value can
+// A body of a thread whose context is BodyCtx: an object that is not a
+// reference and not const, that runs as an rvalue with no argument or with the
+// context (the context of a body, the bodies by move), and whose value can
 // cross to the caller (the results).
-template <typename Body, typename Ctx>
+template <typename Body, typename BodyCtx>
 concept JoinedBody = !std::is_reference_v<Body> && !std::is_const_v<Body>
-                  && (detail::joined_form_<Ctx, Body>() != detail::JoinedForm::none)
-                  && detail::JoinedValue<detail::joined_result_t_<Ctx, Body>>;
+                  && (detail::joined_form_<BodyCtx, Body>() != detail::JoinedForm::none)
+                  && detail::JoinedValue<detail::joined_result_t_<BodyCtx, Body>>;
 
 // True when a call names a body as an lvalue, which a thread door refuses (the
 // bodies by move).
 template <typename... Bodies>
 concept NamesABodyAsAnLvalue = (std::is_lvalue_reference_v<Bodies> || ...);
 
-// The value of a call of run_joined (the results): Unit when no body gives a
-// value, else a Record of the value of each body, in the order of the bodies.
-template <typename Ctx, typename... Bodies>
-using joined_values_t =
-    std::conditional_t<(std::is_void_v<detail::raw_joined_result_t_<Ctx, Bodies>> && ...), ::foundation::core::Unit,
-                       ::foundation::core::Record<detail::joined_result_t_<Ctx, Bodies>...>>;
+namespace detail {
+
+template <typename Ctx, typename Site, typename Order, typename... Bodies>
+struct joined_values_;
+
+template <typename Ctx, typename Site, std::size_t... Is, typename... Bodies>
+struct joined_values_<Ctx, Site, std::index_sequence<Is...>, Bodies...> {
+    using type =
+        std::conditional_t<(std::is_void_v<raw_joined_result_t_<body_context_t<Ctx, Site, Is>, Bodies>> && ...),
+                           ::foundation::core::Unit,
+                           ::foundation::core::Record<joined_result_t_<body_context_t<Ctx, Site, Is>, Bodies>...>>;
+};
+
+// True when each body of a call is an object that runs with no argument or
+// with the context of the thread of its index.
+template <typename Ctx, typename Site, typename... Bodies, std::size_t... Is>
+consteval bool fits_joined_forms_(std::index_sequence<Is...> /*order*/) noexcept {
+    return ((!std::is_reference_v<Bodies> && !std::is_const_v<Bodies>
+             && joined_form_<body_context_t<Ctx, Site, Is>, Bodies>() != JoinedForm::none)
+            && ...);
+}
+
+// True when the value of each body of a call can cross to the caller.
+template <typename Ctx, typename Site, typename... Bodies, std::size_t... Is>
+consteval bool fits_joined_values_(std::index_sequence<Is...> /*order*/) noexcept {
+    return (JoinedValue<joined_result_t_<body_context_t<Ctx, Site, Is>, Bodies>> && ...);
+}
+
+}  // namespace detail
+
+// True when each body of a call of run_joined with the context Ctx at the
+// call site Site runs with no argument or with the context of the thread of
+// its index (the context of a body, the bodies by move).
+template <typename Ctx, typename Site, typename... Bodies>
+concept JoinedBodyForms = detail::fits_joined_forms_<Ctx, Site, Bodies...>(std::index_sequence_for<Bodies...>{});
+
+// True when each body of such a call is a JoinedBody of the context of its
+// thread: its form fits, and its value crosses to the caller (the results).
+// The two parts are two concepts, so a refusal names the part that fails.
+template <typename Ctx, typename Site, typename... Bodies>
+concept JoinedBodies = JoinedBodyForms<Ctx, Site, Bodies...>
+                    && detail::fits_joined_values_<Ctx, Site, Bodies...>(std::index_sequence_for<Bodies...>{});
+
+// The value of a call of run_joined with the context Ctx at the call site Site
+// (the results): Unit when no body gives a value, else a Record of the value
+// of each body, in the order of the bodies.
+template <typename Ctx, typename Site, typename... Bodies>
+using joined_values_t = typename detail::joined_values_<Ctx, Site, std::index_sequence_for<Bodies...>, Bodies...>::type;
 
 namespace detail {
 
 // Each body is a parameter by value, so each body is an object of this frame,
 // also when the caller moves one object two times.  Each body then moves into
 // a frame slot, and its thread takes it out (the bodies by move).
-template <typename Ctx, std::size_t... Is, typename... Bodies>
-[[nodiscard]] ::foundation::core::Result<joined_values_t<Ctx, Bodies...>, start_error_t<Bodies...>>
+template <typename Ctx, typename Site, std::size_t... Is, typename... Bodies>
+[[nodiscard]] ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>
 run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is...> /*order*/,
             Bodies... bodies) noexcept {
     ::foundation::core::Record<FrameSlot<Bodies>...> owned{FrameSlot<Bodies>{static_cast<Bodies&&>(bodies)}...};
-    ::foundation::core::Record<::foundation::core::Option<joined_result_t_<Ctx, Bodies>>...> slots{};
+    ::foundation::core::Record<::foundation::core::Option<joined_result_t_<body_context_t<Ctx, Site, Is>, Bodies>>...>
+        slots{};
     joined_body_ joined[sizeof...(Bodies)]{
         joined_body_{::foundation::core::mint_erased_address(owned.at(::foundation::core::index<Is>())), &ctx,
                      ::foundation::core::mint_erased_address(slots.at(::foundation::core::index<Is>()))}...};
-    thread_task tasks[sizeof...(Bodies)]{
-        thread_task{::foundation::core::mint_erased_address(joined[Is]), &run_joined_body_<Ctx, Bodies>}...};
-    using Values = joined_values_t<Ctx, Bodies...>;
+    thread_task tasks[sizeof...(Bodies)]{thread_task{::foundation::core::mint_erased_address(joined[Is]),
+                                                     &run_joined_body_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>}...};
+    using Values = joined_values_t<Ctx, Site, Bodies...>;
     using Joined = ::foundation::core::Result<Values, start_error_t<Bodies...>>;
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
         run_thread_tasks(::foundation::core::detail::view_of_array_(tasks), options);
@@ -715,16 +780,19 @@ consteval void check_raw_probe_body_() noexcept {
 // the call ends before the frame does (the bodies by move).  The bodies run at
 // the same time, so two bodies that share state need a synchronization of
 // their own.  The value of the call holds the value of each body (the
-// results).
-template <typename Ctx, typename... Bodies>
+// results).  The body of the index I gets the context body_context_t<Ctx,
+// Site, I> (the context of a body).
+template <typename Ctx, typename... Bodies, ::foundation::brand::IsBrand Site = CRUCIBLE_SCOPE_BRAND>
     requires(!NamesABodyAsAnLvalue<Bodies...>) && CtxStartsThreads<Ctx> && (sizeof...(Bodies) > 0)
-         && (JoinedBody<Bodies, Ctx> && ...)
-[[nodiscard]] ::foundation::core::Result<joined_values_t<Ctx, Bodies...>, start_error_t<Bodies...>>
+         && JoinedBodies<Ctx, Site, Bodies...>
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Site, ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>>
 run_joined(Ctx const& ctx, ThreadOptions const& options, Bodies&&... bodies) noexcept {
     constexpr ::foundation::closure::DoorPolicy policy =
         sizeof...(Bodies) == 1 ? joined_sole_policy : joined_concurrent_policy;
     (detail::check_joined_body_<policy, Bodies>(), ...);
-    return detail::run_joined_(ctx, options, std::index_sequence_for<Bodies...>{}, static_cast<Bodies&&>(bodies)...);
+    return detail::run_joined_<Ctx, Site>(ctx, options, std::index_sequence_for<Bodies...>{},
+                                          static_cast<Bodies&&>(bodies)...);
 }
 
 // A body that the caller names as an lvalue stays an object of the caller, so
@@ -751,14 +819,17 @@ template <typename Continuation>
 concept BesideContinuation = !std::is_const_v<Continuation> && std::is_nothrow_invocable_v<Continuation>
                           && ::foundation::core::RecordElement<detail::beside_result_t_<Continuation>>;
 
-// The value of a call of run_beside (the results): Unit when neither the body
-// nor the continuation gives a value, else a Record of the value of the body
-// and the value of the continuation.
-template <typename Ctx, typename Body, typename Continuation>
-using beside_values_t = std::conditional_t<
-    std::is_void_v<detail::raw_joined_result_t_<Ctx, Body>> && std::is_void_v<std::invoke_result_t<Continuation>>,
-    ::foundation::core::Unit,
-    ::foundation::core::Record<detail::joined_result_t_<Ctx, Body>, detail::beside_result_t_<Continuation>>>;
+// The value of a call of run_beside with the context Ctx at the call site
+// Site (the results): Unit when neither the body nor the continuation gives a
+// value, else a Record of the value of the body and the value of the
+// continuation.
+template <typename Ctx, typename Site, typename Body, typename Continuation>
+using beside_values_t =
+    std::conditional_t<std::is_void_v<detail::raw_joined_result_t_<body_context_t<Ctx, Site, 0>, Body>>
+                           && std::is_void_v<std::invoke_result_t<Continuation>>,
+                       ::foundation::core::Unit,
+                       ::foundation::core::Record<detail::joined_result_t_<body_context_t<Ctx, Site, 0>, Body>,
+                                                  detail::beside_result_t_<Continuation>>>;
 
 // The policy of a body of run_beside (the thread beside the caller).
 inline constexpr ::foundation::closure::DoorPolicy beside_caller_policy{::foundation::closure::Crossing::BesideCaller,
@@ -769,16 +840,18 @@ namespace detail {
 // run_beside with the body and the continuation by value, so each is an
 // object of this frame.  The body then moves into a frame slot, and its thread
 // takes it out (the bodies by move).
-template <typename Ctx, typename Body, typename Continuation>
-[[nodiscard]] ::foundation::core::Result<beside_values_t<Ctx, Body, Continuation>, start_error_t<Body, Continuation>>
+template <typename Ctx, typename Site, typename Body, typename Continuation>
+[[nodiscard]] ::foundation::core::Result<beside_values_t<Ctx, Site, Body, Continuation>,
+                                         start_error_t<Body, Continuation>>
 run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuation continuation) noexcept {
-    using Values = beside_values_t<Ctx, Body, Continuation>;
+    using BodyCtx = body_context_t<Ctx, Site, 0>;
+    using Values = beside_values_t<Ctx, Site, Body, Continuation>;
     using Beside = ::foundation::core::Result<Values, start_error_t<Body, Continuation>>;
     FrameSlot<Body> owned{static_cast<Body&&>(body)};
-    ::foundation::core::Option<joined_result_t_<Ctx, Body>> slot{};
+    ::foundation::core::Option<joined_result_t_<BodyCtx, Body>> slot{};
     joined_body_ joined{::foundation::core::mint_erased_address(owned), &ctx,
                         ::foundation::core::mint_erased_address(slot)};
-    thread_task task{::foundation::core::mint_erased_address(joined), &run_joined_body_<Ctx, Body>};
+    thread_task task{::foundation::core::mint_erased_address(joined), &run_joined_body_<Ctx, BodyCtx, Body>};
     // The start keeps a test and an expect.  The refusal gives the body and
     // the continuation back, and the join takes the handle, each in this
     // frame.  An arm of a match would move the two through its captures.
@@ -822,16 +895,20 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
 // continuation on the calling thread at the same time, and joins the thread
 // when the continuation returns (the thread beside the caller).  A start that
 // fails is the error of the call, and the continuation does not run then
-// (the errors).
-template <typename Ctx, typename Body, typename Continuation>
-    requires(!NamesABodyAsAnLvalue<Body>)
-         && CtxStartsThreads<Ctx> && JoinedBody<Body, Ctx> && BesideContinuation<Continuation>
-[[nodiscard]] ::foundation::core::Result<beside_values_t<Ctx, Body, Continuation>, start_error_t<Body, Continuation>>
+// (the errors).  The body gets the context body_context_t<Ctx, Site, 0> (the
+// context of a body).
+template <typename Ctx, typename Body, typename Continuation, typename... Refused,
+          ::foundation::brand::IsBrand Site = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && (!NamesABodyAsAnLvalue<Body>)
+         && CtxStartsThreads<Ctx> && JoinedBody<Body, body_context_t<Ctx, Site, 0>> && BesideContinuation<Continuation>
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Site, ::foundation::core::Result<beside_values_t<Ctx, Site, Body, Continuation>, start_error_t<Body, Continuation>>>
 run_beside(Ctx const& ctx, ThreadOptions const& options, Body&& body, Continuation continuation) noexcept {
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body, beside_caller_policy, "run_beside");
     static_assert(verdict.is_admitted(), verdict);
-    return detail::run_beside_(ctx, options, static_cast<Body&&>(body), static_cast<Continuation&&>(continuation));
+    return detail::run_beside_<Ctx, Site>(ctx, options, static_cast<Body&&>(body),
+                                          static_cast<Continuation&&>(continuation));
 }
 
 // A body that the caller names as an lvalue stays an object of the caller
@@ -1007,16 +1084,18 @@ template <typename TestCtx>
 concept CtxRunsRawProbes = ::foundation::effects::CtxOwnsCapability<TestCtx, ::foundation::effects::Effect::Test>;
 
 // run_joined for a test that probes raw behavior, with the reason of the
-// probe (the raw probe).  The bodies, the values and the errors are those of
-// run_joined.
-template <typename Ctx, typename TestCtx, typename... Bodies>
+// probe (the raw probe).  The bodies, their contexts, the values and the
+// errors are those of run_joined.
+template <typename Ctx, typename TestCtx, typename... Bodies, ::foundation::brand::IsBrand Site = CRUCIBLE_SCOPE_BRAND>
     requires(!NamesABodyAsAnLvalue<Bodies...>) && CtxStartsThreads<Ctx> && CtxRunsRawProbes<TestCtx>
-         && (sizeof...(Bodies) > 0) && (JoinedBody<Bodies, Ctx> && ...)
-[[nodiscard]] ::foundation::core::Result<joined_values_t<Ctx, Bodies...>, start_error_t<Bodies...>>
+         && (sizeof...(Bodies) > 0) && JoinedBodies<Ctx, Site, Bodies...>
+[[nodiscard]] ::foundation::core::scope_result_t<
+    Site, ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>>
 run_joined_raw_probe(Ctx const& ctx, TestCtx const& /*test*/, RawProbeReason /*reason*/, ThreadOptions const& options,
                      Bodies&&... bodies) noexcept {
     (detail::check_raw_probe_body_<Bodies>(), ...);
-    return detail::run_joined_(ctx, options, std::index_sequence_for<Bodies...>{}, static_cast<Bodies&&>(bodies)...);
+    return detail::run_joined_<Ctx, Site>(ctx, options, std::index_sequence_for<Bodies...>{},
+                                          static_cast<Bodies&&>(bodies)...);
 }
 
 // A body that the caller names as an lvalue stays an object of the caller

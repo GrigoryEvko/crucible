@@ -110,6 +110,9 @@ using ::fixy::thread::ThreadOptions;
 
 using WorkerCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
+// A call site for the value types of the doors.
+struct TestSite {};
+
 // The context of the test, which the checks of the Check family take.
 constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 
@@ -149,20 +152,47 @@ void test_each_body_runs_on_a_thread_of_its_own() {
     CRUCIBLE_FATAL_INVARIANT(!left_on_main.load_acquire() && !right_on_main.load_acquire());
 }
 
-// A body takes the context of the call as its parameter, beside a body that
+// The index of the body in the brand of the context of a body: the third
+// argument of child_thread.
+template <typename Brand>
+struct body_index_;
+
+template <typename ParentBrand, typename Site, std::size_t Index>
+struct body_index_<eff::child_thread<ParentBrand, Site, Index>> {
+    static constexpr std::size_t value = Index;
+};
+
+template <typename BodyCtx>
+consteval std::size_t body_index_of() {
+    return body_index_<eff::brand_of_t<BodyCtx>>::value;
+}
+
+// A body takes the context of its thread as its parameter, beside a body that
 // takes none, so no body captures a context.  Each runs on a thread of its
-// own.
-void test_a_body_takes_the_context_of_the_call() {
+// own.  The context of a body has the row of the call and the brand of the
+// thread of its index: the bodies of the indexes 0 and 2 have two brands.
+void test_a_body_takes_the_context_of_its_thread() {
     WorkerCtx const ctx{eff::testing::bg()};
     Atomic<bool> is_context_body_off_main{false};
     Atomic<bool> is_plain_body_off_main{false};
-    auto with_context = [&is_context_body_off_main](WorkerCtx const& /*thread_ctx*/) noexcept {
+    Atomic<bool> is_last_body_off_main{false};
+    auto with_context = [&is_context_body_off_main](auto const& thread_ctx) noexcept {
+        using BodyCtx = std::remove_cvref_t<decltype(thread_ctx)>;
+        static_assert(std::is_same_v<eff::row_type_of_t<BodyCtx>, WorkerCtx::row_type>);
+        static_assert(!eff::CtxOfThread<BodyCtx, eff::unnamed_thread> && body_index_of<BodyCtx>() == 0);
+        static_assert(!::foundation::transfer::Sendable<BodyCtx> && !::foundation::transfer::Shareable<BodyCtx>);
         is_context_body_off_main.store_release(!is_main_thread);
     };
     auto plain = [&is_plain_body_off_main]() noexcept { is_plain_body_off_main.store_release(!is_main_thread); };
+    auto last = [&is_last_body_off_main](auto const& thread_ctx) noexcept {
+        static_assert(body_index_of<std::remove_cvref_t<decltype(thread_ctx)>>() == 2);
+        is_last_body_off_main.store_release(!is_main_thread);
+    };
     CRUCIBLE_FATAL_INVARIANT(
-        ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(with_context), std::move(plain)).is_ok());
-    CRUCIBLE_FATAL_INVARIANT(is_context_body_off_main.load_acquire() && is_plain_body_off_main.load_acquire());
+        ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(with_context), std::move(plain), std::move(last))
+            .is_ok());
+    CRUCIBLE_FATAL_INVARIANT(is_context_body_off_main.load_acquire() && is_plain_body_off_main.load_acquire()
+                             && is_last_body_off_main.load_acquire());
 }
 
 // Each body gives its value back, in the order of the bodies, and a body that
@@ -173,7 +203,7 @@ void test_each_body_gives_its_value() {
     WorkerCtx const ctx{eff::testing::bg()};
     auto seven = []() noexcept { return std::uint32_t{7}; };
     auto nothing = []() noexcept {};
-    auto is_off_main = [](WorkerCtx const& /*thread_ctx*/) noexcept { return !is_main_thread; };
+    auto is_off_main = [](auto const& /*thread_ctx*/) noexcept { return !is_main_thread; };
     auto [value, unit, was_off_main] =
         ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(seven), std::move(nothing), std::move(is_off_main))
             .expect("the door starts three threads with the default options");
@@ -181,8 +211,9 @@ void test_each_body_gives_its_value() {
     CRUCIBLE_FATAL_INVARIANT(value == 7 && was_off_main);
 
     auto none_give = []() noexcept {};
-    static_assert(std::is_same_v<::fixy::thread::joined_values_t<WorkerCtx, decltype(none_give), decltype(nothing)>,
-                                 ::foundation::core::Unit>);
+    static_assert(
+        std::is_same_v<::fixy::thread::joined_values_t<WorkerCtx, TestSite, decltype(none_give), decltype(nothing)>,
+                       ::foundation::core::Unit>);
     auto gives_an_owner_thread_value = []() noexcept { return OwnerThreadValue{}; };
     auto gives_a_view = []() noexcept { return ::foundation::core::View<int const>{}; };
     static_assert(::fixy::thread::JoinedBody<decltype(seven), WorkerCtx>);
@@ -218,8 +249,9 @@ void test_a_body_runs_beside_the_continuation() {
     Atomic<bool> has_run{false};
     auto marks = [&has_run]() noexcept { has_run.store_release(true); };
     auto also_marks = [&has_run]() noexcept { has_run.store_release(true); };
-    static_assert(std::is_same_v<::fixy::thread::beside_values_t<WorkerCtx, decltype(marks), decltype(also_marks)>,
-                                 ::foundation::core::Unit>);
+    static_assert(
+        std::is_same_v<::fixy::thread::beside_values_t<WorkerCtx, TestSite, decltype(marks), decltype(also_marks)>,
+                       ::foundation::core::Unit>);
     auto const refused = ::fixy::thread::run_beside(ctx, ThreadOptions{.guard_bytes = 0}, std::move(marks), also_marks);
     CRUCIBLE_FATAL_INVARIANT(refused.err().value_or(Errno::eperm) == Errno::einval);
     CRUCIBLE_FATAL_INVARIANT(!has_run.load_acquire());
@@ -523,7 +555,7 @@ void test_a_partial_start_gives_each_body_back() {
 int main() {
     is_main_thread = true;
     test_each_body_runs_on_a_thread_of_its_own();
-    test_a_body_takes_the_context_of_the_call();
+    test_a_body_takes_the_context_of_its_thread();
     test_each_body_gives_its_value();
     test_a_body_runs_beside_the_continuation();
     test_each_index_runs_beside_the_continuation();

@@ -73,7 +73,7 @@ using BoxPush = fixy::Result<fixy::Unit, Refused>;
     return fixy::mint_box<Parcel>(eff::testing::test().alloc, label);
 }
 
-[[nodiscard]] eff::cap::Nondet nondet_of(::fixy::BgLoadCtx const& ctx) noexcept {
+[[nodiscard]] eff::cap::Nondet nondet_of(auto const& ctx) noexcept {
     return eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
 }
 
@@ -194,30 +194,30 @@ void expect_a_consumer_close_gives_the_box_back(::fixy::BgLoadCtx const& ctx) {
         Parked channel{};
         auto [producer_perm, consumer_perm] =
             perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-        cc::with_ends(
-            channel, std::move(producer_perm), std::move(consumer_perm),
-            [&ctx, &channel](auto producer, auto consumer) noexcept {
-                auto fill_then_wait = [handle = std::move(producer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
-                    CRUCIBLE_FATAL_INVARIANT(is_pushed(handle.try_push(bg, make_parcel(0))));
-                    CRUCIBLE_FATAL_INVARIANT(is_pushed(handle.try_push(bg, make_parcel(1))));
-                    ParcelBox kept = box_of_refusal(handle.template push_waiting<ParkAtOnce>(bg, make_parcel(2)),
-                                                    cc::PushRefusal::ConsumerGone);
-                    std::move(handle).close(bg);
-                    return label_of(kept);
-                };
-                auto values =
-                    ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(fill_then_wait),
-                                               [&ctx, &channel, owned = std::move(consumer)]() mutable noexcept {
-                                                   eff::cap::Nondet const nondet = nondet_of(ctx);
-                                                   while (!channel.has_parked_producer(nondet)) {
-                                                       CRUCIBLE_SPIN_PAUSE;
-                                                   }
-                                                   settle();
-                                                   std::move(owned).close(ctx);
-                                               })
-                        .expect("the thread door starts a producer");
-                CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<0>()) == 2);
-            });
+        cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                      [&ctx, &channel](auto producer, auto consumer) noexcept {
+                          auto fill_then_wait = [handle = std::move(producer)](auto const& bg) mutable noexcept {
+                              CRUCIBLE_FATAL_INVARIANT(is_pushed(handle.try_push(bg, make_parcel(0))));
+                              CRUCIBLE_FATAL_INVARIANT(is_pushed(handle.try_push(bg, make_parcel(1))));
+                              ParcelBox kept =
+                                  box_of_refusal(handle.template push_waiting<ParkAtOnce>(bg, make_parcel(2)),
+                                                 cc::PushRefusal::ConsumerGone);
+                              std::move(handle).close(bg);
+                              return label_of(kept);
+                          };
+                          auto values = ::fixy::thread::run_beside(
+                                            ctx, ::fixy::thread::ThreadOptions{}, std::move(fill_then_wait),
+                                            [&ctx, &channel, owned = std::move(consumer)]() mutable noexcept {
+                                                eff::cap::Nondet const nondet = nondet_of(ctx);
+                                                while (!channel.has_parked_producer(nondet)) {
+                                                    CRUCIBLE_SPIN_PAUSE;
+                                                }
+                                                settle();
+                                                std::move(owned).close(ctx);
+                                            })
+                                            .expect("the thread door starts a producer");
+                          CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<0>()) == 2);
+                      });
     }
     CRUCIBLE_FATAL_INVARIANT(live_parcels.load_acquire() == 0);
 }
@@ -233,52 +233,52 @@ void expect_each_box_through_a_full_wire(::fixy::BgLoadCtx const& ctx) {
         Parked channel{};
         auto [producer_perm, consumer_perm] =
             perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-        cc::with_ends(
-            channel, std::move(producer_perm), std::move(consumer_perm),
-            [&ctx, &channel](auto producer, auto consumer) noexcept {
-                auto push_each = [handle = std::move(producer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
-                    for (std::uint64_t label = 0; label < kParcels; ++label) {
-                        CRUCIBLE_FATAL_INVARIANT(
-                            is_pushed(handle.template push_waiting<ParkAtOnce>(bg, make_parcel(label))));
-                    }
-                    std::move(handle).close(bg);
-                };
-                auto values =
-                    ::fixy::thread::run_beside(
-                        ctx, ::fixy::thread::ThreadOptions{}, std::move(push_each),
-                        [&ctx, &channel, owned = std::move(consumer)]() mutable noexcept {
-                            ::crucible::test::PhiloxStream delays{61};
-                            eff::cap::Nondet const nondet = nondet_of(ctx);
-                            std::uint64_t count = 0;
-                            bool is_ordered = true;
-                            for (;;) {
-                                if (count % kParkStride == 0 && count + Parked::channel_capacity < kParcels) {
-                                    while (!channel.has_parked_producer(nondet)) {
-                                        CRUCIBLE_SPIN_PAUSE;
-                                    }
-                                    settle();
-                                }
-                                fixy::Result<ParcelBox, cc::NoItem> received =
-                                    owned.template receive_waiting<ParkAtOnce>(ctx);
-                                if (received.is_err()) break;
-                                is_ordered =
-                                    is_ordered
-                                    && label_of(std::move(received).expect("the test above found a parcel")) == count;
-                                ++count;
-                                delay(delays);
-                            }
-                            std::move(owned).close(ctx);
-                            return is_ordered && count == kParcels;
-                        })
-                        .expect("the thread door starts a producer");
-                CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<1>()));
-            });
+        cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                      [&ctx, &channel](auto producer, auto consumer) noexcept {
+                          auto push_each = [handle = std::move(producer)](auto const& bg) mutable noexcept {
+                              for (std::uint64_t label = 0; label < kParcels; ++label) {
+                                  CRUCIBLE_FATAL_INVARIANT(
+                                      is_pushed(handle.template push_waiting<ParkAtOnce>(bg, make_parcel(label))));
+                              }
+                              std::move(handle).close(bg);
+                          };
+                          auto values =
+                              ::fixy::thread::run_beside(
+                                  ctx, ::fixy::thread::ThreadOptions{}, std::move(push_each),
+                                  [&ctx, &channel, owned = std::move(consumer)]() mutable noexcept {
+                                      ::crucible::test::PhiloxStream delays{61};
+                                      eff::cap::Nondet const nondet = nondet_of(ctx);
+                                      std::uint64_t count = 0;
+                                      bool is_ordered = true;
+                                      for (;;) {
+                                          if (count % kParkStride == 0 && count + Parked::channel_capacity < kParcels) {
+                                              while (!channel.has_parked_producer(nondet)) {
+                                                  CRUCIBLE_SPIN_PAUSE;
+                                              }
+                                              settle();
+                                          }
+                                          fixy::Result<ParcelBox, cc::NoItem> received =
+                                              owned.template receive_waiting<ParkAtOnce>(ctx);
+                                          if (received.is_err()) break;
+                                          is_ordered =
+                                              is_ordered
+                                              && label_of(std::move(received).expect("the test above found a parcel"))
+                                                     == count;
+                                          ++count;
+                                          delay(delays);
+                                      }
+                                      std::move(owned).close(ctx);
+                                      return is_ordered && count == kParcels;
+                                  })
+                                  .expect("the thread door starts a producer");
+                          CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<1>()));
+                      });
     }
     CRUCIBLE_FATAL_INVARIANT(live_parcels.load_acquire() == 0);
 }
 
 // The deadline of one timed wait from this time on.
-[[nodiscard]] ::fixy::futex::Deadline soon(::fixy::BgLoadCtx const& ctx) noexcept {
+[[nodiscard]] ::fixy::futex::Deadline soon(auto const& ctx) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     return ::fixy::futex::Deadline::after(clock, nondet_of(ctx), kTimedStepNanos).expect("the clock reads");
 }
@@ -329,8 +329,7 @@ constexpr std::uint32_t kPushDoors = 3;
 
 // True when the ring took the Box through door.
 template <class Producer>
-[[nodiscard]] bool is_pushed_through(::fixy::BgLoadCtx const& ctx, Producer& producer, PushDoor door,
-                                     ParcelBox parcel) noexcept {
+[[nodiscard]] bool is_pushed_through(auto const& ctx, Producer& producer, PushDoor door, ParcelBox parcel) noexcept {
     if (door == PushDoor::try_push) return is_pushed(producer.try_push(ctx, std::move(parcel)));
     if (door == PushDoor::push_waiting) {
         return is_pushed(producer.template push_waiting<ParkAtOnce>(ctx, std::move(parcel)));
@@ -354,8 +353,7 @@ void expect_the_timed_wait_wakes(::fixy::BgLoadCtx const& ctx) {
             channel, std::move(producer_perm), std::move(consumer_perm),
             [&ctx, &channel](auto producer, auto consumer) noexcept {
                 fixy::Atomic<std::uint32_t> pops{0};
-                auto wait_for_each = [&pops,
-                                      handle = std::move(consumer)](::fixy::BgLoadCtx const& bg) mutable noexcept {
+                auto wait_for_each = [&pops, handle = std::move(consumer)](auto const& bg) mutable noexcept {
                     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(bg);
                     ::fixy::futex::Deadline const far =
                         ::fixy::futex::Deadline::after(clock, nondet_of(bg), kFarNanos).expect("the clock reads");

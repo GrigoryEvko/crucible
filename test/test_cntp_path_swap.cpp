@@ -235,7 +235,7 @@ void test_concurrent_observer_sees_only_valid_states() {
     };
 
     auto plan = make_plan();
-    auto writer = [&swapper, &plan, &writer_done](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto writer = [&swapper, &plan, &writer_done](auto const& ctx) noexcept {
         for (std::uint32_t cycle = 0; cycle < 2000; ++cycle) {
             const std::uint64_t base = static_cast<std::uint64_t>(cycle) * 100;
             CRUCIBLE_TEST_ASSERT(kTest, swapper.begin_swap(ctx, plan, Nanos{base + 1}).is_ok());
@@ -368,7 +368,7 @@ void test_concurrent_complete_receiver_exactly_one_wins() {
     RaceCount next_racer{0};
     ::fixy::Atomic<bool> start{false};
 
-    auto racer = [&swapper, &winners, &losers, &next_racer, &start](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto racer = [&swapper, &winners, &losers, &next_racer, &start](auto const& ctx) noexcept {
         const std::uint32_t idx = next_racer.fetch_add_relaxed(1);
         // The threads are held at this gate so that they enter the
         // exchange having seen the same state.  Without the gate the
@@ -422,7 +422,7 @@ void test_plan_reader_races_the_writer() {
 
     ::fixy::Atomic<bool> writer_done{false};
     RaceCount mixed_reads{0};
-    auto reader = [&swapper, &writer_done, &mixed_reads](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto reader = [&swapper, &writer_done, &mixed_reads](auto const& ctx) noexcept {
         do {
             auto const seen = swapper.plan(ctx);
             for (cntp::PathSwapPlan const& plan : seen) {
@@ -444,7 +444,7 @@ void test_plan_reader_races_the_writer() {
         } while (!writer_done.load_acquire());
     };
 
-    auto writer = [&swapper, &first, &second, &writer_done](::fixy::BgLoadCtx const& ctx) noexcept {
+    auto writer = [&swapper, &first, &second, &writer_done](auto const& ctx) noexcept {
         for (std::uint32_t cycle = 0; cycle < 2000; ++cycle) {
             const std::uint64_t base = static_cast<std::uint64_t>(cycle) * 100;
             const auto& plan = (cycle % 2u == 0u) ? first : second;
@@ -477,13 +477,13 @@ void test_concurrent_begin_swap_keeps_the_winning_plan() {
         auto swapper = cntp::mint_path_swapper<8>(init);
         ::fixy::Atomic<bool> start{false};
         RaceCount winners{0};
-        auto left = [&swapper, &start, &winners, &first](::fixy::BgLoadCtx const& ctx) noexcept {
+        auto left = [&swapper, &start, &winners, &first](auto const& ctx) noexcept {
             wait_for_start(start);
             if (swapper.begin_swap(ctx, first, Nanos{100}).is_ok()) {
                 static_cast<void>(winners.fetch_add_relaxed(1));
             }
         };
-        auto right = [&swapper, &start, &winners, &second](::fixy::BgLoadCtx const& ctx) noexcept {
+        auto right = [&swapper, &start, &winners, &second](auto const& ctx) noexcept {
             wait_for_start(start);
             if (swapper.begin_swap(ctx, second, Nanos{100}).is_ok()) {
                 static_cast<void>(winners.fetch_add_relaxed(1));

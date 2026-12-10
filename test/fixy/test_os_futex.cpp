@@ -136,7 +136,7 @@ using BlockCtx = eff::ExecCtx<
 constexpr std::uint64_t kMillisecond = 1000000U;
 
 // The deadline BOUND_NANOS after now.
-[[nodiscard]] Deadline deadline_after(BlockCtx const& ctx, std::uint64_t bound_nanos) noexcept {
+[[nodiscard]] Deadline deadline_after(auto const& ctx, std::uint64_t bound_nanos) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<ClockSource_v::Monotonic>(ctx);
     return Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx), bound_nanos)
         .expect("the monotonic clock gives a reading");
@@ -186,13 +186,13 @@ void test_a_wake_ends_the_wait() {
     BlockCtx const ctx{eff::testing::bg()};
     FutexWord word{0};
     core::Atomic<bool> is_waiter_done{false};
-    auto waiter = [&](BlockCtx const& thread_ctx) noexcept {
+    auto waiter = [&](auto const& thread_ctx) noexcept {
         while (word.load_acquire() == 0) {
             static_cast<void>(futex::wait(thread_ctx, word, 0).expect("a wait on a word of the process is valid"));
         }
         is_waiter_done.store_release(true);
     };
-    auto waker = [&](BlockCtx const& thread_ctx) noexcept {
+    auto waker = [&](auto const& thread_ctx) noexcept {
         word.store_release(1);
         static_cast<void>(futex::wake_all(thread_ctx, word).expect("a wake is valid"));
     };
@@ -212,13 +212,13 @@ void test_a_signal_reaches_a_waiter() {
     FutexWord word{0};
     core::Atomic<std::uint64_t> waiter_thread{0};
     core::Atomic<bool> was_handler_seen{false};
-    auto waiter = [&](BlockCtx const& thread_ctx) noexcept {
+    auto waiter = [&](auto const& thread_ctx) noexcept {
         waiter_thread.store_release(calling_thread());
         while (word.load_acquire() == 0) {
             static_cast<void>(futex::wait(thread_ctx, word, 0).expect("a wait on a word of the process is valid"));
         }
     };
-    auto signaler = [&](BlockCtx const& thread_ctx) noexcept {
+    auto signaler = [&](auto const& thread_ctx) noexcept {
         std::uint64_t thread = waiter_thread.load_acquire();
         while (thread == 0) {
             CRUCIBLE_SPIN_PAUSE;
@@ -254,7 +254,7 @@ void test_a_signal_interrupts_a_waiter() {
     core::Atomic<std::uint64_t> waiter_thread{0};
     core::Atomic<std::uint64_t> waiter_id{0};
     core::Atomic<bool> was_interrupted{false};
-    auto waiter = [&](BlockCtx const& thread_ctx) noexcept {
+    auto waiter = [&](auto const& thread_ctx) noexcept {
         waiter_id.store_release(calling_thread_id());
         waiter_thread.store_release(calling_thread());
         while (word.load_acquire() == 0) {
@@ -264,7 +264,7 @@ void test_a_signal_interrupts_a_waiter() {
             }
         }
     };
-    auto signaler = [&](BlockCtx const& thread_ctx) noexcept {
+    auto signaler = [&](auto const& thread_ctx) noexcept {
         std::uint64_t thread = waiter_thread.load_acquire();
         while (thread == 0) {
             CRUCIBLE_SPIN_PAUSE;

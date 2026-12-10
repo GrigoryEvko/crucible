@@ -9253,7 +9253,7 @@ fixy_neg_compile_test(neg_thread_run_joined_from_the_foreground
 # A body takes no argument or the context of the call.
 fixy_neg_compile_test(neg_thread_run_joined_body_of_another_parameter
   "no matching function for call to .run_joined"
-  "the expression .\\(JoinedBody<Bodies, Ctx> && \\.\\.\\.\\) \\[with Bodies = \\{main::")
+  "required for the satisfaction of .JoinedBodyForms<Ctx, Site, Bodies \\.\\.\\.>. \\[with Ctx = [^;]*; Site = [^;]*; Bodies = \\{main::")
 # Only a test calls the raw probe, and its reason is a string literal.
 fixy_neg_compile_test(neg_thread_raw_probe_without_the_test_atom
   "no matching function for call to .run_joined_raw_probe"
@@ -9317,7 +9317,7 @@ fixy_neg_compile_test(neg_thread_run_joined_writes_a_field_of_a_shareable_class
   "a write through this reference that is not const races")
 fixy_neg_compile_test(neg_thread_run_joined_body_gives_an_owner_thread_value
   "no matching function for call to .run_joined"
-  "the expression .\\(JoinedBody<Bodies, Ctx> && \\.\\.\\.\\) \\[with Bodies = \\{main::")
+  "the expression .\\(?fits_joined_values_<Ctx, Site, Bodies \\.\\.\\.>\\)?\\(\\{\\}\\) \\[with Ctx = [^;]*; Site = [^;]*; Bodies = \\{main::")
 # No door mints a key.  A frame body of a holder that starts a joined thread,
 # a dispatch or a pipeline whose body reaches the holder, by a reference, a
 # pointer, a Ref or a member of a captured object, meets the gate of the

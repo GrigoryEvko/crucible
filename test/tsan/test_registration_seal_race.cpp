@@ -126,7 +126,7 @@ using LatchWait = ::fixy::concurrent::SpinThenPark<LATCH_SPIN_NANOS>;
 class StartLatch {
 public:
     // Counts the latch down, and waits until it opens.
-    void arrive_and_wait(::fixy::BgLoadCtx const& ctx) noexcept {
+    void arrive_and_wait(auto const& ctx) noexcept {
         if (remaining_.fetch_sub_acq_rel(1) == 1) {
             opened_.notify_all(ctx);
         }
@@ -134,7 +134,7 @@ public:
     }
 
     // Waits until the latch opens, with no count down.
-    void wait(::fixy::BgLoadCtx const& ctx) noexcept {
+    void wait(auto const& ctx) noexcept {
         ::fixy::concurrent::wait_for<LatchWait>(ctx, opened_,
                                                 [this] noexcept { return remaining_.load_acquire() == 0; });
     }
@@ -293,7 +293,7 @@ void with_round(Rounds<Race>& rounds, RoundIndex round, Body&& body) noexcept {
 // only the seal orders the writes before the reads.
 template <typename Race>
 [[nodiscard]] auto reader_of(Rounds<Race>& rounds, ChainIndex chain) noexcept {
-    return [&rounds, chain](::fixy::BgLoadCtx const& ctx) noexcept {
+    return [&rounds, chain](auto const& ctx) noexcept {
         for (RoundIndex const round : ::fixy::IndexRange<ROUND_COUNT>{}) {
             if (!is_round_of(round, chain)) continue;
             // The reader writes only count_seen_by_reader.
@@ -309,7 +309,7 @@ template <typename Race>
 
 template <typename Race>
 [[nodiscard]] auto sealer_of(Rounds<Race>& rounds, ChainIndex chain) noexcept {
-    return [&rounds, chain](::fixy::BgLoadCtx const& ctx) noexcept {
+    return [&rounds, chain](auto const& ctx) noexcept {
         for (RoundIndex const round : ::fixy::IndexRange<ROUND_COUNT>{}) {
             if (!is_round_of(round, chain)) continue;
             // The sealer writes only the seal and count_at_seal.
@@ -326,7 +326,7 @@ template <typename Race>
 template <typename Race>
 [[nodiscard]] auto writer_of(Rounds<Race>& rounds, Views<Race> const& views, ChainIndex chain,
                              WriterIndex writer) noexcept {
-    return [&rounds, &views, chain, writer](::fixy::BgLoadCtx const& ctx) noexcept {
+    return [&rounds, &views, chain, writer](auto const& ctx) noexcept {
         for (RoundIndex const round : ::fixy::IndexRange<ROUND_COUNT>{}) {
             if (!is_round_of(round, chain)) continue;
             // A writer writes only its own mask and the table, and it reads

@@ -42,7 +42,7 @@ template <class Table>
     ::fixy::Atomic<std::uint32_t> inside{0};
     ::fixy::Atomic<std::uint32_t> overlaps{0};
     const auto writer_of = [&table, &inside, &overlaps] noexcept {
-        return [&table, &inside, &overlaps](::fixy::BgLoadCtx const& ctx) noexcept {
+        return [&table, &inside, &overlaps](auto const& ctx) noexcept {
             std::uint32_t taken = 0;
             for (std::uint32_t round = 0; round < kSectionRounds; ++round) {
                 taken += table.try_enter_write_section(ctx).match(

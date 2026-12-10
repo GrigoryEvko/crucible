@@ -94,7 +94,7 @@ enum class Arm : std::uint8_t {
 [[nodiscard]] int reader_takes_the_link(::fixy::BgLoadCtx const& ctx) {
     core::Atomic<Link> slot{Link{}};
     core::Atomic<std::uint64_t> answered{};
-    auto poster = [&slot, &answered](::fixy::BgLoadCtx const& /*thread_ctx*/) noexcept {
+    auto poster = [&slot, &answered](auto const& /*thread_ctx*/) noexcept {
         Request const request{.question = 41};
         auto const wait_for_done = [&request] noexcept {
             while (!request.done.load_acquire()) {
@@ -105,7 +105,7 @@ enum class Arm : std::uint8_t {
             answered.store_release(request.answer.load_acquire());
         }
     };
-    auto reader = [&slot](::fixy::BgLoadCtx const& /*thread_ctx*/) noexcept {
+    auto reader = [&slot](auto const& /*thread_ctx*/) noexcept {
         bool is_served = false;
         while (!is_served) {
             is_served = slot.load_acquire().match(
