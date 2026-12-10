@@ -576,6 +576,11 @@ foundation_neg_compile_test(neg_held_context_level_of_no_layer
   "no matching function for call to .mint_held_context<probe_layer::GateLevel::first>\\(const .anonymous.::BlockCtx&\\)."
   "required for the satisfaction of .IsGateLevel<decltype \\(Level\\)>. \\[with Level = probe_layer::GateLevel::first\\]")
 
+# A held context of one thread keeps its brand: no route gives the bare source.
+foundation_neg_compile_test(neg_held_thread_ctx_loses_its_brand
+  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, [^>]*> >::ExecCtx\\(const foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::testing::MainThread>, \\(foundation::GateLevel\\)1>&\\)."
+  "neg_held_thread_ctx_loses_its_brand.cpp:23:[0-9]+: error")
+
 # A context lends its source only when its row covers the source, and it
 # narrows its row but never widens it.  The second regex of each names the
 # row check and the two rows it compared.

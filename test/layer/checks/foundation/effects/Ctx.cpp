@@ -412,6 +412,56 @@ static_assert(!CtxMayHoldLevel<FgWitness, kLowLevel> && !CtxMayHoldLevel<int, kL
 static_assert(std::is_same_v<decltype(std::declval<HeldLow const&>().in_row<Row<Effect::Bg, Effect::Div>>()),
                              ExecCtx<ctx_cap::Held<Bg, kLowLevel>, Row<Effect::Bg, Effect::Div>>>);
 
+// A thread source: the source of a context of one thread.  The context keeps
+// the rostered source and the row of its parent, and names the brand.
+struct ChildBrand {};
+using MainBg = child_context_t<BgBlockWitness, testing::MainThread>;
+using MainChild = child_context_t<MainBg, ChildBrand>;
+using HeldMain = held_context_t<MainBg, kLowLevel>;
+static_assert(std::is_same_v<MainBg, ExecCtx<ctx_cap::OnThread<Bg, testing::MainThread>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<MainChild, ExecCtx<ctx_cap::OnThread<Bg, ChildBrand>, BgBlockWitness::row_type>>);
+static_assert(std::is_same_v<HeldMain, ExecCtx<ctx_cap::Held<ctx_cap::OnThread<Bg, testing::MainThread>, kLowLevel>,
+                                               BgBlockWitness::row_type>>);
+static_assert(IsThreadSource<ctx_cap::OnThread<Bg, testing::MainThread>> && !IsThreadSource<Bg>
+              && !IsThreadSource<ctx_cap::Held<Bg, kLowLevel>> && !IsContext<ctx_cap::OnThread<Bg, ChildBrand>>);
+static_assert(std::is_same_v<cap_permitted_row_t<ctx_cap::OnThread<Bg, ChildBrand>>, cap_permitted_row_t<Bg>>);
+static_assert(sizeof(MainBg) == 1 && sizeof(HeldMain) == 1);
+
+// The brand of each context: a bare source names no thread, and a held context
+// keeps the brand of its thread source.
+static_assert(std::is_same_v<brand_of_t<BgBlockWitness>, unnamed_thread>);
+static_assert(std::is_same_v<brand_of_t<HeldLow>, unnamed_thread>);
+static_assert(std::is_same_v<brand_of_t<MainBg>, testing::MainThread>);
+static_assert(std::is_same_v<brand_of_t<MainChild>, ChildBrand>);
+static_assert(std::is_same_v<brand_of_t<HeldMain>, testing::MainThread>);
+static_assert(std::is_same_v<brand_of_t<ExecCtx<ctx_cap::BrandedFg<ChildBrand>, Row<>>>, ChildBrand>);
+static_assert(CtxOfThread<MainBg, testing::MainThread> && !CtxOfThread<MainBg, ChildBrand>);
+static_assert(CtxOfThread<decltype(std::declval<MainBg const&>().in_row<Row<Effect::Bg>>()), testing::MainThread>);
+
+// A held context of a thread holds a deeper gate, and it starts a child
+// thread, which holds no gate.
+static_assert(CtxMayHoldLevel<MainBg, kLowLevel> && CtxHoldsBelow<HeldMain, kHighLevel>
+              && !CtxHoldsBelow<HeldMain, kLowLevel>);
+static_assert(CtxGivesThreadContexts<BgBlockWitness> && CtxGivesThreadContexts<MainBg>
+              && CtxGivesThreadContexts<HeldMain>);
+static_assert(!CtxGivesThreadContexts<FgWitness> && !CtxGivesThreadContexts<int>);
+static_assert(std::is_same_v<child_context_t<HeldMain, ChildBrand>, MainChild>);
+
+// The context of one thread goes to no other thread, by value or by a
+// reference to const.  A copy on its own thread is legal, but no bit copy
+// builds one.  The thread source is no rostered source and converts to none,
+// so no route gives the bare source of a context of one thread.
+static_assert(!::foundation::transfer::Sendable<MainBg> && !::foundation::transfer::Shareable<MainBg>
+              && !::foundation::transfer::SendableBeside<MainBg>);
+static_assert(std::is_copy_constructible_v<MainBg> && !std::is_trivially_copyable_v<MainBg>);
+static_assert(!std::is_base_of_v<Bg, ctx_cap::OnThread<Bg, ChildBrand>>
+              && !std::is_convertible_v<ctx_cap::OnThread<Bg, ChildBrand> const&, Bg>);
+static_assert(
+    !std::is_constructible_v<BgBlockWitness, MainBg const&>
+    && !std::is_constructible_v<BgBlockWitness, ctx_cap::OnThread<Bg, ChildBrand> const&>
+    && !std::is_constructible_v<BgBlockWitness, ctx_cap::Held<ctx_cap::OnThread<Bg, ChildBrand>, kLowLevel> const&>);
+static_assert(!std::is_constructible_v<ctx_cap::OnThread<Bg, ChildBrand>, Bg const&>);
+
 }  // namespace detail::ctx_witnesses
 
 }  // namespace foundation::effects

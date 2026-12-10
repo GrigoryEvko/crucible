@@ -154,12 +154,55 @@ concept GateLevelBelow =
     && (gate_layer_rank(^^decltype(Low)) * std::size_t{256} + std::size_t{static_cast<std::uint8_t>(Low)}
         < gate_layer_rank(^^decltype(High)) * std::size_t{256} + std::size_t{static_cast<std::uint8_t>(High)});
 
+// The brand of a thread (the thread source below).  A brand is a type with
+// no value.  Each door that starts a thread gives each body the context of a
+// brand of its own (child_thread), and a test driver thread has the brand
+// testing::MainThread.
+//
+// A context of a bare rostered source names no thread, and its brand reads
+// as unnamed_thread.
+struct unnamed_thread final {};
+
+// The brand of the thread of the body Index of the door call Site, started
+// by a thread of the brand ParentBrand.  Site is the fresh brand of the call
+// (foundation/Brand.h), so the bodies of two call sites have two brands.  The
+// bodies of one call site in a loop, such as the workers of one spawn, share
+// one brand: the brand proves a thread of that call site, not one thread.
+template <class ParentBrand, class Site, std::size_t Index>
+struct child_thread final {};
+
+namespace ctx_cap {
+
+// Declared here so that the concept of a thread source and the held source can
+// name it.  The definition is below.
+template <class Source, class Brand>
+    requires IsContext<Source>
+class OnThread;
+
+}  // namespace ctx_cap
+
+// A thread source is recognized by reflection on its template, in a function
+// at namespace scope that is not a template, so no translation unit can
+// specialize the test.
+[[nodiscard]] consteval bool is_thread_source(std::meta::info type) {
+    const std::meta::info dealiased = std::meta::dealias(type);
+    return std::meta::has_template_arguments(dealiased) && std::meta::template_of(dealiased) == ^^ctx_cap::OnThread;
+}
+
+template <class T>
+concept IsThreadSource = is_thread_source(^^T);
+
+// A source that a held source can hold: a rostered context, or a thread
+// source over one.
+template <class T>
+concept IsHoldableSource = IsContext<T> || IsThreadSource<T>;
+
 namespace ctx_cap {
 
 // Declared here so that the value atoms of a held source can name the one
 // source that builds them.  The definition is below.
 template <class Source, auto Level>
-    requires IsContext<Source> && IsGateLevel<decltype(Level)>
+    requires IsHoldableSource<Source> && IsGateLevel<decltype(Level)>
 class Held;
 
 // The value atoms of a held source: a copy of each field of the source
@@ -178,8 +221,12 @@ private:
               static_cast<::foundation::effects::detail::AtomField<Holds> const&>(fields))... {}
 
     template <class Source, auto Level>
-        requires IsContext<Source> && IsGateLevel<decltype(Level)>
+        requires IsHoldableSource<Source> && IsGateLevel<decltype(Level)>
     friend class Held;
+
+    template <class Source, class Brand>
+        requires IsContext<Source>
+    friend class OnThread;
 };
 
 // The tag of the constructors that build a held source in place: the one of
@@ -323,15 +370,17 @@ private:
 // reads the context as it reads a context of Source.
 //
 // A gate asks Block or Div, so only a context of a rostered source takes one,
-// and a held source holds a rostered one.  The source has no copy and no
-// move, and it goes to no other thread (foundation/Transfer.h): a copy that
-// outlives the body of its gate, or a copy on another thread, would name a
-// level that no thread holds.  Only a context builds one, from the fields of
-// the source of the context that takes the gate (mint_held_context below).
-// The destructor is user-provided, so the type is not trivially copyable and
-// std::bit_cast refuses it.
+// and a held source holds a rostered one or a thread source over one.  A held
+// source over a thread source keeps that thread source as its source_type, so
+// the brand of the thread stays in the type of the held context.  The source
+// has no copy and no move, and it goes to no other thread
+// (foundation/Transfer.h): a copy that outlives the body of its gate, or a
+// copy on another thread, would name a level that no thread holds.  Only a
+// context builds one, from the fields of the source of the context that takes
+// the gate (mint_held_context below).  The destructor is user-provided, so the
+// type is not trivially copyable and std::bit_cast refuses it.
 template <class Source, auto Level>
-    requires IsContext<Source> && IsGateLevel<decltype(Level)>
+    requires IsHoldableSource<Source> && IsGateLevel<decltype(Level)>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
      [[= ::foundation::transfer::not_shareable{}]] Held
     : public HeldAtoms<typename Source::template permitted_as<Row>> {
@@ -355,6 +404,53 @@ private:
     // the same type.
     template <class Fields>
     constexpr Held(HeldBuild /*tag*/, Fields const& fields) noexcept
+        : HeldAtoms<typename Source::template permitted_as<Row>>(fields) {}
+
+    template <class, class>
+    friend class ::foundation::effects::ExecCtx;
+};
+
+// The source of a context of one thread: the rostered source Source (Bg, Init
+// or Test), and the brand Brand of the thread that may use the context.  The
+// source permits the row of Source and holds its value atoms, as a held source
+// does, so each door that reads a row or copies an atom reads the context as
+// it reads a context of Source.
+//
+// The source belongs to the thread of its brand, so it goes to no other thread
+// and gives a reference to no other thread (foundation/Transfer.h).  Each door
+// that starts a thread refuses it, and gives each body a context of a brand of
+// its own, minted for the thread of the body (detail::mint_thread_context_
+// below).  A copy on the thread of the brand is legal, so a call can take the
+// context by value.  The copy assignment is user-provided, so the type is not
+// trivially copyable and std::bit_cast refuses it.
+//
+// No door gives the rostered source out of a thread source, and the thread
+// source is no base of it.  So no conversion, no member and no build strips
+// the brand: each context that a thread source builds, a narrowed one, a held
+// one or the context of a child thread, names a brand.
+template <class Source, class Brand>
+    requires IsContext<Source>
+class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
+     [[= ::foundation::transfer::not_shareable{}]] OnThread
+    : public HeldAtoms<typename Source::template permitted_as<Row>> {
+public:
+    using source_type = Source;
+    using brand_type = Brand;
+
+    template <template <Effect...> class R>
+    using permitted_as = typename Source::template permitted_as<R>;
+
+    constexpr OnThread(const OnThread&) noexcept = default;
+    constexpr OnThread(OnThread&&) noexcept = default;
+    constexpr OnThread& operator=(const OnThread&) noexcept { return *this; }
+    constexpr OnThread& operator=(OnThread&&) noexcept { return *this; }
+    constexpr ~OnThread() noexcept = default;
+
+private:
+    // The tag keeps the copy constructor out of a build from the fields of a
+    // source.
+    template <class Fields>
+    constexpr OnThread(HeldBuild /*tag*/, Fields const& fields) noexcept
         : HeldAtoms<typename Source::template permitted_as<Row>>(fields) {}
 
     template <class, class>
@@ -403,8 +499,8 @@ template <class T>
 concept IsHeldSource = is_held_source(^^T);
 
 template <class T>
-concept IsCapType =
-    std::same_as<T, ctx_cap::Fg> || IsBrandedForeground<T> || IsKernelSource<T> || IsHeldSource<T> || IsContext<T>;
+concept IsCapType = std::same_as<T, ctx_cap::Fg> || IsBrandedForeground<T> || IsKernelSource<T> || IsHeldSource<T>
+                 || IsThreadSource<T> || IsContext<T>;
 
 // The one door of a kernel context, declared here so that the context can
 // name it as a friend.  The definition is below.
@@ -591,7 +687,74 @@ concept CtxHoldsBelow = IsExecCtx<Ctx> && IsGateLevel<decltype(Level)>
 // source or of a held source, which holds no gate or only gates below Level.
 template <class Ctx, auto Level>
 concept CtxMayHoldLevel =
-    IsExecCtx<Ctx> && (IsContext<cap_type_of_t<Ctx>> || IsHeldSource<cap_type_of_t<Ctx>>) && CtxHoldsBelow<Ctx, Level>;
+    IsExecCtx<Ctx>
+    && (IsContext<cap_type_of_t<Ctx>> || IsThreadSource<cap_type_of_t<Ctx>> || IsHeldSource<cap_type_of_t<Ctx>>)
+    && CtxHoldsBelow<Ctx, Level>;
+
+// The brand of the thread of a source: the brand of a thread source, a
+// branded source or a kernel source, the brand of the source that a held
+// source holds, and unnamed_thread for a bare source.  The function is no
+// template, so no unit can specialize its answer.
+[[nodiscard]] consteval std::meta::info thread_brand_of(std::meta::info cap) {
+    std::meta::info const bare = std::meta::dealias(cap);
+    if (is_held_source(bare)) {
+        return thread_brand_of(
+            ::foundation::reflect::member_named_in(bare, std::meta::access_context::current(), "source_type"));
+    }
+    if (is_thread_source(bare) || is_branded_foreground(bare) || is_kernel_source(bare)) {
+        return std::meta::dealias(
+            ::foundation::reflect::member_named_in(bare, std::meta::access_context::current(), "brand_type"));
+    }
+    return ^^unnamed_thread;
+}
+
+// The rostered source under a source: the source that a held source and a
+// thread source hold, at each depth, and a rostered source itself.  Each other
+// source gives itself.
+[[nodiscard]] consteval std::meta::info thread_base_source_of(std::meta::info cap) {
+    std::meta::info const bare = std::meta::dealias(cap);
+    if (!is_held_source(bare) && !is_thread_source(bare)) return bare;
+    return thread_base_source_of(
+        ::foundation::reflect::member_named_in(bare, std::meta::access_context::current(), "source_type"));
+}
+
+// The brand of the thread of a context.
+template <IsExecCtx Ctx>
+using brand_of_t = typename[:thread_brand_of(^^cap_type_of_t<std::remove_cvref_t<Ctx>>):];
+
+// A context of the thread of the brand Brand.
+template <class Ctx, class Brand>
+concept CtxOfThread = IsExecCtx<Ctx> && std::same_as<brand_of_t<Ctx>, Brand>;
+
+// A context from which a door that starts a thread mints the context of a
+// child thread: its source is a rostered source (Bg, Init or Test), a thread
+// source over one, or a held source over one of the two.
+template <class Ctx>
+concept CtxGivesThreadContexts =
+    IsExecCtx<Ctx> && IsContext<typename[:thread_base_source_of(^^cap_type_of_t<std::remove_cvref_t<Ctx>>):]>;
+
+// The context of a child thread of the brand ChildBrand, from the context Ctx
+// of the thread that starts it: a thread source over the rostered source of
+// Ctx, and the row of Ctx.  A child thread holds no gate, so the level of a
+// held source does not go to the child.
+template <CtxGivesThreadContexts Ctx, class ChildBrand>
+using child_context_t =
+    ExecCtx<ctx_cap::OnThread<typename[:thread_base_source_of(^^cap_type_of_t<std::remove_cvref_t<Ctx>>):], ChildBrand>,
+            row_type_of_t<std::remove_cvref_t<Ctx>>>;
+
+namespace detail {
+
+// The context of a child thread of the brand ChildBrand, from the context of
+// the thread that starts it.  A door that starts a thread calls it, one time
+// for each body, and gives the context to that body only.  The context keeps
+// the row of the parent, so a child holds no atom that its parent does not
+// hold.  The door is in a detail namespace, so the rule owners refuses each
+// use outside the base: no code of the product gives a context a brand.  The
+// definition is below the class.
+template <class ChildBrand, CtxGivesThreadContexts Ctx>
+[[nodiscard]] constexpr auto mint_thread_context_(Ctx const& parent) noexcept -> child_context_t<Ctx, ChildBrand>;
+
+}  // namespace detail
 
 // The context that holds a gate of the level Level, from the context that
 // takes it.  A gate door calls it, and gives the held context to its body.  A
@@ -642,13 +805,17 @@ public:
 
 private:
     // A held source has no copy, so the context builds it in place from the
-    // fields of the source of the context that took the gate.  This
-    // constructor is private, so only mint_held_context and in_row build a
-    // held context.
+    // fields of the source of the context that took the gate.  A thread
+    // source is built in place from the fields of the source of the parent.
+    // This constructor is private, so only mint_held_context, in_row and
+    // detail::mint_thread_context_ build a held context or a thread context.
     template <class Fields>
     constexpr ExecCtx(ctx_cap::HeldBuild tag, Fields const& fields) noexcept
-        requires IsHeldSource<Cap>
+        requires IsHeldSource<Cap> || IsThreadSource<Cap>
         : cap_{tag, fields} {}
+
+    template <class ChildBrand, CtxGivesThreadContexts Ctx>
+    friend constexpr auto detail::mint_thread_context_(Ctx const& parent) noexcept -> child_context_t<Ctx, ChildBrand>;
 
     // in_row of one context builds a context of another row.
     template <class, class>
@@ -757,6 +924,15 @@ template <auto Level, class Ctx>
     requires CtxMayHoldLevel<Ctx, Level>
 [[nodiscard]] constexpr auto mint_held_context(Ctx const& ctx) noexcept -> held_context_t<Ctx, Level> {
     return held_context_t<Ctx, Level>{ctx_cap::HeldBuild{}, ctx.cap_};
+}
+
+// The thread source copies the value atoms of the source of the parent, so the
+// child context lends each atom that the parent lends.  The copy of an atom is
+// an empty body, so the mint costs no instruction in each build.
+template <class ChildBrand, CtxGivesThreadContexts Ctx>
+[[nodiscard]] constexpr auto detail::mint_thread_context_(Ctx const& parent) noexcept
+    -> child_context_t<Ctx, ChildBrand> {
+    return child_context_t<Ctx, ChildBrand>{ctx_cap::HeldBuild{}, parent.cap_};
 }
 
 namespace detail::producer_claim {
@@ -1293,6 +1469,16 @@ template <class Brand = void>
     } else {
         return ForegroundWitness::branded_fg<Brand>();
     }
+}
+
+// The brand of the thread that drives a test.
+struct MainThread final {};
+
+// The context ctx on the thread that drives the test: the same source and row,
+// with the brand MainThread.
+template <CtxGivesThreadContexts Ctx>
+[[nodiscard]] constexpr auto on_main_thread(Ctx const& ctx) noexcept -> child_context_t<Ctx, MainThread> {
+    return detail::mint_thread_context_<MainThread>(ctx);
 }
 
 }  // namespace testing

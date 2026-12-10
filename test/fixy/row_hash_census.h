@@ -1711,6 +1711,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^fe::is_cap_type, kMetafunction},
     {^^fe::cap_permitted_row, kMetafunction},
     {^^fe::cap_mint_key, kPasskey},
+    {^^fe::unnamed_thread,
+     "the brand of a context of a bare source: a thread source names it, it holds no value, and it is never a value"},
+    {^^fe::child_thread,
+     "the brand of the thread of one body of a thread door: a thread source names it, it holds no value, and it is "
+     "never a value"},
     {^^::fixy::observe::TimingSink,
      "a store of counts of the counter of the core: a body writes it with no context, so it carries no row, and a "
      "read of it takes the tag of Nondet"},

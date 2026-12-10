@@ -146,6 +146,27 @@ inline constexpr ::foundation::GateLevel kInnerLevel{2};
     return sizeof(outer) == 1 && sizeof(inner) == 1 && sizeof(narrowed) == 1;
 }
 
+// A context of the test driver thread, and a thread context from a held one.
+// Each context that a thread context builds, a narrowed one, a held one and a
+// thread one, names a brand, and each lends the value atoms of the parent.
+[[nodiscard]] bool keeps_the_thread_brand() {
+    fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const
+        load{fe::testing::bg()};
+    auto const main_load = fe::testing::on_main_thread(load);
+    static_assert(fe::CtxOfThread<decltype(main_load), fe::testing::MainThread>);
+    auto const copied = main_load;
+    auto const narrowed = copied.in_row<Row<Effect::Bg, Effect::Alloc>>();
+    static_assert(fe::CtxOfThread<decltype(narrowed), fe::testing::MainThread>);
+    auto const held = fe::mint_held_context<kOuterLevel>(main_load);
+    static_assert(fe::CtxOfThread<decltype(held), fe::testing::MainThread>);
+    auto const child = fe::testing::on_main_thread(held);
+    static_assert(std::is_same_v<decltype(child), decltype(main_load)>, "a thread context holds no gate");
+    [[maybe_unused]] fe::cap::Block const block = fe::extract_bare_from_ctx<Effect::Block>(held);
+    [[maybe_unused]] fe::cap::Alloc const alloc = fe::extract_bare_from_ctx<Effect::Alloc>(narrowed);
+    [[maybe_unused]] fe::cap::IO const io = child.cap().io;
+    return sizeof(main_load) == 1 && sizeof(narrowed) == 1 && sizeof(held) == 1 && sizeof(child) == 1;
+}
+
 }  // namespace
 
 int main() {
@@ -164,5 +185,6 @@ int main() {
     fe::Bg const& held = load.cap();
     [[maybe_unused]] fe::cap::Block block = held.block;
     if (!holds_levels_in_order()) return 4;
+    if (!keeps_the_thread_brand()) return 5;
     return 0;
 }

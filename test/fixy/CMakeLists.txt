@@ -7469,6 +7469,10 @@ fixy_neg_compile_test(neg_os_thread_named_start_as_array
 
 # The name mint asks for an init context.  One fixture for a background
 # context, and one for a value that is not a context.
+# The context of one thread gives no bare source to a body of a thread door.
+fixy_neg_compile_test(neg_thread_ctx_unwrapped_to_a_thread
+  "invalid .static_cast. from type .const foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::testing::MainThread>. to type .const foundation::effects::Bg&."
+  "neg_thread_ctx_unwrapped_to_a_thread.cpp:19:[0-9]+: error")
 fixy_neg_compile_test(neg_os_thread_name_bg_ctx
   "no matching function for call to .mint_thread_name<\"crux-bg\">\\(const \\{anonymous\\}::BgDrainCtx&\\)."
   "required for the satisfaction of .CtxIsInitPhase<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")

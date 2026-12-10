@@ -182,6 +182,8 @@ inline constexpr std::meta::info template_witnesses[] = {
     ^^fe::ctx_cap::KernelSource<Region, ::foundation::core::kFpModeIeee>,
     ^^fe::ExecCtx<fe::ctx_cap::Held<fe::Bg, ::foundation::GateLevel{1}>, fe::Row<fe::Effect::Bg>>,
     ^^fe::ctx_cap::Held<fe::Bg, ::foundation::GateLevel{1}>,
+    ^^fe::ExecCtx<fe::ctx_cap::OnThread<fe::Bg, Region>, fe::Row<fe::Effect::Bg>>,
+    ^^fe::ctx_cap::OnThread<fe::Bg, Region>,
     ^^fe::ctx_cap::HeldAtoms<fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO, fe::Effect::Block,
                                      fe::Effect::Nondet, fe::Effect::Div>>,
     ^^fe::KernelCall<Region, ::foundation::core::kFpModeIeee>,
@@ -200,6 +202,7 @@ inline constexpr std::meta::info template_witnesses[] = {
 // with a public constructor.
 inline constexpr std::meta::info open_templates[] = {
     ^^fe::cap_permitted_row,
+    ^^fe::child_thread,
     ^^fe::Computation,
     ^^fe::detail::AtomField,
     ^^fe::detail::conveys_authority,
