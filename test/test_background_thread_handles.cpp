@@ -55,8 +55,9 @@ constexpr ::fixy::TextView kOwnStage{"fatal invariant failed: !holds_stage_on_th
     return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
 }
 
-[[nodiscard]] ::fixy::BgLoadCtx background() noexcept {
-    return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
+[[nodiscard]] ::crucible::PipelineCtx background() noexcept {
+    return ::foundation::effects::testing::on_thread<::crucible::PipelineThread>(
+        ::fixy::BgLoadCtx{::foundation::effects::testing::bg()});
 }
 
 // Opens the frame of a thread on the rig with the test of the thread and its
@@ -171,7 +172,7 @@ void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopp
             }
         });
     };
-    ::fixy::BgLoadCtx const bg = background();
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     CRUCIBLE_TEST_ASSERT(
         kTest,
         ::fixy::thread::run_beside(bg, ::fixy::thread::ThreadOptions{}, std::move(flush), std::move(hold)).is_ok());
@@ -182,7 +183,7 @@ void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopp
 struct FlushingCallback final {
     ::fixy::Option<::fixy::Ref<BackgroundThread const>> thread{};
 
-    void on_region_ready(::foundation::effects::Bg const& /*bg*/, BackgroundThread::PublishStage const& /*stage*/,
+    void on_region_ready(::crucible::MakeRegionCtx const& /*ctx*/, BackgroundThread::PublishStage const& /*stage*/,
                          BackgroundThread::PublishedRegion const& /*published*/) noexcept {
         for (::fixy::Ref<BackgroundThread const> const shared : thread)
             static_cast<void>(shared->flush(kTest));

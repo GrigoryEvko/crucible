@@ -181,7 +181,7 @@ void Vigil::refuse_call_outside_replay_() noexcept {
     ::fixy::fatal("a Vigil registers an external slot only while its context replays a region");
 }
 
-void Vigil::on_region_ready(::foundation::effects::Bg const& bg, BackgroundThread::PublishStage const& stage,
+void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishStage const& stage,
                             BackgroundThread::PublishedRegion const& published) noexcept {
     RegionNode const& region = *published.region;
     // bump returns the previous value, which is the index this call
@@ -210,16 +210,22 @@ void Vigil::on_region_ready(::foundation::effects::Bg const& bg, BackgroundThrea
     // the record, so the foreground can compare the reset point.
     pending_region_.store_release(PendingRegion::some(::fixy::erase_brand(::fixy::to(published))));
 
-    // The observation is presented with a background observe context
-    // because this runs on the region-publishing thread, not the
-    // foreground, and a watchdog reads a clock.  The frame door writes the
-    // watchdog in place and writes no byte of wd_, which the foreground can
-    // read.  The body captures the four atomic cells that it writes, and not
-    // the Vigil, so it writes no borrow of its frame into the Vigil.
+    // The observation is presented with the context of the publish stage,
+    // narrowed to the row of a background observe context, because this runs
+    // on the region-publishing thread, not the foreground, and a watchdog
+    // reads a clock.  The narrowed context keeps the brand of the publish
+    // stage.  The frame door writes the watchdog in place and writes no byte
+    // of wd_, which the foreground can read.  The body captures the four
+    // atomic cells that it writes, and not the Vigil, so it writes no borrow
+    // of its frame into the Vigil.
+    auto const observe_ctx = ctx.in_row<::fixy::BgObserveCtx::row_type>();
+    static_assert(
+        ::foundation::effects::CtxOfThread<decltype(observe_ctx), ::foundation::effects::brand_of_t<MakeRegionCtx>>,
+        "the observe context keeps the brand of the publish stage");
     wd_.with_mut(
-        [&bg, &last_verdict = wd_last_verdict_, &healthy_count = wd_healthy_count_,
+        [&observe_ctx, &last_verdict = wd_last_verdict_, &healthy_count = wd_healthy_count_,
          &downgrade_count = wd_downgrade_count_, &insufficient_count = wd_insufficient_count_](auto watchdog) noexcept {
-            const auto v = (*watchdog)->observe(::fixy::BgObserveCtx{bg});
+            const auto v = (*watchdog)->observe(observe_ctx);
             last_verdict.store_release(v);
             switch (v) {
                 case ::crucible::warden::WatchdogVerdict::Healthy:

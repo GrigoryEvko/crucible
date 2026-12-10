@@ -1187,7 +1187,7 @@ private:
     // Commits and activates a transaction for the region, publishes the
     // region to the foreground, and observes the watchdog when it is
     // loaded.  The body is in src/Vigil.cpp.
-    [[gnu::cold]] void on_region_ready(::foundation::effects::Bg const& bg, BackgroundThread::PublishStage const& stage,
+    [[gnu::cold]] void on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishStage const& stage,
                                        BackgroundThread::PublishedRegion const& published) noexcept;
 
     // Gives the regions that this Vigil holds to a sweep of the region store,

@@ -125,9 +125,9 @@ struct ProbeScope final {};
 // its type is taken.
 void test_t03_api_surface_pinned() {
     using Stopped = BackgroundThread::Stopped<ProbeScope>;
-    using ReturnT = decltype(std::declval<Stopped&>().run_in_row(std::declval<::fixy::BgLoadCtx const&>()));
+    using ReturnT = decltype(std::declval<Stopped&>().run_in_row(std::declval<::crucible::PipelineCtx const&>()));
     static_assert(std::is_same_v<ReturnT, void>, "run_in_row(ctx) returns void.");
-    static_assert(noexcept(std::declval<Stopped&>().run_in_row(std::declval<::fixy::BgLoadCtx const&>())),
+    static_assert(noexcept(std::declval<Stopped&>().run_in_row(std::declval<::crucible::PipelineCtx const&>())),
                   "run_in_row(ctx) is noexcept, because a thread body runs it.");
 
     ::fixy::check::pass(kTest, "  T03 api_surface_pinned:                    PASSED\n");

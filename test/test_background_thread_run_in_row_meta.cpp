@@ -197,12 +197,12 @@ auto with_idle_thread(crucible::test::RigLog& metalog, crucible::PipelineLimits 
     return with_idle_thread(
         metalog, crucible::PipelineLimits{},
         [&work](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
-            const auto bg = ::foundation::effects::testing::bg();
             BuiltRegion::Parts region = work.build_region(stopped, log.view());
             PublishedBytes bytes{.built = ::fixy::Quantity<::fixy::unit::Byte, size_t>{region.parcel.retained_bytes()}};
             stopped.run_on_publish_stage([&](BackgroundThread::PublishStageView& owner,
                                              BackgroundThread::PublishStage const& stage) noexcept {
-                owner.publish_region(bg, stage, std::move(region), StreamPoint{});
+                owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region),
+                                     StreamPoint{});
                 CRUCIBLE_TEST_ASSERT(kTest, owner.region_count(stage) == 1u && "the store holds the published region");
                 bytes.stored = owner.region_bytes(stage);
             });
@@ -586,7 +586,6 @@ template <class Stopped>
 static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
-    const auto bg = ::foundation::effects::testing::bg();
 
     Work first;
     (void)first.push_op_with_meta(log, 0);
@@ -627,7 +626,8 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     BuiltRegion::Parts first_region = std::move(first_built).expect("the first epoch built the region");
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(bg, stage, std::move(first_region), StreamPoint{});
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(first_region),
+                                 StreamPoint{});
         });
     CRUCIBLE_TEST_ASSERT(kTest, log.total_released() == MetaIndex{0} && "the publish of a region moved the tail");
     const auto release_to = [&stopped](MetaIndex meta_floor) {
@@ -737,7 +737,6 @@ template <class Stopped>
 static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
-    const auto bg = ::foundation::effects::testing::bg();
 
     constexpr uint32_t OPS = 4;
     Work work;
@@ -784,7 +783,8 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
     // link that it gives names a region that the store keeps.
     const crucible::ConstRegionLink published = stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(bg, stage, std::move(parts), StreamPoint{});
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(parts),
+                                 StreamPoint{});
             owner.release_meta_log(stage, MetaIndex{OPS});
             return owner.keep_active_region(stage);
         });
@@ -815,7 +815,6 @@ template <class Stopped>
 static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
     using namespace meta_rig;
     const auto test = ::foundation::effects::testing::test();
-    const auto bg = ::foundation::effects::testing::bg();
 
     constexpr uint32_t OPS = 4;
     Work work;
@@ -849,7 +848,8 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
 
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(bg, stage, std::move(parts), StreamPoint{});
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(parts),
+                                 StreamPoint{});
             owner.release_meta_log(stage, MetaIndex{run_end});
         });
     CRUCIBLE_TEST_ASSERT(kTest, metalog.total_released() == MetaIndex{run_end}
@@ -1031,7 +1031,6 @@ template <class Stopped>
 static void check_store_releases_what_left_the_queue(crucible::test::RigLog& metalog, BackgroundThread const& bt,
                                                      Stopped& stopped) noexcept {
     using namespace meta_rig;
-    const auto bg = ::foundation::effects::testing::bg();
     const uint32_t capacity = bt.uncompiled_regions().capacity();
     constexpr uint32_t PUBLISHES = 20;
     ::fixy::FixedArray<crucible::ContentHash, PUBLISHES> hashes{};
@@ -1045,7 +1044,8 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
         hashes.set(publish, region.content_hash);
         const auto publish_and_check = [&](BackgroundThread::PublishStageView& owner,
                                            BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(bg, stage, std::move(region), StreamPoint{});
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region),
+                                 StreamPoint{});
             const uint32_t published = static_cast<uint32_t>(publish.raw()) + 1u;
             const uint32_t queued = ::fixy::min(published, capacity);
             if (publish.raw() == 0 && capacity != 0) first_key = ::fixy::some(owner.uncompiled_regions().at(stage, 0));

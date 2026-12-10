@@ -63,7 +63,7 @@ void wait_processed(crucible::BackgroundThread const& bt, crucible::test::TraceR
 struct NewestRegion final {
     ::fixy::Atomic<crucible::ConstRegionLink> region{};
 
-    void on_ready(::foundation::effects::Bg const& /*bg*/, crucible::BackgroundThread::PublishStage const& /*stage*/,
+    void on_ready(crucible::MakeRegionCtx const& /*ctx*/, crucible::BackgroundThread::PublishStage const& /*stage*/,
                   crucible::BackgroundThread::PublishedRegion const& published) noexcept {
         region.store_release(crucible::ConstRegionLink::some(published.region));
     }

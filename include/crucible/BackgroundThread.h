@@ -27,6 +27,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/MarkedLink.h>
+#include <fixy/concurrent/StageShape.h>
 #include <fixy/handle/OneShotFlag.h>
 #include <fixy/handle/Published.h>
 #include <fixy/handle/PublishCommit.h>
@@ -688,6 +689,31 @@ struct BgGraphPublish {
 // below).
 class BackgroundThreadKey;
 
+// The brand of the pipeline thread of a BackgroundThread.  The entry of that
+// thread mints its context through the background door, and no other thread
+// does.
+struct PipelineThread final {};
+
+// The context of the pipeline thread: the row of fixy::BgLoadCtx and the brand
+// PipelineThread.
+using PipelineCtx = ::foundation::effects::child_context_t<::fixy::BgLoadCtx, PipelineThread>;
+
+// The brands of the four stage threads of the pipeline, one for each stage
+// (the context of a stage in fixy/concurrent/StageShape.h).
+struct DrainStage final {};
+struct DetectStage final {};
+struct BuildStage final {};
+struct MakeRegionStage final {};
+
+// The context of the thread of the stage of the tag Tag.
+template <class Tag>
+using PipelineStageCtx = ::fixy::concurrent::stage_context_t<PipelineCtx, Tag>;
+
+// The context of the publish stage, which makes and publishes each region.
+// The region callback and each door of the publication take it, so no link of
+// the publication holds a bare background source.
+using MakeRegionCtx = PipelineStageCtx<MakeRegionStage>;
+
 // Drains the ring buffer, detects iteration boundaries and builds a trace
 // graph per iteration.
 //
@@ -916,13 +942,13 @@ public:
     // a callable that is not noexcept does not fit a CallRef of a noexcept
     // signature.
     //
-    // The callback receives the background context of the thread that runs
-    // it.  A callee that acts under a background context takes that one, and
-    // never builds its own.  It also receives the publish-stage proof, which
-    // is what lets it write state that the publish stage owns.  The record of
-    // the region lives in the region store.
+    // The callback receives the context of the publish stage, the thread that
+    // runs it.  A callee that acts under a background context narrows that
+    // one, and never builds its own.  It also receives the publish-stage
+    // proof, which is what lets it write state that the publish stage owns.
+    // The record of the region lives in the region store.
     using RegionReadyCall =
-        ::fixy::CallRef<void(::foundation::effects::Bg const&, PublishStage const&, PublishedRegion const&) noexcept>;
+        ::fixy::CallRef<void(MakeRegionCtx const&, PublishStage const&, PublishedRegion const&) noexcept>;
 
     // The regions that the owner of the pipeline holds, for one sweep of the
     // region store (RegionMarksCall).
@@ -994,8 +1020,7 @@ public:
     using RegionMarksCall = ::fixy::CallRef<RegionMarks(PublishStage const&) noexcept>;
 
     // The callback of a BackgroundThread that its holder gives no callback.
-    static void ignore_region_(::foundation::effects::Bg const&, PublishStage const&, PublishedRegion const&) noexcept {
-    }
+    static void ignore_region_(MakeRegionCtx const&, PublishStage const&, PublishedRegion const&) noexcept {}
 
     // The marks of a BackgroundThread that its holder gives no marks call: the
     // holder has no foreground and holds no region.
@@ -1850,12 +1875,12 @@ public:
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
     // Makes the RegionNode and the memory plan of the region, publishes the
-    // region and gives its memory to the region store.  The background
-    // context of the publish stage allocates the node and the plan, and is
-    // handed to the region callback, which runs on the same thread.  After
-    // the callback, the sweep releases each region that no holder names.
-    // The record of the region carries reset_point, the point of its work.
-    void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion::Parts parts,
+    // region and gives its memory to the region store.  The context of the
+    // publish stage allocates the node and the plan, and is handed to the
+    // region callback, which runs on the same thread.  After the callback, the
+    // sweep releases each region that no holder names.  The record of the
+    // region carries reset_point, the point of its work.
+    void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, BuiltRegion::Parts parts,
                         StreamPoint reset_point) CRUCIBLE_NO_THREAD_SAFETY;
 
 private:
@@ -2041,9 +2066,9 @@ public:
             return ::fixy::Quantity<::fixy::unit::Byte, size_t>{owner_.publish_scratch_.arena.retained_bytes()};
         }
 
-        void publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage, BuiltRegion::Parts parts,
+        void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, BuiltRegion::Parts parts,
                             StreamPoint reset_point) CRUCIBLE_NO_THREAD_SAFETY {
-            owner_.publish_region(bg, stage, std::move(parts), reset_point);
+            owner_.publish_region(ctx, stage, std::move(parts), reset_point);
         }
 
         void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY {
@@ -2316,7 +2341,7 @@ private:
     // It returns when the publish stage gets the stop sentinel.  The drain stage
     // sends that sentinel after a signal on stop_requested.  The handle shows
     // that no other run is active.
-    void run_in_row_(::fixy::BgLoadCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    void run_in_row_(PipelineCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         pipeline_run_.store_release(PipelineRun::running);
         run_pipeline_(ctx);
         end_pipeline_run_(ctx);
@@ -2325,7 +2350,7 @@ private:
     // The body of a run of the pipeline, in src/BackgroundThread.cpp.  Only
     // that translation unit instantiates the stages, the channels and the
     // pipeline.
-    void run_pipeline_(::fixy::BgLoadCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+    void run_pipeline_(PipelineCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // True when an object of the type reaches the state of the trace build or
     // a BackgroundThread, or a class that the walk cannot read
@@ -2574,7 +2599,7 @@ private:
     // The end of a run of the pipeline.  The pipeline joined each stage, so
     // each count of total_processed comes before this release store.  The
     // notify then wakes each flush that waits.
-    void end_pipeline_run_(::fixy::BgLoadCtx const& ctx) noexcept {
+    void end_pipeline_run_(PipelineCtx const& ctx) noexcept {
         pipeline_run_.store_release(PipelineRun::stopped);
         processed_events_.notify_all(ctx);
     }
@@ -2682,18 +2707,18 @@ public:
     }
 
     // Runs the pipeline on the thread of the caller (run_in_row_).  The context
-    // is the evidence for the row.  It comes from the door of the background
-    // context, or from the test witness, and nothing else builds one.
+    // is the evidence for the row and for the thread: a context of the
+    // pipeline thread, which the entry of that thread takes from the door of
+    // the background context, or which a test takes from the testing door.
     //
     // CtxAdmits holds only for a context over the background capability
-    // whose row names all four atoms.  fixy::BgLoadCtx is that context, so
-    // the body hands it to run_in_row_, which takes that one type.
-    // Another spelling of the same row passes the constraint and does not
-    // convert.
+    // whose row names each atom of run_required_row, so the body narrows the
+    // context to PipelineCtx, the one type that run_in_row_ takes.
     template <class Ctx>
         requires ::foundation::effects::CtxAdmits<Ctx, run_required_row>
+              && ::foundation::effects::CtxOfThread<Ctx, PipelineThread>
     void run_in_row(Ctx const& ctx) & noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        held_().run_in_row_(ctx);
+        held_().run_in_row_(ctx.template in_row<run_required_row>());
     }
 
     // Runs the pipeline on one thread of run_beside with the options, and calls
@@ -2715,7 +2740,8 @@ public:
         // is: it takes the background context of its thread from the door, so
         // no context crosses from the caller.
         auto run = [&thread]() noexcept {
-            const ::fixy::BgLoadCtx bg{::foundation::effects::host::BackgroundOwner::mint_background_context()};
+            const PipelineCtx bg{
+                ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
             thread.run_in_row_(bg);
         };
         auto beside = [&thread, owned = std::move(continuation)]() mutable noexcept {

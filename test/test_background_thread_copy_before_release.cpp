@@ -151,7 +151,7 @@ struct CopyCheck {
     // so zero means no region.
     ::fixy::Atomic<uint64_t> first_op_end{0u};
 
-    void on_region_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
+    void on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                          BackgroundThread::PublishedRegion const& ready) noexcept;
 };
 
@@ -173,7 +173,7 @@ struct CopyCheck {
     return wrong;
 }
 
-void CopyCheck::on_region_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
+void CopyCheck::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                                 BackgroundThread::PublishedRegion const& ready) noexcept {
     if (is_first_region.load_acquire()) {
         is_first_region.store_release(false);

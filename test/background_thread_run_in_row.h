@@ -16,6 +16,19 @@ namespace test_background_thread_run_in_row {
     return ::fixy::BgLoadCtx{::foundation::effects::testing::bg()};
 }
 
+// The context of the pipeline thread, for a test that runs the pipeline on
+// its own thread through run_in_row.
+[[nodiscard]] inline ::crucible::PipelineCtx pipeline_ctx() noexcept {
+    return ::foundation::effects::testing::on_thread<::crucible::PipelineThread>(bg_load_ctx());
+}
+
+// The context of the publish stage, for a test that publishes a region
+// through publish_region.
+[[nodiscard]] inline ::crucible::MakeRegionCtx make_region_ctx() noexcept {
+    return ::foundation::effects::testing::on_thread<::fixy::concurrent::stage_thread<::crucible::MakeRegionStage>>(
+        bg_load_ctx());
+}
+
 // The drain loop behind run_in_row
 // (test_background_thread_run_in_row_drain.cpp).
 void test_t04_runtime_smoke();

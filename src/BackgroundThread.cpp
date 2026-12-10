@@ -120,7 +120,7 @@ using ParkAtOnce = ::fixy::concurrent::SpinThenPark<0>;
 
 // The futex calls of the pipeline use words of the process that the pipeline
 // owns, so the kernel refuses a call only in a broken process.
-[[nodiscard]] inline ::fixy::futex::Deadline deadline_after(::fixy::BgLoadCtx const& ctx, uint64_t nanos) noexcept {
+[[nodiscard]] inline ::fixy::futex::Deadline deadline_after(auto const& ctx, uint64_t nanos) noexcept {
     const auto clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     const ::foundation::effects::cap::Nondet nondet =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
@@ -142,7 +142,7 @@ public:
 
     // A poll found no work in the ring.  The stage spins, and then it sleeps
     // for the bound.
-    void pause_or_sleep(::fixy::BgLoadCtx const& ctx) noexcept {
+    void pause_or_sleep(auto const& ctx) noexcept {
         if (should_spin_(ctx)) return;
         const ::fixy::futex::FutexWord sleep_word{0};
         (void)::fixy::futex::wait(ctx, sleep_word, 0, ::fixy::some(deadline_after(ctx, next_sleep_nanos_())))
@@ -154,7 +154,7 @@ public:
     // The park takes no item, so the stage can do other work before its next
     // poll.
     template <class Input>
-    void pause_or_park(::fixy::BgLoadCtx const& ctx, Input& input) noexcept {
+    void pause_or_park(auto const& ctx, Input& input) noexcept {
         if (should_spin_(ctx)) return;
         static_cast<void>(
             input.template wait_for_item_until<ParkAtOnce>(ctx, deadline_after(ctx, next_sleep_nanos_())));
@@ -164,7 +164,7 @@ private:
     // The first empty poll after work starts the spin budget.  Each empty
     // poll after the end of the budget parks or sleeps, until the stage finds
     // work again.
-    [[nodiscard]] bool should_spin_(::fixy::BgLoadCtx const& ctx) noexcept {
+    [[nodiscard]] bool should_spin_(auto const& ctx) noexcept {
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
         if (!is_spinning_) {
@@ -288,7 +288,7 @@ namespace {
 // So a refused push means that the next stage is gone while the stream is open,
 // and the process ends.
 template <class Producer, class T>
-void push_item(::fixy::BgLoadCtx const& ctx, Producer& producer, ::fixy::Box<T>&& item) noexcept {
+void push_item(auto const& ctx, Producer& producer, ::fixy::Box<T>&& item) noexcept {
     producer.template push_waiting<StagePolicy>(ctx, std::move(item))
         .match([](::fixy::Unit /*pushed*/) noexcept {},
                [](::fixy::concurrent::PushRefused<::fixy::Box<T>> /*refused*/) noexcept {
@@ -299,7 +299,7 @@ void push_item(::fixy::BgLoadCtx const& ctx, Producer& producer, ::fixy::Box<T>&
 // Pushes the item of maybe as push_item does, or nothing for no item.  The
 // producer is a parameter, so no body captures a linear end of a stage.
 template <class Producer, class T>
-void push_some(::fixy::BgLoadCtx const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T>>&& maybe) noexcept {
+void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T>>&& maybe) noexcept {
     CRUCIBLE_LET_ELSE(item, std::move(maybe), );
     push_item(ctx, producer, std::move(item));
 }
@@ -432,20 +432,20 @@ private:
     // Each later stage ends at the end of its input stream, and it closes
     // its own channel then.
     template <class Input, class Output>
-    static void DrainTraceRingFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx);
+    static void DrainTraceRingFn(Input&& in, Output&& out, PipelineStageCtx<DrainStage> const& ctx);
 
     // The detect stage feeds each entry to the iteration detector, cuts a
     // work item at each boundary, and pushes a commit marker after each
     // batch.  It applies each divergence reset at the point of the
     // divergence in the op stream.
     template <class Input, class Output>
-    static void DetectIterationFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx);
+    static void DetectIterationFn(Input&& in, Output&& out, PipelineStageCtx<DetectStage> const& ctx);
 
     // The build stage builds a trace graph from each work item and
     // forwards commit markers unchanged.  A work item that met the overflow
     // of the metadata log sends nothing.
     template <class Input, class Output>
-    static void BuildTraceFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx);
+    static void BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx);
 
     // The publish stage publishes each region whose reset point is the
     // requested point, discards each stale one, and at each commit marker
@@ -462,7 +462,7 @@ private:
     // every pop, and closes the mailbox on its way out, so a job posted to
     // it runs here between two publications and never beside one.
     template <class Input>
-    static void MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, ::fixy::BgLoadCtx const& ctx);
+    static void MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, MakeRegionCtx const& ctx);
 };
 
 // ignore_regions_ and no_region_marks_ come before region_ready_ and
@@ -722,7 +722,7 @@ void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_
 // the queue finds the key before its region is in the store.
 //
 // Complexity: O(1) for the insert, and the sweep (sweep_regions_).
-void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, PublishStage const& stage,
+void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
                                       BuiltRegion::Parts built_parts, StreamPoint reset_point) {
     if (is_store_full_()) [[unlikely]] {
         sweep_regions_(stage, (*region_marks_)(PublishStage{}));
@@ -742,7 +742,7 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
     FoldableNumericsHash const numerics = built_parts.numerics;
     auto built = ::foundation::core::with_arena_frame(
         std::move(built_parts.parcel),
-        [alloc = bg.alloc, &scratch = publish_scratch_, target = plan_target_(), content_hash,
+        [alloc = ctx.cap().alloc, &scratch = publish_scratch_, target = plan_target_(), content_hash,
          numerics](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
                    auto& slots, auto& /*tails*/) noexcept {
             const auto made = mint_dag_node<RegionNode>(alloc, frame);
@@ -785,7 +785,7 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
     // test does, and the parts end here.
     region_store_.insert_with_key(std::move(build_memory))
         .match(
-            [this, &bg, &stage, &pushed_out](RegionKey key) noexcept {
+            [this, &ctx, &stage, &pushed_out](RegionKey key) noexcept {
                 // The arm writes this owner, so the match reads a copy of
                 // the key: the owner holds sums of the type of the key.
                 ::fixy::Option<RegionKey>{pushed_out}.match([this](RegionKey out) noexcept { list_for_sweep_(out); },
@@ -797,7 +797,7 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
                 // call, and the record in the slot of the store, whose address
                 // it can keep while the store holds the region.
                 (*region_ready_)(
-                    bg, PublishStage{},
+                    ctx, PublishStage{},
                     region_store_.get(key).expect("the insert above put the region in the store")->published);
                 sweep_regions_(stage, (*region_marks_)(PublishStage{}));
             },
@@ -983,7 +983,7 @@ BackgroundThread::PublishStageView::region_bytes(PublishStage const&) const noex
 }
 
 template <class Input, class Output>
-void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) {
+void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, PipelineStageCtx<DrainStage> const& ctx) {
     BackgroundThread& owner = in.owner();
     while (in.try_pop(ctx).is_none()) {
         CRUCIBLE_SPIN_PAUSE;
@@ -1034,7 +1034,7 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, ::fi
 }
 
 template <class Input, class Output>
-void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) {
+void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, PipelineStageCtx<DetectStage> const& ctx) {
     using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
@@ -1114,7 +1114,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
 }
 
 template <class Input, class Output>
-void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) {
+void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx) {
     using detail::bg_pipeline::StageStep;
     BackgroundThread& owner = in.owner();
     // The proof of the build stage lives for the loop on the thread of the
@@ -1207,14 +1207,13 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
 // never sees the build-side machinery, so a crash-stop during publish
 // cannot taint the build stage's owner pointer.
 template <class Input>
-void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, ::fixy::BgLoadCtx const& ctx) {
-    const ::foundation::effects::Bg bg = ctx.cap();
+void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, MakeRegionCtx const& ctx) {
     BackgroundThread& owner = in.owner();
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
     using detail::bg_pipeline::StageStep;
     detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::MAILBOX_MAX_SLEEP_NANOS};
 
-    const auto publish_message = [&owner, &idle, &ctx, bg](::fixy::Box<BgGraphPublish> item) noexcept {
+    const auto publish_message = [&owner, &idle, &ctx](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
         // The stage takes the message out of its Box, so it holds the message
@@ -1224,7 +1223,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
 
         return std::move(message.payload)
             .match(
-                [&owner, bg, reset_point](BuiltRegion::Parts parts) noexcept {
+                [&owner, &ctx, reset_point](BuiltRegion::Parts parts) noexcept {
                     // The producer requested a reset at a point after the ops of
                     // this region, so the region describes the shape that failed
                     // to replay.  Publishing it would hand that shape back to a
@@ -1237,7 +1236,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     // takes a region.  The region memory frees when its parts end
                     // here.
                     if (reset_point != owner.requested_reset()) return StageStep::Next;
-                    owner.publish_region(bg, PublishStage{}, std::move(parts), reset_point);
+                    owner.publish_region(ctx, PublishStage{}, std::move(parts), reset_point);
                     return StageStep::Next;
                 },
                 [&owner, &ctx](BgGraphCommit commit) noexcept {
@@ -1326,7 +1325,8 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     ::fixy::thread::mint_owner_thread<&BackgroundThread::thread_, &BackgroundThread::request_stop_>(
         startup, ::fixy::thread::ThreadOptions{}, *this,
         [](BackgroundThread& owner) noexcept {
-            const ::fixy::BgLoadCtx ctx{::foundation::effects::host::BackgroundOwner::mint_background_context()};
+            const PipelineCtx ctx{
+                ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
             owner.run_pipeline_(ctx);
             owner.end_pipeline_run_(ctx);
         })
@@ -1352,7 +1352,7 @@ StartedBackgroundThread::StartedBackgroundThread(::fixy::InitLoadCtx const& star
     : thread_{BackgroundThreadKey{}, allocation, ring_side, meta_log_side, setup},
       running_{start_(thread_, startup, numerics, target)} {}
 
-void BackgroundThread::run_pipeline_(::fixy::BgLoadCtx const& ctx) noexcept {
+void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
     namespace perm = ::foundation::permissions;
 
     // Channel flow is

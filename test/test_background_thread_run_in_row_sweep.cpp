@@ -124,7 +124,7 @@ public:
 
     // The callback of a published region: it keeps the link, the key and the
     // record of the region.
-    void on_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
+    void on_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                   BackgroundThread::PublishedRegion const& published) noexcept {
         newest_ = ConstRegionLink::some(published.region);
         newest_key_ = ::fixy::some(published.key);
@@ -279,7 +279,7 @@ void publish(Handle& handle, BuiltRegion::Parts region,
              crucible::StreamPoint point = crucible::StreamPoint{}) noexcept {
     handle.run_on_publish_stage([&region, point](BackgroundThread::PublishStageView& owner,
                                                  BackgroundThread::PublishStage const& stage) noexcept {
-        owner.publish_region(::foundation::effects::testing::bg(), stage, std::move(region), point);
+        owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region), point);
     });
 }
 

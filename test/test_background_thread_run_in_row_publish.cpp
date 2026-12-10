@@ -64,11 +64,11 @@ struct Gate {
     // The region callback.  run_gated declares the Gate and the CallRef of this
     // function before the frame of the thread, so the two outlive the join of
     // the pipeline thread.
-    void on_region_ready(eff::Bg const&, BackgroundThread::PublishStage const&,
+    void on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                          BackgroundThread::PublishedRegion const& ready) noexcept;
 };
 
-void Gate::on_region_ready(eff::Bg const&, BackgroundThread::PublishStage const&,
+void Gate::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                            BackgroundThread::PublishedRegion const& ready) noexcept {
     const crucible::DagRef<crucible::RegionNode const> region = ready.region;
 

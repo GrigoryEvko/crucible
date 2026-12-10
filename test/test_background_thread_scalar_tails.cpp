@@ -90,14 +90,14 @@ struct TailCheck {
     ::fixy::Atomic<uint64_t> regions{0u};
     ::fixy::Atomic<uint64_t> wrong_regions{0u};
 
-    void on_region_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
+    void on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                          BackgroundThread::PublishedRegion const& ready) noexcept;
 };
 
 // A region holds whole iterations of the four ops, and only the third op of
 // each holds a tail: the two scalars at the positions 5 and 6, with the tag
 // FLOAT and the values of one iteration.
-void TailCheck::on_region_ready(::foundation::effects::Bg const&, BackgroundThread::PublishStage const&,
+void TailCheck::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread::PublishStage const&,
                                 BackgroundThread::PublishedRegion const& ready) noexcept {
     const crucible::DagRef<crucible::RegionNode const> region = ready.region;
     // The detector takes a period of at least its minimum, so a region can

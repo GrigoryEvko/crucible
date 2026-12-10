@@ -16,7 +16,7 @@ namespace c = crucible;
 namespace {
 
 // The parameter list of RegionReadyCall, without the noexcept.
-void throwing_callback(::foundation::effects::Bg const& /*bg*/, c::BackgroundThread::PublishStage const& /*stage*/,
+void throwing_callback(c::MakeRegionCtx const& /*ctx*/, c::BackgroundThread::PublishStage const& /*stage*/,
                        c::BackgroundThread::PublishedRegion const& /*published*/) {}
 
 }  // namespace

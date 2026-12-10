@@ -4121,10 +4121,15 @@ crucible_neg_compile_test(neg_costmodel_fusion_benefit_block_row
 # publication.  The first fixture shows that a function that is not
 # noexcept does not fit the CallRef.  The second shows that RegionReadyCall
 # is not the CallRef of the signature without noexcept.
-set(BG_CALLBACK_PARAMS "const foundation::effects::Bg&, const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>&, const crucible::BackgroundThread::PublishedRegion&")
+set(BG_CALLBACK_PARAMS "const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<crucible::MakeRegionStage> >, foundation::effects::Row<[^>]*> >&, const crucible::BackgroundThread::StageProof<crucible::BackgroundThread::PublishTag>&, const crucible::BackgroundThread::PublishedRegion&")
 crucible_neg_compile_test(neg_background_thread_callback_throwing_fnptr_rejected
   "no matching function for call to .foundation::core::CallRef<void\\(${BG_CALLBACK_PARAMS}\\) noexcept>::of<.anonymous.::throwing_callback>\\(\\)."
   "..anonymous.::throwing_callback\\(.*\\). is not .noexcept.")
+# The context of the publish stage names its thread, so a region callback
+# cannot take the bare background source out of it.
+crucible_neg_compile_test(neg_make_region_ctx_gives_no_bare_bg
+  "invalid initialization of reference of type .const foundation::effects::Bg&. from expression of type .const foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<crucible::MakeRegionStage> >."
+  "neg_make_region_ctx_gives_no_bare_bg.cpp:21:[0-9]+: error")
 crucible_neg_compile_test(neg_background_thread_callback_type_identity_drift
   "static assertion failed: RegionReadyCall carries noexcept, so it is not the CallRef of the plain signature"
   ".class foundation::core::CallRef<void\\(${BG_CALLBACK_PARAMS}\\) noexcept>. is not the same as .class foundation::core::CallRef<void\\(${BG_CALLBACK_PARAMS}\\)>.")

@@ -51,7 +51,7 @@ namespace {
 // temporary proof that the caller builds for that call.
 using Stage = crucible::BackgroundThread::PublishStage;
 static_assert(std::is_same_v<crucible::BackgroundThread::RegionReadyCall,
-                             ::fixy::CallRef<void(::foundation::effects::Bg const&, Stage const&,
+                             ::fixy::CallRef<void(crucible::MakeRegionCtx const&, Stage const&,
                                                   crucible::BackgroundThread::PublishedRegion const&) noexcept>>);
 static_assert(
     std::is_same_v<decltype(crucible::BackgroundThread::OwnerJob::call), ::fixy::CallRef<void(Stage const&) noexcept>>);
