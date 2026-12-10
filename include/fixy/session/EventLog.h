@@ -892,6 +892,11 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
 
     // The events, in the order of their steps (keeps_order_).
     ::foundation::core::LiveList<SessionEvent, writer_proof_> events_{};
+    // The images of the payloads of the sends and the receives, each after the
+    // one before, in the order of their events (the image of a step).
+    ::foundation::core::LiveList<std::byte, writer_proof_> images_{};
+    // The count of the images that the writer appended.
+    ::foundation::core::Atomic<std::uint64_t, writer_proof_> image_count_{std::uint64_t{0}};
     SessionTagId const session_id_{no_session_tag};
     // The step of the last event that record_now stamped.
     ::foundation::core::Atomic<std::uint64_t, writer_proof_> last_step_{std::uint64_t{0}};
@@ -931,6 +936,23 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
         record_(proof, allocation, event);
     }
 
+    // Appends the image of the payload of a send or a receive, gives the event
+    // the reference of the image, and then stamps and appends the event.  The
+    // image is published before its event, so a reader that sees the event
+    // sees its image.  A count of bytes above 32 bits ends the process.
+    void record_now_with_image_(writer_proof_ const& proof, ::foundation::core::Alloc allocation, SessionEvent& event,
+                                ::foundation::core::View<std::byte const> image) noexcept {
+        CRUCIBLE_PRE(event.op_ == SessionOp::Send || event.op_ == SessionOp::Recv);
+        CRUCIBLE_PRE(event.epoch_threshold_ == 0 && event.generation_threshold_ == 0);
+        const std::uint32_t length = ::foundation::core::narrow<std::uint32_t>(image.size())
+                                         .expect("fixy::session: a payload image holds at most 2^32 - 1 bytes");
+        const std::uint64_t index = image_count_.load_owned(proof);
+        images_.append_each(proof, allocation, image);
+        image_count_.store_release(proof, index + 1);
+        event.hold_image_(::foundation::core::some(ImageRef{ImageIndex{index}, ImageLength{length}}));
+        record_now_(proof, allocation, event);
+    }
+
 public:
     using event_type = SessionEvent;
     using events_type = ::foundation::core::SegmentPrefix<SessionEvent const>;
@@ -965,6 +987,15 @@ public:
     // segments (the read of a log).
     [[nodiscard]] events_type events() const& noexcept { return events_.prefix(); }
     void events() const&& = delete(CRUCIBLE_LOG_TEMPORARY_REFUSAL);
+
+    // The bytes of the images that the writer published, each image after the
+    // one before (the image of a step).  An event that holds an ImageRef names
+    // its image by its place among the images and its count of bytes, and a
+    // reader of the images finds the image of the k-th place after the bytes of
+    // the k images before it.
+    using images_type = ::foundation::core::SegmentPrefix<std::byte const>;
+    [[nodiscard]] images_type images() const& noexcept { return images_.prefix(); }
+    void images() const&& = delete(CRUCIBLE_LOG_TEMPORARY_REFUSAL);
 };
 
 // The one writer of one session event log.  Only mint_session_event_writer
@@ -993,6 +1024,10 @@ class [[nodiscard]] SessionEventWriter {
                                                    SessionEventLog& log) noexcept {
         if (log.has_writer_.exchange_acq_rel(true)) [[unlikely]]
             detail::event_log::abort_on_second_writer();
+        // The first segment of each list opens here, so the first step of a
+        // session allocates nothing.
+        log.events_.reserve_first_segment(SessionEventLog::writer_proof_{}, allocation);
+        log.images_.reserve_first_segment(SessionEventLog::writer_proof_{}, allocation);
         return SessionEventWriter{allocation, log};
     }
 
@@ -1020,6 +1055,15 @@ public:
     void record_now(SessionEvent event) noexcept {
         CRUCIBLE_FATAL_INVARIANT(log_ != nullptr);
         log_->record_now_(SessionEventLog::writer_proof_{}, allocation_, event);
+    }
+
+    // Appends the image of the payload of a send or a receive, then stamps
+    // the next step and the session of the log, gives the event the reference
+    // of the image, and appends it.  The event holds no image reference
+    // before the call.
+    void record_now(SessionEvent event, ::foundation::core::View<std::byte const> image) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(log_ != nullptr);
+        log_->record_now_with_image_(SessionEventLog::writer_proof_{}, allocation_, event, image);
     }
 
     // Appends an event whose step the caller chose, for a replay from a

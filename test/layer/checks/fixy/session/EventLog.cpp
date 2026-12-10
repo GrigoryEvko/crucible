@@ -95,9 +95,12 @@ static_assert(noexcept(std::declval<SessionEventWriter&>().record_now(std::declv
 static_assert(sizeof(SessionEventWriter) == sizeof(SessionEventLog*),
               "the allocation capability of a writer must take no byte");
 
-// A log is the lines of its LiveList, and one line for the session, the step
-// counter and the claim of the writer.
-static_assert(sizeof(SessionEventLog) == 7 * 64 && alignof(SessionEventLog) == 64);
+// A log is the lines of its two LiveLists, the events and the images, and one
+// line for the count of the images, the session, the step counter and the
+// claim of the writer.
+static_assert(sizeof(SessionEventLog) == 13 * 64 && alignof(SessionEventLog) == 64);
+static_assert(noexcept(std::declval<SessionEventWriter&>().record_now(
+    std::declval<SessionEvent>(), std::declval<::foundation::core::View<std::byte const>>())));
 
 // A body beside its caller can hold a reference to a log and read it, while the
 // caller appends to it through the writer.  Two threads can hold a log that is

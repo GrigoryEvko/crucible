@@ -282,6 +282,30 @@ int check_log_steps() {
     return drained == 2 ? 0 : fail("the segments of the log lost an event");
 }
 
+// The writer appends the image of a step before its event, and the event
+// names the place and the count of bytes of its image.  A step with no image
+// leaves the images as they are.
+int check_log_images() {
+    s::SessionEventLog log{s::SessionTagId{78}};
+    s::SessionEventWriter writer = s::mint_session_event_writer(test_alloc(), log);
+    ::foundation::core::FixedArray<std::byte, 3> const first{std::byte{1}, std::byte{2}, std::byte{3}};
+    ::foundation::core::FixedArray<std::byte, 2> const second{std::byte{4}, std::byte{5}};
+    writer.record_now(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{7}),
+                      first.view());
+    writer.record_now(s::SessionEvent::close(kSelf, kPeer));
+    writer.record_now(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{8}),
+                      second.view());
+    if (log.size() != 3 || log.images().size() != 5) return fail("the log lost an event or an image byte");
+    s::ImageRef const first_ref = log[0].image_ref().expect("the send holds an image");
+    s::ImageRef const second_ref = log[2].image_ref().expect("the receive holds an image");
+    if (first_ref != s::ImageRef{s::ImageIndex{std::uint64_t{0}}, s::ImageLength{3U}}
+        || second_ref != s::ImageRef{s::ImageIndex{std::uint64_t{1}}, s::ImageLength{2U}})
+        return fail("an event names the wrong place or count of its image");
+    ::fixy::View<std::byte const> const tail = log.images().window(3, 2).expect("the second image lies in the list");
+    if (*tail.first().expect("a byte") != std::byte{4}) return fail("the second image holds the wrong bytes");
+    return 0;
+}
+
 }  // namespace
 
 // ── A plain session ─────────────────────────────────────────────────
@@ -725,6 +749,7 @@ int main() {
     if (const int rc = check_lane_readings(); rc != 0) return rc;
     if (const int rc = check_log_decode(); rc != 0) return rc;
     if (const int rc = check_log_steps(); rc != 0) return rc;
+    if (const int rc = check_log_images(); rc != 0) return rc;
     if (const int rc = check_plain_recording(); rc != 0) return rc;
     if (const int rc = check_crash_recording(); rc != 0) return rc;
     if (const int rc = check_checkpoint_recording(); rc != 0) return rc;
