@@ -28,9 +28,10 @@ using Copied = core::Result<core::Unit, os::Errno>;
 
 // Reads length bytes from offset of the file of descriptor into the memory at
 // address.  A file that ends before the range gives enxio.
-[[nodiscard]] Copied read_range(void* address, std::size_t length, int descriptor, std::int64_t offset) noexcept {
+[[nodiscard]] Copied read_range(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pread> key, void* address,
+                                std::size_t length, int descriptor, std::int64_t offset) noexcept {
     CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
-    return ::fixy::fs::detail::read_full_at_(number, address, length, offset)
+    return ::fixy::fs::detail::read_full_at_(key, number, address, length, offset)
         .and_then([length](std::size_t read) noexcept -> Copied {
             if (read != length) return core::err(os::Errno::enxio);
             return core::Unit{};
@@ -102,24 +103,25 @@ core::Result<void*, os::Errno> map_region_(MapKey key, std::size_t length, int p
     return __builtin_bit_cast(void*, address);
 }
 
-core::Result<void*, os::Errno> map_sealed_region_(MapKey key, std::size_t length, int protection, int flags,
+core::Result<void*, os::Errno> map_sealed_region_(SealedMapKeys keys, std::size_t length, int protection, int flags,
                                                   int descriptor, std::int64_t offset) noexcept {
     CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
-    CRUCIBLE_TRY(size, ::fixy::fs::detail::file_size_(number));
+    CRUCIBLE_TRY(size, ::fixy::fs::detail::file_size_(keys.status, number));
     // The compares take no sum, so no length overflows.
     bool const is_inside = offset >= 0 && offset <= size && length <= static_cast<std::uint64_t>(size - offset);
     if (!is_inside) {
         return core::err(os::Errno::enxio);
     }
-    return map_region_(key, length, protection, flags, descriptor, offset);
+    return map_region_(keys.map, length, protection, flags, descriptor, offset);
 }
 
 core::Result<void*, os::Errno> map_file_copy_(FileCopyKeys keys, std::size_t length, int protection, int flags,
                                               int descriptor, std::int64_t offset) noexcept {
     CRUCIBLE_TRY(address, map_region_(keys.map, length, os::kProtectReadWrite, flags, -1, 0));
-    Copied const copied = read_range(address, length, descriptor, offset).and_then([=](core::Unit) noexcept {
-        return protect(keys.protect, address, length, protection);
-    });
+    Copied const copied =
+        read_range(keys.read_at, address, length, descriptor, offset).and_then([=](core::Unit) noexcept {
+            return protect(keys.protect, address, length, protection);
+        });
     if (copied.is_err()) {
         unmap_region_(keys.unmap, address, length);
         return core::err(copied.err().value_or(os::Errno::eio));

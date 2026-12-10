@@ -252,6 +252,18 @@ using OwnerReadKeys =
 // The key of the status read of the namespace file of the process.
 using PidNamespaceKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::newfstatat>;
 
+// The keys of the calls on an open descriptor: the syncs, the read, the
+// write, the read at an offset, the status read and the change of the size,
+// and the link of a file with no name.
+using SyncDataKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fdatasync>;
+using SyncAllKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fsync>;
+using ReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read>;
+using WriteKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::write>;
+using ReadAtKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pread>;
+using StatusReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstat>;
+using SizeSetKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ftruncate>;
+using LinkKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::linkat>;
+
 // The keys of the make of sealed memory: the memory file, its pages and its
 // seals.
 using SealedMemoryKeys =
@@ -273,12 +285,12 @@ namespace detail {
 // Flushes the data of descriptor, with the metadata that a read of the data
 // needs (fdatasync).
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync_data_(::foundation::os::OpenNumber descriptor) noexcept;
+sync_data_(SyncDataKey key, ::foundation::os::OpenNumber descriptor) noexcept;
 
 // Flushes the data and all the metadata of descriptor (fsync).  On a
 // descriptor of a directory, the flush writes the entries of the directory.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync_all_(::foundation::os::OpenNumber descriptor) noexcept;
+sync_all_(SyncAllKey key, ::foundation::os::OpenNumber descriptor) noexcept;
 
 // Opens path beneath directory with the flags word of openat2 of
 // foundation/os/OpenFlags.h, and gives the descriptor (openat2 with
@@ -404,6 +416,13 @@ make_directory_beneath_(MakeDirectoryKeys keys, int directory, ::foundation::cor
 rename_replacing_beneath_(RenameKeys keys, int directory, ::foundation::core::CText from,
                           ::foundation::core::CText to) noexcept;
 
+// The sync call of the op SyncOp: fdatasync for Fdatasync, and fsync for
+// Fsync and FsyncParentDir.
+template <class SyncOp>
+inline constexpr ::fixy::atom::syscall::SyscallId sync_call_v =
+    std::is_same_v<SyncOp, sync_op::Fdatasync> ? ::fixy::atom::syscall::SyscallId::fdatasync
+                                               : ::fixy::atom::syscall::SyscallId::fsync;
+
 // The rename call of the atomicity Atomicity: renameat for Rename, and
 // renameat2 for RenameAt2NoReplace.
 template <class Atomicity>
@@ -434,13 +453,13 @@ has_entry_beneath_(BeneathOpenKey key, int directory, ::foundation::core::CText 
 // bytes, efbig when they do not fit below the maximum of text, or enomem when
 // the host gives no storage for a growth of text (GrowText::try_append).
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_all_into_(::foundation::os::OpenNumber descriptor, ::foundation::core::Alloc allocation,
+read_all_into_(ReadKey key, ::foundation::os::OpenNumber descriptor, ::foundation::core::Alloc allocation,
                ::foundation::core::GrowText& text) noexcept;
 
 // Reads into the count bytes at first until they are full or the file ends,
 // and gives the count of the bytes that it read (read_full_steps_).
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_full_(::foundation::os::OpenNumber descriptor, void* first, std::size_t count) noexcept;
+read_full_(ReadKey key, ::foundation::os::OpenNumber descriptor, void* first, std::size_t count) noexcept;
 
 // Writes the count bytes at first (write_full_steps_).  For a descriptor whose
 // write can_raise SIGPIPE, the signal is blocked for the call: a write to a
@@ -448,14 +467,14 @@ read_full_(::foundation::os::OpenNumber descriptor, void* first, std::size_t cou
 // signal of foundation/os/PipeSignal.h).  For a descriptor whose write
 // raises_none, the door makes the writes alone.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_(::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
+write_full_(WriteKey key, ::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
             ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // Writes the count bytes at first as write_full_ does, under the write fault
 // of the calling thread when the thread holds one (the write fault of a test).
 // Only the write of write_full for a context of the test source calls it.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_test_(::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
+write_full_test_(WriteKey key, ::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
                  ::fixy::os::detail::PipeSignal signal) noexcept;
 
 // Gives the error of the rename fault of the calling thread when the fault is
@@ -478,7 +497,8 @@ take_rename_fault_() noexcept;
 // descriptor, with AT_SYMLINK_FOLLOW.  An entry at name gives eexist, so a
 // link never replaces an entry.  name is one final name.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-link_beneath_(::foundation::os::OpenNumber descriptor, int directory, ::foundation::core::CText name) noexcept;
+link_beneath_(LinkKey key, ::foundation::os::OpenNumber descriptor, int directory,
+              ::foundation::core::CText name) noexcept;
 
 }  // namespace detail
 
@@ -493,7 +513,7 @@ namespace detail {
 
 // The identity of the file of descriptor (fstat).
 [[nodiscard]] ::foundation::core::Result<FileIdentity, ::foundation::os::Errno>
-file_identity_(::foundation::os::OpenNumber descriptor) noexcept;
+file_identity_(StatusReadKey key, ::foundation::os::OpenNumber descriptor) noexcept;
 
 // Puts identity in the poison set of the process (the durable log).  The set
 // holds a bounded count of files.  When it is full, it poisons each file, so
@@ -580,20 +600,21 @@ write_full_steps_(std::size_t count, Step step) noexcept {
 
 // The size in bytes of the file of descriptor (fstat).
 [[nodiscard]] ::foundation::core::Result<std::int64_t, ::foundation::os::Errno>
-file_size_(::foundation::os::OpenNumber descriptor) noexcept;
+file_size_(StatusReadKey key, ::foundation::os::OpenNumber descriptor) noexcept;
 
 // Reads into the count bytes at first from the byte offset of the file of
 // descriptor, until they are full or the file ends, and gives the count of the
 // bytes that it read (pread64 in the loop of read_full_steps_).  The read does
 // not move the offset of the descriptor.  A negative offset gives einval.
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_full_at_(::foundation::os::OpenNumber descriptor, void* first, std::size_t count, std::int64_t offset) noexcept;
+read_full_at_(ReadAtKey key, ::foundation::os::OpenNumber descriptor, void* first, std::size_t count,
+              std::int64_t offset) noexcept;
 
 // Sets the size of the file of descriptor to length bytes (ftruncate).  The
 // file loses each byte at length or after it, and a file shorter than length
 // gets zero bytes up to it.  A negative length gives einval.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_size_(::foundation::os::OpenNumber descriptor, std::int64_t length) noexcept;
+set_size_(SizeSetKey key, ::foundation::os::OpenNumber descriptor, std::int64_t length) noexcept;
 
 // Makes sealed memory of length bytes, which are zero, and gives its
 // descriptor (the sealed memory).  A length that is not above zero gives
@@ -831,7 +852,8 @@ concept CtxFitsTemporaryMint =
 // call sync at all, and a tag with no syscall behind it must not reach
 // the switch below and fall out of it.
 template <typename Ctx, typename SyncOp>
-concept CtxFitsSync = CtxAdmitsFs<Ctx> && KnownSyncOp<SyncOp> && !std::is_same_v<SyncOp, sync_op::None>;
+concept CtxFitsSync =
+    KnownSyncOp<SyncOp> && !std::is_same_v<SyncOp, sync_op::None> && CtxFitsFileCall<Ctx, detail::sync_call_v<SyncOp>>;
 
 // The sync of a file and the sync of a directory.  FsyncParentDir flushes
 // the entries of a directory, so it takes a directory and no file.  An fsync
@@ -1078,9 +1100,13 @@ namespace detail {
 template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDescriptorSync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync_file_(Ctx const&, FileRef<Rights> file) noexcept {
+sync_file_(Ctx const& ctx, FileRef<Rights> file) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
-    return std::is_same_v<SyncOp, sync_op::Fdatasync> ? sync_data_(descriptor) : sync_all_(descriptor);
+    if constexpr (std::is_same_v<SyncOp, sync_op::Fdatasync>) {
+        return sync_data_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fdatasync>(ctx), descriptor);
+    } else {
+        return sync_all_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx), descriptor);
+    }
 }
 
 }  // namespace detail
@@ -1092,9 +1118,9 @@ sync_file_(Ctx const&, FileRef<Rights> file) noexcept {
 template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDirectorySync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-sync(Ctx const&, DirectoryRef<Rights> dir) noexcept {
+sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
     CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
-    return detail::sync_all_(directory);
+    return detail::sync_all_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx), directory);
 }
 
 template <eff::IsExecCtx Ctx>
@@ -1864,11 +1890,12 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
 //
 // Not mints: these act on an existing handle and synthesize nothing.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires ::fixy::fs::CtxAdmitsFs<Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
-file_size(Ctx const&, FileRef<Rights> file) noexcept {
+file_size(Ctx const& ctx, FileRef<Rights> file) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
-    return detail::file_size_(descriptor).map([](std::int64_t bytes) noexcept { return FileOffset{bytes}; });
+    return detail::file_size_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx), descriptor)
+        .map([](std::int64_t bytes) noexcept { return FileOffset{bytes}; });
 }
 
 // Reads into the run of a frame from the byte offset of the file, until the
@@ -1880,13 +1907,15 @@ file_size(Ctx const&, FileRef<Rights> file) noexcept {
 // rights.  A file of an append open holds no seek right, and a reader of
 // such a file opens it again for reading.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::size_t Extent>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek,
+                                 ::fixy::atom::syscall::SyscallId::pread>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_full_at(Ctx const&, FileRef<Rights> file, ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer,
+read_full_at(Ctx const& ctx, FileRef<Rights> file, ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer,
              FileOffset offset) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
-    return detail::read_full_at_(descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
-                                 buffer.size(), offset.raw());
+    return detail::read_full_at_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::pread>(ctx), descriptor,
+                                 first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size(),
+                                 offset.raw());
 }
 
 // Sets the size of the file to length bytes: the file loses each byte at
@@ -1894,23 +1923,25 @@ read_full_at(Ctx const&, FileRef<Rights> file, ::foundation::core::ViewMut<std::
 // call changes the bytes of the file, so it asks for the write right.  A file
 // of an append open holds it, and the next append writes at the new end.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::ftruncate>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_file_size(Ctx const&, FileRef<Rights> file, FileOffset length) noexcept {
+set_file_size(Ctx const& ctx, FileRef<Rights> file, FileOffset length) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
-    return detail::set_size_(descriptor, length.raw());
+    return detail::set_size_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::ftruncate>(ctx), descriptor,
+                             length.raw());
 }
 
 // Sets the size of sealed memory to length bytes.  The seal of the shrink
 // lives on the memory, so the kernel refuses a decrease with eperm through
 // each descriptor, this one too.  An increase adds zero bytes.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::ftruncate>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-set_file_size(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::SealedMemory, Rights> memory,
+set_file_size(Ctx const& ctx, ::fixy::os::HandleRef<::fixy::os::kind::SealedMemory, Rights> memory,
               FileOffset length) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(memory));
-    return detail::set_size_(descriptor, length.raw());
+    return detail::set_size_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::ftruncate>(ctx), descriptor,
+                             length.raw());
 }
 
 // A read and a write take the borrow of a handle of each kind that holds the
@@ -1918,13 +1949,13 @@ set_file_size(Ctx const&, ::fixy::os::HandleRef<::fixy::os::kind::SealedMemory, 
 // The read takes the ViewMut of a frame by value, as fill does, so the read
 // is the one writer of the run.
 template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::size_t Extent>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::read>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::read, ::fixy::atom::syscall::SyscallId::read>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
-read_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle,
+read_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle,
           ::foundation::core::ViewMut<std::byte, Brand, Extent> buffer) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(handle));
-    return detail::read_full_(descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
-                              buffer.size());
+    return detail::read_full_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx), descriptor,
+                              first_of_(::foundation::core::detail::BaseLayerRead{}, buffer), buffer.size());
 }
 
 namespace detail {
@@ -1937,33 +1968,35 @@ namespace detail {
 // of the fault, and a regular file gets no block of the signal.
 template <class Ctx, class Kind>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full_of_(::foundation::os::OpenNumber descriptor, void const* first, std::size_t count) noexcept {
+write_full_of_(WriteKey key, ::foundation::os::OpenNumber descriptor, void const* first, std::size_t count) noexcept {
     constexpr ::fixy::os::detail::PipeSignal signal = ::fixy::os::detail::pipe_signal_of_(^^Kind);
     if constexpr (CtxHasTestSource<Ctx>) {
-        return write_full_test_(descriptor, first, count, signal);
+        return write_full_test_(key, descriptor, first, count, signal);
     } else {
-        return write_full_(descriptor, first, count, signal);
+        return write_full_(key, descriptor, first, count, signal);
     }
 }
 
 }  // namespace detail
 
 template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle,
+write_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle,
            ::foundation::core::View<std::byte const> buffer) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(handle));
-    return detail::write_full_of_<Ctx, Kind>(descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
+    return detail::write_full_of_<Ctx, Kind>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::write>(ctx),
+                                             descriptor, first_of_(::foundation::core::detail::BaseLayerRead{}, buffer),
                                              buffer.size());
 }
 
 template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::write>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-write_full(Ctx const&, ::fixy::os::HandleRef<Kind, Rights> handle, ::foundation::core::TextView text) noexcept {
+write_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle, ::foundation::core::TextView text) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(handle));
-    return detail::write_full_of_<Ctx, Kind>(descriptor, ::foundation::core::detail::text_first_(text), text.size());
+    return detail::write_full_of_<Ctx, Kind>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::write>(ctx),
+                                             descriptor, ::foundation::core::detail::text_first_(text), text.size());
 }
 
 // Write fault of a test
@@ -2158,17 +2191,18 @@ using read_only = ::fixy::atom::fs::mode<open_mode::ReadOnly>;
 // a caller treats them as no file.  Complexity: linear in the size of the
 // file.
 template <class Marker, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsHandleCall<Ctx, Rights, ::fixy::os::RightSet::lookup>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::read>
           && ::foundation::core::AllocationCapability<Marker>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 read_whole_at(Ctx const& ctx, Marker allocation, DirectoryRef<Rights> dir, ::foundation::core::CText path,
               ::foundation::core::GrowText& text) noexcept {
+    ReadKey const read_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx);
     return mint_file_at<read_only>(ctx, dir, path)
-        .and_then([allocation, &text](Linear<FileOf<read_only>> opened) noexcept
+        .and_then([read_key, allocation, &text](Linear<FileOf<read_only>> opened) noexcept
                       -> ::foundation::core::Result<std::size_t, ::foundation::os::Errno> {
             FileOf<read_only> const file = std::move(opened).consume();
             CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file.ref()));
-            return detail::read_all_into_(descriptor, allocation, text);
+            return detail::read_all_into_(read_key, descriptor, allocation, text);
         });
 }
 
@@ -2362,8 +2396,9 @@ concept CtxFitsDurableFileAt =
 // commit beneath the directory of the file.
 template <typename Ctx, typename Commit>
 concept CtxFitsDurableCommit =
-    ReplaceCommit<Commit> && CtxAdmitsFs<Ctx>
-    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, detail::rename_call_v<Commit>>;
+    ReplaceCommit<Commit>
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, detail::rename_call_v<Commit>,
+                       ::fixy::atom::syscall::SyscallId::linkat, ::fixy::atom::syscall::SyscallId::fsync>;
 
 template <DurableState State, ReplaceCommit Commit>
 class DurableFile;
@@ -2488,7 +2523,7 @@ public:
     // for a context of the test source.
     template <ReplaceCommit Commit, class Ctx>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Synced, Commit>, DurableFault>
-    sync_(Ctx const&, DurableFile<durable_state::Written, Commit>&& file) noexcept {
+    sync_(Ctx const& ctx, DurableFile<durable_state::Written, Commit>&& file) noexcept {
         DurableFile<durable_state::Written, Commit> held{std::move(file)};
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> synced{
             ::foundation::core::Unit{}};
@@ -2496,8 +2531,10 @@ public:
             synced = take_sync_fault_();
         }
         if (synced.is_ok()) {
-            synced = ::fixy::os::detail::HandleDoor::number_of(held.file_.ref())
-                         .and_then([](::foundation::os::OpenNumber number) noexcept { return sync_data_(number); });
+            SyncDataKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fdatasync>(ctx);
+            synced =
+                ::fixy::os::detail::HandleDoor::number_of(held.file_.ref())
+                    .and_then([key](::foundation::os::OpenNumber number) noexcept { return sync_data_(key, number); });
         }
         ::foundation::os::Errno const failure = failure_of_(synced);
         if (failure != kStepPassed) {
@@ -2516,6 +2553,8 @@ public:
         DurableFile<durable_state::Synced, Commit> held{std::move(file)};
         RenameKeysOf<Commit> const rename_keys =
             ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, rename_call_v<Commit>>(ctx);
+        LinkKey const link_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::linkat>(ctx);
+        SyncAllKey const directory_sync_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
         bool const is_named = held.fallback_name_.is_some();
         DurableStep const entry_step = is_named ? DurableStep::rename : DurableStep::link;
         core::Result<ReplaceOutcome, Errno> placed{ReplaceOutcome::written};
@@ -2526,20 +2565,23 @@ public:
             }
         }
         if (placed.is_ok()) {
-            placed = is_named ? place_named_(rename_keys, held, name) : place_unnamed_(rename_keys, held, name);
+            placed =
+                is_named ? place_named_(rename_keys, held, name) : place_unnamed_(rename_keys, link_key, held, name);
         }
         Errno const failure = failure_of_(placed);
         if (failure != kStepPassed) {
             return core::err(end_(std::move(held), DurableFault{entry_step, failure}));
         }
-        return finish_commit_<Commit>(std::move(held), std::move(placed).value_or(ReplaceOutcome::written));
+        return finish_commit_<Commit>(directory_sync_key, std::move(held),
+                                      std::move(placed).value_or(ReplaceOutcome::written));
     }
 
     // The end of a commit whose entry step gave outcome: the sync of the
     // directory when the step wrote the entry, and the end of the file.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
-    finish_commit_(DurableFile<durable_state::Synced, Commit>&& file, ReplaceOutcome outcome) noexcept {
+    finish_commit_(SyncAllKey directory_sync_key, DurableFile<durable_state::Synced, Commit>&& file,
+                   ReplaceOutcome outcome) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         DurableFile<durable_state::Synced, Commit> held{std::move(file)};
@@ -2548,9 +2590,10 @@ public:
         if (outcome == ReplaceOutcome::written) held.fallback_name_ = core::none;
         core::Result<core::Unit, Errno> directory_synced{core::Unit{}};
         if (outcome == ReplaceOutcome::written) {
-            directory_synced =
-                ::fixy::os::detail::HandleDoor::number_of(held.directory_.ref())
-                    .and_then([](::foundation::os::OpenNumber directory) noexcept { return sync_all_(directory); });
+            directory_synced = ::fixy::os::detail::HandleDoor::number_of(held.directory_.ref())
+                                   .and_then([directory_sync_key](::foundation::os::OpenNumber directory) noexcept {
+                                       return sync_all_(directory_sync_key, directory);
+                                   });
         }
         DurableFault const ended = end_(std::move(held), DurableFault{});
         static_cast<void>(ended);
@@ -2660,15 +2703,15 @@ private:
     // rename of that name onto name.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
-    place_unnamed_(RenameKeysOf<Commit> keys, DurableFile<durable_state::Synced, Commit> const& held,
+    place_unnamed_(RenameKeysOf<Commit> keys, LinkKey link_key, DurableFile<durable_state::Synced, Commit> const& held,
                    ::foundation::core::CText name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
         UnlinkKeys const removal_keys = held.removal_keys_;
         return ::fixy::os::detail::HandleDoor::number_of(held.file_.ref())
-            .and_then([keys, removal_keys, at, name](::foundation::os::OpenNumber descriptor) noexcept {
-                return place_number_<Commit>(keys, removal_keys, descriptor, at, name);
+            .and_then([keys, link_key, removal_keys, at, name](::foundation::os::OpenNumber descriptor) noexcept {
+                return place_number_<Commit>(keys, link_key, removal_keys, descriptor, at, name);
             });
     }
 
@@ -2677,15 +2720,15 @@ private:
     // names, and a temporary name that an entry holds gives the next one.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
-    place_number_(RenameKeysOf<Commit> keys, UnlinkKeys removal_keys, ::foundation::os::OpenNumber descriptor, int at,
-                  ::foundation::core::CText name) noexcept {
+    place_number_(RenameKeysOf<Commit> keys, LinkKey link_key, UnlinkKeys removal_keys,
+                  ::foundation::os::OpenNumber descriptor, int at, ::foundation::core::CText name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         using Placed = core::Result<ReplaceOutcome, Errno>;
         if constexpr (std::is_same_v<Commit, atomicity::RenameAt2NoReplace>) {
             static_cast<void>(keys);
             static_cast<void>(removal_keys);
-            return kept_or_written_(link_beneath_(descriptor, at, name));
+            return kept_or_written_(link_beneath_(link_key, descriptor, at, name));
         } else {
             for (std::uint64_t attempt = 0; attempt < kReplaceTries; ++attempt) {
                 ::foundation::os::PathText<kPathBytes> temporary{};
@@ -2694,7 +2737,7 @@ private:
                                    && temporary.append_hex<2>(attempt).is_ok();
                 if (!is_named) return core::err(Errno::enametoolong);
                 Placed const placed =
-                    link_beneath_(descriptor, at, temporary.c_text())
+                    link_beneath_(link_key, descriptor, at, temporary.c_text())
                         .match(
                             [keys, removal_keys, at, name, &temporary](core::Unit) noexcept -> Placed {
                                 return rename_temporary_(keys, removal_keys, at, temporary.c_text(), name);
@@ -2751,7 +2794,7 @@ mint_durable_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
 // Writes the bytes at the end of the bytes of file (the durable file).  An
 // error ends the file and gives its fault.
 template <DurableWritable State, ReplaceCommit Commit, eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Written, Commit>, DurableFault>
 write_full(Ctx const& ctx, DurableFile<State, Commit>&& file,
            ::foundation::core::View<std::byte const> bytes) noexcept {
@@ -2761,7 +2804,7 @@ write_full(Ctx const& ctx, DurableFile<State, Commit>&& file,
 // Writes the characters of text at the end of the bytes of file (the durable
 // file).  An error ends the file and gives its fault.
 template <DurableWritable State, ReplaceCommit Commit, eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Written, Commit>, DurableFault>
 write_full(Ctx const& ctx, DurableFile<State, Commit>&& file, ::foundation::core::TextView text) noexcept {
     return detail::DurableFileDoor::write_(ctx, std::move(file), text);
@@ -2770,7 +2813,7 @@ write_full(Ctx const& ctx, DurableFile<State, Commit>&& file, ::foundation::core
 // Syncs the data of file (fdatasync, the durable file).  An error ends the
 // file and gives its fault, and no door syncs its descriptor again.
 template <ReplaceCommit Commit, eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fdatasync>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Synced, Commit>, DurableFault>
 sync(Ctx const& ctx, DurableFile<durable_state::Written, Commit>&& file) noexcept {
     return detail::DurableFileDoor::sync_(ctx, std::move(file));
@@ -2839,9 +2882,23 @@ inline void abandon(Ctx const&, DurableFile<State, Commit>&& file) noexcept {
 // The gate of a durable log under a directory with the rights Held: the open
 // or the make of the file of the log, and the sync of the directory.
 template <typename Ctx, ::fixy::os::RightSet Held>
-concept CtxFitsDurableLogAt = CtxFitsFileMintAt<Ctx, Held, ::fixy::atom::fs::mode<open_mode::WriteAppend>>
-                           && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
-                                                                | ::fixy::os::RightSet::sync>;
+concept CtxFitsDurableLogAt =
+    CtxFitsFileMintAt<Ctx, Held, ::fixy::atom::fs::mode<open_mode::WriteAppend>>
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::fsync>
+    && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
+                                         | ::fixy::os::RightSet::sync>;
+
+// The append to a durable log: the size before the write, the write, the cut
+// after a failed write, and the sync.
+template <typename Ctx>
+concept CtxFitsLogAppend =
+    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::write,
+                    ::fixy::atom::syscall::SyscallId::ftruncate, ::fixy::atom::syscall::SyscallId::fdatasync>;
+
+// The cut of a durable log and its sync.
+template <typename Ctx>
+concept CtxFitsLogCut =
+    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::ftruncate, ::fixy::atom::syscall::SyscallId::fdatasync>;
 
 namespace detail {
 class DurableLogDoor;
@@ -2886,11 +2943,12 @@ public:
         using ::foundation::os::Errno;
         using Opened = core::Result<DurableLog, DurableFault>;
         using AppendMode = ::fixy::atom::fs::mode<open_mode::WriteAppend>;
+        StatusReadKey const identity_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx);
         Opened opened =
             mint_file_at<AppendMode>(ctx, dir, name, perms)
                 .match(
-                    [](Linear<DurableLog::AppendFile> file) noexcept -> Opened {
-                        return log_of_(std::move(file).consume());
+                    [identity_key](Linear<DurableLog::AppendFile> file) noexcept -> Opened {
+                        return log_of_(identity_key, std::move(file).consume());
                     },
                     [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
         return std::move(opened).and_then([&ctx, dir](DurableLog log) noexcept -> Opened {
@@ -2919,7 +2977,8 @@ public:
             return ::foundation::core::err(close_(std::move(held), DurableFault{DurableStep::poisoned, Errno::eio}));
         }
         ::foundation::core::Result<::foundation::core::Unit, Errno> cut = set_file_size(ctx, held.file_.ref(), size);
-        if (cut.is_ok()) cut = sync_<Ctx>(held);
+        if (cut.is_ok())
+            cut = sync_<Ctx>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fdatasync>(ctx), held);
         Errno const failure = failure_of_(cut);
         if (failure != kStepPassed) {
             return ::foundation::core::err(close_(std::move(held), DurableFault{DurableStep::cut, failure}));
@@ -2965,14 +3024,15 @@ private:
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         DurableLog held{std::move(log)};
+        SyncDataKey const sync_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fdatasync>(ctx);
         Errno const write_failure = failure_of_(::fixy::fs::write_full(ctx, held.file_.ref(), bytes));
         if (write_failure != kStepPassed) {
             if (set_file_size(ctx, held.file_.ref(), whole).is_ok()) {
-                static_cast<void>(sync_<Ctx>(held).is_ok());
+                static_cast<void>(sync_<Ctx>(sync_key, held).is_ok());
             }
             return core::err(close_(std::move(held), DurableFault{DurableStep::write, write_failure}));
         }
-        Errno const sync_failure = failure_of_(sync_<Ctx>(held));
+        Errno const sync_failure = failure_of_(sync_<Ctx>(sync_key, held));
         if (sync_failure != kStepPassed) {
             return core::err(close_(std::move(held), DurableFault{DurableStep::sync, sync_failure}));
         }
@@ -2982,13 +3042,17 @@ private:
     // The log of the file of a new open: its identity, and the refusal of a
     // poisoned file.
     [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
-    log_of_(DurableLog::AppendFile&& file) noexcept {
+    log_of_(StatusReadKey identity_key, DurableLog::AppendFile&& file) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         using Logged = core::Result<DurableLog, DurableFault>;
         DurableLog::AppendFile held{std::move(file)};
+        // The identity is only the key of the poison set of the process, and
+        // no output reads it, so the read lifts no Nondet.
         return ::fixy::os::detail::HandleDoor::number_of(held.ref())
-            .and_then([](::foundation::os::OpenNumber number) noexcept { return file_identity_(number); })
+            .and_then([identity_key](::foundation::os::OpenNumber number) noexcept {
+                return file_identity_(identity_key, number);
+            })
             .match(
                 [&held](FileIdentity key) noexcept -> Logged {
                     if (is_log_poisoned_(key)) return core::err(DurableFault{DurableStep::poisoned, Errno::eio});
@@ -3002,15 +3066,16 @@ private:
     // poisons the file for the process.
     template <class Ctx>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    sync_(DurableLog const& log) noexcept {
+    sync_(SyncDataKey key, DurableLog const& log) noexcept {
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> synced{
             ::foundation::core::Unit{}};
         if constexpr (CtxHasTestSource<Ctx>) {
             synced = take_sync_fault_();
         }
         if (synced.is_ok()) {
-            synced = ::fixy::os::detail::HandleDoor::number_of(log.file_.ref())
-                         .and_then([](::foundation::os::OpenNumber number) noexcept { return sync_data_(number); });
+            synced =
+                ::fixy::os::detail::HandleDoor::number_of(log.file_.ref())
+                    .and_then([key](::foundation::os::OpenNumber number) noexcept { return sync_data_(key, number); });
         }
         if (synced.is_err()) poison_log_(log.identity_);
         return synced;
@@ -3032,7 +3097,7 @@ mint_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core
 
 // The size in bytes of the file of log (the durable log).
 template <eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
 log_size(Ctx const& ctx, DurableLog const& log) noexcept {
     return detail::DurableLogDoor::size_(ctx, log);
@@ -3041,7 +3106,7 @@ log_size(Ctx const& ctx, DurableLog const& log) noexcept {
 // Cuts the file of log to size bytes, and syncs it (the durable log).  An
 // error ends the log and gives its fault.
 template <eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsLogCut<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault> cut_log(Ctx const& ctx, DurableLog&& log,
                                                                                   FileOffset size) noexcept {
     return detail::DurableLogDoor::cut_(ctx, std::move(log), size);
@@ -3050,7 +3115,7 @@ template <eff::IsExecCtx Ctx>
 // Appends bytes to log, and syncs its data (the durable log).  An error ends
 // the log and gives its fault.
 template <eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
 append(Ctx const& ctx, DurableLog&& log, ::foundation::core::View<std::byte const> bytes) noexcept {
     return detail::DurableLogDoor::append_(ctx, std::move(log), bytes);
@@ -3059,7 +3124,7 @@ append(Ctx const& ctx, DurableLog&& log, ::foundation::core::View<std::byte cons
 // Appends the characters of text to log, and syncs its data (the durable
 // log).  An error ends the log and gives its fault.
 template <eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
 append(Ctx const& ctx, DurableLog&& log, ::foundation::core::TextView text) noexcept {
     return detail::DurableLogDoor::append_(ctx, std::move(log), text);
@@ -3076,19 +3141,23 @@ inline void close_log(Ctx const&, DurableLog&& log) noexcept {
 // durable log).  A poisoned file gives the step poisoned, and an open that
 // fails gives the step open with its errno, enoent for a missing file.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
-    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, DurableFault>
 check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name) noexcept {
     namespace core = ::foundation::core;
     using ::foundation::os::Errno;
     using Checked = core::Result<core::Unit, DurableFault>;
+    // The identity is only the key of the poison set of the process, and no
+    // output reads it, so the read lifts no Nondet.
+    StatusReadKey const identity_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx);
     return mint_file_at<read_only>(ctx, dir, name)
         .match(
-            [](Linear<FileOf<read_only>> opened) noexcept -> Checked {
+            [identity_key](Linear<FileOf<read_only>> opened) noexcept -> Checked {
                 FileOf<read_only> const file = std::move(opened).consume();
                 return ::fixy::os::detail::HandleDoor::number_of(file.ref())
-                    .and_then(
-                        [](::foundation::os::OpenNumber number) noexcept { return detail::file_identity_(number); })
+                    .and_then([identity_key](::foundation::os::OpenNumber number) noexcept {
+                        return detail::file_identity_(identity_key, number);
+                    })
                     .match(
                         [](FileIdentity key) noexcept -> Checked {
                             if (detail::is_log_poisoned_(key)) {
@@ -3312,9 +3381,11 @@ class FramedLogDoor;
 }  // namespace detail
 
 // The gate of a framed log under a directory with the rights Held: the gate of
-// the durable log, and the read of the file for its recovery.
+// the durable log, the read of the file for its recovery, the cut of a torn
+// tail, and the append of the header of an empty file.
 template <typename Ctx, ::fixy::os::RightSet Held>
-concept CtxFitsFramedLogAt = CtxFitsDurableLogAt<Ctx, Held> && CtxFitsFileMintAt<Ctx, Held, read_only>;
+concept CtxFitsFramedLogAt = CtxFitsDurableLogAt<Ctx, Held> && CtxFitsFileMintAt<Ctx, Held, read_only>
+                          && CtxFitsLogAppend<Ctx> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::pread>;
 
 // An open framed log (the framed log).  Only the doors of the framed log make
 // one.
@@ -3691,7 +3762,7 @@ mint_framed_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core:
 // frame_size with no write.  A file that a second writer grew gives the step
 // corrupt with no write.  An error ends the log and gives its fault.
 template <eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
 append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte const> payload) noexcept {
     return detail::FramedLogDoor::append_(ctx, std::move(log), payload);
@@ -3700,7 +3771,7 @@ append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte
 // Appends the characters of text to log as one frame (the framed log), as
 // the append of a View of bytes does.
 template <eff::IsExecCtx Ctx>
-    requires CtxAdmitsFs<Ctx>
+    requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
 append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::TextView text) noexcept {
     return detail::FramedLogDoor::append_(ctx, std::move(log), text);
@@ -3724,6 +3795,7 @@ inline void close_framed_log(Ctx const& ctx, FramedLog&& log) noexcept {
 // Complexity: linear in the bytes of the file.
 template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+          && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
           && std::is_invocable_r_v<::foundation::os::Visit, Visit&, ::foundation::core::View<std::byte const>>
           && ::foundation::linear::HoldsNoLinearValue<Visit>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, DurableFault>
@@ -3795,6 +3867,7 @@ replace_result_(::foundation::core::Result<ReplaceOutcome, ::foundation::os::Err
 // gives no handle.
 template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights> && CtxFitsDurableCommit<Ctx, Commit>
+          && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync>
 [[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
                                                            ::foundation::core::CText name,
                                                            ::foundation::core::View<std::byte const> bytes) noexcept {
@@ -3806,6 +3879,7 @@ template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 // commit Commit (the durable replace).
 template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights> && CtxFitsDurableCommit<Ctx, Commit>
+          && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync>
 [[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
                                                            ::foundation::core::CText name,
                                                            ::foundation::core::TextView text) noexcept {

@@ -4,7 +4,8 @@
 // directories and the status reads under a directory, the removal of a tree
 // under a directory, the status read of the pid namespace of the process, and
 // the sealed memory.  A call that a signal interrupts runs again.  It issues the
-// raw primitive of foundation/os/Syscall.h.  It is the one includer of
+// raw primitive of foundation/os/Syscall.h, and each call takes the grant key
+// of its call (fixy/os/GrantKey.h) from its caller.  It is the one includer of
 // <asm/stat.h>, for the struct of fstat, and of <linux/fs.h>, for the flag of
 // renameat2.  It includes no header of the C library, because some
 // declarations of the two kinds of header conflict.  In a build with
@@ -14,7 +15,6 @@
 #include <fixy/os/Fs.h>
 
 #include <fixy/os/GrantKey.h>
-#include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Region.h>
@@ -34,18 +34,6 @@
 
 namespace fixy::fs::detail {
 
-// The source of the keys of the calls of this file (SyscallKey of
-// foundation/os/Syscall.h).  The grant of fixy/os/GrantKey.h names this class
-// as a friend.  The class is defined only in this file, so only this file
-// makes its keys.  No object of the class exists.
-class FsDoorKey final : ::foundation::NoObject<FsDoorKey> {
-public:
-    template <::foundation::os::Syscall Call>
-    [[nodiscard]] static constexpr ::foundation::os::SyscallKey<Call> make_() noexcept {
-        return ::foundation::os::SyscallKeyGrant<::fixy::detail::GrantKeyGrant>::make_<Call>();
-    }
-};
-
 namespace {
 
 namespace core = ::foundation::core;
@@ -53,12 +41,6 @@ namespace os = ::foundation::os;
 namespace sc = ::fixy::atom::syscall;
 
 using UnitResult = core::Result<core::Unit, os::Errno>;
-
-// The key of the call Call of this file.
-template <os::Syscall Call>
-[[nodiscard]] constexpr os::SyscallKey<Call> key_of() noexcept {
-    return FsDoorKey::make_<Call>();
-}
 
 // The end of a number that a door of this file opened: the close.
 struct CloseNumber final {
@@ -81,16 +63,16 @@ constexpr std::size_t kChunkBytes = 4096;
 
 }  // namespace
 
-UnitResult sync_data_(os::OpenNumber number) noexcept {
+UnitResult sync_data_(SyncDataKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();
-    return os::unit_of(os::result_of_restarted(
-        [descriptor] { return os::raw_syscall(key_of<os::Syscall::fdatasync>(), descriptor); }));
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(os::result_of_restarted([call, descriptor] { return os::raw_syscall(call, descriptor); }));
 }
 
-UnitResult sync_all_(os::OpenNumber number) noexcept {
+UnitResult sync_all_(SyncAllKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();
-    return os::unit_of(
-        os::result_of_restarted([descriptor] { return os::raw_syscall(key_of<os::Syscall::fsync>(), descriptor); }));
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(os::result_of_restarted([call, descriptor] { return os::raw_syscall(call, descriptor); }));
 }
 
 namespace {
@@ -211,11 +193,12 @@ UnitResult rename_no_replace_beneath_(RenameNoReplaceKeys keys, int directory, c
                           });
 }
 
-UnitResult link_beneath_(os::OpenNumber number, int directory, core::CText name) noexcept {
+UnitResult link_beneath_(LinkKey key, os::OpenNumber number, int directory, core::CText name) noexcept {
     int const descriptor = number.raw();
     char const* const entry = core::detail::c_text_first_(name);
-    UnitResult const linked = os::unit_of(os::result_of_restarted([descriptor, directory, entry] {
-        return os::raw_syscall(key_of<os::Syscall::linkat>(), descriptor, "", directory, entry, os::kAtEmptyPath);
+    auto const call = ::fixy::granted_call(key);
+    UnitResult const linked = os::unit_of(os::result_of_restarted([call, descriptor, directory, entry] {
+        return os::raw_syscall(call, descriptor, "", directory, entry, os::kAtEmptyPath);
     }));
     if (!linked.is_err_and([](os::Errno const& error) noexcept { return error == os::Errno::enoent; })) {
         return linked;
@@ -231,9 +214,8 @@ UnitResult link_beneath_(os::OpenNumber number, int directory, core::CText name)
         return core::err(os::Errno::enametoolong);
     }
     char const* const path = core::detail::c_text_first_(source.c_text().c_text());
-    return os::unit_of(os::result_of_restarted([path, directory, entry] {
-        return os::raw_syscall(key_of<os::Syscall::linkat>(), os::kAtCurrentDirectory, path, directory, entry,
-                               os::kAtSymlinkFollow);
+    return os::unit_of(os::result_of_restarted([call, path, directory, entry] {
+        return os::raw_syscall(call, os::kAtCurrentDirectory, path, directory, entry, os::kAtSymlinkFollow);
     }));
 }
 
@@ -504,7 +486,7 @@ core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_(Pid
 
 // Complexity: one read for each chunk of the file, and one more read at its
 // end, and one copy of each byte into the text.
-core::Result<std::size_t, os::Errno> read_all_into_(os::OpenNumber descriptor, core::Alloc allocation,
+core::Result<std::size_t, os::Errno> read_all_into_(ReadKey key, os::OpenNumber descriptor, core::Alloc allocation,
                                                     core::GrowText& text) noexcept {
     char chunk[kChunkBytes]{};
     std::size_t total = 0;
@@ -512,7 +494,7 @@ core::Result<std::size_t, os::Errno> read_all_into_(os::OpenNumber descriptor, c
     bool has_failed = false;
     os::Errno failure = os::Errno::eio;
     while (!is_at_end && !has_failed) {
-        read_full_(descriptor, chunk, kChunkBytes)
+        read_full_(key, descriptor, chunk, kChunkBytes)
             .match(
                 [&](std::size_t count) {
                     is_at_end = count < kChunkBytes;
@@ -535,11 +517,13 @@ core::Result<std::size_t, os::Errno> read_all_into_(os::OpenNumber descriptor, c
     return total;
 }
 
-core::Result<std::size_t, os::Errno> read_full_(os::OpenNumber number, void* first, std::size_t count) noexcept {
+core::Result<std::size_t, os::Errno> read_full_(ReadKey key, os::OpenNumber number, void* first,
+                                                std::size_t count) noexcept {
     int const descriptor = number.raw();
     char* const bytes = static_cast<char*>(first);
-    return read_full_steps_(count, [descriptor, bytes](std::size_t offset, std::size_t remaining) {
-        return os::result_of(os::raw_syscall(key_of<os::Syscall::read>(), descriptor, bytes + offset, remaining));
+    auto const call = ::fixy::granted_call(key);
+    return read_full_steps_(count, [call, descriptor, bytes](std::size_t offset, std::size_t remaining) {
+        return os::result_of(os::raw_syscall(call, descriptor, bytes + offset, remaining));
     });
 }
 
@@ -566,12 +550,13 @@ template <class Step>
 
 }  // namespace
 
-UnitResult write_full_(os::OpenNumber number, void const* first, std::size_t count,
+UnitResult write_full_(WriteKey key, os::OpenNumber number, void const* first, std::size_t count,
                        ::fixy::os::detail::PipeSignal signal) noexcept {
     int const descriptor = number.raw();
     char const* const bytes = static_cast<char const*>(first);
-    return write_steps_under(signal, count, [descriptor, bytes](std::size_t offset, std::size_t remaining) {
-        return os::result_of(os::raw_syscall(key_of<os::Syscall::write>(), descriptor, bytes + offset, remaining));
+    auto const call = ::fixy::granted_call(key);
+    return write_steps_under(signal, count, [call, descriptor, bytes](std::size_t offset, std::size_t remaining) {
+        return os::result_of(os::raw_syscall(call, descriptor, bytes + offset, remaining));
     });
 }
 
@@ -701,10 +686,10 @@ UnitResult take_rename_fault_() noexcept { return take_commit_fault_(CommitFault
 
 UnitResult take_sync_fault_() noexcept { return take_commit_fault_(CommitFaultStep::sync); }
 
-core::Result<FileIdentity, os::Errno> file_identity_(os::OpenNumber number) noexcept {
+core::Result<FileIdentity, os::Errno> file_identity_(StatusReadKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();
     ::stat status{};
-    return os::result_of(os::raw_syscall(key_of<os::Syscall::fstat>(), descriptor, static_cast<void const*>(&status)))
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, static_cast<void const*>(&status)))
         .map([&status](std::uint64_t) noexcept {
             return FileIdentity{.device = status.st_dev, .inode = status.st_ino};
         });
@@ -766,10 +751,11 @@ bool is_log_poisoned_(FileIdentity identity) noexcept {
     return false;
 }
 
-UnitResult write_full_test_(os::OpenNumber number, void const* first, std::size_t count,
+UnitResult write_full_test_(WriteKey key, os::OpenNumber number, void const* first, std::size_t count,
                             ::fixy::os::detail::PipeSignal signal) noexcept {
     int const descriptor = number.raw();
     char const* const bytes = static_cast<char const*>(first);
+    auto const call = ::fixy::granted_call(key);
     // The loop is the loop of write_full_, with its block of SIGPIPE for a kind
     // that can raise it.  Its step is a copy, so the step of write_full_ for a
     // product context stays as it is.  With no fault, a step writes as the step
@@ -778,13 +764,13 @@ UnitResult write_full_test_(os::OpenNumber number, void const* first, std::size_
     // no budget gives the failure and writes nothing.
     return write_steps_under(
         signal, count,
-        [descriptor, bytes](std::size_t offset, std::size_t remaining) -> core::Result<std::uint64_t, os::Errno> {
+        [call, descriptor, bytes](std::size_t offset, std::size_t remaining) -> core::Result<std::uint64_t, os::Errno> {
             WriteFaultCell& cell = write_fault;
             if (cell.is_armed && cell.budget == 0) {
                 return core::err(cell.failure);
             }
             std::size_t const allowed = cell.is_armed ? core::min(remaining, cell.budget) : remaining;
-            return os::result_of(os::raw_syscall(key_of<os::Syscall::write>(), descriptor, bytes + offset, allowed))
+            return os::result_of(os::raw_syscall(call, descriptor, bytes + offset, allowed))
                 .map([&cell](std::uint64_t taken) noexcept {
                     if (cell.is_armed) {
                         cell.budget -= static_cast<std::size_t>(taken);
@@ -794,39 +780,40 @@ UnitResult write_full_test_(os::OpenNumber number, void const* first, std::size_
         });
 }
 
-core::Result<std::int64_t, os::Errno> file_size_(os::OpenNumber number) noexcept {
+core::Result<std::int64_t, os::Errno> file_size_(StatusReadKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();
     ::stat status{};
-    return os::result_of(os::raw_syscall(key_of<os::Syscall::fstat>(), descriptor, static_cast<void const*>(&status)))
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, static_cast<void const*>(&status)))
         .map([&status](std::uint64_t) noexcept { return static_cast<std::int64_t>(status.st_size); });
 }
 
 // Each step reads at the offset of the call plus the bytes that the steps
 // before it read.  A sum past the largest signed offset of 64 bits gives
 // einval, as the kernel gives for such an offset.
-core::Result<std::size_t, os::Errno> read_full_at_(os::OpenNumber number, void* first, std::size_t count,
+core::Result<std::size_t, os::Errno> read_full_at_(ReadAtKey key, os::OpenNumber number, void* first, std::size_t count,
                                                    std::int64_t offset) noexcept {
     int const descriptor = number.raw();
     if (offset < 0) {
         return core::err(os::Errno::einval);
     }
     char* const bytes = static_cast<char*>(first);
-    return read_full_steps_(
-        count,
-        [descriptor, bytes, offset](std::size_t done, std::size_t remaining) -> core::Result<std::uint64_t, os::Errno> {
-            std::int64_t at = 0;
-            if (__builtin_add_overflow(offset, done, &at)) {
-                return core::err(os::Errno::einval);
-            }
-            return os::result_of(
-                os::raw_syscall(key_of<os::Syscall::pread>(), descriptor, bytes + done, remaining, at));
-        });
+    auto const call = ::fixy::granted_call(key);
+    return read_full_steps_(count,
+                            [call, descriptor, bytes, offset](
+                                std::size_t done, std::size_t remaining) -> core::Result<std::uint64_t, os::Errno> {
+                                std::int64_t at = 0;
+                                if (__builtin_add_overflow(offset, done, &at)) {
+                                    return core::err(os::Errno::einval);
+                                }
+                                return os::result_of(os::raw_syscall(call, descriptor, bytes + done, remaining, at));
+                            });
 }
 
-UnitResult set_size_(os::OpenNumber number, std::int64_t length) noexcept {
+UnitResult set_size_(SizeSetKey key, os::OpenNumber number, std::int64_t length) noexcept {
     int const descriptor = number.raw();
-    return os::unit_of(os::result_of_restarted(
-        [descriptor, length] { return os::raw_syscall(key_of<os::Syscall::ftruncate>(), descriptor, length); }));
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(
+        os::result_of_restarted([call, descriptor, length] { return os::raw_syscall(call, descriptor, length); }));
 }
 
 namespace {

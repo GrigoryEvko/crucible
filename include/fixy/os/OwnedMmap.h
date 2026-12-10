@@ -230,12 +230,20 @@ using UnmapKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::munmap>;
 using ProtectKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::mprotect>;
 using AdviseKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::madvise>;
 
-// The keys of the copy of a file: the map, the protection of the copy, and
-// the unmap of a copy that failed.
+// The keys of the copy of a file: the map, the positioned reads of the range,
+// the protection of the copy, and the unmap of a copy that failed.
 struct FileCopyKeys final {
     [[no_unique_address]] MapKey map;
+    [[no_unique_address]] ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pread> read_at;
     [[no_unique_address]] ProtectKey protect;
     [[no_unique_address]] UnmapKey unmap;
+};
+
+// The keys of the map of sealed memory: the status read of its size, and the
+// map.
+struct SealedMapKeys final {
+    [[no_unique_address]] MapKey map;
+    [[no_unique_address]] ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstat> status;
 };
 
 // The keys of the test of a foreign object: the second map, the advice, and
@@ -261,7 +269,7 @@ map_region_(MapKey key, std::size_t length, int protection, int flags, int descr
 // offset are not inside it.  The seal keeps the size from a decrease, so the
 // answer stays true for the life of the map (the end of a shared file).
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
-map_sealed_region_(MapKey key, std::size_t length, int protection, int flags, int descriptor,
+map_sealed_region_(SealedMapKeys keys, std::size_t length, int protection, int flags, int descriptor,
                    std::int64_t offset) noexcept;
 
 // Maps length bytes of memory with no file, as map_region_ does with the MAP_*
@@ -483,7 +491,9 @@ concept CtxFitsFileRegionMint =
     CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...> && !std::is_same_v<Share, share::Anonymous>
     && MappedFileKind<Kind> && SealedMapIsShared<Kind, Share> && SharedFileMapIsLicensed<Kind, Share, Modifiers...>
     && PrivateFileMapIsLicensed<Kind, Share, Modifiers...>
-    && ::fixy::os::HoldsRights<Held, file_map_rights<Prot, Share>()>;
+    && ::fixy::os::HoldsRights<Held, file_map_rights<Prot, Share>()>
+    && (!std::same_as<Kind, ::fixy::os::kind::SealedMemory>
+        || ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstat, Ctx>);
 
 // The gate of the copy of a file through a handle with the rights Held (the
 // private map of a file): read-only anonymous memory, and the positioned reads
@@ -491,6 +501,7 @@ concept CtxFitsFileRegionMint =
 template <typename Ctx, typename Prot, typename Share, ::fixy::os::RightSet Held>
 concept CtxFitsFileCopyMint = CtxFitsAnonRegionMint<Ctx, Prot, Share> && std::is_same_v<Prot, prot::ReadOnly>
                            && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek>
+                           && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::pread, Ctx>
                            && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mprotect, Ctx>
                            && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
 
@@ -1091,7 +1102,9 @@ public:
                 ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
         int const descriptor = ::fixy::os::detail::HandleDoor::descriptor_of(file);
         if constexpr (std::same_as<Kind, ::fixy::os::kind::SealedMemory>) {
-            return map_<&mmap::detail::map_sealed_region_, Modifiers...>(map_key_(ctx), descriptor, length, offset);
+            mmap::detail::SealedMapKeys const keys{
+                .map = map_key_(ctx), .status = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx)};
+            return map_<&mmap::detail::map_sealed_region_, Modifiers...>(keys, descriptor, length, offset);
         } else {
             return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor, length, offset);
         }
@@ -1110,6 +1123,7 @@ public:
                    ::fixy::fs::FileOffset offset) noexcept {
         mmap::detail::FileCopyKeys const keys{
             .map = map_key_(ctx),
+            .read_at = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::pread>(ctx),
             .protect = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mprotect>(ctx),
             .unmap = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munmap>(ctx)};
         return map_<&mmap::detail::map_file_copy_>(keys, ::fixy::os::detail::HandleDoor::descriptor_of(file),
