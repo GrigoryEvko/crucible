@@ -3096,13 +3096,13 @@ enum class FrameKind : std::uint8_t {
     damaged,
 };
 
-// A frame that a read finds: its kind, the length of its payload, and its
-// bytes from its first length word.  The length is zero for a frame with no
-// length in range.
+// A frame that a read finds: its kind and the length of its payload.  The
+// length is zero for a frame with no length in range.
 struct FrameRead {
     FrameKind kind = FrameKind::whole;
+    std::uint8_t pad_after_kind = 0;
+    std::uint16_t pad_before_length = 0;
     std::uint32_t length = 0;
-    ::foundation::core::FixedArray<std::byte, kMaxFrameBytes> bytes{};
 };
 
 // The end of the whole frames of a framed log that a walk finds, and whether
@@ -3280,48 +3280,60 @@ private:
         return cut_log(ctx, std::move(held), scan.whole_end);
     }
 
-    // The wanted bytes of the file of reader from at, at the start of a buffer
-    // of Bytes bytes.  The caller keeps wanted at most Bytes.  A read that
-    // gives fewer bytes than wanted gives eio.
-    template <std::size_t Bytes, class Ctx>
-    [[nodiscard]] static ::foundation::core::Result<::foundation::core::FixedArray<std::byte, Bytes>,
-                                                    ::foundation::os::Errno>
-    read_at_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, std::size_t wanted) noexcept {
-        auto const [count, bytes] =
-            ::foundation::core::build_fixed_array<std::byte, Bytes>([&ctx, &reader, at, wanted](auto run) noexcept {
-                return read_full_at(ctx, reader.ref(), ::foundation::core::take_prefix_up_to(std::move(run), wanted),
-                                    at)
-                    .value_or(0);
+    // The value of body for the wanted bytes of the file of reader from at,
+    // read into a buffer of Bytes bytes.  The caller keeps wanted at most
+    // Bytes.  A read that gives fewer bytes than wanted gives eio, and body
+    // does not run.  The buffer stays in the call, so no array of bytes moves
+    // through a Result.  The body of the read stays out of line
+    // (CRUCIBLE_NOINLINE): a copy inlined through read_frames_at gives a false
+    // maybe-uninitialized warning in the ThreadSanitizer build of GCC 16.
+    template <std::size_t Bytes, class Ctx, class Body>
+    CRUCIBLE_NOINLINE [[nodiscard]] static ::foundation::core::Result<
+        std::invoke_result_t<Body&, ::foundation::core::View<std::byte const>>, ::foundation::os::Errno>
+    read_with_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, std::size_t wanted,
+               Body&& body) noexcept {
+        std::size_t count = 0;
+        ::foundation::core::FixedArray<std::byte, Bytes> const bytes =
+            ::foundation::core::build_fixed_array<std::byte, Bytes>([&ctx, &reader, at, wanted,
+                                                                     &count](auto run) noexcept {
+                count =
+                    read_full_at(ctx, reader.ref(), ::foundation::core::take_prefix_up_to(std::move(run), wanted), at)
+                        .match([](std::size_t taken) noexcept { return taken; },
+                               [](::foundation::os::Errno) noexcept { return std::size_t{0}; });
             });
-        if (count != wanted) return ::foundation::core::err(::foundation::os::Errno::eio);
-        return bytes;
+        using Read = ::foundation::core::Result<std::invoke_result_t<Body&, ::foundation::core::View<std::byte const>>,
+                                                ::foundation::os::Errno>;
+        if (count != wanted) return Read{::foundation::core::err(::foundation::os::Errno::eio)};
+        return Read{body(bytes.view().window(0, wanted).expect("the read fits"))};
     }
 
-    // The frame of the file of reader at at, in a file of size bytes.
-    template <class Ctx>
+    // The frame of the file of reader at at, in a file of size bytes.  A
+    // whole frame gives its payload to on_whole, which holds no linear value
+    // by value, in the call.
+    template <class Ctx, class OnWhole>
     [[nodiscard]] static ::foundation::core::Result<FrameRead, ::foundation::os::Errno>
-    read_frame_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size) noexcept {
+    read_frame_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size,
+                OnWhole& on_whole) noexcept {
         namespace core = ::foundation::core;
-        using ::foundation::os::Errno;
-        using Read = core::Result<FrameRead, Errno>;
         std::int64_t const available = size.raw() - at.raw();
         std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(available), kMaxFrameBytes);
-        return read_at_<kMaxFrameBytes>(ctx, reader, at, wanted)
-            .and_then([at, available, wanted](core::FixedArray<std::byte, kMaxFrameBytes> bytes) noexcept -> Read {
-                core::View<std::byte const> const held = bytes.view().window(0, wanted).expect("the read fits");
-                if (wanted < 4) return FrameRead{FrameKind::torn, 0, bytes};
+        return read_with_<kMaxFrameBytes>(
+            ctx, reader, at, wanted, [at, available, wanted, &on_whole](core::View<std::byte const> held) noexcept {
+                if (wanted < 4) return FrameRead{.kind = FrameKind::torn};
                 std::uint64_t const length = load_le_(held, 0, 4);
-                if (length == 0 || length > kMaxFramePayload) return FrameRead{FrameKind::damaged, 0, bytes};
+                if (length == 0 || length > kMaxFramePayload) return FrameRead{.kind = FrameKind::damaged};
                 std::uint32_t const count = core::wrapping_narrow<std::uint32_t>(length);
                 std::size_t const frame_bytes = count + kFrameOverheadBytes;
                 if (core::saturating_narrow<std::size_t>(available) < frame_bytes) {
-                    return FrameRead{FrameKind::torn, count, bytes};
+                    return FrameRead{.kind = FrameKind::torn, .length = count};
                 }
                 core::View<std::byte const> const payload = held.window(4, count).expect("the frame holds its payload");
                 bool const is_whole = load_le_(held, 4 + count, 4) == length
                                    && load_le_(held, 8 + count, 8)
                                           == frame_checksum_(core::bit_cast<std::uint64_t>(at.raw()), payload);
-                return FrameRead{is_whole ? FrameKind::whole : FrameKind::damaged, count, bytes};
+                if (!is_whole) return FrameRead{.kind = FrameKind::damaged, .length = count};
+                ::foundation::linear::call_lent(on_whole, payload);
+                return FrameRead{.kind = FrameKind::whole, .length = count};
             });
     }
 
@@ -3335,14 +3347,15 @@ private:
         while (next < size.raw()) {
             std::size_t const wanted =
                 core::min(core::saturating_narrow<std::size_t>(size.raw() - next), kMaxFrameBytes);
-            core::Result<core::FixedArray<std::byte, kMaxFrameBytes>, ::foundation::os::Errno> read =
-                read_at_<kMaxFrameBytes>(ctx, reader, FileOffset{next}, wanted);
-            ::foundation::os::Errno const failure = failure_of_(read);
-            if (failure != kStepPassed) return core::err(failure);
-            auto const bytes = std::move(read).value_or(core::FixedArray<std::byte, kMaxFrameBytes>{});
-            for (std::byte const byte : bytes.view().window(0, wanted).expect("the read fits")) {
-                if (byte != std::byte{0}) return false;
-            }
+            core::Result<bool, ::foundation::os::Errno> const read = read_with_<kMaxFrameBytes>(
+                ctx, reader, FileOffset{next}, wanted, [](core::View<std::byte const> held) noexcept {
+                    for (std::byte const byte : held) {
+                        if (byte != std::byte{0}) return false;
+                    }
+                    return true;
+                });
+            if (read.is_err()) return read;
+            if (!read.is_ok_and([](bool is_zero) noexcept { return is_zero; })) return false;
             next += core::saturating_narrow<std::int64_t>(wanted);
         }
         return true;
@@ -3357,14 +3370,14 @@ private:
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(size.raw()), kFramedLogHeaderBytes);
-        core::Result<core::FixedArray<std::byte, kFramedLogHeaderBytes>, Errno> read =
-            read_at_<kFramedLogHeaderBytes>(ctx, reader, FileOffset{0}, wanted);
+        core::Result<bool, Errno> const read = read_with_<kFramedLogHeaderBytes>(
+            ctx, reader, FileOffset{0}, wanted, [wanted](core::View<std::byte const> held) noexcept {
+                auto const header = framed_log_header_();
+                return core::equal(held, header.view().window(0, wanted).expect("the header holds the prefix"));
+            });
         Errno const failure = failure_of_(read);
         if (failure != kStepPassed) return core::err(DurableFault{DurableStep::open, failure});
-        auto const bytes = std::move(read).value_or(core::FixedArray<std::byte, kFramedLogHeaderBytes>{});
-        auto const header = framed_log_header_();
-        bool const is_prefix = core::equal(bytes.view().window(0, wanted).expect("the read fits"),
-                                           header.view().window(0, wanted).expect("the header holds the prefix"));
+        bool const is_prefix = read.is_ok_and([](bool is_equal) noexcept { return is_equal; });
         if (!is_prefix) return core::err(DurableFault{DurableStep::format, Errno::ebadmsg, FileOffset{0}});
         bool const is_whole = wanted == kFramedLogHeaderBytes;
         return FrameScan{.whole_end = is_whole ? kHeaderEnd : FileOffset{0}, .needs_header = !is_whole, .size = size};
@@ -3386,12 +3399,17 @@ private:
         if (headed.is_err()) return core::err(fault_of_(headed));
         FrameScan scan = std::move(headed).value_or(FrameScan{});
         if (scan.needs_header) return scan;
+        bool is_stopped = false;
+        auto give_payload = [&visit, &is_stopped](core::View<std::byte const> payload) noexcept {
+            is_stopped = ::foundation::linear::call_lent(visit, payload) == ::foundation::os::Visit::stop;
+        };
         while (scan.whole_end < size) {
             FileOffset const at = scan.whole_end;
-            core::Result<FrameRead, Errno> read = read_frame_(ctx, reader, at, size);
+            core::Result<FrameRead, Errno> const read = read_frame_(ctx, reader, at, size, give_payload);
             Errno const read_failure = failure_of_(read);
             if (read_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, read_failure, at});
-            FrameRead const frame = std::move(read).value_or(FrameRead{});
+            FrameRead const frame = read.match([](FrameRead const& found) noexcept { return found; },
+                                               [](Errno) noexcept { return FrameRead{}; });
             if (frame.kind == FrameKind::torn) return scan;
             if (frame.kind == FrameKind::damaged) {
                 // A damaged frame with a length in range that ends at the end
@@ -3406,14 +3424,12 @@ private:
                 core::Result<bool, Errno> zero = is_zero_from_(ctx, reader, zero_from, size);
                 Errno const zero_failure = failure_of_(zero);
                 if (zero_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, zero_failure, at});
-                if (std::move(zero).value_or(false)) return scan;
+                if (zero.is_ok_and([](bool is_zero) noexcept { return is_zero; })) return scan;
                 return core::err(DurableFault{DurableStep::corrupt, Errno::ebadmsg, at});
             }
-            core::View<std::byte const> const payload =
-                frame.bytes.view().window(4, frame.length).expect("the frame holds its payload");
             scan.whole_end = FileOffset{at.raw() + std::int64_t{frame.length}
                                         + core::saturating_narrow<std::int64_t>(kFrameOverheadBytes)};
-            if (::foundation::linear::call_lent(visit, payload) == ::foundation::os::Visit::stop) return scan;
+            if (is_stopped) return scan;
         }
         return scan;
     }
@@ -3446,18 +3462,20 @@ private:
     [[nodiscard]] static bool is_last_frame_whole_(Ctx const& ctx, FileOf<read_only> const& reader,
                                                    FileOffset size) noexcept {
         namespace core = ::foundation::core;
-        core::Result<core::FixedArray<std::byte, 12>, ::foundation::os::Errno> trailer =
-            read_at_<12>(ctx, reader, FileOffset{size.raw() - 12}, 12);
-        if (failure_of_(trailer) != kStepPassed) return false;
-        auto const bytes = std::move(trailer).value_or(core::FixedArray<std::byte, 12>{});
-        std::uint64_t const length = load_le_(bytes.view(), 0, 4);
+        // The trailing length of the file: the u32 before the checksum.
+        std::uint64_t const length =
+            read_with_<12>(ctx, reader, FileOffset{size.raw() - 12}, 12,
+                           [](core::View<std::byte const> trailer) noexcept { return load_le_(trailer, 0, 4); })
+                .match([](std::uint64_t read) noexcept { return read; },
+                       [](::foundation::os::Errno) noexcept { return std::uint64_t{0}; });
         if (length == 0 || length > kMaxFramePayload) return false;
         std::int64_t const start = size.raw() - core::saturating_narrow<std::int64_t>(length + kFrameOverheadBytes);
         if (start < kHeaderEnd.raw()) return false;
-        core::Result<FrameRead, ::foundation::os::Errno> read = read_frame_(ctx, reader, FileOffset{start}, size);
-        if (failure_of_(read) != kStepPassed) return false;
-        FrameRead const frame = std::move(read).value_or(FrameRead{});
-        return frame.kind == FrameKind::whole && frame.length == length;
+        auto take_nothing = [](core::View<std::byte const>) noexcept {};
+        return read_frame_(ctx, reader, FileOffset{start}, size, take_nothing)
+            .match(
+                [length](FrameRead frame) noexcept { return frame.kind == FrameKind::whole && frame.length == length; },
+                [](::foundation::os::Errno) noexcept { return false; });
     }
 };
 
