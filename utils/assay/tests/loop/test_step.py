@@ -12,8 +12,12 @@ GITHUB_ACTIONS, except the cases that set it to "true": on a CI runner, a
 step past its CPU limit runs to its end with a warning, and a compile above
 the memory limit still fails.  The CPU limit of a step is
 COMPILE_CPU_LIMIT_S or LINK_CPU_LIMIT_S of the launcher, and no registry row
-gives it.  A case of a step at its limit gives the launcher a hard
-RLIMIT_CPU of 1 s, and the launcher keeps that lower limit.  The cases of a
+gives it.  A case of a lower hard limit gives the launcher a hard
+RLIMIT_CPU of PLANTED_HARD_LIMIT_S, below each limit of a step.  The planted
+tool reports the limit that it got, and a measurement under that limit holds
+it.  No process comes near that limit.  A case of a step that a CPU limit
+stops gives a limit of STOPPED_LIMIT_S only to the process that runs away,
+so the launcher and the planted tool never share it.  The cases of a
 step over its limit call judge() of the launcher with a planted
 measurement.  The cases that read the instruction
 counts of a compile record expect them when this host gives an exact counter
@@ -32,9 +36,11 @@ rejected compile.  The compiler meter must also write the entry of a run
 above the memory limit.
 
 With `--cxx`, two more cases use the real compiler.  One compiles and links.
-The other compiles a constant evaluation that runs away, with a hard
-RLIMIT_CPU of 1 s.  The compile must end at the CPU limit with status 1, as
-the GCC driver reports a compiler that SIGKILL stopped.  A case at a CPU
+The other compiles a constant evaluation that runs away.  The option
+-wrapper of GCC gives the compiler proper a RLIMIT_CPU of STOPPED_LIMIT_S,
+and the driver and the launcher run with no such limit.  The compile must
+end at the CPU limit with status 1, as the GCC driver reports a compiler
+that SIGKILL stopped.  A case at a CPU
 limit judges the signal of the limit, and it reads the judge of the
 launcher on the CPU time of the record for the line of the limit.  It
 judges no wall time, because the wall time increases with the load of the
@@ -95,18 +101,32 @@ KILLED_TEXT = b"Killed signal terminated program"
 STOPPED_CPU_S = (0.844, 0.947)
 # The time limit of a run of the program that the real compiler links, in seconds.
 PROGRAM_TIMEOUT_S = 30.0
+# The planted hard RLIMIT_CPU of the launcher in the cases of a lower hard limit, in seconds.  It is below the CPU
+# limit of each step, so the launcher must keep it.  No process of a case comes near it, so it stops no process.  A
+# hard limit that the launcher can reach binds each process of the case, the launcher and the planted tool too.  The
+# memory pressure of the host can charge their start with system time, and the limit then stops them in place of the
+# process that runs away.
+PLANTED_HARD_LIMIT_S = min(step_meter.COMPILE_CPU_LIMIT_S, step_meter.LINK_CPU_LIMIT_S) - 1
+# The CPU limit of the one process that runs away in a case of a stopped step, in seconds.  The planted tool and the
+# wrapper of the real compiler give it only to that process, so no other process of the case shares it.
+STOPPED_LIMIT_S = 1
 
 PLANTED_TOOL = """\
-import os, signal, subprocess, sys, time
+import os, resource, signal, subprocess, sys, time
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 mode = os.environ.get("PLANTED_MODE", "ok")
 out = sys.argv[sys.argv.index("-o") + 1]
 if mode == "sleep":
     open(out + ".started", "w").close()
     time.sleep(30)
+if mode == "limit":
+    soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+    sys.stdout.write(f"tool cpu limit {soft} {hard}\\n")
 if mode == "spin":
     spin = "import time\\nstop = time.process_time() + 20\\nwhile time.process_time() < stop:\\n    pass\\n"
-    if subprocess.call([sys.executable, "-c", spin]) < 0:
+    def limit_spinner():
+        resource.setrlimit(resource.RLIMIT_CPU, (@STOPPED@, @STOPPED@))
+    if subprocess.call([sys.executable, "-c", spin], preexec_fn=limit_spinner) < 0:
         sys.stderr.write("tool: fatal error: Killed signal terminated program\\n")
         sys.exit(1)
 sys.stdout.write("tool stdout\\n")
@@ -164,6 +184,27 @@ resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
 os.execv(sys.argv[2], sys.argv[2:])
 """
 
+# The wrapper of each program that the real GCC driver starts (the option -wrapper of GCC).  It gives the program a CPU
+# limit of STOPPED_LIMIT_S, with the soft limit equal to the hard limit as limit_cpu() of meter.py gives it, and then it
+# replaces itself with the program.  So the compiler proper ends on SIGKILL, and the driver and the launcher run with no
+# such limit.
+LIMIT_WRAPPER = """\
+import os, resource, sys
+resource.setrlimit(resource.RLIMIT_CPU, (@STOPPED@, @STOPPED@))
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+# The measurement of a command under the planted hard limit.  The program measures a command that ends at once, with a
+# CPU limit of the step above the planted hard limit, and prints the limit that the measurement holds.
+MEASURE_LIMIT = """\
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from assay.core import meter
+run = meter.measure([sys.executable, "-S", "-c", "pass"], cpu_limit_s=float(sys.argv[2]))
+print(f"measured limit {run.cpu_limit_s}")
+"""
+
 # A constant evaluation that takes minutes, so a compile of it reaches each CPU limit of the test.
 SPIN_SOURCE = """\
 constexpr unsigned long spin(unsigned long count) {
@@ -212,7 +253,9 @@ class Bench:
         planted_ccache.write_text(f"#!{sys.executable}\n{PLANTED_CCACHE}", encoding="utf-8")
         planted_ccache.chmod(0o755)
         self.ccache = [str(planted_ccache)]
-        (root / "tool.py").write_text(PLANTED_TOOL, encoding="utf-8")
+        (root / "tool.py").write_text(PLANTED_TOOL.replace("@STOPPED@", str(STOPPED_LIMIT_S)), encoding="utf-8")
+        self.limit_wrapper = root / "limit_wrapper.py"
+        self.limit_wrapper.write_text(LIMIT_WRAPPER.replace("@STOPPED@", str(STOPPED_LIMIT_S)), encoding="utf-8")
         self.source = root / "source.cpp"
         self.source.write_text("int main() { return 0; }\n", encoding="utf-8")
         self.object = root / "out" / "source.o"
@@ -830,12 +873,13 @@ def run_memory_ledger(bench: Bench, verdicts: Verdicts) -> None:
 
 
 def is_stopped_at_limit(result: proc.Completed, record: dict[str, object], limit_s: int) -> bool:
-    """Tell if a step ended at its CPU limit with status 1, and the launcher gave the line of the limit by its judge.
+    """Tell if a step whose process a CPU limit stopped ended with status 1, and the line of the limit follows the judge.
 
     The kernel sends SIGKILL when a process reaches RLIMIT_CPU.  The planted tool and the GCC driver each write
     KILLED_TEXT for a child that a signal ended.  The exact CPU time of the record can be lower than the limit at a
     high load (the CPU limit of assay.core.meter).  So the line of the check loop-step must come exactly when the judge
-    of the launcher holds on the CPU time of the record, and the verdict does not change with the load of the host.
+    of the launcher holds on the CPU time of the record and on `limit_s`, the CPU limit that the launcher gave the
+    step, and the verdict does not change with the load of the host.
     """
     cpu_s = cost_of(record).get("cpu_s")
     if KILLED_TEXT not in result.stderr or record.get("result") != "failed" or not isinstance(cpu_s, int | float):
@@ -851,22 +895,51 @@ def is_stopped_at_limit(result: proc.Completed, record: dict[str, object], limit
 
 
 def run_cpu_limit(bench: Bench, verdicts: Verdicts) -> None:
-    """A planted link and a planted compile that run away end at the CPU limit of the launcher."""
+    """The CPU limit that the launcher gives a step, and a planted link and a planted compile that a limit stops.
+
+    No case gives the launcher a hard limit that it can reach.  The launcher, the planted tool and the start of each
+    Python process then stay out of the limit that stops the process that runs away, whatever the memory pressure of
+    the host charges to them.
+    """
     expect = verdicts.expect
+    planted = PLANTED_HARD_LIMIT_S
+    told = f"tool cpu limit {planted} {planted}".encode()
     linked = bench.root / "out" / "program"
-    result = bench.launch_limited(bench.tool, 1, link=True, output=linked, PLANTED_MODE="spin")
+    result = bench.launch_limited(bench.tool, planted, link=True, output=linked, PLANTED_MODE="limit")
     expect(
-        f"a link that runs away gets the CPU limit of the launcher, which keeps a lower hard limit, and ends at "
-        f"it on the signal of the limit, with an error line of the check {step_meter.LIMIT_CHECK} exactly when the "
-        f"judge of the launcher holds on the CPU time of the record",
-        is_stopped_at_limit(result, bench.record(linked), 1),
+        f"a link gets the CPU limit of the launcher, which keeps a lower hard limit of {planted} s, as an equal soft "
+        f"and hard limit",
+        result.exit == 0 and told in result.stdout and bench.record(linked).get("result") == "built",
     )
-    result = bench.launch_limited(bench.tool, 1, PLANTED_MODE="spin")
+    result = bench.launch_limited(bench.tool, planted, PLANTED_MODE="limit")
     expect(
-        f"a compile that runs away gets the CPU limit of the launcher, which keeps a lower hard limit, and ends "
-        f"at it on the signal of the limit, with an error line of the check {step_meter.LIMIT_CHECK} exactly when "
-        f"the judge of the launcher holds on the CPU time of the record",
-        is_stopped_at_limit(result, bench.record(), 1),
+        f"a compile gets the CPU limit of the launcher, which keeps a lower hard limit of {planted} s, as an equal "
+        f"soft and hard limit",
+        result.exit == 0 and told in result.stdout and bench.record().get("result") == "built",
+    )
+    utils = str(Path(step_meter.__file__).resolve().parents[2])
+    for step, limit in (("compile", step_meter.COMPILE_CPU_LIMIT_S), ("link", step_meter.LINK_CPU_LIMIT_S)):
+        limited = (sys.executable, "-S", "-c", HARD_LIMIT, str(planted))
+        probe = (sys.executable, "-S", "-c", MEASURE_LIMIT, utils, str(limit))
+        measured = proc.run(proc.Command([*limited, *probe], timeout_s=LAUNCH_TIMEOUT_S, env=bench.env))
+        expect(
+            f"the measurement of a {step} holds the lower hard limit of {planted} s and not the limit of {limit} s, "
+            f"so the judge of the launcher reads the limit that each process of the step had",
+            measured.exit == 0 and f"measured limit {planted}".encode() in measured.stdout,
+        )
+    result = bench.launch(bench.tool, link=True, output=linked, PLANTED_MODE="spin")
+    expect(
+        f"a link whose process a CPU limit stops ends on the signal of the limit with status 1, and gets an error "
+        f"line of the check {step_meter.LIMIT_CHECK} exactly when the judge of the launcher holds on the CPU time of "
+        f"the record and the limit of the launcher",
+        is_stopped_at_limit(result, bench.record(linked), step_meter.LINK_CPU_LIMIT_S),
+    )
+    result = bench.launch(bench.tool, PLANTED_MODE="spin")
+    expect(
+        f"a compile whose process a CPU limit stops ends on the signal of the limit with status 1, and gets an error "
+        f"line of the check {step_meter.LIMIT_CHECK} exactly when the judge of the launcher holds on the CPU time of "
+        f"the record and the limit of the launcher",
+        is_stopped_at_limit(result, bench.record(), step_meter.COMPILE_CPU_LIMIT_S),
     )
 
 
@@ -1104,12 +1177,12 @@ def run_real_tools(bench: Bench, verdicts: Verdicts, cxx: str | None) -> None:
         )
 
         bench.source.write_text(SPIN_SOURCE, encoding="utf-8")
-        stopped_run = bench.launch_limited([cxx, *SPIN_FLAGS], 1)
+        stopped_run = bench.launch([cxx, *SPIN_FLAGS, "-wrapper", f"{sys.executable},{bench.limit_wrapper}"])
         expect(
-            "the real compiler: a compile at the CPU limit ends on the signal of the limit with status 1, with the "
-            "error line of the limit exactly when the judge of the launcher holds on the CPU time of the record, and "
-            "the driver reports no internal compiler error",
-            is_stopped_at_limit(stopped_run, bench.record(), 1)
+            "the real compiler: a compile whose compiler proper a CPU limit stops ends on the signal of the limit with "
+            "status 1, with the error line of the limit exactly when the judge of the launcher holds on the CPU time "
+            "of the record and the limit of the launcher, and the driver reports no internal compiler error",
+            is_stopped_at_limit(stopped_run, bench.record(), step_meter.COMPILE_CPU_LIMIT_S)
             and b"internal compiler error" not in stopped_run.stderr,
         )
         bench.source.write_text("int main() { return 0; }\n", encoding="utf-8")
