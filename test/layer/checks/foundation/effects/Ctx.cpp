@@ -8,6 +8,11 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
+// An enum of the name of a level at global scope.  Its parent is the global
+// namespace, which has no parent, so the test of the layer stops there.
+enum class GateLevel : std::uint8_t {
+};
+
 namespace foundation::effects {
 
 namespace detail::ctx_witnesses {
@@ -368,6 +373,7 @@ enum class OtherLevel : std::uint8_t {
 };
 static_assert(IsGateLevel<::foundation::GateLevel>);
 static_assert(!IsGateLevel<not_a_layer::GateLevel> && !IsGateLevel<OtherLevel> && !IsGateLevel<std::uint8_t>);
+static_assert(!IsGateLevel<::GateLevel>, "an enum GateLevel at global scope is no level, and no hard error");
 static_assert(GateLevelBelow<::foundation::GateLevel{2}, ::foundation::GateLevel{3}>
               && !GateLevelBelow<::foundation::GateLevel{3}, ::foundation::GateLevel{3}>
               && !GateLevelBelow<::foundation::GateLevel{3}, ::foundation::GateLevel{2}>);

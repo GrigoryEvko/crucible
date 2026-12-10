@@ -132,8 +132,11 @@ inline constexpr std::size_t gate_layer_count = 3;
         || std::meta::dealias(std::meta::underlying_type(bare)) != ^^unsigned char) {
         return detail::gate_layer_count;
     }
+    // The global namespace has no parent, so an enum there is no level.
     std::meta::info const layer = std::meta::parent_of(bare);
-    if (!std::meta::is_namespace(layer) || std::meta::parent_of(layer) != ^^::) return detail::gate_layer_count;
+    if (!std::meta::is_namespace(layer) || layer == ^^:: || std::meta::parent_of(layer) != ^^::) {
+        return detail::gate_layer_count;
+    }
     if (refl::has_identifier_named(layer, "crucible")) return 0;
     if (refl::has_identifier_named(layer, "fixy")) return 1;
     if (refl::has_identifier_named(layer, "foundation")) return 2;
