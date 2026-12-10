@@ -67,9 +67,11 @@
 
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Modality.h>
+#include <foundation/effects/Ctx.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/StaticText.h>
 #include <foundation/core/Text.h>
+#include <foundation/reflect/Members.h>
 
 #include <concepts>
 #include <cstdint>
@@ -271,57 +273,97 @@ public:
 // move under it read no slot of the thread and call no note.  The holder of
 // the record is the thread of the pin, and the turn back gives it to the
 // tracked handle.
-template <AbandonAction Action>
+//
+// ThreadBrand is the brand of the thread of the pin (foundation/effects/Ctx.h),
+// and it names one thread (SoleThreadBrand).  Each door of a pinned handle
+// that takes a context takes only a context of that brand, so a handle of one
+// thread and a context of another thread meet in no door.  A step that takes
+// no context, such as a send through a transport of the caller, proves no
+// thread by its type.  The policy is thread_bound, so no door moves the
+// handle, and a pointer route is the one route left.
+template <AbandonAction Action, typename ThreadBrand>
+    requires ::foundation::effects::SoleThreadBrand<ThreadBrand>
 class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] pinned_policy
     : public policy_record<Action, HolderCheck::AtThePin> {
 public:
     using policy_record<Action, HolderCheck::AtThePin>::policy_record;
+    using thread_brand = ThreadBrand;
 };
 
-// The pinned policy of a tracked policy, and the tracked policy of a pinned
-// policy, for the two turns of a pin.
-template <typename Policy>
+// The pinned policy on the thread of the brand ThreadBrand of a tracked
+// policy, and the tracked policy of a pinned policy of that brand, for the
+// two turns of a pin.
+template <typename Policy, typename ThreadBrand>
 struct policy_turn;
 
-template <AbandonAction Action>
-struct policy_turn<tracked_policy<Action>> {
-    using type = pinned_policy<Action>;
+template <AbandonAction Action, typename ThreadBrand>
+struct policy_turn<tracked_policy<Action>, ThreadBrand> {
+    using type = pinned_policy<Action, ThreadBrand>;
 };
 
-template <AbandonAction Action>
-struct policy_turn<pinned_policy<Action>> {
+template <AbandonAction Action, typename ThreadBrand>
+struct policy_turn<pinned_policy<Action, ThreadBrand>, ThreadBrand> {
     using type = tracked_policy<Action>;
 };
 
 // The policy of the handles of a session that an owning entry point opens
-// (with_session, and each side of mint_forked_channel).  Such an entry point
-// opens the session on the thread that runs the body, and it closes the End
-// handle that the body returns on that thread.  So each handle of the session
-// lives on one thread by construction, and the entry point opens the session
-// under the pinned policy of the same action.  Each other policy stays.
-template <typename Policy>
+// (with_session, and each side of mint_forked_channel) on the thread of the
+// brand ThreadBrand.  Such an entry point opens the session on the thread
+// that runs the body, and it closes the End handle that the body returns on
+// that thread.  So each handle of the session lives on one thread by
+// construction, and the entry point opens the session under the pinned
+// policy of the same action on that thread.  Each other policy stays.  A
+// brand that names no thread (calling_thread) pins nothing, so under it the
+// tracked policy stays, with its holder check at each step.
+template <typename Policy, typename ThreadBrand>
 struct owned_policy {
     using type = Policy;
 };
 
-template <AbandonAction Action>
-struct owned_policy<tracked_policy<Action>> {
-    using type = pinned_policy<Action>;
+template <AbandonAction Action, typename ThreadBrand>
+    requires ::foundation::effects::SoleThreadBrand<ThreadBrand>
+struct owned_policy<tracked_policy<Action>, ThreadBrand> {
+    using type = pinned_policy<Action, ThreadBrand>;
 };
 
-template <typename Policy>
-using owned_policy_t = typename owned_policy<Policy>::type;
+template <typename Policy, typename ThreadBrand>
+using owned_policy_t = typename owned_policy<Policy, ThreadBrand>::type;
+
+// True for a pinned policy.  The function is no template, so no unit can
+// specialize its answer.
+[[nodiscard]] consteval bool is_pinned_policy(std::meta::info policy) {
+    std::meta::info const bare = std::meta::dealias(policy);
+    return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^pinned_policy;
+}
+
+// The brand of the thread of a pinned policy, and void for each other policy.
+[[nodiscard]] consteval std::meta::info thread_brand_of_policy(std::meta::info policy) {
+    if (!is_pinned_policy(policy)) return ^^void;
+    return std::meta::dealias(::foundation::reflect::member_named_in(
+        std::meta::dealias(policy), std::meta::access_context::current(), "thread_brand"));
+}
 
 }  // namespace detail
 
 using Enforced = detail::tracked_policy<AbandonAction::Abort>;
 using Cancel = detail::tracked_policy<AbandonAction::Cancel>;
 
-// The policies of a handle that stays on one thread (detail::pinned_policy).
-// A mint under them, HandleFactory::bind and HandleFactory::pin build a handle
-// under them on the calling thread.
-using Pinned = detail::pinned_policy<AbandonAction::Abort>;
-using PinnedCancel = detail::pinned_policy<AbandonAction::Cancel>;
+// The policies of a handle that stays on the thread of the brand ThreadBrand
+// (detail::pinned_policy).  A mint under them, HandleFactory::bind and
+// HandleFactory::pin build a handle under them on the calling thread, and a
+// mint takes only a context of that brand.
+template <typename ThreadBrand>
+using Pinned = detail::pinned_policy<AbandonAction::Abort, ThreadBrand>;
+template <typename ThreadBrand>
+using PinnedCancel = detail::pinned_policy<AbandonAction::Cancel, ThreadBrand>;
+
+// A context that a door of a handle under the policy Policy takes: a context
+// of the thread of the pin for a pinned policy, and each context for each
+// other policy.
+template <typename Ctx, typename Policy>
+concept CtxOfPolicyThread =
+    !detail::is_pinned_policy(^^Policy)
+    || ::foundation::effects::CtxOfThread<Ctx, typename[:detail::thread_brand_of_policy(^^Policy):]>;
 
 // Carries nothing and answers "consumed" to every question, so the
 // destructor's check folds away and [[no_unique_address]] leaves the

@@ -1720,6 +1720,9 @@ inline constexpr StatedZero kZeros[] = {
      "a value"},
     {^^fe::unnamed_thread,
      "the brand of a context of a bare source: a thread source names it, it holds no value, and it is never a value"},
+    {^^fe::calling_thread,
+     "the brand of the thread that calls, with no name: a thread source names it, it holds no value, and it is never "
+     "a value"},
     {^^fe::child_thread,
      "the brand of the thread of one body of a thread door: a thread source names it, it holds no value, and it is "
      "never a value"},

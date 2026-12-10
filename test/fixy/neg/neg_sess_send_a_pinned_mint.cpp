@@ -30,7 +30,7 @@ int main() {
     using neg_sess_send_a_pinned_mint_types::Proto;
     using neg_sess_send_a_pinned_mint_types::Wire;
     const auto ctx = ::foundation::effects::testing::foreground();
-    auto head = s::mint_session<Proto, s::check::Pinned>(ctx, Wire{});
+    auto head = s::mint_session<Proto, s::check::Pinned<::foundation::effects::brand_of_t<decltype(ctx)>>>(ctx, Wire{});
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto body = [moved = std::move(head)]() mutable noexcept {
         std::move(moved).detach(s::detach_reason::TestInstrumentation{});

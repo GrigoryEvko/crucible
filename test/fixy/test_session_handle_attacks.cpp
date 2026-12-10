@@ -592,6 +592,12 @@ Task hold_across_suspension(FreshHandle handle) {
 
 using BgCtx = eff::detail::ctx_witnesses::BgWitness;
 
+// The context of the thread of the right side of a fork, the child 1.
+// Each fork call gives its threads brands of their own, so a body takes its
+// first handle and its context by deduction.  The tracked handle of a release
+// names no brand of a thread, so this context gives its type.
+using RightCtx = ::fixy::concurrent::fork_child_context_t<BgCtx, 1>;
+
 // The left side receives one Ping, and the right side sends it.
 using LeftProto = s::Recv<Ping, s::End>;
 
@@ -610,8 +616,8 @@ using LeftProto = s::Recv<Ping, s::End>;
 // utils/plants/process-wide-state/plant-static-route holds the route.
 struct GiveAwayBody;
 using RightHead =
-    s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, GiveAwayBody>;
-using RightTracked = decltype(s::HandleFactory::release(std::declval<RightHead>()));
+    s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, GiveAwayBody, RightCtx>;
+using RightTracked = decltype(s::HandleFactory::release(std::declval<RightCtx const&>(), std::declval<RightHead>()));
 using RightDone = decltype(std::declval<RightTracked>().send(Ping{}, [](RightEnd&, Ping&) noexcept { return true; }));
 
 // The attack moves the handle through a global, where no fork put it, and a
@@ -622,9 +628,9 @@ Slot<RightDone> g_right_done;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 struct GiveAwayBody {
-    template <typename Brand>
-    RightDone operator()(RightHead head, perm::WriteView<attack_tags::Right, Brand> const&, auto const&) noexcept {
-        g_right_endpoint.put(s::HandleFactory::release(std::move(head)));
+    template <typename Head, typename Brand, typename Ctx>
+    RightDone operator()(Head head, perm::WriteView<attack_tags::Right, Brand> const&, Ctx const& ctx) noexcept {
+        g_right_endpoint.put(s::HandleFactory::release(ctx, std::move(head)));
         return g_right_done.take("the right body, for its End handle");
     }
 };
@@ -714,11 +720,11 @@ template <Receive How>
 struct CycleRightA;
 struct CycleRightB;
 using CycleHeadA =
-    s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, CycleRightA>;
+    s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, CycleRightA, RightCtx>;
 using CycleHeadB =
-    s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, CycleRightB>;
-using CycleTrackedA = decltype(s::HandleFactory::release(std::declval<CycleHeadA>()));
-using CycleTrackedB = decltype(s::HandleFactory::release(std::declval<CycleHeadB>()));
+    s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, CycleRightB, RightCtx>;
+using CycleTrackedA = decltype(s::HandleFactory::release(std::declval<RightCtx const&>(), std::declval<CycleHeadA>()));
+using CycleTrackedB = decltype(s::HandleFactory::release(std::declval<RightCtx const&>(), std::declval<CycleHeadB>()));
 using CycleDoneA = decltype(std::declval<CycleTrackedA>().send(Ping{}, [](RightEnd&, Ping&) noexcept { return true; }));
 using CycleDoneB = decltype(std::declval<CycleTrackedB>().send(Ping{}, [](RightEnd&, Ping&) noexcept { return true; }));
 
@@ -730,16 +736,16 @@ Slot<CycleDoneB> g_cycle_done_b;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 struct CycleRightA {
-    template <typename Brand>
-    CycleDoneA operator()(CycleHeadA head, perm::WriteView<attack_tags::Right, Brand> const&, auto const&) noexcept {
-        g_cycle_endpoint_a.put(s::HandleFactory::release(std::move(head)));
+    template <typename Head, typename Brand, typename Ctx>
+    CycleDoneA operator()(Head head, perm::WriteView<attack_tags::Right, Brand> const&, Ctx const& ctx) noexcept {
+        g_cycle_endpoint_a.put(s::HandleFactory::release(ctx, std::move(head)));
         return g_cycle_done_a.take("session A's right body, for its End handle");
     }
 };
 struct CycleRightB {
-    template <typename Brand>
-    CycleDoneB operator()(CycleHeadB head, perm::WriteView<attack_tags::Right2, Brand> const&, auto const&) noexcept {
-        g_cycle_endpoint_b.put(s::HandleFactory::release(std::move(head)));
+    template <typename Head, typename Brand, typename Ctx>
+    CycleDoneB operator()(Head head, perm::WriteView<attack_tags::Right2, Brand> const&, Ctx const& ctx) noexcept {
+        g_cycle_endpoint_b.put(s::HandleFactory::release(ctx, std::move(head)));
         return g_cycle_done_b.take("session B's right body, for its End handle");
     }
 };

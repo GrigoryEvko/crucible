@@ -79,6 +79,9 @@ struct Wire {
 };
 void cancel_session(Wire&) noexcept;
 
+// The brand of a thread of a pinned handle below.
+struct ProbeThread final {};
+
 template <typename Proto, AbandonmentPolicy Policy>
 using HandleAt = SessionHandle<Proto, Wire, void, Policy>;
 using Owes = Send<int, End>;
@@ -88,7 +91,7 @@ using Owes = Send<int, End>;
 static_assert(!::foundation::linear::LinearValue<Wire>);
 static_assert(::foundation::linear::LinearValue<HandleAt<Owes, check::Enforced>>);
 static_assert(::foundation::linear::LinearValue<HandleAt<Owes, check::Cancel>>);
-static_assert(::foundation::linear::LinearValue<HandleAt<Owes, check::Pinned>>);
+static_assert(::foundation::linear::LinearValue<HandleAt<Owes, check::Pinned<ProbeThread>>>);
 static_assert(::foundation::linear::LinearValue<HandleAt<Select<Owes, End>, check::Enforced>>);
 // A handle at End gives its Resource back at close(), and check::Off checks
 // no drop.

@@ -42,16 +42,43 @@ constexpr auto write_ping = [](Wire& wire, Ping& ping) noexcept {
 using Pings = s::Loop<s::Send<Ping, s::Continue>>;
 using Once = s::Send<Ping, s::End>;
 
+// The brand of the thread of the context of each cell, which a bind and a
+// pin give to the pinned handle.
+using Here = ::foundation::effects::brand_of_t<decltype(::foundation::effects::testing::foreground())>;
+
+// The brand of another thread.
+struct Elsewhere final {};
+
 using TrackedHandle = decltype(s::mint_session<Pings>(::foundation::effects::testing::foreground(), Wire{}));
 using PinnedHandle = s::SessionHandle<typename TrackedHandle::protocol, Wire, typename TrackedHandle::loop_ctx,
-                                      s::check::Pinned, ::foundation::permissions::EmptyPermSet>;
+                                      s::check::Pinned<Here>, ::foundation::permissions::EmptyPermSet>;
 
 // The pinned policy is thread_bound and not Shareable, so a pinned handle
 // cannot move to another thread, and the tracked handle can.
 static_assert(::foundation::transfer::Sendable<TrackedHandle>);
 static_assert(!::foundation::transfer::Sendable<PinnedHandle>);
 static_assert(!::foundation::transfer::Shareable<PinnedHandle>);
-static_assert(s::AbandonmentPolicy<s::check::Pinned> && s::AbandonmentPolicy<s::check::PinnedCancel>);
+static_assert(s::AbandonmentPolicy<s::check::Pinned<Here>> && s::AbandonmentPolicy<s::check::PinnedCancel<Here>>);
+
+// A bind gives the handle the brand of the thread of its context, and a door
+// of the pinned handle that takes a context takes only a context of that
+// brand.
+using BgCtx = ::fixy::BgLoadCtx;
+using ElsewhereCtx = ::foundation::effects::child_context_t<BgCtx, Elsewhere>;
+using BoundElsewhere =
+    decltype(s::HandleFactory::bind(std::declval<ElsewhereCtx const&>(), std::declval<TrackedHandle>()));
+static_assert(std::is_same_v<typename BoundElsewhere::abandonment_policy, s::check::Pinned<Elsewhere>>);
+static_assert(s::check::CtxOfPolicyThread<ElsewhereCtx, s::check::Pinned<Elsewhere>>);
+static_assert(!s::check::CtxOfPolicyThread<ElsewhereCtx, s::check::Pinned<Here>>);
+static_assert(s::check::CtxOfPolicyThread<ElsewhereCtx, s::check::Enforced>);
+
+// A context of calling_thread names no thread, so no bind and no pin takes
+// it.
+using CallingCtx = ::foundation::effects::child_context_t<BgCtx, ::foundation::effects::calling_thread>;
+template <typename Ctx>
+concept Binds = requires(Ctx const& ctx, TrackedHandle handle) { s::HandleFactory::bind(ctx, std::move(handle)); };
+static_assert(Binds<ElsewhereCtx>);
+static_assert(!Binds<CallingCtx>);
 
 // A body that reaches the handle through a capture is refused, and a body
 // that captures a value of its caller is admitted.
@@ -140,7 +167,8 @@ void pin_a_body_of_a_stage(::fixy::TestRunnerCtx const& test) {
 void pin_reaches_the_end(::fixy::TestRunnerCtx const& test) {
     const auto ctx = ::foundation::effects::testing::foreground();
     auto head = s::mint_session<Once>(ctx, Wire{});
-    using OncePinned = s::SessionHandle<Once, Wire, void, s::check::Pinned, ::foundation::permissions::EmptyPermSet>;
+    using OncePinned =
+        s::SessionHandle<Once, Wire, void, s::check::Pinned<Here>, ::foundation::permissions::EmptyPermSet>;
     auto at_end = s::HandleFactory::pin(
         ctx, std::move(head), [](OncePinned pinned) noexcept { return std::move(pinned).send(Ping{7}, write_ping); });
     const Wire wire = std::move(at_end).close();
@@ -160,7 +188,7 @@ void bind_and_release_the_handle(::fixy::TestRunnerCtx const& test) {
     bound = std::move(bound).send(Ping{1}, write_ping);
     bound = std::move(bound).send(Ping{2}, write_ping);
     CRUCIBLE_TEST_ASSERT(test, bound.iteration_count() == minted + 2);
-    TrackedHandle released = s::HandleFactory::release(std::move(bound));
+    TrackedHandle released = s::HandleFactory::release(ctx, std::move(bound));
     CRUCIBLE_TEST_ASSERT(test, released.iteration_count() == minted + 2);
     CRUCIBLE_TEST_ASSERT(test, released.is_live());
     std::move(released).detach(s::detach_reason::TestInstrumentation{});
@@ -172,7 +200,7 @@ void bind_and_release_the_handle(::fixy::TestRunnerCtx const& test) {
 // handle of the session on that thread.
 void mint_a_pinned_session(::fixy::TestRunnerCtx const& test) {
     const auto ctx = ::foundation::effects::testing::foreground();
-    auto head = s::mint_session<Once, s::check::Pinned>(ctx, Wire{});
+    auto head = s::mint_session<Once, s::check::Pinned<Here>>(ctx, Wire{});
     static_assert(!::foundation::transfer::Sendable<decltype(head)>);
     auto at_end = std::move(head).send(Ping{5}, write_ping);
     const Wire wire = std::move(at_end).close();

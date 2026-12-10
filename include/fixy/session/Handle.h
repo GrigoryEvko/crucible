@@ -878,6 +878,13 @@ concept PinBodyGivesAPinnedHandle =
 
 }  // namespace detail
 
+// The handle that a bind or a pin under the context Ctx builds from a tracked
+// handle at Proto: the pinned policy of the same action on the thread of the
+// context.
+template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS>
+using pinned_at_t = SessionHandle<Proto, Resource, LoopCtx,
+                                  check::detail::pinned_policy<Action, ::foundation::effects::brand_of_t<Ctx>>, PS>;
+
 // A body of a pin: a callable whose direct captures name no session handle
 // (HandleFactory::pin).
 template <typename Body>
@@ -1118,10 +1125,11 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // Turns the pinned handle that the body of a pin gives back to the
     // tracked policy of the same action (pin).  A handle at End keeps the mark
     // of its record.
-    template <typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS>
+    template <typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename ThreadBrand,
+              typename PS>
     [[nodiscard]] static constexpr auto
-    turn_back_(SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>&& pinned) noexcept(
-        std::is_nothrow_move_constructible_v<Resource>) {
+    turn_back_(SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action, ThreadBrand>, PS>&&
+                   pinned) noexcept(std::is_nothrow_move_constructible_v<Resource>) {
         using Tracked = check::detail::tracked_policy<Action>;
         auto& core = core_(pinned);
         core.require_live_();
@@ -1447,10 +1455,12 @@ public:
     // admits the branch in the loop context, as a mint admits a protocol
     // at its start; and the context admits the effect row of the branch, as
     // the context of mint_session admits the row of its protocol.  The
-    // handle keeps the record of the session.
+    // handle keeps the record of the session.  Under a pinned policy, the
+    // context is a context of the thread of the handle.
     template <std::size_t I, typename Ctx, typename... Branches, typename Resource, typename LoopCtx,
               AbandonmentPolicy Policy, typename PS>
         requires(detail::recover_admits(^^Ctx, ^^Offer<Branches...>, I, ^^LoopCtx, ^^PS))
+             && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr auto
     recover(Ctx const&, SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle) noexcept(
         std::is_nothrow_move_constructible_v<Resource>) {
@@ -1505,19 +1515,22 @@ public:
     // no borrow.  So a handle adds no borrow to a class that holds it, and a
     // body that captures this of a stage that holds a handle over a Resource
     // with no borrow pins.
+    //
+    // The pinned handle carries the brand of the thread of the context
+    // (pinned_at_t), and the context names one thread (SoleThreadBrand).  A
+    // context of calling_thread names no thread, so it pins nothing.
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
               typename Body>
         requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>)
-              && PinBody<Body> && ::foundation::core::FrameGates<Body>
-              && detail::PinBodyGivesAPinnedHandle<
-                     Body, SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>>
+              && ::foundation::effects::SoleThreadBrand<::foundation::effects::brand_of_t<Ctx>> && PinBody<Body>
+              && ::foundation::core::FrameGates<Body>
+              && detail::PinBodyGivesAPinnedHandle<Body, pinned_at_t<Ctx, Proto, Resource, LoopCtx, Action, PS>>
     [[nodiscard]] static constexpr auto
     pin(Ctx const& ctx, SessionHandle<Proto, Resource, LoopCtx, check::detail::tracked_policy<Action>, PS>&& handle,
         Body&& body) noexcept(std::is_nothrow_move_constructible_v<Resource>
-                              && std::is_nothrow_invocable_v<
-                                  Body,
-                                  SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>>) {
-        return release(::foundation::linear::call_lent(std::forward<Body>(body), bind(ctx, std::move(handle))));
+                              && std::is_nothrow_invocable_v<Body,
+                                                             pinned_at_t<Ctx, Proto, Resource, LoopCtx, Action, PS>>) {
+        return release(ctx, ::foundation::linear::call_lent(std::forward<Body>(body), bind(ctx, std::move(handle))));
     }
 
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
@@ -1551,9 +1564,11 @@ public:
     // moves the handle to another thread, and no step or move of it reads the
     // slot of the thread.  A bind is no step, so the count of the iterations
     // and the site stay.  release gives the tracked handle back, for a handle that must
-    // cross a thread.
+    // cross a thread.  The bound handle carries the brand of the thread of the
+    // context, which names one thread.
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS>
         requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>)
+              && ::foundation::effects::SoleThreadBrand<::foundation::effects::brand_of_t<Ctx>>
     [[nodiscard]] static constexpr auto
     bind(Ctx const&, SessionHandle<Proto, Resource, LoopCtx, check::detail::tracked_policy<Action>, PS>&&
                          handle) noexcept(std::is_nothrow_move_constructible_v<Resource>) {
@@ -1562,18 +1577,22 @@ public:
         core.hold_on_this_thread_();
         const detail::step_origin origin = core.turn_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
-        return make_<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>(
+        return make_<Proto, Resource, LoopCtx,
+                     check::detail::pinned_policy<Action, ::foundation::effects::brand_of_t<Ctx>>, PS>(
             std::forward<Resource>(resource), std::move(slots), origin);
     }
 
     // Gives a bound or a pinned handle back to the tracked policy of the same
     // action, at the same position.  The session goes on: the release ends no
     // record of the watch, and the tracked handle notes its holder at its first
-    // step on another thread.
-    template <typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS>
+    // step on another thread.  The context is a context of the thread of the
+    // handle, so the release runs on that thread.
+    template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action,
+              typename ThreadBrand, typename PS>
+        requires ::foundation::effects::CtxOfThread<Ctx, ThreadBrand>
     [[nodiscard]] static constexpr auto
-    release(SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action>, PS>&& pinned) noexcept(
-        std::is_nothrow_move_constructible_v<Resource>) {
+    release(Ctx const&, SessionHandle<Proto, Resource, LoopCtx, check::detail::pinned_policy<Action, ThreadBrand>, PS>&&
+                            pinned) noexcept(std::is_nothrow_move_constructible_v<Resource>) {
         return turn_back_(std::move(pinned));
     }
 
@@ -1997,10 +2016,11 @@ public:
                        Transport) = delete(CRUCIBLE_POLE_SELECT_REFUSAL);
 
     // Enters branch I of a Select without telling the peer which branch was
-    // picked.  The context holds the Test capability.
+    // picked.  The context holds the Test capability.  Under a pinned policy,
+    // the context is a context of the thread of the handle.
     template <std::size_t I, typename Ctx, typename... Branches, typename Resource, typename LoopCtx,
               AbandonmentPolicy Policy, typename PS>
-        requires CtxPicksLocally<Ctx>
+        requires CtxPicksLocally<Ctx> && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr auto
     select_local(Ctx const&, SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&& handle) noexcept(
         std::is_nothrow_move_constructible_v<Resource>) {
@@ -2060,10 +2080,11 @@ public:
                                Handler) = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     // Enters branch I of an Offer without receiving the peer's label.  The
-    // context holds the Test capability.
+    // context holds the Test capability.  Under a pinned policy, the context
+    // is a context of the thread of the handle.
     template <std::size_t I, typename Ctx, typename... Branches, typename Resource, typename LoopCtx,
               AbandonmentPolicy Policy, typename PS>
-        requires CtxPicksLocally<Ctx>
+        requires CtxPicksLocally<Ctx> && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr auto
     pick_local(Ctx const&, SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle) noexcept(
         std::is_nothrow_move_constructible_v<Resource>) {
@@ -3428,26 +3449,28 @@ concept ClosesInSessionOf = std::is_same_v<std::remove_cvref_t<H>, H> && require
 
 namespace detail {
 
-// The first handle of a session that an owning entry point opens: the
-// session carries the brand of the body, under the owned form of the policy
+// The first handle of a session that an owning entry point opens on the
+// thread of the brand ThreadBrand: the session carries the brand of the body,
+// under the owned form of the policy on that thread
 // (check::detail::owned_policy_t of fixy/session/Stepping.h).
-template <typename Proto, typename Resource, typename Policy, typename Body>
-using owned_head_t = first_handle_t<Proto, Resource, check::detail::owned_policy_t<Policy>,
+template <typename Proto, typename Resource, typename Policy, typename Body, typename ThreadBrand>
+using owned_head_t = first_handle_t<Proto, Resource, check::detail::owned_policy_t<Policy, ThreadBrand>,
                                     ::foundation::permissions::EmptyPermSet, brand_ctx_t<Body>>;
 
 }  // namespace detail
 
-template <typename Body, typename Proto, typename Resource, typename Policy>
-concept SessionBody = std::is_invocable_v<Body, detail::owned_head_t<Proto, Resource, Policy, Body>>
-                   && ClosesInSessionOf<std::invoke_result_t<Body, detail::owned_head_t<Proto, Resource, Policy, Body>>,
-                                        Resource, Body>;
+template <typename Body, typename Proto, typename Resource, typename Policy, typename ThreadBrand>
+concept SessionBody =
+    std::is_invocable_v<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>
+    && ClosesInSessionOf<std::invoke_result_t<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>,
+                         Resource, Body>;
 
 namespace detail {
 
-// The first handle of one side of a forked channel, branded with the
-// body of that side.
-template <typename Proto, typename Resource, typename Policy, typename Body>
-using forked_head_t = owned_head_t<Proto, Resource, Policy, Body>;
+// The first handle of one side of a forked channel, branded with the body of
+// that side, on the thread of the context Ctx of that side.
+template <typename Proto, typename Resource, typename Policy, typename Body, typename Ctx>
+using forked_head_t = owned_head_t<Proto, Resource, Policy, Body, ::foundation::effects::brand_of_t<Ctx>>;
 
 // The body borrows its side of the parent through the fork's view, of the
 // parent's brand.  It never holds the token, so it cannot keep the side
@@ -3455,9 +3478,9 @@ using forked_head_t = owned_head_t<Proto, Resource, Policy, Body>;
 // and gives back its endpoint at the end of the session.
 template <typename Body, typename Proto, typename Resource, typename Policy, typename Tag, typename Brand, typename Ctx>
 concept ForkedEndpointCall =
-    std::is_nothrow_invocable_v<Body, forked_head_t<Proto, Resource, Policy, Body>,
+    std::is_nothrow_invocable_v<Body, forked_head_t<Proto, Resource, Policy, Body, Ctx>,
                                 ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>
-    && ClosesInSessionOf<std::invoke_result_t<Body, forked_head_t<Proto, Resource, Policy, Body>,
+    && ClosesInSessionOf<std::invoke_result_t<Body, forked_head_t<Proto, Resource, Policy, Body, Ctx>,
                                               ::foundation::permissions::WriteView<Tag, Brand> const&, Ctx const&>,
                          Resource, Body>;
 
@@ -3487,12 +3510,15 @@ concept CtxFitsForkedEnds =
 // body for each side that returns its endpoint at End.  Each side runs on a
 // thread of the fork, so its body takes the context of that thread
 // (fork_child_context_t of fixy/concurrent/PermissionFork.h): the self side
-// is the child 0, and the peer side the child 1.
+// is the child 0, and the peer side the child 1.  Each side opens its end
+// under the owned policy on the thread of that side, so the policy of the
+// mint is no pinned policy, whose brand would name the thread of the mint.
 template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename Brand, typename SelfTag,
           typename PeerTag, typename Policy, typename ResourceSelf, typename ResourcePeer, typename SelfBody,
           typename PeerBody>
 concept CtxFitsForkedSides =
     CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
+    && (!check::detail::is_pinned_policy(^^Policy))
     && detail::ForkedEndpointBody<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand,
                                   ::fixy::concurrent::fork_child_context_t<Ctx, 0>>
     && detail::ForkedEndpointBody<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand,
@@ -3575,7 +3601,8 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
 
         template <typename View, typename Ctx>
         void operator()(View const& view, Ctx const& ctx) noexcept {
-            auto head = open_end_<Proto, PeerProto, Resource, PeerResource, check::detail::owned_policy_t<Policy>,
+            auto head = open_end_<Proto, PeerProto, Resource, PeerResource,
+                                  check::detail::owned_policy_t<Policy, ::foundation::effects::brand_of_t<Ctx>>,
                                   ::foundation::permissions::EmptyPermSet, detail::brand_ctx_t<Body>>(
                 std::forward<Resource>(resource), no_slots_{}, site, endpoint);
             auto at_end = ::foundation::linear::call_lent(std::move(body), std::move(head), view, ctx);
@@ -3587,9 +3614,11 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
     using no_slots_ = HoldSlots<::foundation::permissions::EmptyPermSet>;
 
 public:
-    // mint_session: a session with the empty permission set.
+    // mint_session: a session with the empty permission set.  A mint under a
+    // pinned policy takes only a context of the thread of its brand, here
+    // and in the two mints below.
     template <typename Proto, AbandonmentPolicy Policy, typename Ctx, typename Resource>
-        requires CtxFitsSessionFrom<Ctx, Proto, Resource>
+        requires CtxFitsSessionFrom<Ctx, Proto, Resource> && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr auto open(Ctx const&, Resource r, MintSite site) noexcept {
         return open_end_<Proto, detail::one_end_peer, Resource, Resource, Policy,
                          ::foundation::permissions::EmptyPermSet>(std::forward<Resource>(r), no_slots_{}, site);
@@ -3600,7 +3629,7 @@ public:
     // handle keeps the tokens in the slots of the hold, so the set of the
     // handle and its tokens are one ledger from the first step on.
     template <typename Proto, AbandonmentPolicy Policy, typename Ctx, typename Resource, typename... Tokens>
-        requires CtxFitsPermissionedSession<Ctx, Proto, Resource, Tokens...>
+        requires CtxFitsPermissionedSession<Ctx, Proto, Resource, Tokens...> && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr auto
     open_permissioned(Ctx const&, Resource resource, PermHold<::foundation::permissions::PermSet<Tokens...>>&& hold,
                       MintSite site) noexcept {
@@ -3616,7 +3645,7 @@ public:
     // of one channel run the two protocols of one table, and the relation of
     // the two sides holds for them.  The session owns the pole.
     template <AbandonmentPolicy Policy, typename Ctx, typename Pole>
-        requires CtxFitsPoleSession<Ctx, Pole>
+        requires CtxFitsPoleSession<Ctx, Pole> && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr auto open_pole(Ctx const&, Pole pole, MintSite site = {}) noexcept {
         return open_end_<pole_protocol_t<Pole>, pole_peer_protocol_t<Pole>, Pole, Pole, Policy,
                          ::foundation::permissions::EmptyPermSet>(std::move(pole), no_slots_{}, site);
@@ -3626,19 +3655,25 @@ public:
     // carries the brand of the body, and closes the End handle that the
     // body returns.  The calling thread opens the session, runs the body and
     // closes the End handle, so each handle of the session lives on that
-    // thread.  Thus the session opens under the owned form of the policy.
+    // thread.  Thus the session opens under the owned form of the policy on
+    // the thread of the context.  A context of calling_thread names no
+    // thread, so the type cannot prove the thread there.  Under it the
+    // session keeps the tracked policy, with its holder check at each step.
     // The door owns the body and calls it one time through the once door
     // call_once of foundation/Linear.h, so the body can hold a linear value
     // by move and consume it in its one call.
     template <typename Proto, AbandonmentPolicy Policy, typename Ctx, typename Resource, typename Body>
-        requires CtxFitsSessionFrom<Ctx, Proto, Resource> && SessionBody<Body, Proto, Resource, Policy>
+        requires CtxFitsSessionFrom<Ctx, Proto, Resource>
+              && SessionBody<Body, Proto, Resource, Policy, ::foundation::effects::brand_of_t<Ctx>>
+              && check::CtxOfPolicyThread<Ctx, Policy>
     [[nodiscard]] static constexpr Resource run(Ctx const&, Resource r, Body body, MintSite site) noexcept(
-        std::is_nothrow_invocable_v<Body, detail::owned_head_t<Proto, Resource, Policy, Body>>) {
+        std::is_nothrow_invocable_v<
+            Body, detail::owned_head_t<Proto, Resource, Policy, Body, ::foundation::effects::brand_of_t<Ctx>>>) {
         auto at_end = ::foundation::linear::call_once(
-            std::move(body),
-            open_end_<Proto, detail::one_end_peer, Resource, Resource, check::detail::owned_policy_t<Policy>,
-                      ::foundation::permissions::EmptyPermSet, detail::brand_ctx_t<Body>>(std::forward<Resource>(r),
-                                                                                          no_slots_{}, site));
+            std::move(body), open_end_<Proto, detail::one_end_peer, Resource, Resource,
+                                       check::detail::owned_policy_t<Policy, ::foundation::effects::brand_of_t<Ctx>>,
+                                       ::foundation::permissions::EmptyPermSet, detail::brand_ctx_t<Body>>(
+                                 std::forward<Resource>(r), no_slots_{}, site));
         return std::move(at_end).close();
     }
 

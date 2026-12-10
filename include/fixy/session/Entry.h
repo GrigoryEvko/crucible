@@ -78,9 +78,12 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
 }
 
 // The gate of the context-bound callback: the gate of mint_session, and a
-// body that returns the End handle of its own session.
+// body that returns the End handle of its own session, which opens on the
+// thread of the context.
 template <typename Ctx, typename Proto, typename Resource, typename Policy, typename Body>
-concept CtxFitsSessionBody = CtxFitsSession<Ctx, Proto, Resource> && SessionBody<Body, Proto, Resource, Policy>;
+concept CtxFitsSessionBody = CtxFitsSession<Ctx, Proto, Resource>
+                          && SessionBody<Body, Proto, Resource, Policy, ::foundation::effects::brand_of_t<Ctx>>
+                          && check::CtxOfPolicyThread<Ctx, Policy>;
 
 // Runs Proto over the Resource inside the body, and returns the Resource
 // that the End handle gives back.  The library owns the handle.  It builds
@@ -94,17 +97,21 @@ concept CtxFitsSessionBody = CtxFitsSession<Ctx, Proto, Resource> && SessionBody
 //
 // The calling thread runs the body and closes the session, so each handle
 // of the session lives on that thread.  The session opens under the owned
-// form of the policy (check::detail::owned_policy_t of
-// fixy/session/Stepping.h): check::Enforced gives check::Pinned, and
-// check::Cancel gives check::PinnedCancel.  A step then makes no holder
-// check, and no door of foundation/Transfer.h moves a handle of the body to
-// another thread.
+// form of the policy on the thread of the context
+// (check::detail::owned_policy_t of fixy/session/Stepping.h):
+// check::Enforced gives check::Pinned of the brand of that thread, and
+// check::Cancel gives check::PinnedCancel of that brand.  A step then makes
+// no holder check, and no door of foundation/Transfer.h moves a handle of the
+// body to another thread.  A context of calling_thread names no thread, so
+// the type cannot prove the thread there.  Under it the session keeps the
+// tracked policy, with its holder check at each step.
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource,
           typename Body>
     requires CtxFitsSessionBody<Ctx, Proto, Resource, Policy, Body>
 [[nodiscard]] constexpr Resource
 with_session(Ctx const& ctx, Resource resource, Body body, MintSite site = {}) noexcept(
-    std::is_nothrow_invocable_v<Body, detail::owned_head_t<Proto, Resource, Policy, Body>>) {
+    std::is_nothrow_invocable_v<
+        Body, detail::owned_head_t<Proto, Resource, Policy, Body, ::foundation::effects::brand_of_t<Ctx>>>) {
     return detail::late_door_t<SessionMintDoor, Proto>::template run<Proto, Policy, Ctx, Resource>(
         ctx, std::forward<Resource>(resource), std::move(body), site);
 }

@@ -3768,11 +3768,11 @@ fixy_neg_compile_test(neg_sess_async_channel_row_outside_ctx
 # body must return it at End.
 fixy_neg_compile_test(neg_sess_with_session_body_stops_early
   "no matching function for call to .with_session"
-  "SessionBody<Body, Proto, Resource, Policy>"
+  "SessionBody<Body, Proto, Resource, Policy, foundation::effects::brand_of_t<Ctx> >"
   "the required expression .std::move\\(handle\\).close\\(\\). is invalid")
 fixy_neg_compile_test(neg_sess_with_session_forged_end_handle
   "no matching function for call to .with_session"
-  "SessionBody<Body, Proto, Resource, Policy>"
+  "SessionBody<Body, Proto, Resource, Policy, foundation::effects::brand_of_t<Ctx> >"
   "satisfaction of .carries_brand<typename H::loop_ctx, Brand>.")
 
 # check::Cancel needs a Resource that can send a cancellation.
@@ -3903,6 +3903,15 @@ fixy_neg_compile_test(neg_sess_send_a_with_session_handle
 fixy_neg_compile_test(neg_sess_send_a_forked_head
   "run_joined: the body captures .moved."
   "its type is not Sendable")
+# A bound handle carries the brand of the thread of its context, and its
+# release takes only a context of that brand.  A pin takes only a context of
+# a brand that names one thread, so a context of calling_thread pins nothing.
+fixy_neg_compile_test(neg_sess_release_under_another_thread
+  "no matching function for call to .fixy::session::HandleFactory::release\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, neg_sess_release_under_another_thread_types::Elsewhere>"
+  "the expression .is_same_v<_Tp, _Up> \\[with _Tp = neg_sess_release_under_another_thread_types::Elsewhere. _Up = neg_sess_release_under_another_thread_types::Here\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_sess_pin_under_calling_thread
+  "no matching function for call to .fixy::session::HandleFactory::pin\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::calling_thread>"
+  "the expression .!\\(same_as<Brand, foundation::effects::calling_thread>\\) \\[with Brand = foundation::effects::calling_thread\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_sess_pin_body_captures_the_handle
   "use of deleted function"
   "Pin_Body_Holds_A_Handle. the body of a pin captures a session handle")

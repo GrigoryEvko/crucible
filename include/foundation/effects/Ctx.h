@@ -167,6 +167,17 @@ concept GateLevelBelow =
 // as unnamed_thread.
 struct unnamed_thread final {};
 
+// The brand of "the thread that calls", with no name: a context of this
+// brand stays on its thread, but no door can tell which thread that is.
+struct calling_thread final {};
+
+// A brand that names one thread, which each brand other than calling_thread
+// does.  A pin and each door that needs the thread of a brand take only such
+// a brand, so a context of calling_thread pins no handle.  The concept is no
+// template that a unit can specialize, so no unit widens what it admits.
+template <class Brand>
+concept SoleThreadBrand = !std::same_as<Brand, calling_thread>;
+
 // The brand of the thread of the body Index of the door call Site, started
 // by a thread of the brand ParentBrand.  Site is the fresh brand of the call
 // (foundation/Brand.h), so the bodies of two call sites have two brands.  The
@@ -1488,8 +1499,10 @@ template <class Brand = void>
 // parameter names the context of a thread of the product, such as the
 // context of a stage.  The rule owners refuses a use in code that ships.  The
 // brand main_thread needs the proof of the thread, so a test takes it from
-// check::on_main_thread of fixy/check/Check.h.
+// check::on_main_thread of fixy/check/Check.h.  The brand calling_thread
+// names no thread, so no door mints it for a test.
 template <OtherThanMainThread Brand, CtxGivesThreadContexts Ctx>
+    requires SoleThreadBrand<Brand>
 [[nodiscard]] constexpr auto on_thread(Ctx const& ctx) noexcept -> child_context_t<Ctx, Brand> {
     return detail::mint_thread_context_<Brand>(ctx);
 }

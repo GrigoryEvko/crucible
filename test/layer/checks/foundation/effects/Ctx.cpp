@@ -445,6 +445,13 @@ static_assert(std::is_same_v<brand_of_t<ExecCtx<ctx_cap::BrandedFg<ChildBrand>, 
 static_assert(CtxOfThread<MainBg, main_thread> && !CtxOfThread<MainBg, ChildBrand>);
 static_assert(CtxOfThread<decltype(std::declval<MainBg const&>().in_row<Row<Effect::Bg>>()), main_thread>);
 
+// Each brand other than calling_thread names one thread, and the testing door
+// mints no context of calling_thread.
+static_assert(SoleThreadBrand<main_thread> && SoleThreadBrand<ChildBrand> && !SoleThreadBrand<calling_thread>);
+template <class Brand>
+concept TestDoorMints = requires(BgBlockWitness const& ctx) { testing::on_thread<Brand>(ctx); };
+static_assert(TestDoorMints<ChildBrand> && !TestDoorMints<calling_thread> && !TestDoorMints<main_thread>);
+
 // A held context of a thread holds a deeper gate, and it starts a child
 // thread, which holds no gate.
 static_assert(CtxMayHoldLevel<MainBg, kLowLevel> && CtxHoldsBelow<HeldMain, kHighLevel>
