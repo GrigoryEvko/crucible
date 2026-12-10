@@ -771,6 +771,29 @@ public:
     void with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
               Body&& body) = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
 
+    // The same four refusals for the try.
+    template <typename Ctx, typename Brand, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level>
+                  && GateBorrowGivingBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
+    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+                  Body&& body) = delete("the result of a body of a gate leaves the gate, so it holds no reference "
+                                        "and no address: give a plain value");
+    template <typename Ctx, typename Brand, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level>
+                  && GateLinearBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
+    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+                  Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Ctx, typename Brand, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level>
+                  && GateStoringBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
+    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+                  Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename Ctx, typename Brand, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level>
+                  && GateContextBody<Body, detail::gate_body_args_t<Body, LockedCtx<Ctx, Level>>>
+    void try_with(Ctx const& ctx, perm::Permission<Tag, Brand>& proof,
+                  Body&& body) = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+
 private:
     [[no_unique_address]] substrate_t substrate_{};
 };
@@ -942,6 +965,35 @@ public:
     template <typename Ctx, class Body>
         requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T const, Body>>
     void with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+
+    // The same eight refusals for the try.
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateBorrowGivingBody<Body, args_t<Ctx, T, Body>>
+    void try_with(Ctx const& ctx, Body&& body) & = delete("the result of a body of a lock leaves the lock, so it "
+                                                          "holds no reference and no address: give a plain value");
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateLinearBody<Body, args_t<Ctx, T, Body>>
+    void try_with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateStoringBody<Body, args_t<Ctx, T, Body>>
+    void try_with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T, Body>>
+    void try_with(Ctx const& ctx, Body&& body) & = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateBorrowGivingBody<Body, args_t<Ctx, T const, Body>>
+    void try_with(Ctx const& ctx,
+                  Body&& body) const& = delete("the result of a body of a lock leaves the lock, so it holds no "
+                                               "reference and no address: give a plain value");
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateLinearBody<Body, args_t<Ctx, T const, Body>>
+    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateStoringBody<Body, args_t<Ctx, T const, Body>>
+    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename Ctx, class Body>
+        requires CtxMayTake<Ctx, Strategy, Level> && GateContextBody<Body, args_t<Ctx, T const, Body>>
+    void try_with(Ctx const& ctx, Body&& body) const& = delete(CRUCIBLE_GATE_CONTEXT_BODY_REFUSAL);
 
     // The guard form is gone (design note 1).
     template <typename Ctx>

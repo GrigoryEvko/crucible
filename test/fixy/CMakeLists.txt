@@ -9742,6 +9742,9 @@ fixy_neg_compile_test(neg_locked_read_with_no_guard
 fixy_neg_compile_test(neg_locked_body_gives_the_data_out
   "use of deleted function"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")
+fixy_neg_compile_test(neg_locked_try_body_gives_the_data_out
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::try_with\\(const Ctx&, Body&&\\) &"
+  "the result of a body of a lock leaves the lock, so it holds no reference and no address")
 # A lock holds no linear value: the constraint HoldsNoLinearValue on the
 # template head of Locked, of its aliases and of SharedLocked refuses the name of
 # a lock of a holder of a linear token.
