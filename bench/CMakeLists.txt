@@ -425,6 +425,7 @@ crucible_bench(bench_permissioned_session_handle)
 crucible_bench(bench_spsc_session)
 crucible_bench(bench_metalog_session)
 crucible_bench(bench_swmr_session)
+crucible_bench(bench_session_replay)
 
 # ── The one gated latency number ─────────────────────────────────────
 #
