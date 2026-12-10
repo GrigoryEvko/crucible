@@ -1411,7 +1411,7 @@ private:
 namespace fixy::process {
 
 inline auto claim_main_init_context() noexcept -> eff::ctx_cap::OnThread<eff::Init, eff::main_thread> {
-    CRUCIBLE_FATAL_INVARIANT(is_process_main_thread());
+    CRUCIBLE_FATAL_INVARIANT(::fixy::process::is_process_main_thread());
     return eff::host::InitOwner::mint_init_context<eff::main_thread>(
         eff::MainThreadKeyGrant<detail::MainThreadGrant>::make_());
 }
