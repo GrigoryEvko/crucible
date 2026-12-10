@@ -39,15 +39,16 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::FixedArray<::foundati
                                                                       descriptor_generation_slots>
     descriptor_generations_{};
 
-// The source of the keys of the calls of this file (SyscallKey of
-// foundation/os/Syscall.h).  The grant of fixy/os/GrantKey.h names this class
-// as a friend.  The class is defined only in this file, so only this file
-// makes its keys.  No object of the class exists.
-class FdDoorKey final : ::foundation::NoObject<FdDoorKey> {
-public:
-    template <::foundation::os::Syscall Call>
-    [[nodiscard]] static constexpr ::foundation::os::SyscallKey<Call> make_() noexcept {
-        return ::foundation::os::SyscallKeyGrant<::fixy::detail::GrantKeyGrant>::make_<Call>();
+// The source of the key of close for the end of a descriptor, which runs in the
+// drop of its owner with no context: the owner state of a Handle cannot hold a
+// key.  GrantKey of fixy/os/GrantKey.h names this class as a friend.  Its
+// member is private, and its one friend is close_descriptor_.  The class is
+// defined only in this file.  No object of the class exists.
+class DescriptorDropKey final : ::foundation::NoObject<DescriptorDropKey> {
+    friend void close_descriptor_(int descriptor) noexcept;
+
+    [[nodiscard]] static constexpr ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::close> make_() noexcept {
+        return ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::close>{};
     }
 };
 
@@ -157,7 +158,7 @@ void advance_descriptor_generation_(int descriptor) noexcept {
 }
 
 void close_descriptor_(int descriptor) noexcept {
-    static_cast<void>(::foundation::os::raw_syscall(FdDoorKey::make_<::foundation::os::Syscall::close>(), descriptor));
+    static_cast<void>(::foundation::os::raw_syscall(::fixy::granted_call(DescriptorDropKey::make_()), descriptor));
 }
 
 ::foundation::core::Result<int, ::foundation::os::Errno> duplicate_descriptor_(DuplicateKey key,

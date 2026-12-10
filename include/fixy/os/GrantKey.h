@@ -45,6 +45,9 @@
 //   - ShutDownKey of fixy/os/Socket.h makes the key of shutdown, for the end
 //     of the write half of a stream socket, whose end policy takes the number
 //     alone.
+//   - DescriptorDropKey of src/fixy/os/Fd.cpp makes the key of close, for the
+//     end of a descriptor in the drop of its owner, whose owner state cannot
+//     hold a key.  The class is in that file only.
 
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
@@ -111,7 +114,7 @@ class ShutDownKey;
 }  // namespace net::detail
 
 namespace fs::detail {
-class FdDoorKey;
+class DescriptorDropKey;
 }  // namespace fs::detail
 
 // Makes the key of the call S from the grant set Grants.  A call that Grants
@@ -160,6 +163,9 @@ private:
     // The key of shutdown of the end of the write half of a stream socket,
     // whose end policy takes the number alone (fixy/os/Socket.h).
     friend class ::fixy::net::detail::ShutDownKey;
+    // The key of close of the end of a descriptor in the drop of its owner,
+    // whose owner state cannot hold a key (src/fixy/os/Fd.cpp).
+    friend class ::fixy::fs::detail::DescriptorDropKey;
 
     // A copy of bytes builds no key, so each key comes from the mint
     // (foundation/ByteSeal.h).
@@ -282,10 +288,9 @@ template <::fixy::atom::syscall::SyscallId S>
 
 // The one specialization of the grant template of foundation/os/Syscall.h.
 // An owner row of the rule home in utils/rule-table.txt names this header as
-// its one home.  Its member is private.  Its friends are granted_call, so a
-// key of the primitive comes from a grant key, and the source of the
-// descriptor door file, which makes the keys of its own calls.  No object of
-// the class exists.
+// its one home.  Its member is private, and its one friend is granted_call, so
+// a key of the primitive comes from a grant key.  No object of the class
+// exists.
 template <>
 struct foundation::os::SyscallKeyGrant<::fixy::detail::GrantKeyGrant> final
     : ::foundation::NoObject<SyscallKeyGrant<::fixy::detail::GrantKeyGrant>> {
@@ -293,9 +298,6 @@ private:
     template <::fixy::atom::syscall::SyscallId S>
     friend constexpr auto ::fixy::granted_call(::fixy::GrantKey<S> key) noexcept
         -> ::foundation::os::SyscallKey<::fixy::detail::primitive_call_v<S>>;
-    // The source of the keys of the descriptor door file src/fixy/os/Fd.cpp,
-    // defined only in that file.
-    friend class ::fixy::fs::detail::FdDoorKey;
 
     template <Syscall Call>
     [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
