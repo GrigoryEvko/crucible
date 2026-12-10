@@ -92,6 +92,7 @@
 #include <crucible/ValidatedOp.h>
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Transfer.h>
@@ -174,6 +175,32 @@ static_assert(handle_of(VigilSlotIndex::check(63).expect("63 is below the count 
 template <std::size_t SlotCount>
     requires(SlotCount > 0 && SlotCount <= kVigilSlots)
 class VigilHandleTable;
+
+class VigilSlot;
+
+// The grant tag of the key of the unchecked borrow of the cell of a slot.
+struct VigilSlotBorrowGrant final {};
+
+}  // namespace crucible::vessel
+
+// The grant of the key of the unchecked borrow of a box cell (the hatch
+// borrow_unchecked of foundation/core/Ref.h).  An explicit specialization
+// names the namespace of its primary template, so this one names
+// foundation::core and not the export of fixy/Core.h.  Its member is private,
+// and its friend is VigilSlot, whose protocol keeps the cell in the slot while
+// a Ref of the Vigil lives.  No object of the class exists.
+template <>
+struct foundation::core::BoxCellUncheckedBorrowKeyGrant<crucible::vessel::VigilSlotBorrowGrant> final
+    : ::foundation::NoObject<BoxCellUncheckedBorrowKeyGrant<crucible::vessel::VigilSlotBorrowGrant>> {
+private:
+    friend class ::crucible::vessel::VigilSlot;
+
+    [[nodiscard]] static constexpr ::fixy::BoxCellUncheckedBorrowKey make_() noexcept {
+        return ::fixy::BoxCellUncheckedBorrowKey{};
+    }
+};
+
+namespace crucible::vessel {
 
 // One slot of the table (the slot above).  Each field is an atomic word, so
 // two threads can use one slot, and the protocol of the slot orders the
@@ -398,7 +425,8 @@ private:
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the holder of a live slot borrows the Vigil of its owner bits")
         const auto cell = std::bit_cast<::fixy::BoxCell<Vigil, VigilSlot>>(owner_.load_acquire());
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        return ::fixy::erase_brand(cell.borrow_unchecked(::fixy::box_word_key<VigilSlot>{}));
+        return ::fixy::erase_brand(cell.borrow_unchecked(
+            ::fixy::box_word_key<VigilSlot>{}, ::fixy::BoxCellUncheckedBorrowKeyGrant<VigilSlotBorrowGrant>::make_()));
     }
 
     // The word of the live Vigil, or 0.

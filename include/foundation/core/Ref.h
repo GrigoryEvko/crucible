@@ -1263,8 +1263,8 @@ class Box;
 // the table of handles of the vessel, reads the object through the hatch
 // borrow_unchecked of the cell.  The hatch gives a Ref out of the call and
 // opens no word.  The table keeps the cell in its slot while a Ref of it
-// lives, and an owner row of the rule owners names each file that calls the
-// hatch.
+// lives.  The hatch takes the key of a grant (BoxCellUncheckedBorrowKeyGrant),
+// and a home owner row names each header that holds a grant.
 //
 // The end of an authority claims each word that it still holds, and the Box
 // of the claim ends the object with no consume.  So only a Box of a payload
@@ -1287,6 +1287,34 @@ class [[nodiscard]] box_word_key {
 
 public:
     box_word_key& operator=(box_word_key const&) = delete("a key of a box word lives for one call of a door");
+};
+
+class BoxCellUncheckedBorrowKey;
+
+// The grant of the key of the hatch borrow_unchecked of a box cell.  No
+// definition: each header of a table that keeps the cell of an object in a
+// slot while a Ref of it lives holds one specialization with its own grant
+// tag, whose private member make_ names the table as its friend.  A home owner
+// row of utils/rule-table.txt names the headers that hold a specialization.
+template <class Grant>
+struct BoxCellUncheckedBorrowKeyGrant;
+
+// The key of the hatch borrow_unchecked of a box cell, beside the key of the
+// authority of the cell.  Only a grant makes one.  The key is empty, and the
+// hatch inlines, so the key costs no instruction.
+class [[nodiscard]] BoxCellUncheckedBorrowKey final {
+    template <class Grant>
+    friend struct BoxCellUncheckedBorrowKeyGrant;
+
+    // Both constructors are user-provided, so no byte copy and no lifetime
+    // start over a buffer builds a key.  The copy constructor is private, so a
+    // caller that holds no grant copies no key.
+    constexpr BoxCellUncheckedBorrowKey() noexcept {}
+    constexpr BoxCellUncheckedBorrowKey(BoxCellUncheckedBorrowKey const&) noexcept {}
+
+public:
+    BoxCellUncheckedBorrowKey& operator=(BoxCellUncheckedBorrowKey const&) =
+        delete("a key of the unchecked borrow serves one call: make the key in the call of the hatch");
 };
 
 // Owner door of a Box
@@ -1485,14 +1513,16 @@ public:
     // (vessel/torch/vigil_handles.h).  The table lends the Vigil to each op of
     // a recording from the cell of its slot.  The slot protocol keeps the cell
     // in the slot while a Ref of it lives, and the table opens only the cell
-    // that a withdraw took out of the slot.  The rule owners refuses a call of
-    // the hatch outside the files of its owner row.  The empty cell ends the
+    // that a withdraw took out of the slot.  The hatch also takes a key that
+    // only a grant of BoxCellUncheckedBorrowKeyGrant makes, and the one
+    // specialization of the grant is in that header.  The empty cell ends the
     // process through fatal().  The pack refuses each explicit argument, so no
     // caller names the brand.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] constexpr Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
-    borrow_unchecked(box_word_key<Authority> const& /*key*/) const noexcept {
+    borrow_unchecked(box_word_key<Authority> const& /*key*/,
+                     BoxCellUncheckedBorrowKey const& /*grant*/) const noexcept {
         if (object_ == nullptr) [[unlikely]] {
             fatal("a borrow of the empty box cell: no seal gave a word to the cell");
         }
@@ -1500,10 +1530,13 @@ public:
     }
 
     // The hatch takes the key of the authority, which only a member of the
-    // authority builds.
+    // authority builds, and the key of a grant of the hatch.
     void borrow_unchecked() const = delete(
         "the unchecked borrow of a box cell takes the key of the authority of the cell, which only a member of the "
-        "authority builds");
+        "authority builds, and the key of a grant of the hatch");
+    void borrow_unchecked(box_word_key<Authority> const& key) const = delete(
+        "the unchecked borrow of a box cell takes the key of a grant of the hatch beside the key of the authority: "
+        "only the header of a table that keeps the cell in its slot while a Ref of it lives holds a grant");
 };
 
 // The core of foundation/core/Owner.h gives the moves and the end of a Box.

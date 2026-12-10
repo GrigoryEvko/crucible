@@ -4665,6 +4665,14 @@ foundation_neg_compile_test(neg_core_box_word_second_claim
   "claim_box takes the word that the authority gives up and leaves the word empty")
 # The borrow of a word takes the key of its own authority and a body, so a
 # call with no key and a call with the key of another authority find no door.
+# The unchecked borrow of a cell takes the key of a grant of the hatch, and
+# only a grant makes that key.
+foundation_neg_compile_test(neg_core_box_cell_unchecked_borrow_without_grant
+  "use of deleted function .void foundation::core::BoxCell<T, Authority>::borrow_unchecked\\(const foundation::core::box_word_key<Authority>&\\) const"
+  "takes the key of a grant of the hatch beside the key of the authority")
+foundation_neg_compile_test(neg_core_box_cell_unchecked_borrow_key_forged
+  "constexpr foundation::core::BoxCellUncheckedBorrowKey::BoxCellUncheckedBorrowKey\\(\\). is private within this context"
+  "neg_core_box_cell_unchecked_borrow_key_forged\\.cpp:10:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_box_word_borrow_with_no_key
   "no matching function for call to .foundation::core::BoxWord<int, Channel>::borrow\\(main\\(\\)::<lambda\\(int&\\)>\\) const."
   "candidate expects 2 arguments, 1 provided")

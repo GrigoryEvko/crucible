@@ -157,15 +157,27 @@ static_assert(!OpensWith<BoxCell<int, WordAuthority>, box_word_key<OtherAuthorit
 
 // The hatch of the borrow is a door of the cell, which a table keeps in a
 // slot, and no door of the word.  It gives a Ref out of the call with the key
-// of its own authority, and no other key.  A call with no key is deleted.
+// of its own authority and the key of a grant of the hatch, and no other key.
+// A call with no key, or with the key of the authority alone, is deleted.
 template <class Value, class Key>
-concept BorrowsUncheckedWith = requires(Value const& value, Key const& key) { value.borrow_unchecked(key); };
+concept BorrowsUncheckedWith = requires(Value const& value, Key const& key, BoxCellUncheckedBorrowKey const& grant) {
+    value.borrow_unchecked(key, grant);
+};
+template <class Value, class Key>
+concept BorrowsUncheckedWithNoGrant = requires(Value const& value, Key const& key) { value.borrow_unchecked(key); };
 template <class Value>
 concept BorrowsUncheckedWithNoKey = requires(Value const& value) { value.borrow_unchecked(); };
 static_assert(BorrowsUncheckedWith<BoxCell<int, WordAuthority>, box_word_key<WordAuthority>>);
 static_assert(!BorrowsUncheckedWith<BoxCell<int, WordAuthority>, box_word_key<OtherAuthority>>);
+static_assert(!BorrowsUncheckedWithNoGrant<BoxCell<int, WordAuthority>, box_word_key<WordAuthority>>);
 static_assert(!BorrowsUncheckedWithNoKey<BoxCell<int, WordAuthority>>);
 static_assert(!BorrowsUncheckedWith<BoxWord<int, WordAuthority>, box_word_key<WordAuthority>>);
+
+// Only a grant makes the key of the hatch: it has no public constructor, and
+// it does not copy.
+static_assert(!std::is_default_constructible_v<BoxCellUncheckedBorrowKey>);
+static_assert(!std::is_copy_constructible_v<BoxCellUncheckedBorrowKey>);
+static_assert(!std::is_copy_assignable_v<BoxCellUncheckedBorrowKey>);
 
 // The payload gate.
 static_assert(BoxPayload<int>);

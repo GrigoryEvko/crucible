@@ -1146,6 +1146,10 @@ inline constexpr StatedZero kZeros[] = {
      "authority opens, and never a value in a kernel signature"},
     {^^::foundation::core::box_word_key,
      "the proof that a member of the authority calls a door of a box word: it lives for one call, and holds nothing"},
+    {^^::foundation::core::BoxCellUncheckedBorrowKey, kPasskey},
+    {^^::foundation::core::BoxCellUncheckedBorrowKeyGrant,
+     "the grant of the key of the unchecked borrow of a box cell: each specialization has a static member only, no "
+     "object of it exists, and it is never a value"},
     {^^::foundation::core::box_owner_key,
      "the proof that a member of the owner calls the owner door of its Box: it lives for one call, and holds "
      "nothing"},
