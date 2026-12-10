@@ -510,9 +510,12 @@ class CrucibleMode(TorchDispatchMode):
         if not is_gil_enabled():
             raise RuntimeError("the interpreter runs with no GIL, so the dispatch library reads no tensor by its "
                                "address.  Use an interpreter with the GIL")
-        # The create raises ValueError for a word that the library refuses,
-        # and CrucibleWrongThreadError while another thread holds a live Vigil.
-        self._handle = self._vessel.create(self._dispatch.eager_numerics())
+        # One call reads the eager word of this thread and creates the Vigil
+        # under it: a session with no option, which counts in no allocator and
+        # sets no TLS state.  The open raises ValueError for a word that the
+        # library refuses, and CrucibleWrongThreadError while another thread
+        # holds a live Vigil.  The finalizer ends the Vigil (__del__).
+        self._handle = self._dispatch.open_session(0).handle
         self._verbose = verbose
         self._op_count = 0
         self._schema_cache = {}

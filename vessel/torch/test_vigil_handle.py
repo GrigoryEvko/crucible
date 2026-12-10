@@ -167,6 +167,7 @@ with CrucibleNative() as ctx:
     handle = ctx._handle
     ctx._vessel.destroy(handle)
     ctx._handle = 0
+    ctx._session.handle = 0
     result = torch.relu(source * 2.0 + 1.0)
     print(f"the op after the destroy ran: {bool((result == 3.0).all())}", flush=True)
 print("the child ended", flush=True)

@@ -196,6 +196,7 @@ int main() {
     write_struct<CrucibleStatus>("CrucibleStatus");
     write_struct<CrucibleOpAddresses>("CrucibleOpAddresses");
     write_struct<CrucibleSchemaPlan>("CrucibleSchemaPlan");
+    write_struct<CrucibleSession>("CrucibleSession");
     write_struct<CrucibleSlot>("CrucibleSlot");
     write_struct<CrucibleBoundScalar>("CrucibleBoundScalar");
     write_constants<CRUCIBLE_ACTION_REFUSED>();
@@ -205,6 +206,8 @@ int main() {
     write_constants<CRUCIBLE_VIGIL_SLOTS>();
     write_constants<CRUCIBLE_MAX_FFI_SCALARS>();
     write_constants<CRUCIBLE_OP_TRAIT_MUTABLE>();
+    write_constants<CRUCIBLE_SESSION_OPTION_ALLOCATOR>();
+    write_constants<CRUCIBLE_SESSION_STEP_DONE>();
     write_entries();
     return 0;
 }

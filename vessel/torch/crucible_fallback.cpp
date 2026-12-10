@@ -19,6 +19,7 @@
 #include "gil_held.h"
 #include "layout_note.h"
 #include "record_kernel.h"
+#include "session_steps.h"
 #include "storage_generation.h"
 
 #include <fixy/Core.h>
@@ -1351,6 +1352,53 @@ extern "C" {
 // write the TLS state of PyTorch, so the block is in an ABI region.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the C entries give ctypes the TLS state of PyTorch and the names of the schemas")
 
+namespace {
+
+// The steps of a session (session_steps.h) on the entries of the two
+// libraries.  The create and the destroy are entries of the vessel library,
+// which this library links, and the two share the table of the handles
+// (vigil_handles.h).
+struct LibrarySessionSteps {
+    [[nodiscard]] uint32_t read_eager_numerics(uint32_t& eager) noexcept {
+        return crucible_dispatch_eager_numerics(&eager);
+    }
+    [[nodiscard]] uint32_t create(uint32_t eager, CrucibleHandle& handle) noexcept {
+        return crucible_create(eager, &handle);
+    }
+    // An attach that gives false counts no session: the count of the sessions
+    // rises only on the arms that give true, or past a first session, whose
+    // allocator already follows the Vigils.  So the open undoes nothing of
+    // the allocator for REFUSED.
+    [[nodiscard]] uint32_t attach_allocator() noexcept {
+        return crucible::vessel::attach_generation_allocator().match(
+            [](bool is_following) noexcept -> uint32_t {
+                return is_following ? CRUCIBLE_HANDLE_LIVE : CRUCIBLE_HANDLE_REFUSED;
+            },
+            [](crucible::vessel::SessionRefusal) noexcept -> uint32_t { return CRUCIBLE_HANDLE_WRONG_THREAD; });
+    }
+    [[nodiscard]] uint32_t detach_allocator() noexcept {
+        return crucible::vessel::detach_generation_allocator().match(
+            [](::fixy::Unit) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
+            [](crucible::vessel::SessionRefusal) noexcept -> uint32_t { return CRUCIBLE_HANDLE_WRONG_THREAD; });
+    }
+    [[nodiscard]] uint32_t set_record_mode() noexcept {
+        c10::CrucibleState::get_tls_state().set_mode(c10::CrucibleMode::RECORD);
+        return CRUCIBLE_HANDLE_LIVE;
+    }
+    [[nodiscard]] uint32_t set_context(CrucibleHandle handle) noexcept {
+        return crucible_dispatch_set_tls_context(handle);
+    }
+    void clear_tls() noexcept {
+        c10::CrucibleState& state = c10::CrucibleState::get_tls_state();
+        state.set_mode(c10::CrucibleMode::INACTIVE);
+        state.set_context(nullptr);
+        state.set_scope_hash(0);
+    }
+    [[nodiscard]] uint32_t destroy(CrucibleHandle handle) noexcept { return crucible_destroy(handle); }
+};
+
+}  // namespace
+
 // The layout digest of the library, which its layout note holds too.  The
 // loader calls it after the load, as the second guard of the note.
 CRUCIBLE_API uint64_t crucible_dispatch_layout_digest() noexcept { return crucible::vessel::library_layout_digest(); }
@@ -1392,31 +1440,27 @@ CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity,
 //
 // A session attaches the allocator after it creates its Vigil, and detaches
 // it at its end.  The attach writes 1 to its out value when the CPU allocator
-// of PyTorch follows the Vigils of the sessions after the call.  The attach and
-// the detach give a CRUCIBLE_HANDLE_* status: WRONG_THREAD on a thread that is
-// not the thread of the sessions, which writes nothing, and REFUSED for a null
-// out value of the attach.  The three addresses and
-// the generation of a storage are reads for the tests of the chain: an
-// address is 0 for no allocator.  The storage is the address of a
+// of PyTorch follows the Vigils of the sessions after the call.  The open and
+// the close of a session attach and detach it (session_steps.h).  The three
+// addresses and the generation of a storage are reads for the tests of the
+// chain: an address is 0 for no allocator.  The storage is the address of a
 // c10::StorageImpl, which Python gives as UntypedStorage._cdata.  The read
 // gives the word of crucible::StorageGeneration that fill_meta gives the
 // storage at that time: a known generation, or the top bit and the period for
 // a storage that the generation allocator did not make.
 
-CRUCIBLE_API uint32_t crucible_dispatch_attach_allocator(uint32_t* out_follows) noexcept {
-    if (out_follows == nullptr) return CRUCIBLE_HANDLE_REFUSED;
-    return crucible::vessel::attach_generation_allocator().match(
-        [out_follows](bool is_following) noexcept -> uint32_t {
-            *out_follows = is_following ? 1U : 0U;
-            return CRUCIBLE_HANDLE_LIVE;
-        },
-        [](crucible::vessel::SessionRefusal) noexcept -> uint32_t { return CRUCIBLE_HANDLE_WRONG_THREAD; });
+// The open of a session on the steps of the two libraries (dispatch_api.h).
+CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept {
+    if (io == nullptr) return CRUCIBLE_HANDLE_REFUSED;
+    LibrarySessionSteps steps{};
+    return crucible::vessel::open_session(steps, *io);
 }
 
-CRUCIBLE_API uint32_t crucible_dispatch_detach_allocator() noexcept {
-    return crucible::vessel::detach_generation_allocator().match(
-        [](::fixy::Unit) noexcept -> uint32_t { return CRUCIBLE_HANDLE_LIVE; },
-        [](crucible::vessel::SessionRefusal) noexcept -> uint32_t { return CRUCIBLE_HANDLE_WRONG_THREAD; });
+// The close of a session on the steps of the two libraries (dispatch_api.h).
+CRUCIBLE_API uint32_t crucible_dispatch_close_session(CrucibleSession* io) noexcept {
+    if (io == nullptr) return CRUCIBLE_HANDLE_REFUSED;
+    LibrarySessionSteps steps{};
+    return crucible::vessel::close_session(steps, *io);
 }
 
 CRUCIBLE_API uint64_t crucible_dispatch_cpu_allocator() noexcept {

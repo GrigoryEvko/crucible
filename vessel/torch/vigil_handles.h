@@ -85,7 +85,15 @@
 //   vigil_handles is one table for the process.  CRUCIBLE_PROCESS_WIDE makes it
 //   one object for libcrucible_vessel.so, which makes and ends each Vigil, and
 //   libcrucible_dispatch.so, which reads the handle of the TLS state of
-//   PyTorch for each op.  Python loads the two with RTLD_LOCAL.
+//   PyTorch for each op and opens and closes a session.  Python loads the two
+//   with RTLD_LOCAL.  Each library holds its own definition, and the two share
+//   one table only through the binding STB_GNU_UNIQUE of the symbol, which the
+//   dynamic loader binds to one object in the process.  That binding also
+//   makes each library NODELETE, so the table lives until the process ends.
+//   A build with -fno-gnu-unique, or a linker that drops the binding, gives
+//   two tables, and a handle of one library is then stale in the other.
+//   test_vigil_handle_table.py reads the address of the symbol in each
+//   library and holds that rule.
 
 #include "vessel_api.h"
 

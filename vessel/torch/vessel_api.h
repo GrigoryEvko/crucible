@@ -356,6 +356,51 @@ typedef struct {
     uint32_t pad1;
 } CrucibleModeOpArgs;
 
+// The options of a session (CrucibleSession.options).
+enum {
+    // The session counts in the sessions of the generation allocator
+    // (storage_generation.h): the open attaches it, and the close detaches it.
+    CRUCIBLE_SESSION_OPTION_ALLOCATOR = 1,
+    // The TLS state of the calling thread records into the Vigil of the
+    // session: the open sets the mode RECORD and the context, and the close
+    // clears the mode, the context and the scope.
+    CRUCIBLE_SESSION_OPTION_RECORD = 2
+};
+
+// The step of crucible_dispatch_open_session or crucible_dispatch_close_session
+// that gave the status of the entry (CrucibleSession.step).
+enum {
+    // Each step gave LIVE.
+    CRUCIBLE_SESSION_STEP_DONE = 0,
+    // The read of the eager word of the thread (crucible_dispatch_eager_numerics).
+    CRUCIBLE_SESSION_STEP_EAGER_NUMERICS = 1,
+    // The create of the Vigil (crucible_create).
+    CRUCIBLE_SESSION_STEP_CREATE = 2,
+    // The attach or the detach of the generation allocator.  REFUSED from the
+    // attach means that PyTorch kept another CPU allocator.
+    CRUCIBLE_SESSION_STEP_ALLOCATOR = 3,
+    // The set of the TLS mode RECORD.
+    CRUCIBLE_SESSION_STEP_TLS_MODE = 4,
+    // The set of the TLS context to the handle of the Vigil.
+    CRUCIBLE_SESSION_STEP_TLS_CONTEXT = 5,
+    // The end of the Vigil (crucible_destroy).
+    CRUCIBLE_SESSION_STEP_DESTROY = 6
+};
+
+// One session of a Vigil, for crucible_dispatch_open_session and
+// crucible_dispatch_close_session.  The caller gives options, a set of
+// CRUCIBLE_SESSION_OPTION_* bits, and keeps the block from the open to the
+// close.  The open writes handle, eager_numerics and step.  The close reads
+// handle and options, and it writes step, and handle 0 when the Vigil ended.
+// The pad word is zero.
+typedef struct {
+    CrucibleHandle handle;
+    uint32_t eager_numerics;
+    uint8_t options;
+    uint8_t step;
+    uint16_t pad0;
+} CrucibleSession;
+
 // Extended dispatch with scalar arguments and op flags, with its arguments in
 // one block (CrucibleDispatchArgs).  The entry writes the entry that the
 // native recording paths write for the same op.  A null block gives the

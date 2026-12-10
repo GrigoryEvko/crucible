@@ -16,10 +16,10 @@ ends only the child:
     second    a session on a second thread, while a session of the main thread
               lives, raises CrucibleWrongThreadError before the session opens,
               and the session of the main thread replays its loop after it
-    attach    an attach and a detach of the generation allocator on a second
-              thread, while a session of the main thread lives, each raise
-              CrucibleWrongThreadError and write nothing, and the session of
-              the main thread replays its loop after them
+    close     a close of the session of the main thread on a second thread
+              raises CrucibleWrongThreadError at the detach of the generation
+              allocator.  The block keeps its handle and its options, and the
+              session of the main thread replays its loop after it
     later     a session on a second thread after the session of the main thread
               closed replays its loop, and the child exits with 0
     nested    a session in a session on one thread replays its loop, and the
@@ -90,21 +90,19 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
-ATTACH = PRELUDE + """
+CLOSE = PRELUDE + """
 with CrucibleNative() as ctx:
     give_loop(ctx)
-    def attach_and_detach():
+    def close_on_a_thread():
+        kept = (ctx._session.handle, ctx._session.options)
         try:
-            ctx._dispatch.attach_allocator()
-            print("the second attach returned", flush=True)
+            ctx._dispatch.close_session(ctx._session)
+            print("the second close returned", flush=True)
         except Exception as error:
-            print(f"the second attach raised {type(error).__name__}", flush=True)
-        try:
-            ctx._dispatch.detach_allocator()
-            print("the second detach returned", flush=True)
-        except Exception as error:
-            print(f"the second detach raised {type(error).__name__}", flush=True)
-    run_on_a_thread(attach_and_detach)
+            print(f"the second close raised {type(error).__name__}", flush=True)
+        print(f"the block keeps its handle and its options: {(ctx._session.handle, ctx._session.options) == kept}",
+              flush=True)
+    run_on_a_thread(close_on_a_thread)
     print(f"the first session replays after the refusal: {give_loop(ctx)}", flush=True)
 print("the child ended", flush=True)
 """
@@ -155,11 +153,10 @@ with CrucibleMode():
 print("the child ended", flush=True)
 """
 
-# The error of a session on a second thread, and the errors of an attach and
-# of a detach of the generation allocator on a thread that holds no Vigil.
+# The error of a session on a second thread, and the error of a close of the
+# session of the main thread on a thread that holds no Vigil.
 SECOND_SESSION_REFUSAL = "the second session raised CrucibleWrongThreadError"
-ATTACH_REFUSAL = "the second attach raised CrucibleWrongThreadError"
-DETACH_REFUSAL = "the second detach raised CrucibleWrongThreadError"
+CLOSE_REFUSAL = "the second close raised CrucibleWrongThreadError"
 
 
 def run_child(code: str) -> subprocess.CompletedProcess[str]:
@@ -195,7 +192,8 @@ def main() -> int:
     problems: list[str] = []
     check_raised(problems, "second", SECOND, "the second session opened", SECOND_SESSION_REFUSAL,
                  "the first session replays after the refusal: True", "the child ended")
-    check_raised(problems, "attach", ATTACH, "the second attach returned", ATTACH_REFUSAL, DETACH_REFUSAL,
+    check_raised(problems, "close", CLOSE, "the second close returned", CLOSE_REFUSAL,
+                 "the block keeps its handle and its options: True",
                  "the first session replays after the refusal: True", "the child ended")
     check_admitted(problems, "later", LATER, "the later session replays: True")
     check_admitted(problems, "nested", NESTED, "the nested session replays: True")

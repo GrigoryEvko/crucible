@@ -49,8 +49,24 @@ CRUCIBLE_API uint32_t crucible_dispatch_eager_numerics(uint32_t* out_bits) noexc
 // length above the bytes written shows a cut.  REFUSED for a null pointer or a
 // capacity of 0.
 CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity, uint32_t* out_length) noexcept;
-CRUCIBLE_API uint32_t crucible_dispatch_attach_allocator(uint32_t* out_follows) noexcept;
-CRUCIBLE_API uint32_t crucible_dispatch_detach_allocator() noexcept;
+// The open of a session (CrucibleSession of vessel_api.h) in one call: the
+// read of the eager word of the thread, the create of the Vigil under it, and
+// then the steps of the options of the block: the attach of the generation
+// allocator, and the set of the TLS mode RECORD and of the TLS context.  The
+// status is the status of the first step that did not give LIVE, and step
+// names it.  The open then undoes each step before it, in the reverse order,
+// so a failed open leaves no live Vigil, no attached allocator and no TLS
+// state.  A null block, an option bit with no name and a pad word that is not
+// zero give REFUSED, and the entry writes nothing.
+CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept;
+// The close of a session in one call, for the block of its open: the clear
+// of the TLS mode, context and scope (the option RECORD), the detach of the
+// generation allocator (the option ALLOCATOR), and the end of the Vigil of a
+// handle that is not 0.  The status is the status of the first step that did
+// not give LIVE, and step names it.  The close writes handle 0 after the end
+// of the Vigil.  A null block, an option bit with no name and a pad word that
+// is not zero give REFUSED, and the entry writes nothing.
+CRUCIBLE_API uint32_t crucible_dispatch_close_session(CrucibleSession* io) noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_cpu_allocator() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_generation_allocator() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_inner_allocator() noexcept;

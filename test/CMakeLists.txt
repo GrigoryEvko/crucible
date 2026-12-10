@@ -762,6 +762,10 @@ target_compile_definitions(test_vessel_c_entries PRIVATE
   CRUCIBLE_EXPORT_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}"
   CRUCIBLE_EXPORT_FILE="${CMAKE_CURRENT_BINARY_DIR}/crtrace-c-entries.bin")
 crucible_test(test_vessel_entry_slots)
+# The order of the steps of the open and the close of a session of a Vigil,
+# on steps that fail at each step in turn: a failed open leaves no live Vigil,
+# no attached allocator and no TLS state.
+crucible_test(test_vessel_session_steps)
 # The bits of the packed words of the record path: the generation of a
 # storage, the words of a recipe and of a numerics policy, the word of a
 # tensor, the placement word of the overflow digest, the header of the guard

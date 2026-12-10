@@ -358,6 +358,52 @@ class OpTrait(enum.IntEnum):
     SUBCLASS = 4
 
 
+class SessionOption(enum.IntEnum):
+    """The bits of options of CrucibleSession (CRUCIBLE_SESSION_OPTION_* of vessel_api.h)."""
+
+    # The session counts in the sessions of the generation allocator.
+    ALLOCATOR = 1
+    # The TLS state of the thread records into the Vigil of the session.
+    RECORD = 2
+
+
+class SessionStep(enum.IntEnum):
+    """The step of an open or a close of a session that gave its status (CRUCIBLE_SESSION_STEP_* of vessel_api.h)."""
+
+    # Each step gave LIVE.
+    DONE = 0
+    # The read of the eager word of the thread.
+    EAGER_NUMERICS = 1
+    # The create of the Vigil.
+    CREATE = 2
+    # The attach or the detach of the generation allocator.
+    ALLOCATOR = 3
+    # The set of the TLS mode RECORD.
+    TLS_MODE = 4
+    # The set of the TLS context.
+    TLS_CONTEXT = 5
+    # The end of the Vigil.
+    DESTROY = 6
+
+
+class CrucibleSession(ctypes.Structure):
+    """One session of a Vigil, in the layout of CrucibleSession of vessel_api.h.
+
+    The caller gives options and keeps the block from the open to the close.
+    The open writes handle, eager_numerics and step, and the close writes step,
+    the options with no ALLOCATOR after the detach, and handle 0 after the end
+    of the Vigil.
+    """
+
+    _fields_ = [
+        ("handle", ctypes.c_uint64),
+        ("eager_numerics", ctypes.c_uint32),
+        ("options", ctypes.c_uint8),
+        ("step", ctypes.c_uint8),
+        ("pad0", ctypes.c_uint16),
+    ]
+
+
 # The library names of the two vessel libraries, and their build commands.
 VESSEL_LIBRARY = "libcrucible_vessel.so"
 DISPATCH_LIBRARY = "libcrucible_dispatch.so"
@@ -1053,6 +1099,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleStatus": CrucibleStatus,
     "CrucibleOpAddresses": CrucibleOpAddresses,
     "CrucibleSchemaPlan": CrucibleSchemaPlan,
+    "CrucibleSession": CrucibleSession,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -1067,6 +1114,8 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_HANDLE_": HandleStatus,
     "CRUCIBLE_MAX_": DispatchLimit,
     "CRUCIBLE_OP_TRAIT_": OpTrait,
+    "CRUCIBLE_SESSION_OPTION_": SessionOption,
+    "CRUCIBLE_SESSION_STEP_": SessionStep,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,
@@ -1836,32 +1885,57 @@ class _DispatchLib:
             raise RuntimeError(f"{entry}: PyTorch raised an error: {self.last_error_text()}")
         check_handle_status(status, entry)
 
-    def attach_allocator(self) -> bool:
-        """Count one more session of the generation allocator, which then follows the mode of each Vigil.
+    def open_session(self, options: int) -> CrucibleSession:
+        """Open a session of a new Vigil in one call (crucible_dispatch_open_session), and give its block.
 
-        The first session sets the generation allocator as the CPU allocator of
-        PyTorch.  At the entry and at the exit of each op, the CPU allocator
-        follows the mode of its Vigil: the generation allocator for a record,
-        the prior allocator for a replay.  True when the CPU allocator follows
-        the Vigils after the call.
-
-        Raises:
-            CrucibleWrongThreadError: If another thread holds the live Vigils of
-                the process.  The attach then writes nothing
-        """
-        follows = ctypes.c_uint32(0)
-        check_session_status(self._lib.crucible_dispatch_attach_allocator(ctypes.byref(follows)),
-                             "crucible_dispatch_attach_allocator")
-        return follows.value == 1
-
-    def detach_allocator(self) -> None:
-        """End one session of the generation allocator.  The last one puts the prior allocator back.
+        The open reads the eager word of this thread and creates the Vigil
+        under it.  The option ALLOCATOR counts the session in the sessions of
+        the generation allocator: the first session sets it as the CPU
+        allocator of PyTorch, and at each op the CPU allocator follows the mode
+        of its Vigil.  The option RECORD sets the TLS mode RECORD and the TLS
+        context of this thread to the Vigil.  A failed open undoes each step
+        before the step that failed, so it leaves no live Vigil, no attached
+        allocator and no TLS state.
 
         Raises:
-            CrucibleWrongThreadError: If another thread holds the live Vigils of
-                the process.  The detach then writes nothing
+            RuntimeError: If PyTorch raised an error in the read of the eager
+                word, or PyTorch kept another CPU allocator than the generation
+                allocator
+            CrucibleHandleError: If the create of the Vigil or a step after it
+                refuses, such as CrucibleWrongThreadError while another thread
+                holds the live Vigils of the process
+            ValueError: If the context of PyTorch gives a float32 matmul
+                precision that the vessel does not name
         """
-        check_session_status(self._lib.crucible_dispatch_detach_allocator(), "crucible_dispatch_detach_allocator")
+        session = CrucibleSession(options=options)
+        status = self._lib.crucible_dispatch_open_session(ctypes.byref(session))
+        entry = f"crucible_dispatch_open_session (the step {SessionStep(session.step).name})"
+        if session.step == SessionStep.ALLOCATOR and status == HandleStatus.REFUSED:
+            raise RuntimeError(f"{entry}: the generation allocator did not attach as the CPU allocator of PyTorch")
+        if session.step == SessionStep.ALLOCATOR:
+            check_session_status(status, entry)
+        self._check(status, entry)
+        return session
+
+    def close_session(self, session: CrucibleSession) -> None:
+        """Close the session of the block of its open in one call (crucible_dispatch_close_session).
+
+        The close clears the TLS mode, context and scope of this thread (the
+        option RECORD), detaches the generation allocator (the option
+        ALLOCATOR), and ends the Vigil.  The last session puts the prior CPU
+        allocator back.  A close that stopped at a step does only the steps
+        that are left when it runs again.
+
+        Raises:
+            CrucibleHandleError: If the detach or the end of the Vigil refuses,
+                such as CrucibleWrongThreadError on a thread that does not hold
+                the live Vigils of the process
+        """
+        status = self._lib.crucible_dispatch_close_session(ctypes.byref(session))
+        entry = f"crucible_dispatch_close_session (the step {SessionStep(session.step).name})"
+        if session.step == SessionStep.ALLOCATOR:
+            check_session_status(status, entry)
+        check_handle_status(status, entry)
 
     def cpu_allocator(self) -> int:
         """The address of the CPU allocator of PyTorch at this time."""
@@ -2005,9 +2079,11 @@ class CrucibleNative:
 
     On activation:
       1. Load libcrucible_dispatch.so (registers TORCH_LIBRARY_IMPL fallback)
-      2. Create Vigil via vessel C API
-      3. Set CrucibleState TLS: mode=RECORD, context=the handle of the Vigil
-      4. Enable DispatchKey::Crucible in this thread's TLS
+      2. Open the session in one C call (crucible_dispatch_open_session):
+         create the Vigil, attach the generation allocator, and set the
+         CrucibleState TLS: mode=RECORD, context=the handle of the Vigil
+      3. Enable DispatchKey::Crucible in this thread's TLS
+      4. Wrap Tensor.backward
 
     While active:
       - Every ATen op goes through the recording kernels or crucibleFallback()
@@ -2019,11 +2095,12 @@ class CrucibleNative:
 
     On deactivation:
       5. Disable DispatchKey::Crucible
-      6. Clear TLS state
-      7. Give the autograd engine its worker threads back
-      8. Restore Tensor.backward and the attached model
-      9. Remove scope hooks
-      10. Detach the generation allocator, then destroy Vigil
+      6. Give the autograd engine its worker threads back
+      7. Restore Tensor.backward and the attached model
+      8. Remove scope hooks
+      9. Close the session in one C call (crucible_dispatch_close_session):
+         clear the TLS state, detach the generation allocator, then destroy
+         the Vigil
 
     The TLS mode is a two-state gate for the C++ side: INACTIVE or not.  RECORD
     is what activation sets and the Vigil owns the move from recording a region
@@ -2083,9 +2160,9 @@ class CrucibleNative:
         # window it ran is already released.
         self._serialised_windows: int = 0
 
-        # True while this session counts in the sessions of the generation
-        # allocator of the dispatch library.
-        self._allocator_attached: bool = False
+        # The block of the open of the session (CrucibleSession), which the
+        # close reads, or None before the open and after the close.
+        self._session: CrucibleSession | None = None
 
     def __enter__(self) -> "CrucibleNative":
         """Activate the controller, or return it unchanged if already active.
@@ -2112,23 +2189,19 @@ class CrucibleNative:
 
         # Load vessel lib (Vigil lifecycle)
         self._vessel = _VesselLib(self._vessel_lib_path)
-        self._handle = self._vessel.create(self._dispatch.eager_numerics())
+
+        # One call reads the eager word, creates the Vigil under it, attaches
+        # the generation allocator and sets the TLS state RECORD with the
+        # handle of the Vigil.  The generation allocator gives each CPU storage
+        # that the Vigil records a generation, so the build tells a new storage
+        # from a dead one at the same address.  A replay runs on the prior
+        # allocator.  A failed open leaves nothing behind.
+        self._session = self._dispatch.open_session(SessionOption.ALLOCATOR | SessionOption.RECORD)
+        self._handle = self._session.handle
 
         # From here the Vigil exists and owns a background thread, so every
         # later step that can fail has to give it back.
         try:
-            # The generation allocator gives each CPU storage that the Vigil
-            # records a generation, so the build tells a new storage from a
-            # dead one at the same address.  A replay runs on the prior
-            # allocator.  The flag says that this session counts in it.
-            self._allocator_attached = self._dispatch.attach_allocator()
-            if not self._allocator_attached:
-                raise RuntimeError("the generation allocator did not attach as the CPU allocator of PyTorch")
-
-            # Set CrucibleState TLS: mode=RECORD, context=vigil handle
-            self._dispatch.set_mode(TlsMode.RECORD)
-            self._dispatch.set_context(self._handle)
-
             # Enable DispatchKey::Crucible in this thread
             import torch._C as _C
             _C._dispatch_tls_set_dispatch_key_included(
@@ -2164,6 +2237,17 @@ class CrucibleNative:
         step is written to be safe on a half-built controller, because the
         activation calls this when one of its own steps fails.
         """
+        self._release_python_state()
+        self._close_session()
+
+    def _release_python_state(self) -> None:
+        """Turn the dispatch key off, then give back each Python object that the session changed.
+
+        The first step turns DispatchKey::Crucible off on this thread, so no op
+        reaches the fallback or a recording kernel after it.  The TLS state of
+        the session stays until _close_session, and no code reads it while the
+        key is off.
+        """
         # Disable dispatch key (stops fallback from firing)
         if self._dispatch_key is not None:
             try:
@@ -2172,12 +2256,6 @@ class CrucibleNative:
                     self._dispatch_key, False)
             except Exception:
                 pass
-
-        # Clear TLS state
-        if self._dispatch is not None:
-            self._dispatch.set_mode(TlsMode.INACTIVE)
-            self._dispatch.set_context(0)
-            self._dispatch.set_scope(0)
 
         # Restore the engine before anything else can observe it.  A
         # session that left the guard armed would change the backward
@@ -2193,19 +2271,23 @@ class CrucibleNative:
         # Remove scope hooks
         self._remove_hooks()
 
-        # The last session puts the prior CPU allocator back.  A storage that
-        # the session made keeps its generation and frees through the
-        # generation allocator after this.  The detach comes before the end of
-        # the Vigil, so it runs while this thread holds the claim of the Vigil,
-        # and a session of another thread cannot start between the two.
-        if self._dispatch is not None and self._allocator_attached:
-            self._dispatch.detach_allocator()
-            self._allocator_attached = False
+    def _close_session(self) -> None:
+        """Close the session of the open in one call: clear the TLS state, detach the allocator, end the Vigil.
 
-        # Destroy Vigil.  The handle is then stale, so each later query of
-        # this controller raises CrucibleStaleHandleError.
-        if self._vessel and self._handle:
-            self._vessel.destroy(self._handle)
+        The clear of the TLS state runs after the Python steps of the
+        teardown.  _release_python_state turned the dispatch key off first, so
+        no op reaches a kernel that reads the TLS state, and no op records into
+        the Vigil between the two.  The last session puts the prior CPU
+        allocator back.  A storage that the session made keeps its generation
+        and frees through the generation allocator after this.  The detach
+        comes before the end of the Vigil, so it runs while this thread holds
+        the claim of the Vigil, and a session of another thread cannot start
+        between the two.  After the end of the Vigil the handle is stale, so
+        each later query of this controller raises CrucibleStaleHandleError.
+        """
+        if self._dispatch is not None and self._session is not None:
+            self._dispatch.close_session(self._session)
+            self._session = None
             self._handle = 0
 
         if self._verbose:
