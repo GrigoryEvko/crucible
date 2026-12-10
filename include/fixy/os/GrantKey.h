@@ -110,6 +110,11 @@ namespace net::detail {
 class ShutDownKey;
 }  // namespace net::detail
 
+namespace fs::detail {
+class FsDoorKey;
+class FdDoorKey;
+}  // namespace fs::detail
+
 // Makes the key of the call S from the grant set Grants.  A call that Grants
 // does not hold is a compile error: add the atom per<S> to the grant set of
 // the module, and do not make a second grant set for one call.
@@ -199,8 +204,10 @@ template <::fixy::atom::syscall::SyscallId S>
 
 // The one specialization of the grant template of foundation/os/Syscall.h.
 // An owner row of the rule home in utils/rule-table.txt names this header as
-// its one home.  Its member is private, and its one friend is granted_call, so a
-// key of the primitive comes from a grant key.  No object of the class exists.
+// its one home.  Its member is private.  Its friends are granted_call, so a
+// key of the primitive comes from a grant key, and the sources of the two file
+// door files, which make the keys of their own calls.  No object of the class
+// exists.
 template <>
 struct foundation::os::SyscallKeyGrant<::fixy::detail::GrantKeyGrant> final
     : ::foundation::NoObject<SyscallKeyGrant<::fixy::detail::GrantKeyGrant>> {
@@ -208,6 +215,10 @@ private:
     template <::fixy::atom::syscall::SyscallId S>
     friend constexpr auto ::fixy::granted_call(::fixy::GrantKey<S> key) noexcept
         -> ::foundation::os::SyscallKey<::fixy::detail::primitive_call_v<S>>;
+    // The sources of the keys of the file door files src/fixy/os/Fs.cpp and
+    // src/fixy/os/Fd.cpp, each defined only in its own file.
+    friend class ::fixy::fs::detail::FsDoorKey;
+    friend class ::fixy::fs::detail::FdDoorKey;
 
     template <Syscall Call>
     [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {

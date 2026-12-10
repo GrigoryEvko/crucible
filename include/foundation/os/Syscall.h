@@ -4,7 +4,10 @@
 //
 // Primitive
 //   raw_syscall issues one system call that the enumeration Syscall names,
-//   with at most six argument words.  It returns the raw signed word of the
+//   with at most six argument words.  It takes the key of the call
+//   (SyscallKey), and the number of the call comes from the key.  The one
+//   form with no key is the private member of detail::PrimitiveDoor, whose
+//   one friend is raw_syscall.  It returns the raw signed word of the
 //   kernel: a value, or the error number E as the word -E, with E from 1 to
 //   4095.  The door file src/foundation/os/Syscall.cpp holds the one
 //   instruction of each architecture, syscall on x86_64 and svc #0 on
@@ -79,12 +82,14 @@
 //
 // This header is in the floor layer F0_os of the rule table, below the
 // families of foundation/core, so the Report family and each door can use it.
-// It names no type of the C library or of the kernel, and of the base it names
-// only the seal of foundation/ByteSeal.h, of the layer below it.
+// It names no type of the C library or of the kernel.  Of the base it names
+// only the seal of foundation/ByteSeal.h and NoObject of
+// foundation/NoObject.h, of the layer below it.
 // foundation/os/KernelFloor.h gives the release of the kernel that the raw
 // calls need, and the start-up check of it.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/NoObject.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -223,11 +228,6 @@ private:
     std::uint64_t bits_ = 0;
 };
 
-// Issues one system call (the primitive), and returns the raw signed word of
-// the kernel.  The words that the call does not read can stay empty.
-[[nodiscard]] long raw_syscall(Syscall call, Word first = {}, Word second = {}, Word third = {}, Word fourth = {},
-                               Word fifth = {}, Word sixth = {}) noexcept;
-
 // The grant of keys of fixy (the grant of a system call key).  This layer
 // names no type of fixy, so the template has no definition here.  Its one
 // specialization is in fixy/os/GrantKey.h.  An owner row of the rule home in
@@ -278,11 +278,35 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// Issues the system call of the key, as raw_syscall above does.
+// Issues the system call of the key (the primitive), and returns the raw
+// signed word of the kernel.  The words that the call does not read can stay
+// empty.  The number of the call comes from the key, so each call of the
+// primitive names its call in the type of its key.
 template <Syscall S>
-[[nodiscard]] inline long raw_syscall(SyscallKey<S> /*key*/, Word first = {}, Word second = {}, Word third = {},
-                                      Word fourth = {}, Word fifth = {}, Word sixth = {}) noexcept {
-    return raw_syscall(S, first, second, third, fourth, fifth, sixth);
+[[nodiscard]] long raw_syscall(SyscallKey<S> key, Word first = {}, Word second = {}, Word third = {}, Word fourth = {},
+                               Word fifth = {}, Word sixth = {}) noexcept;
+
+namespace detail {
+
+// The door of the primitive.  Its member issues a system call by its
+// enumerator, and its one friend is raw_syscall above, so only a key reaches
+// the kernel.  The member is defined in src/foundation/os/Syscall.cpp.  No
+// object of the class exists.
+class PrimitiveDoor final : ::foundation::NoObject<PrimitiveDoor> {
+    template <Syscall S>
+    friend long ::foundation::os::raw_syscall(SyscallKey<S> key, Word first, Word second, Word third, Word fourth,
+                                              Word fifth, Word sixth) noexcept;
+
+    [[nodiscard]] static long issue_(Syscall call, Word first, Word second, Word third, Word fourth, Word fifth,
+                                     Word sixth) noexcept;
+};
+
+}  // namespace detail
+
+template <Syscall S>
+long raw_syscall(SyscallKey<S> /*key*/, Word first, Word second, Word third, Word fourth, Word fifth,
+                 Word sixth) noexcept {
+    return detail::PrimitiveDoor::issue_(S, first, second, third, fourth, fifth, sixth);
 }
 
 }  // namespace foundation::os

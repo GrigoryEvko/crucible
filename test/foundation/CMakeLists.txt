@@ -8312,6 +8312,12 @@ foundation_neg_compile_test(neg_os_path_text_of_temporary
 foundation_neg_compile_test(neg_os_raw_signal_mask_call
   ".rt_sigprocmask. is not a member of .foundation::os::Syscall."
   "block_each_signal")
+foundation_neg_compile_test(neg_os_raw_syscall_without_key
+  "no matching function for call to .raw_syscall\\(foundation::os::Syscall, int\\)."
+  "read_with_no_key")
+foundation_neg_compile_test(neg_os_primitive_door_is_private
+  ".* foundation::os::detail::PrimitiveDoor::issue_\\(.*\\). is private within this context"
+  "read_through_the_door")
 
 # ── The attack ledger of the primitive families ───────────────────────
 #

@@ -6,6 +6,8 @@
 
 #include <fixy/os/Fd.h>
 
+#include <fixy/os/GrantKey.h>
+#include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -37,6 +39,18 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::FixedArray<::foundati
                                                                       descriptor_generation_slots>
     descriptor_generations_{};
 
+// The source of the keys of the calls of this file (SyscallKey of
+// foundation/os/Syscall.h).  The grant of fixy/os/GrantKey.h names this class
+// as a friend.  The class is defined only in this file, so only this file
+// makes its keys.  No object of the class exists.
+class FdDoorKey final : ::foundation::NoObject<FdDoorKey> {
+public:
+    template <::foundation::os::Syscall Call>
+    [[nodiscard]] static constexpr ::foundation::os::SyscallKey<Call> make_() noexcept {
+        return ::foundation::os::SyscallKeyGrant<::fixy::detail::GrantKeyGrant>::make_<Call>();
+    }
+};
+
 namespace {
 
 using GenerationIndex = ::foundation::core::Index<descriptor_generation_slots>;
@@ -57,8 +71,9 @@ read_type_bits(int descriptor) noexcept {
     namespace os = ::foundation::os;
     ::statx status{};
     return os::result_of_restarted([descriptor, &status] {
-               return os::raw_syscall(os::Syscall::statx, descriptor, "", os::kAtEmptyPath | os::kAtStatusNoSync,
-                                      STATX_TYPE, static_cast<void const*>(&status));
+               return os::raw_syscall(FdDoorKey::make_<os::Syscall::statx>(), descriptor, "",
+                                      os::kAtEmptyPath | os::kAtStatusNoSync, STATX_TYPE,
+                                      static_cast<void const*>(&status));
            })
         .map([&status](std::uint64_t) noexcept { return std::uint32_t{status.stx_mode} & os::kFileTypeMask; });
 }
@@ -135,18 +150,20 @@ void advance_descriptor_generation_(int descriptor) noexcept {
                                                                           std::uint32_t mode) noexcept {
     namespace os = ::foundation::os;
     return os::result_of_restarted([path, flags, mode] {
-               return os::raw_syscall(os::Syscall::openat, os::kAtCurrentDirectory, path, flags, mode);
+               return os::raw_syscall(FdDoorKey::make_<os::Syscall::openat>(), os::kAtCurrentDirectory, path, flags,
+                                      mode);
            })
         .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
 }
 
 void close_descriptor_(int descriptor) noexcept {
-    static_cast<void>(::foundation::os::raw_syscall(::foundation::os::Syscall::close, descriptor));
+    static_cast<void>(::foundation::os::raw_syscall(FdDoorKey::make_<::foundation::os::Syscall::close>(), descriptor));
 }
 
 ::foundation::core::Result<int, ::foundation::os::Errno> duplicate_descriptor_(int descriptor) noexcept {
     namespace os = ::foundation::os;
-    return os::result_of(os::raw_syscall(os::Syscall::fcntl, descriptor, os::kFcntlDuplicateCloseOnExec, 0))
+    return os::result_of(
+               os::raw_syscall(FdDoorKey::make_<os::Syscall::fcntl>(), descriptor, os::kFcntlDuplicateCloseOnExec, 0))
         .map([](std::uint64_t number) noexcept { return static_cast<int>(number); });
 }
 
@@ -159,7 +176,7 @@ void close_owned_descriptor_(int descriptor) noexcept {
 query_descriptor_(int descriptor, std::uint64_t request, void* argument) noexcept {
     namespace core = ::foundation::core;
     namespace os = ::foundation::os;
-    return os::result_of(os::raw_syscall(os::Syscall::ioctl, descriptor, request, argument))
+    return os::result_of(os::raw_syscall(FdDoorKey::make_<os::Syscall::ioctl>(), descriptor, request, argument))
         .map([](std::uint64_t) noexcept { return core::Unit{}; });
 }
 

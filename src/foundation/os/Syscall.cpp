@@ -898,7 +898,8 @@ void release_pipe_signal_(bool was_blocked, bool has_broken_pipe) noexcept {
 
 }  // namespace detail
 
-long raw_syscall(Syscall call, Word first, Word second, Word third, Word fourth, Word fifth, Word sixth) noexcept {
+long detail::PrimitiveDoor::issue_(Syscall call, Word first, Word second, Word third, Word fourth, Word fifth,
+                                   Word sixth) noexcept {
 #if defined(__SANITIZE_THREAD__)
     if (call == Syscall::futex) {
         return issue_watched_futex(detail::FutexCall{futex_role(second.bits()), first.bits(), second.bits(),
