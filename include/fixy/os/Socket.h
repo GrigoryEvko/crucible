@@ -667,8 +667,9 @@ struct [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear
 // of fixy/os/Handle.h), the kind is a stream socket, and the Handle holds the
 // two directions.
 template <class Ctx, class Kind, ::fixy::os::RightSet Rights>
-concept CtxFitsStreamHalves = ::fixy::fs::CtxAdmitsFs<Ctx> && ::fixy::os::StreamSocketKind<Kind>
-                           && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read | ::fixy::os::RightSet::write>;
+concept CtxFitsStreamHalves =
+    ::fixy::fs::CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fcntl> && ::fixy::os::StreamSocketKind<Kind>
+    && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read | ::fixy::os::RightSet::write>;
 
 namespace detail {
 
@@ -856,7 +857,8 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
     // the ownership of the write half, as the open of a Handle does.  The body
     // gets the two halves.
     template <class Kind, ::fixy::os::RightSet Rights, class Brand, class Body>
-    [[nodiscard]] static auto run_stream_halves_(::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
+    [[nodiscard]] static auto run_stream_halves_(::fixy::fs::DuplicateKey key,
+                                                 ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
         using ReadHalf = StreamReadHalf<Kind, Rights, Brand>;
         using WriteHalf = StreamWriteHalf<Kind, Rights, Brand>;
         using Back = std::invoke_result_t<Body&&, ReadHalf&&, WriteHalf&&>;
@@ -868,7 +870,7 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
             return Split{::foundation::core::err(Refused{::foundation::os::Errno::ebadf, std::move(socket)})};
         }
         ::foundation::core::Result<int, ::foundation::os::Errno> duplicated =
-            ::fixy::fs::detail::admit_opened_number_(::fixy::fs::detail::duplicate_descriptor_(first));
+            ::fixy::fs::detail::admit_opened_number_(::fixy::fs::detail::duplicate_descriptor_(key, first));
         if (duplicated.is_err()) {
             ::foundation::os::Errno const error = std::move(duplicated).err().value_or(::foundation::os::Errno::ebadf);
             return Split{::foundation::core::err(Refused{error, std::move(socket)})};
@@ -886,8 +888,10 @@ public:
     // for the return type of with_stream_halves.  A type names no value, so
     // it gives no route around the door.
     template <class Kind, ::fixy::os::RightSet Rights, class Brand, class Body>
-    using stream_halves_split_t = decltype(run_stream_halves_<Kind, Rights, Brand>(
-        std::declval<::fixy::os::Handle<Kind, Rights>&&>(), std::declval<Body&&>()));
+    using stream_halves_split_t =
+        decltype(run_stream_halves_<Kind, Rights, Brand>(std::declval<::fixy::fs::DuplicateKey>(),
+                                                         std::declval<::fixy::os::Handle<Kind, Rights>&&>(),
+                                                         std::declval<Body&&>()));
 
 private:
     // The open door of src/fixy/os/Socket.cpp adds SOCK_CLOEXEC, because a
@@ -977,7 +981,7 @@ template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExec
     requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
              && StreamHalvesBody<Body, Kind, Rights, Fresh>)
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::stream_halves_result_t<Body, Kind, Rights, Fresh>>
-with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
+with_stream_halves(Ctx const& ctx, ::fixy::os::Handle<Kind, Rights>&& socket, Body&& body) noexcept {
     constexpr bool is_shaped = detail::is_halves_back_<
         std::invoke_result_t<Body&&, StreamReadHalf<Kind, Rights, Fresh>&&, StreamWriteHalf<Kind, Rights, Fresh>&&>,
         Kind, Rights, Fresh>();
@@ -988,7 +992,9 @@ with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&&
     // A body of another shape stops at the static_assert, and the door then
     // makes no split, so the compile gives no second error.
     if constexpr (is_shaped) {
-        return SocketDoor::run_stream_halves_<Kind, Rights, Fresh>(std::move(socket), static_cast<Body&&>(body));
+        return SocketDoor::run_stream_halves_<Kind, Rights, Fresh>(
+            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fcntl>(ctx), std::move(socket),
+            static_cast<Body&&>(body));
     }
 }
 

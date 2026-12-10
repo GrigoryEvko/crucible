@@ -438,13 +438,14 @@ private:
 // A PTP hardware clock sits behind an open /dev/ptpN descriptor, and the
 // open is a file system call that can hold the caller.  The mint needs
 // the monotonic-clock gate, which keeps a clock read off the
-// replay-bound foreground path.  It also needs the file system gate,
-// which demands IO and Block.
+// replay-bound foreground path.  It also admits the calls of the device: the
+// open, the read of the type of the node, and the query of the
+// capabilities, whose key the reader holds.
 template <typename Ctx>
 concept CtxFitsPtpClockReaderMint =
-    CtxFitsMonotonicClock<Ctx> && CtxAdmitsClockRead<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx>
+    CtxFitsMonotonicClock<Ctx> && CtxAdmitsClockRead<Ctx>
     && ::fixy::fs::CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat,
-                                   ::fixy::atom::syscall::SyscallId::statx>;
+                                   ::fixy::atom::syscall::SyscallId::statx, ::fixy::atom::syscall::SyscallId::ioctl>;
 
 // The reader of no device is for a test of the code that holds a reader, on
 // a host with no /dev/ptpN.  So only a context that owns the Test capability
@@ -482,7 +483,8 @@ namespace detail {
 // descriptor (the ioctl PTP_CLOCK_GETCAPS2), or the error of the query.  The
 // body is in src/fixy/os/Time.cpp, the one includer of <linux/ptp_clock.h>.
 // PtpClockReader::caps is its caller.
-[[nodiscard]] ::foundation::core::Result<PtpClockCaps, ::foundation::os::Errno> read_ptp_caps_(int descriptor) noexcept;
+[[nodiscard]] ::foundation::core::Result<PtpClockCaps, ::foundation::os::Errno>
+read_ptp_caps_(::fixy::fs::DeviceQueryKey key, int descriptor) noexcept;
 
 }  // namespace detail
 
@@ -532,10 +534,16 @@ struct PtpClockReader final {
     // query names a device that is still open.  A reader that a move emptied
     // gives ebadf and makes no query.
     [[nodiscard]] ::foundation::core::Result<PtpClockCaps, ::foundation::os::Errno> caps() const noexcept {
+        using Caps = ::foundation::core::Result<PtpClockCaps, ::foundation::os::Errno>;
         if (!device_.is_open()) [[unlikely]] {
             return ::foundation::core::err(::foundation::os::Errno::ebadf);
         }
-        return detail::read_ptp_caps_(::fixy::os::detail::HandleDoor::owned_descriptor_of(device_));
+        int const descriptor = ::fixy::os::detail::HandleDoor::owned_descriptor_of(device_);
+        return caps_key_.match(
+            [descriptor](::fixy::fs::DeviceQueryKey const& caps_key) noexcept -> Caps {
+                return detail::read_ptp_caps_(caps_key, descriptor);
+            },
+            [] noexcept -> Caps { return ::foundation::core::err(::foundation::os::Errno::ebadf); });
     }
 
 private:
@@ -543,13 +551,18 @@ private:
     // this constructor.  The door is the only friend.  A Result of a reader
     // needs the complete class, so the door, which comes after the class,
     // builds the reader.
-    PtpClockReader(PtpClockHandle device, ClockReadKey key) noexcept : device_{std::move(device)}, key_{key} {}
+    PtpClockReader(PtpClockHandle device, ClockReadKey key,
+                   ::foundation::core::Option<::fixy::fs::DeviceQueryKey> caps_key) noexcept
+        : device_{std::move(device)}, key_{key}, caps_key_{caps_key} {}
 
     friend class PtpDeviceDoor;
 
     PtpClockHandle device_;
     // The key of the read of the clock, which the mint took from its context.
     [[no_unique_address]] ClockReadKey key_;
+    // The key of the query of the capabilities, which the mint of a device
+    // took from its context.  The reader of no device holds none.
+    ::foundation::core::Option<::fixy::fs::DeviceQueryKey> caps_key_{};
 };
 
 // The door to the open of a /dev/ptpN node.  No object of it exists.  Its
@@ -571,7 +584,7 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
 
     // The reader of the empty handle, which names no device.
     [[nodiscard]] static PtpClockReader empty_(ClockReadKey key) noexcept {
-        return PtpClockReader{PtpClockHandle{}, key};
+        return PtpClockReader{PtpClockHandle{}, key, ::foundation::core::none};
     }
 
     // Opens /dev/ptpN read-only and gives the reader that owns its
@@ -579,8 +592,8 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
     // device gives eftype.
     [[nodiscard]] static ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
     open_(PtpDeviceIndex index, ClockReadKey key,
-          ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx>
-              open_keys) noexcept {
+          ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx,
+                              ::fixy::atom::syscall::SyscallId::ioctl> open_keys) noexcept {
         // "/dev/ptp", a maximum of three digits for an index of 255 or
         // less, and the null at the end: 12 bytes, in a buffer of 16.
         std::array<char, 16> path{'/', 'd', 'e', 'v', '/', 'p', 't', 'p'};
@@ -607,8 +620,10 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
             ::fixy::fs::detail::open_descriptor_(open_keys.key<::fixy::atom::syscall::SyscallId::openat>(), path.data(),
                                                  ::foundation::os::kOpenReadOnly | ::foundation::os::kOpenCloseOnExec,
                                                  0),
-            [key](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
-                return PtpClockReader{PtpClockHandle{std::move(descriptor)}, key};
+            [key, caps_key = open_keys.key<::fixy::atom::syscall::SyscallId::ioctl>()](
+                ::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
+                return PtpClockReader{PtpClockHandle{std::move(descriptor)}, key,
+                                      ::foundation::core::Option<::fixy::fs::DeviceQueryKey>::some(caps_key)};
             });
     }
 };
@@ -712,8 +727,8 @@ template <eff::IsExecCtx Ctx>
 mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
     return PtpDeviceDoor::open_(
         index, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
-        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx>(
-            ctx));
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx,
+                                ::fixy::atom::syscall::SyscallId::ioctl>(ctx));
 }
 
 // The reader of no device.  It is the state of a reader that a move emptied:

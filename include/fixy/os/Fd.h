@@ -66,6 +66,12 @@ using TypeReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::statx>;
 // The key of an open beneath a directory (openat2).
 using BeneathOpenKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::openat2>;
 
+// The key of the duplicate of a descriptor (fcntl with F_DUPFD_CLOEXEC).
+using DuplicateKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fcntl>;
+
+// The key of a query of a device through its descriptor (ioctl).
+using DeviceQueryKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ioctl>;
+
 // The keys of an open beneath a directory and of the read of the type of the
 // opened file.
 using RegularOpenKeys =
@@ -98,7 +104,8 @@ void close_descriptor_(int descriptor) noexcept;
 // the table of the numbers of a process with threads waits for each reader of
 // the old table.  The duplicate of fixy/os/Handle.h and the split of a stream
 // socket into its halves (fixy/os/Socket.h) are the callers.
-[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno> duplicate_descriptor_(int descriptor) noexcept;
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno> duplicate_descriptor_(DuplicateKey key,
+                                                                                             int descriptor) noexcept;
 
 // Sends the ioctl request to descriptor, with the address argument
 // of the memory that the request reads or writes.  The door is only for a
@@ -106,7 +113,7 @@ void close_descriptor_(int descriptor) noexcept;
 // capabilities of a device, because the primitive tells ThreadSanitizer of
 // no wait for an ioctl (the sanitizers of foundation/os/Syscall.h).
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-query_descriptor_(int descriptor, std::uint64_t request, void* argument) noexcept;
+query_descriptor_(DeviceQueryKey key, int descriptor, std::uint64_t request, void* argument) noexcept;
 
 // Generation of a descriptor
 //   Each number of a descriptor below descriptor_generation_slots has a

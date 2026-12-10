@@ -7317,9 +7317,8 @@ fixy_neg_compile_test(neg_os_ptp_clock_reader_foreground_ctx
   "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Nondet>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
 fixy_neg_compile_test(neg_os_ptp_clock_reader_ctx_lacks_block
   "no matching function for call to .mint_ptp_clock_reader\\(const \\{anonymous\\}::BackgroundIoCtx&, fixy::time::PtpDeviceIndex&\\)"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]"
-  "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]"
-  "Es = \\{foundation::effects::Effect::IO, foundation::effects::Effect::Block\\}\\]. evaluated to .false.")
+  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx, fixy::atom::syscall::SyscallId::ioctl>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]"
+  "required for the satisfaction of .CtxFitsPtpClockReaderMint<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::IO, foundation::effects::Effect::Nondet> >\\]")
 # The reader of no device.  Only a context that owns Test gets one, so an
 # init context and a background context that opens files are refused at the
 # mint.  The first regex names the call, and the second names the gate.
@@ -8324,7 +8323,7 @@ fixy_neg_compile_test(neg_os_duplicate_of_a_perf_event
   "required for the satisfaction of .DuplicatesWith<Kind, Fewer>. \\[with Kind = fixy::os::kind::PerfEvent; Fewer = fixy::os::RightSet::read\\]")
 fixy_neg_compile_test(neg_os_duplicate_ctx_lacks_block
   "no matching function for call to .mint_duplicate<fixy::net::socket_rights>\\(const \\{anonymous\\}::IoOnlyCtx&"
-  "required for the satisfaction of .CtxOwnsAllOf<Ctx, foundation::effects::Effect::IO, foundation::effects::Effect::Block>.")
+  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::fcntl>.")
 # A duplicate of a stream socket holds no direction: a duplicate with the read
 # right, one with the write right, and a tag outside the base that states the
 # message shape, which reads as a stream.

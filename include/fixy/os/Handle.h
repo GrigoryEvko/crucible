@@ -802,10 +802,12 @@ public:
     }
 };
 
-// The gate of a duplicate: the context admits a call that can wait, the borrow
-// holds the rights Fewer, and the kind gives a duplicate with them.
+// The gate of a duplicate: the context admits the duplicate call (fcntl), which
+// can wait, the borrow holds the rights Fewer, and the kind gives a duplicate
+// with them.
 template <typename Ctx, class Kind, RightSet Held, RightSet Fewer>
-concept CtxFitsDuplicate = ::fixy::fs::CtxAdmitsFs<Ctx> && HoldsRights<Held, Fewer> && DuplicatesWith<Kind, Fewer>;
+concept CtxFitsDuplicate = ::fixy::fs::CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fcntl>
+                        && HoldsRights<Held, Fewer> && DuplicatesWith<Kind, Fewer>;
 
 // Declared here and defined below DuplicateDoor, because DuplicateDoor names it
 // as its friend, and a friend must already have been declared.
@@ -826,10 +828,10 @@ class DuplicateDoor final : ::foundation::NoObject<DuplicateDoor> {
 
     template <class Kind, RightSet Fewer>
     [[nodiscard]] static ::foundation::core::Result<Handle<Kind, Fewer>, ::foundation::os::Errno>
-    own_(::foundation::os::OpenNumber descriptor) noexcept {
+    own_(::fixy::fs::DuplicateKey key, ::foundation::os::OpenNumber descriptor) noexcept {
         constexpr ::fixy::fs::OpenedType type = opened_type_of<Kind>();
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit_duplicate<type>(
-            ::fixy::fs::detail::duplicate_descriptor_(descriptor.raw()),
+            ::fixy::fs::detail::duplicate_descriptor_(key, descriptor.raw()),
             [](::fixy::fs::OpenedDescriptor<type> opened) noexcept { return Handle<Kind, Fewer>{std::move(opened)}; });
     }
 };
@@ -840,9 +842,10 @@ class DuplicateDoor final : ::foundation::NoObject<DuplicateDoor> {
 template <RightSet Fewer, class Kind, RightSet Rights, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsDuplicate<Ctx, Kind, Rights, Fewer>
 [[nodiscard]] inline ::foundation::core::Result<Handle<Kind, Fewer>, ::foundation::os::Errno>
-mint_duplicate(Ctx const&, HandleRef<Kind, Rights> borrow) noexcept {
+mint_duplicate(Ctx const& ctx, HandleRef<Kind, Rights> borrow) noexcept {
     CRUCIBLE_TRY(number, detail::HandleDoor::number_of(borrow));
-    return DuplicateDoor::own_<Kind, Fewer>(number);
+    return DuplicateDoor::own_<Kind, Fewer>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fcntl>(ctx),
+                                            number);
 }
 
 }  // namespace fixy::os

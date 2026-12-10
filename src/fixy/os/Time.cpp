@@ -16,9 +16,10 @@
 
 namespace fixy::time::detail {
 
-::foundation::core::Result<PtpClockCaps, ::foundation::os::Errno> read_ptp_caps_(int descriptor) noexcept {
+::foundation::core::Result<PtpClockCaps, ::foundation::os::Errno> read_ptp_caps_(::fixy::fs::DeviceQueryKey key,
+                                                                                 int descriptor) noexcept {
     ::ptp_clock_caps kernel_caps{};
-    return ::fixy::fs::detail::query_descriptor_(descriptor, PTP_CLOCK_GETCAPS2, &kernel_caps)
+    return ::fixy::fs::detail::query_descriptor_(key, descriptor, PTP_CLOCK_GETCAPS2, &kernel_caps)
         .map([&kernel_caps](::foundation::core::Unit) noexcept {
             return PtpClockCaps{
                 .max_adjustment_ppb = kernel_caps.max_adj,

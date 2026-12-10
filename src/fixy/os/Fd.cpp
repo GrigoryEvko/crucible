@@ -160,10 +160,10 @@ void close_descriptor_(int descriptor) noexcept {
     static_cast<void>(::foundation::os::raw_syscall(FdDoorKey::make_<::foundation::os::Syscall::close>(), descriptor));
 }
 
-::foundation::core::Result<int, ::foundation::os::Errno> duplicate_descriptor_(int descriptor) noexcept {
+::foundation::core::Result<int, ::foundation::os::Errno> duplicate_descriptor_(DuplicateKey key,
+                                                                               int descriptor) noexcept {
     namespace os = ::foundation::os;
-    return os::result_of(
-               os::raw_syscall(FdDoorKey::make_<os::Syscall::fcntl>(), descriptor, os::kFcntlDuplicateCloseOnExec, 0))
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, os::kFcntlDuplicateCloseOnExec, 0))
         .map([](std::uint64_t number) noexcept { return static_cast<int>(number); });
 }
 
@@ -173,10 +173,10 @@ void close_owned_descriptor_(int descriptor) noexcept {
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-query_descriptor_(int descriptor, std::uint64_t request, void* argument) noexcept {
+query_descriptor_(DeviceQueryKey key, int descriptor, std::uint64_t request, void* argument) noexcept {
     namespace core = ::foundation::core;
     namespace os = ::foundation::os;
-    return os::result_of(os::raw_syscall(FdDoorKey::make_<os::Syscall::ioctl>(), descriptor, request, argument))
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, request, argument))
         .map([](std::uint64_t) noexcept { return core::Unit{}; });
 }
 

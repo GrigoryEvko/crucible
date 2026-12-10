@@ -14,6 +14,7 @@ int main() {
     const fixy::TestRunnerCtx ctx{foundation::effects::testing::test()};
     [[maybe_unused]] auto opened = fixy::time::PtpDeviceDoor::open_(
         index, fixy::mint_grant_key<fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
-        fixy::mint_grant_keys<fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx>(ctx));
+        fixy::mint_grant_keys<fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx,
+                              fixy::atom::syscall::SyscallId::ioctl>(ctx));
     return 0;
 }
