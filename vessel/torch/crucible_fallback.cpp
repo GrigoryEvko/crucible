@@ -1241,26 +1241,24 @@ namespace {
 // rank of a meta, so the trust ladder refuses the record.
 constexpr uint8_t kRefusedRecordRank = 255;
 
-// Writes the record of the tensor at the address tensor, as fill_meta writes
-// its meta, with the data pointer of the tensor when the meta keeps one.  The
-// address names a live TensorImpl that a C caller gives (Tensor._cdata of
-// Python).  The proof keeps each Python thread out of the read, so the tensor
-// stays alive, and the handle of the read takes one reference of it.  A
-// record of a tensor that a meta cannot describe gets kRefusedRecordRank.
-// PyTorch can raise an error in the read.  Linear in kMaxTensorNDim.
+}  // namespace
+
+// The record of the tensor at the address tensor (gil_held.h).  The handle of
+// the read takes one reference of the tensor.  A null address stops at the
+// check of the precondition, before the cast.  The check holds under each
+// contract semantic, so no build reads through a null address, and the
+// compiler sees no path with one.  Linear in kMaxTensorNDim.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fill takes the address of a TensorImpl that a C caller gives")
-void fill_ffi_meta_at(const crucible::vessel::GilHeld& /*gil*/, void* tensor, CrucibleMeta& record) {
-    CRUCIBLE_PRE(tensor != nullptr);
+void crucible::vessel::fill_ffi_meta_at(const GilHeld& /*gil*/, void* tensor, CrucibleMeta& record) {
+    CRUCIBLE_FATAL_INVARIANT(tensor != nullptr);
     const at::Tensor held{c10::intrusive_ptr<c10::TensorImpl, c10::UndefinedTensorImpl>::unsafe_reclaim_from_nonowning(
         static_cast<c10::TensorImpl*>(tensor))};
     crucible::TensorMeta meta{};
-    const bool is_described = crucible::vessel::fill_meta(meta, held);
-    crucible::vessel::encode_ffi_meta(meta, meta.data_ptr.is_some() ? held.data_ptr() : nullptr, record);
+    const bool is_described = fill_meta(meta, held);
+    encode_ffi_meta(meta, meta.data_ptr.is_some() ? held.data_ptr() : nullptr, record);
     if (!is_described) record.ndim = kRefusedRecordRank;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-}  // namespace
 
 // The engine gives the id of the graph task of the calling thread, or -1 when
 // the thread runs no graph task.  The read takes no lock and no reference.
@@ -1457,7 +1455,8 @@ CRUCIBLE_API uint32_t crucible_dispatch_fill_metas(void* const* tensors, uint32_
         [tensors, count, out](crucible::vessel::GilHeld gil) noexcept {
             return run_foreign_call([&gil, tensors, count, out] {
                 for (uint32_t position = 0; position < count; ++position) {
-                    if (tensors[position] != nullptr) fill_ffi_meta_at(gil, tensors[position], out[position]);
+                    if (tensors[position] != nullptr)
+                        crucible::vessel::fill_ffi_meta_at(gil, tensors[position], out[position]);
                 }
                 return uint32_t{CRUCIBLE_HANDLE_LIVE};
             });
