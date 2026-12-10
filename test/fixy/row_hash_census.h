@@ -1480,6 +1480,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::WriteLease,
      "the write-only lease of the fresh elements of one mint: it lives in the frame of the mint, and it is never a "
      "value in a kernel signature"},
+    {^^::foundation::core::ArenaWriteLease,
+     "the write-only lease of the new elements of one write_array of an arena: it lives in the frame of the door, "
+     "and it is never a value in a kernel signature"},
     {^^::foundation::core::FreshHeapElements,
      "the fresh storage of one mint of a HeapArray: it lives in the frame of the mint, and it is never a value in a "
      "kernel signature"},

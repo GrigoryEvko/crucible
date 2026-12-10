@@ -2959,6 +2959,11 @@ crucible_neg_compile_test(neg_tensor_meta_grad_fn_hash_cross_family
 crucible_neg_compile_test(neg_dim_hash_raw_uint64
   "could not convert .raw. from .const uint64_t."
   "to .crucible::DimHashDet.")
+# The write lease of a run of TensorMeta takes no run of bytes, so no byte
+# image starts a TensorMeta, whose lifetime only a constructor starts.
+crucible_neg_compile_test(neg_meta_lease_takes_bytes
+  "use of deleted function .*put_run"
+  "a lease of T takes only a run of T")
 crucible_neg_compile_test(neg_dim_hash_cross_family
   "could not convert .persistent. from .Graded<\\[...\\],\\[...\\],Tagged<\\[...\\],crucible::hash_family::FamilyA>,\\[...\\]>."
   "to .Graded<\\[...\\],\\[...\\],Tagged<\\[...\\],crucible::hash_family::FamilyB>,\\[...\\]>.")

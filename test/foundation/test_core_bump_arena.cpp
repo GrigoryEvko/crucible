@@ -34,6 +34,7 @@ using ::fixy::check::RunCount;
 using ::foundation::core::Address;
 using ::foundation::core::address_of;
 using ::foundation::core::ArenaRun;
+using ::foundation::core::ArenaWriteLease;
 using ::foundation::core::BumpArena;
 using ::foundation::core::Epoch;
 using ::foundation::core::EpochArena;
@@ -172,6 +173,12 @@ struct Numbered {
     ~Numbered() = default;
 };
 
+// An element that copies from a const object, which a write lease copies.
+struct Leased {
+    std::uint64_t position = 0;
+    std::uint64_t order = 0;
+};
+
 // build_array builds each element in its place from the value that make
 // gives for its position, from the first position to the last.  A count of
 // zero calls make no time and takes no bytes.  An epoch builds its runs in
@@ -213,6 +220,69 @@ void test_build_array_builds_each_element() {
         return sum;
     });
     CRUCIBLE_FATAL_INVARIANT(total == 6);
+}
+
+// write_array gives the elements no fill, and the writer copies each one in
+// order through the lease: with put, with put_run, and a run in two parts.  A
+// count of zero takes no bytes and gives the writer a lease of no element.
+void test_write_array_writes_each_element_one_time() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    BumpArena<TestFamily> arena = ::foundation::core::mint_bump_arena<TestFamily>(Bytes{4096});
+    ::foundation::core::FixedArray<Leased, 4> const source{Leased{10, 0}, Leased{11, 1}, Leased{12, 2}, Leased{13, 3}};
+    ArenaRun<Leased, TestFamily> run =
+        arena.write_array<Leased>(alloc, ElementCount{5}, [&source](ArenaWriteLease<Leased>& lease) noexcept {
+            lease.put(Leased{9, 9});
+            View<Leased const> const all = source.view();
+            lease.put_run(all.window(0, 1).expect("the first part fits the source"));
+            lease.put_run(all.window(1, 3).expect("the second part fits the source"));
+        });
+    CRUCIBLE_FATAL_INVARIANT(run.size() == 5);
+    std::uint64_t expected = 9;
+    for (Leased const& element : run.view()) {
+        CRUCIBLE_FATAL_INVARIANT(element.position == expected);
+        expected = expected == 9 ? 10 : expected + 1;
+    }
+
+    ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc](auto& scoped) noexcept {
+        std::size_t remaining = 1;
+        auto const empty = scoped.template write_array<Leased>(
+            alloc, ElementCount{0},
+            [&remaining](ArenaWriteLease<Leased>& lease) noexcept { remaining = lease.remaining(); });
+        CRUCIBLE_FATAL_INVARIANT(empty.size() == 0 && remaining == 0 && scoped.retained_bytes() == 0);
+    });
+}
+
+// A writer that leaves an element with no write, and a writer that writes
+// past the last element, each end the process in a child, at the one check of
+// the end of the lease.
+void test_write_array_refuses_a_run_that_the_writer_did_not_fill(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+            ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc](auto& arena) noexcept {
+                static_cast<void>(arena.template write_array<Leased>(
+                    alloc, ElementCount{3}, [](ArenaWriteLease<Leased>& lease) noexcept { lease.put(Leased{1, 1}); }));
+            });
+        },
+        ::foundation::core::TextView{
+            "foundation: fatal: the writer of write_array left 2 of 3 elements with no write, and gave 0 elements "
+            "past the last one"});
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+            ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc](auto& arena) noexcept {
+                static_cast<void>(arena.template write_array<Leased>(alloc, ElementCount{1},
+                                                                     [](ArenaWriteLease<Leased>& lease) noexcept {
+                                                                         lease.put(Leased{1, 1});
+                                                                         lease.put(Leased{2, 2});
+                                                                     }));
+            });
+        },
+        ::foundation::core::TextView{
+            "foundation: fatal: the writer of write_array left 0 of 1 elements with no write, and gave 1 elements "
+            "past the last one"});
 }
 
 // A request larger than a block takes a block of its own size, and the arena
@@ -525,6 +595,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_window_keeps_the_run();
     test_empty_array_takes_no_bytes();
     test_build_array_builds_each_element();
+    test_write_array_writes_each_element_one_time();
+    test_write_array_refuses_a_run_that_the_writer_did_not_fill(test);
     test_large_request_takes_its_own_block();
     test_family_arena_lives_in_a_box();
     test_position_names_its_object_in_its_arena();

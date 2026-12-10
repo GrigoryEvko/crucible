@@ -182,6 +182,7 @@ using ::foundation::core::ArenaBlockSize;
 using ::foundation::core::ArenaPosition;
 using ::foundation::core::ArenaRun;
 using ::foundation::core::ArenaRunSet;
+using ::foundation::core::ArenaWriteLease;
 using ::foundation::core::RunStart;
 using ::foundation::core::BumpArena;
 using ::foundation::core::EpochArena;

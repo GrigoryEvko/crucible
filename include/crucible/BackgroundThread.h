@@ -2489,11 +2489,12 @@ private:
     // region.  It makes each run of the region in the frame, cuts the runs by
     // the plan that the scan made, fills the runs from the columns of the
     // ops, writes the edges of the build into local_edges, and gives the seal
-    // of the seven runs.
+    // of the seven runs.  The fill reads the log through the consumer view of
+    // the build, so the seal borrows no parameter.
     template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn,
               class DepthColumn, class TailColumn, class Plan>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static BuiltRegion::Seal<Fresh>
-    fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log,
+    fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLogConsumerView meta_log,
                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
                       MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
                       DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,

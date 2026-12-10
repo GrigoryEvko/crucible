@@ -3966,6 +3966,11 @@ foundation_neg_compile_test(neg_core_arena_frame_ref_upcast_across_frames
 foundation_neg_compile_test(neg_core_arena_frame_run_set_of_other_frame
   "no matching function for call to .foundation::core::ArenaFrame<.*>::store_runs"
   "mismatched types .foundation::core::<lambda\\(\\)>. and .foundation::core::<lambda\\(\\)>.")
+# The write lease of write_array takes only an element of its type, also when
+# a value converts to the element.
+foundation_neg_compile_test(neg_core_arena_write_lease_other_type
+  "use of deleted function .*put"
+  "a lease of T takes only a T")
 foreach(_arena_frame_fixture neg_core_arena_parcel_seal_of_other_frame neg_core_arena_parcel_body_gives_no_seal)
   foundation_neg_compile_test(${_arena_frame_fixture}
     "no matching function for call to .mint_arena_parcel"

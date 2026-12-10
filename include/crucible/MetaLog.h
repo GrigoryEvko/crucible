@@ -698,6 +698,25 @@ public:
                              == record_at_(start.raw() + count - 1));
     }
 
+    // The same copy through the write lease of a new run of an arena
+    // (ArenaWriteLease of foundation/core/BumpArena.h).  The arena gives the
+    // run no fill, so each element takes one write, the copy of its record.
+    // Each element starts in the copy constructor of TensorMeta from the
+    // record of the buffer, and never over bytes.  The lease holds the count
+    // of the run, and the door of the lease ends the process when an element
+    // has no write.
+    void copy_run(PublishedRun run, ::fixy::ArenaWriteLease<TensorMeta>& dst) const CRUCIBLE_NO_THREAD_SAFETY {
+        CRUCIBLE_PRE(dst.remaining() == run.count());
+        const uint32_t count = run.count();
+        if (count == 0) return;
+        const uint32_t start_pos =
+            ::fixy::narrow<uint32_t>(run.start().raw() & MASK).expect("a masked slot is below the capacity");
+        const uint32_t first_chunk = (count <= CAPACITY - start_pos) ? count : CAPACITY - start_pos;
+        const ::fixy::View<TensorMeta const> ring = records_.view();
+        dst.put_run(ring.window(start_pos, first_chunk).expect("the records of the copy are slots of the buffer"));
+        dst.put_run(ring.window(0, count - first_chunk).expect("the records of the copy are slots of the buffer"));
+    }
+
     // Copies the record at the position index of the published run, with the
     // rule of copy_run.
     [[nodiscard]] TensorMeta copy_record(PublishedRun run, MetaIndex index) const CRUCIBLE_NO_THREAD_SAFETY {

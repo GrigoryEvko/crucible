@@ -1095,6 +1095,7 @@ witness <foundation/AlignedBytes.h> deleted | foundation::core::TestedWindowDoor
 witness <foundation/core/BumpArena.h> deleted | foundation::core::ArenaArrayDoor | foundation::core::ArenaArrayDoor{}
 witness <foundation/core/BumpArena.h> private | foundation::core::ArenaRun<int, forge::brand> | foundation::core::ArenaRun<int, forge::brand>{forge::rvalue<foundation::core::View<int>>()}
 witness <foundation/core/BumpArena.h> private | foundation::core::ArenaPosition<int, forge::arena> | foundation::core::ArenaPosition<int, forge::arena>{forge::rvalue<foundation::core::Identity>(), forge::rvalue<foundation::core::Index<64>>(), forge::rvalue<foundation::core::ByteCount>()}
+witness <foundation/core/BumpArena.h> private | foundation::core::ArenaWriteLease<int> | foundation::core::ArenaWriteLease<int>{forge::lvalue<int*>(), 1UL}
 witness <foundation/core/ArenaFrame.h> private | foundation::core::FrameRef<int, forge::arena, forge::brand> | foundation::core::FrameRef<int, forge::arena, forge::brand>{forge::rvalue<foundation::core::Ref<int, forge::arena>>()}
 witness <foundation/core/ArenaFrame.h> private | foundation::core::FrameElement<int, forge::arena, forge::brand> | foundation::core::FrameElement<int, forge::arena, forge::brand>{forge::lvalue<int>()}
 witness <foundation/core/ArenaFrame.h> private | foundation::core::FrameRun<int, forge::arena, forge::brand> | foundation::core::FrameRun<int, forge::arena, forge::brand>{forge::rvalue<foundation::core::ArenaRun<int, forge::arena>>()}

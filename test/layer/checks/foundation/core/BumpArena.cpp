@@ -823,7 +823,7 @@ static_assert(!ChoicePayload<FamilyKey<Keyed>> && !std::is_constructible_v<Recor
 
 // The closed surface of each arena.
 inline constexpr TextView bump_arena_names{
-    "BumpArena make array build_array retained_bytes max_blocks block_alignment brand_type position_of"};
+    "BumpArena make array build_array write_array retained_bytes max_blocks block_alignment brand_type position_of"};
 CRUCIBLE_CLOSED_SURFACE(bump_arena_names, BumpArena<Family>);
 inline constexpr TextView epoch_arena_names{"EpochArena with_epoch retained_bytes set_retained_limit retained_limit "
                                             "default_retained_bytes_limit max_blocks block_alignment brand_type"};
@@ -831,12 +831,13 @@ CRUCIBLE_CLOSED_SURFACE(epoch_arena_names, EpochArena<Member>);
 
 // The doors of an epoch.  An epoch states keeps_own_borrows{}, so the store
 // check of a frame body reads no member of it.  That holds because each door
-// that stores an object, make, array and build_array, runs ArenaKeeps (the pins
-// MakesHeld, FillsHeld and BuildsHeld above) and no door writes a member of the
+// that stores an object, make, array, build_array and write_array, runs
+// ArenaKeeps (the pins MakesHeld, FillsHeld and BuildsHeld above, and the
+// requires clause of write_array) and no door writes a member of the
 // epoch.  The closed surface pins that list of doors.  The control: a class
 // with the same doors is a closed surface of its list, and with one more door
 // it is not.
-inline constexpr TextView epoch_names{"Epoch make array build_array brand_type"};
+inline constexpr TextView epoch_names{"Epoch make array build_array write_array brand_type"};
 CRUCIBLE_CLOSED_SURFACE(epoch_names, MemberEpoch);
 
 // The doors make, array and build_array have one definition in ArenaBuilds,

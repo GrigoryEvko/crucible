@@ -12,7 +12,8 @@
 //   frame.make<T>(alloc, args...)   one T in the arena, as a FrameRef.  A
 //                                   FrameRef of a derived class converts to a
 //                                   FrameRef of a base of the family
-//   frame.array(alloc, count, fill), frame.build_array<T>(alloc, count, make)
+//   frame.array(alloc, count, fill), frame.build_array<T>(alloc, count, make),
+//   frame.write_array<T>(alloc, count, writer)
 //                                   a run in the arena, as a FrameRun
 //   run.element(start)              the FrameElement of one element of a run
 //   run.window(start, count)        a part of a run, as a FrameRun of the same
@@ -913,6 +914,19 @@ public:
         ::foundation::linear::lend_kept(make);
         return FrameRun<T, Family, Fresh>{
             arena_->template build_array<T>(allocation, count, static_cast<Make&&>(make))};
+    }
+
+    // count elements with no fill, that writer copies through an
+    // ArenaWriteLease, each one time, as a FrameRun (write_array of
+    // BumpArena).
+    template <class T, class Marker, class Writer>
+        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
+              && ::foundation::linear::HoldsNoLinearValue<Writer> && ArenaKeeps<T, Family>
+    [[nodiscard]] FrameRun<T, Family, Fresh> write_array(Marker allocation, ElementCount count,
+                                                         Writer&& writer) noexcept {
+        ::foundation::linear::lend_kept(writer);
+        return FrameRun<T, Family, Fresh>{
+            arena_->template write_array<T>(allocation, count, static_cast<Writer&&>(writer))};
     }
 
     // Fills the link slot of the holder with the object of value.  The two are

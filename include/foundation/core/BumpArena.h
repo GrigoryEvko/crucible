@@ -19,6 +19,11 @@
 //                                      value that make(RunStart) gives for its
 //                                      position, built in its place with no
 //                                      copy, as an ArenaRun<T, Brand>
+//   arena.write_array<T>(alloc, count, writer)
+//                                      count elements in the arena with no
+//                                      fill, that writer copies through an
+//                                      ArenaWriteLease<T>, each one time, as
+//                                      an ArenaRun<T, Brand>
 //   mint_epoch_arena<Tag>(block_size)  an EpochArena<Tag> of a member tag
 //   arena.with_epoch(body)             calls body with the Epoch of a new
 //                                      epoch, and then ends each byte that the
@@ -582,7 +587,98 @@ class ArenaArrayDoor final : ::foundation::NoObject<ArenaArrayDoor> {
     }
 };
 
+// The write-only lease of the new elements of write_array of an arena.  The
+// writer writes the elements in order, from the first, and each element one
+// time.  Each write builds its element with the copy constructor of T from a
+// T, so no element starts over the bytes of another type.  That holds for a T
+// whose lifetime only a constructor starts, such as a T that states
+// no_start_over_bytes.  The lease has no read: no view(), no get() and no
+// reference to an element.
+//
+//   put(value)      copies value into the next element
+//   put_run(run)    copies the elements of a View of T into the next elements
+//   remaining()     the count of elements with no write
+//
+// A write past the last element writes nothing and counts its elements.  When
+// the writer returns, the door ends the process if an element has no write
+// or a write went past the last element.  That check is one compare of the
+// two counts at the end of the lease, and no mark for each element.  The
+// lease does not copy and does not move, so it stays in the frame of the door.
+template <class T>
+    requires ViewElement<T> && (!std::is_const_v<T>)
+          && std::is_trivially_destructible_v<T> && std::is_nothrow_copy_constructible_v<T>
+class [[nodiscard]] ArenaWriteLease final {
+    T* next_ = nullptr;
+    std::size_t remaining_ = 0;
+    std::size_t refused_ = 0;
+    // The seal makes the class no image of bytes, so no byte route builds one.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    friend class detail::BumpArenaCore;
+
+    // The count new elements from first.  Only the core of an arena makes a
+    // lease, over the bytes that its bump gave.
+    constexpr ArenaWriteLease(T* first, std::size_t count) noexcept : next_{first}, remaining_{count} {}
+
+    // The one compare at the end of the lease: no element with no write, and
+    // no write past the last element.
+    [[nodiscard]] constexpr bool is_fully_written_() const noexcept { return (remaining_ | refused_) == 0; }
+
+public:
+    ArenaWriteLease(ArenaWriteLease const&) = delete("a lease writes the elements of one run, and a copy would write "
+                                                     "them two times");
+    ArenaWriteLease& operator=(ArenaWriteLease const&) = delete("a lease writes the elements of one run");
+
+    [[nodiscard]] constexpr std::size_t remaining() const noexcept { return remaining_; }
+
+    // Copies value into the next element.  Complexity: O(1).
+    CRUCIBLE_INLINE void put(T const& value) & noexcept {
+        if (remaining_ == 0) [[unlikely]] {
+            ++refused_;
+            return;
+        }
+        ::new(static_cast<void*>(next_)) T(value);
+        ++next_;
+        --remaining_;
+    }
+
+    // Copies each element of run into the next elements, in order.  Each
+    // element starts in the copy constructor of T.  A run longer than
+    // remaining() writes nothing.  Complexity: O(run.size()).
+    CRUCIBLE_INLINE void put_run(View<T const> run) & noexcept {
+        std::size_t const count = run.size();
+        if (count > remaining_) [[unlikely]] {
+            refused_ += count;
+            return;
+        }
+        for (T const& value : run) {
+            ::new(static_cast<void*>(next_)) T(value);
+            ++next_;
+        }
+        remaining_ -= count;
+    }
+
+    // A value or a run of another type binds to these overloads, also a type
+    // that converts to T, so the lease writes only elements of T.
+    template <class U>
+        requires(!std::same_as<std::remove_cvref_t<U>, T>)
+    void put(U&& value) & = delete("a lease of T takes only a T: each element starts in the copy constructor of T, "
+                                   "and never over the bytes of another type");
+    template <class U>
+        requires(!std::same_as<std::remove_cv_t<U>, T>)
+    void put_run(View<U const> run) & = delete("a lease of T takes only a run of T: each element starts in the copy "
+                                               "constructor of T, and never over the bytes of another type");
+};
+
 namespace detail {
+
+// The fatal exit of a writer of write_array that left elements with no write,
+// or that gave elements past the last one.
+[[noreturn]] CRUCIBLE_COLD inline void refuse_written_arena_run_(std::size_t count, std::size_t unwritten,
+                                                                 std::size_t refused) noexcept {
+    fatal("the writer of write_array left {} of {} elements with no write, and gave {} elements past the last one",
+          unwritten, count, refused);
+}
 
 // The state of an arena of each brand and its cold bodies.  Only BumpArena,
 // EpochArena, Epoch and the doors of ArenaBuilds reach it.  The arena owns its
@@ -677,6 +773,28 @@ private:
         for (std::size_t position = 0; position != count; ++position) {
             ::new(static_cast<void*>(first + position))
                 T(::foundation::linear::call_lent(make, RunStart{ElementCount{position}}));
+        }
+        return ArenaArrayDoor::built_run_<T, Brand>(first, count);
+    }
+
+    // count elements in new bytes, at the alignment of T, as a run of the
+    // brand, that writer copies through a lease.  The bytes get no fill, so
+    // each element takes the one write of the writer.  The check of the end
+    // of the lease is one compare, and an element with no write, or a write
+    // past the last one, ends the process.  A count of zero takes no bytes,
+    // and the writer gets a lease of no element.  A count past the largest
+    // count of a View ends the process (run_storage_).  Complexity: the
+    // writes of the writer.
+    template <class T, class Brand, class Writer>
+    [[nodiscard]] ArenaRun<T, Brand> write_run_(std::size_t count, Writer& writer) noexcept {
+        T* const first = count == 0 ? nullptr : run_storage_<T>(count);
+        ArenaWriteLease<T> lease{first, count};
+        ::foundation::linear::call_lent(writer, lease);
+        if (!lease.is_fully_written_()) [[unlikely]] {
+            refuse_written_arena_run_(count, lease.remaining_, lease.refused_);
+        }
+        if (count == 0) {
+            return ArenaRun<T, Brand>{};
         }
         return ArenaArrayDoor::built_run_<T, Brand>(first, count);
     }
@@ -887,6 +1005,40 @@ public:
 
     template <class T, class Marker, class Make>
     void build_array(this Arena&& self, Marker, ElementCount, Make&&) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
+
+    // count elements in new bytes of the arena, at the alignment of T, as a
+    // run of the brand of the arena, that writer copies through an
+    // ArenaWriteLease, in order.  The arena gives the elements no fill, so a
+    // run that the writer copies from a different run takes one write of
+    // each element and not two.  A writer that leaves an element with no
+    // write, or that gives an element past the last one, ends the process
+    // when it returns: one compare at the end of the lease.  Complexity: the
+    // writes of the writer.
+    template <class T, class Marker, class Writer>
+        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
+              && ::foundation::linear::HoldsNoLinearValue<Writer> && ArenaKeeps<T, Brand>
+    [[nodiscard]] ArenaRun<T, Brand> write_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+                                                 ElementCount count, Writer&& writer) noexcept {
+        ::foundation::linear::lend_kept(writer);
+        return self.lend_core_().template write_run_<T, Brand>(count.raw(), writer);
+    }
+
+    // A T that holds a borrow of a different owner binds to this overload, so
+    // the refusal gives its reason (objects of an arena).
+    template <class T, class Marker, class Writer>
+        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
+                  && (!ArenaKeeps<T, Brand>)
+    void write_array(this Arena& self, Marker, ElementCount, Writer&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
+
+    // A writer that holds a linear value by value binds to this overload, so
+    // the refusal gives its reason.
+    template <class T, class Marker, class Writer>
+        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
+                  && (!::foundation::linear::HoldsNoLinearValue<Writer>)
+    void write_array(this Arena& self, Marker, ElementCount, Writer&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    template <class T, class Marker, class Writer>
+    void write_array(this Arena&& self, Marker, ElementCount, Writer&&) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
 };
 
 // An arena of the brand (brands of an arena above).  It cannot copy or move,

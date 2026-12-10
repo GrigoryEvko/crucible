@@ -234,10 +234,10 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerVi
     RegionFill fill{};
     BuiltRegion::Parcel parcel = ::foundation::core::mint_arena_parcel(
         std::move(region_arena),
-        [&state, &log = *meta_log, a, &scratch, trace_data, meta_data, scope_data, callsite_data, depth_data, tail_data,
-         tails, totals, &plan, local_edges, &fill](auto& frame) noexcept {
-            return fill_region_runs_(frame, state, log, a, scratch, trace_data, meta_data, scope_data, callsite_data,
-                                     depth_data, tail_data, tails, totals, plan, local_edges, fill);
+        [&state, meta_log, a, &scratch, trace_data, meta_data, scope_data, callsite_data, depth_data, tail_data, tails,
+         totals, &plan, local_edges, &fill](auto& frame) noexcept {
+            return fill_region_runs_(frame, state, meta_log, a, scratch, trace_data, meta_data, scope_data,
+                                     callsite_data, depth_data, tail_data, tails, totals, plan, local_edges, fill);
         });
 
     // A refused fill sealed the runs that it made, and the parcel ends here
@@ -262,7 +262,7 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerVi
 template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
           class TailColumn, class Plan>
 BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
-    DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
+    DagFrame<Fresh>& frame, TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
     TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
     CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
     RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
@@ -283,10 +283,13 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     auto op_frame_run = make_op_run(a, frame, count);
     const auto op_data = op_frame_run.parallel(trace_data).expect("the op run holds one op for each entry");
 
-    auto meta_frame_run = frame.array(a, total_metas, TensorMeta{});
-    ::fixy::ArenaRun<TensorMeta, DagArena> meta_arena_run = meta_frame_run.weaken();
-    const ::fixy::View<TensorMeta> meta_run = meta_arena_run.view();
-    meta_log.copy_run(totals.meta_records, meta_run);
+    // The run of the records of the ops takes no fill: the copy from the log
+    // writes each record one time, through the lease of the run.
+    auto meta_frame_run = frame.template write_array<TensorMeta>(
+        a, ::fixy::ElementCount{total_metas},
+        [meta_log, records = totals.meta_records](::fixy::ArenaWriteLease<TensorMeta>& lease) noexcept {
+            meta_log->copy_run(records, lease);
+        });
 
     // The other runs of the ops: the scalars, the producer of each input,
     // and the slot ids of the inputs and then the outputs of each op.

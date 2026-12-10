@@ -462,6 +462,16 @@ public:
         const PublishedRun run = published_(start, dst.size());
         view_->copy_run(run, std::move(dst));
     }
+
+    // Copies count records from start into a new run of arena, through the
+    // write lease of the run, and gives the run.
+    template <class Arena>
+    [[nodiscard]] auto copy_run_written(Arena& arena, MetaIndex start, uint32_t count) const noexcept {
+        const PublishedRun run = published_(start, count);
+        return arena.template write_array<TensorMeta>(
+            ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{count},
+            [this, run](::fixy::ArenaWriteLease<TensorMeta>& lease) noexcept { view_->copy_run(run, lease); });
+    }
     [[nodiscard]] bool holds_record(TensorMeta const& record) const noexcept {
         return local_.with_owner([&record](MetaLog const& log) noexcept { return log.holds_record(record); });
     }

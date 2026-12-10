@@ -150,6 +150,20 @@ static void test_copy_run_across_the_end() {
                        == tail5.get(i).expect("a test reads an element at or past the count of its array")->data_ptr);
     }
 
+    // The copy through the write lease of a run of an arena gives the same
+    // records in the same order, with one write of each element.
+    ::fixy::with_bump_arena(
+        kTest.cap().alloc, ::fixy::ArenaBlockSize{::fixy::Quantity<::fixy::unit::Byte, size_t>{4096}},
+        [&log_read, idx, &tail5](auto& arena) noexcept {
+            const auto written = log_read.copy_run_written(arena, idx, 5);
+            uint32_t position = 0;
+            for (const TensorMeta& record : written.view()) {
+                CRUCIBLE_TEST_ASSERT(kTest, record == *tail5.get(position).expect("the run holds five records"));
+                ++position;
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, position == 5);
+        });
+
     // A run that does not pass the end is one copy.
     ::fixy::FixedArray<TensorMeta, 2> const head2 = ::fixy::build_fixed_array<TensorMeta, 2>(
         [&log_read, near_end](auto run) noexcept { log_read.copy_run(MetaIndex{near_end + 3}, std::move(run)); });
