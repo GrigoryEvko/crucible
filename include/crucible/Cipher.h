@@ -164,16 +164,16 @@ public:
     // corrupt, so the open reads at most this many bytes of it.
     static constexpr std::size_t MAX_HEAD_BYTES = 32;
 
-    // The largest log of the commits that the open reads: 256 MiB.  A line of
-    // the log is at most about 60 bytes, so the log holds more than four
+    // The largest log of the commits that the open reads: 256 MiB of frames.
+    // A frame of the log is at most 74 bytes, so the log holds more than three
     // million commits.  A longer log, a read error, and a host with no memory
     // for the log each refuse the open with OpenError::log_unreadable, so the
     // store never opens on a part of its log.
     static constexpr std::size_t MAX_LOG_BYTES = std::size_t{256} << 20;
 
     // The largest index of the batches of one session that a load of its
-    // events reads: 256 MiB.  A line of the index is at most about 90 bytes,
-    // so the index holds about three million batches.  A longer index, a read
+    // events reads: 256 MiB of frames.  A frame of the index is at most 95
+    // bytes, so the index holds more than two million batches.  A longer index, a read
     // error, and a host with no memory for the index each refuse the load
     // with IndexRead::refused and no event, so the load never gives the
     // events of a part of the index.
@@ -230,6 +230,13 @@ public:
         // The log of the commits does not read whole: a read error, no
         // memory of the host for it, or more than MAX_LOG_BYTES.
         log_unreadable,
+        // The log of the commits has no header of the framed log of
+        // fixy/os/Fs.h: a store that predates the framed form of the log, or
+        // a file of another kind at its name.  The open changes no byte.
+        log_not_framed,
+        // A record of the log of the commits fails its checksum, and records
+        // follow it, so no crash tore it.  The open changes no byte.
+        log_damaged,
         // A failed sync of the log in this process poisoned its file.  Linux
         // marks the pages of a failed writeback clean, so the open could
         // read a record as whole while its bytes are not on the disk.
@@ -737,18 +744,21 @@ private:
                                                                            ::foundation::effects::Alloc allocation);
 
     // The log is a file, so it is data from outside the process, and this
-    // load is its one check.  Malformed lines are skipped rather than fatal.
-    // A log whose last line has no newline (a torn line: the read gave each
-    // byte, and the file ends in a part of a line) leaves the in-memory state
-    // as the lines before it.  A line whose step is above MAX_COMMIT_STEP,
+    // load is its one check.  Each line is the payload of one frame of the
+    // framed log of fixy/os/Fs.h.  Malformed lines are skipped rather than
+    // fatal.  A torn last frame (a crash stopped its append) leaves the
+    // in-memory state as the lines before it.  A line whose step is above MAX_COMMIT_STEP,
     // whose order is above MAX_COMMIT_ORDER, or whose hash is zero, is
     // corrupt.  The steps and the places of the commits only grow, so a line
     // whose step goes back, or whose place does not grow, is a corrupt line
     // too.  The load reports each line that it skips on the standard error,
     // with the number of the line and the reason.  A missing log is the empty
-    // log of a new store.  A read that does not give each byte of the log (a
+    // log of a new store.  A read that does not give each frame of the log (a
     // read error, no memory of the host, or more than MAX_LOG_BYTES) gives
     // OpenError::log_unreadable, so the open never takes a part of the log.
+    // A log with no header of a framed log gives OpenError::log_not_framed,
+    // and a damaged record with records after it gives
+    // OpenError::log_damaged.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> load_log(FileCtx const& file_ctx,
                                                                    ::foundation::effects::Alloc allocation);
 };

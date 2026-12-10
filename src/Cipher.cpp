@@ -104,47 +104,6 @@ place_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::
         .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; });
 }
 
-// The bytes of one read of the scan of whole_lines_size_.  A torn record is
-// at most one record of at most 96 bytes, so one read finds the last newline
-// of each file that a writer of the store made.
-inline constexpr std::size_t kTailChunkBytes = 256;
-
-// The offset after the last newline of the first size bytes of file, zero
-// when they hold no newline, or none when a read fails.  The scan reads the
-// file back from size, one chunk at a time.  Complexity: one read for each
-// chunk from size back to the last newline.
-template <class Ctx, ::fixy::os::RightSet Rights>
-[[nodiscard]] ::fixy::Option<::fixy::fs::FileOffset> whole_lines_size_(Ctx const& ctx, ::fixy::fs::FileRef<Rights> file,
-                                                                       ::fixy::fs::FileOffset size) noexcept {
-    auto chunk = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::byte, kTailChunkBytes>);
-    return chunk.with_mut([&ctx, file, size](auto run) noexcept -> ::fixy::Option<::fixy::fs::FileOffset> {
-        std::int64_t end = size.raw();
-        while (end > 0) {
-            const std::int64_t start = ::fixy::max(end - static_cast<std::int64_t>(kTailChunkBytes), std::int64_t{0});
-            // The count is at most one chunk, so each prefix of the count is
-            // the whole request.
-            const std::size_t count = static_cast<std::size_t>(end - start);
-            auto [read, chunk_run] = ::fixy::reborrow(std::move(run), [&ctx, file, start, count](auto lent) noexcept {
-                return ::fixy::fs::read_full_at(ctx, file, ::fixy::take_prefix_up_to(std::move(lent), count),
-                                                ::fixy::fs::FileOffset{start})
-                    .value_or(0);
-            });
-            run = std::move(chunk_run);
-            if (read != count) {
-                return ::fixy::none;
-            }
-            const ::fixy::View<std::byte const> part = run.view().prefix_up_to(count);
-            for (std::size_t back = count; back > 0; --back) {
-                if (*part.get(back - 1).expect("the position is inside the chunk") == std::byte{'\n'}) {
-                    return ::fixy::some(::fixy::fs::FileOffset{start + static_cast<std::int64_t>(back)});
-                }
-            }
-            end = start;
-        }
-        return ::fixy::some(::fixy::fs::FileOffset{0});
-    });
-}
-
 // One name of an entry in a directory: a constant text with no slash.  The
 // constructor is consteval, so a name with a slash does not compile.  Thus
 // the fsync of the parent of a file that append_entry_at_ writes reaches the
@@ -161,79 +120,38 @@ private:
     ::fixy::CText name_{};
 };
 
-// Cuts a torn last record of the file of log, the log at path under dir, and
-// gives the log back.  A writer ends each record with a newline in the same
-// write, so the bytes after the last newline are a record that a crash or a
-// failed write tore.  Without the cut, the next record joins them, and the
-// line of the two holds no record that a reader can trust.  The cut is
-// durable before the next append.  A file of an append open holds no read
-// right, so the scan opens the file again for reading.  A size or a read
-// that fails ends the log with the step cut, and a cut that fails ends it
-// with its own fault.
-template <class Ctx>
-[[nodiscard]] ::fixy::Result<::fixy::fs::DurableLog, ::fixy::fs::DurableFault>
-cut_torn_record_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText path,
-                 ::fixy::fs::DurableLog&& log) noexcept {
-    ::fixy::fs::DurableLog held{std::move(log)};
-    const std::int64_t size = ::fixy::fs::log_size(ctx, held).value_or(::fixy::fs::FileOffset{-1}).raw();
-    ::fixy::Option<::fixy::fs::FileOffset> whole = [&]() -> ::fixy::Option<::fixy::fs::FileOffset> {
-        if (size <= 0) return size == 0 ? ::fixy::some(::fixy::fs::FileOffset{0}) : ::fixy::none;
-        using ReadFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
-        return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(ctx, dir.ref(), path)
-            .match(
-                [&](::fixy::Linear<ReadFile> opened) {
-                    const ReadFile reader = std::move(opened).consume();
-                    return whole_lines_size_(ctx, reader.ref(), ::fixy::fs::FileOffset{size});
-                },
-                [](::foundation::os::Errno) -> ::fixy::Option<::fixy::fs::FileOffset> { return ::fixy::none; });
-    }();
-    if (whole.is_none()) {
-        ::fixy::fs::close_log(ctx, std::move(held));
-        return ::fixy::err(::fixy::fs::DurableFault{::fixy::fs::DurableStep::cut, ::foundation::os::Errno::eio});
-    }
-    const ::fixy::fs::FileOffset good = std::move(whole).value_or(::fixy::fs::FileOffset{0});
-    if (good.raw() == size) return held;
-    return ::fixy::fs::cut_log(ctx, std::move(held), good);
-}
-
-// Atomic append for the monotonically-growing files: the event log and
-// the session-event index.  O_APPEND makes the kernel advance the offset
-// to end of file before writing, and POSIX makes that write atomic
-// within one filesystem block, 4096 bytes on ext4 and XFS.  The records
-// are at most 64 and 96 bytes, so they sit inside the window.  Each record
-// is one line with its newline.
+// Durable append for the files that only grow: the log of the commits and
+// the index of a session.  Each record is one frame of the framed log of
+// fixy/os/Fs.h, whose payload is the text of the record.  The record of the
+// log is at most 58 bytes, and a record of the index at most 79 bytes.
 //
-// The durable log of fixy/os/Fs.h holds the steps: its mint syncs dir, so
-// the entry of a new file is durable before its first record, and each
-// append writes the record and syncs it.  A failed write cuts the file back
-// to its whole lines.  A failed sync poisons the file for the process, so
-// each next append and each next open of a store on the file gives the step
-// poisoned.
+// The framed log holds the steps.  Its mint syncs dir, so the entry of a new
+// file is durable before its first record, and it cuts a torn last frame
+// before the append.  Each append writes the frame and syncs it.  A failed
+// write cuts the file back to its whole frames.  A failed sync poisons the
+// file for the process, so each next append and each next open of a store on
+// the file gives the step poisoned.  A frame that is damaged with data after
+// it refuses the mint with the step corrupt, and the append writes nothing.
 //
 // Write-tmp-and-rename is the alternative and it loses here: logs grow
-// without bound and a rename does not compose with an append.  A crash or
-// a failed write can tear a record, and the torn bytes have no newline.
-// The append first cuts them (cut_torn_record_), so the record goes after
-// the last whole line, and a reader skips a last line with no newline.  The
-// commit of a torn record did not happen, and HEAD did not move, because a
-// commit writes HEAD only after its log record is durable.
+// without bound and a rename does not compose with an append.  A crash can
+// tear a record, and the read of the framed log skips a torn last frame.
+// The commit of a torn record did not happen, and HEAD did not move, because
+// a commit writes HEAD only after its log record is durable.
 //
 // One writer appends to a file at a time: the log has the one owner of the
-// store, and the index of a session has the one writer of the session.  A
-// second writer could append between the scan and the cut of the first.
+// store, and the index of a session has the one writer of the session.
 // Unit only when the record bytes and the entry of the file are durable.
 template <class Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault>
 append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryName name,
                  ::fixy::TextView record) noexcept {
-    ::fixy::CText const path = name.text();
-    CRUCIBLE_PRE(
-        ::fixy::find(record, '\n').is_some_and([&record](std::size_t at) noexcept { return at + 1 == record.size(); }));
-    return ::fixy::fs::mint_durable_log_at(ctx, dir.ref(), path)
-        .and_then([&](::fixy::fs::DurableLog log) noexcept { return cut_torn_record_(ctx, dir, path, std::move(log)); })
-        .and_then([&](::fixy::fs::DurableLog log) noexcept { return ::fixy::fs::append(ctx, std::move(log), record); })
-        .map([&ctx](::fixy::fs::DurableLog log) noexcept {
-            ::fixy::fs::close_log(ctx, std::move(log));
+    return ::fixy::fs::mint_framed_log_at(ctx, dir.ref(), name.text())
+        .and_then([&ctx, record](::fixy::fs::FramedLog log) noexcept {
+            return ::fixy::fs::append_frame(ctx, std::move(log), record);
+        })
+        .map([&ctx](::fixy::fs::FramedLog log) noexcept {
+            ::fixy::fs::close_framed_log(ctx, std::move(log));
             return ::fixy::Unit{};
         });
 }
@@ -241,6 +159,11 @@ append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryNa
 // True when fault is the refusal of a poisoned log.
 [[nodiscard]] bool is_poisoned_(::fixy::fs::DurableFault const& fault) noexcept {
     return fault.step == ::fixy::fs::DurableStep::poisoned;
+}
+
+// True when fault is the open of a file that does not exist.
+[[nodiscard]] bool is_missing_file_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.step == ::fixy::fs::DurableStep::open && fault.error == ::foundation::os::Errno::enoent;
 }
 
 // Opens the directory at path under dir, and gives an empty handle when it
@@ -442,28 +365,10 @@ template <class Ctx>
     return ::fixy::mint_heap_array_copy<std::byte>(allocation, bytes);
 }
 
-// The first line of a text, without its newline, and the text after the
-// newline.  A text with no newline is one line, and no newline ends it.
-struct LineSplit {
-    ::fixy::TextView line{};
-    ::fixy::TextView rest{};
-    // True when a newline ends the line.  A writer of the log and of an index
-    // ends each record with a newline in the same write, so a last line with
-    // no newline is a record that a crash or a failed write tore.  The next
-    // append cuts it (cut_torn_record_), and a reader skips it.
-    bool is_terminated = false;
-};
-
-[[nodiscard]] LineSplit split_line_(::fixy::TextView text) noexcept {
-    ::fixy::Option<std::size_t> newline = ::fixy::find(text, '\n');
-    const bool is_terminated = newline.is_some();
-    const std::size_t length = std::move(newline).value_or(text.size());
-    const std::size_t next = ::fixy::min(length + 1, text.size());
-    return LineSplit{
-        .line = text.window(0, length).value_or(::fixy::TextView{}),
-        .rest = text.window(next, text.size() - next).value_or(::fixy::TextView{}),
-        .is_terminated = is_terminated,
-    };
+// The characters of the payload of a frame of the log or of an index.  The
+// bytes come from a file, so each parse checks each character.
+[[nodiscard]] ::fixy::TextView record_text_(::fixy::View<std::byte const> payload) noexcept {
+    return ::foundation::core::mint_foreign_text(payload).characters();
 }
 
 // The text before the first comma of a text, and the text after it, or
@@ -495,7 +400,8 @@ struct CommaSplit {
     return ::foundation::core::parse_hex<std::uint64_t>(field).ok();
 }
 
-// One line of the head log: "<step>,<16 hexadecimal digits>,<order>".
+// One line of the head log, the payload of one frame:
+// "<step>,<16 hexadecimal digits>,<order>".
 struct LogLine {
     std::uint64_t step = 0;
     std::uint64_t hash = 0;
@@ -513,8 +419,6 @@ struct LogLine {
 
 // The reason that the load of the head log skips a line.
 enum class LogLineSkip : std::uint8_t {
-    // The last line has no newline, so its append did not end.
-    torn,
     // The line is not a decimal step, a hexadecimal hash and a decimal
     // order, each after a comma but the first.
     malformed,
@@ -533,8 +437,6 @@ enum class LogLineSkip : std::uint8_t {
 // The text of a reason, for the report of a skipped line.
 [[nodiscard]] ::fixy::TextView log_line_skip_text_(LogLineSkip reason) noexcept {
     switch (reason) {
-        case LogLineSkip::torn:
-            return ::fixy::TextView{"the last line has no newline, so its append did not end"};
         case LogLineSkip::malformed:
             return ::fixy::TextView{"the line is not a decimal step, a hexadecimal hash and a decimal order"};
         case LogLineSkip::step_above_limit:
@@ -552,7 +454,7 @@ enum class LogLineSkip : std::uint8_t {
     }
 }
 
-// One line of a session-event index:
+// One line of a session-event index, the payload of one frame:
 // "<first_step>,<last_step>,<count>,<16 hexadecimal digits>".
 struct IndexLine {
     std::uint64_t first = 0;
@@ -826,20 +728,18 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     CRUCIBLE_TRY(_, std::move(entry_written));
     ::fixy::HeapArray<std::byte> const encoded = std::move(encoded_entry);
 
-    // The index line: "<first_step>,<last_step>,<count>,<16-hex hash>\n".
-    // The longest form is 20 + 1 + 20 + 1 + 20 + 1 + 16 + 1 = 80 bytes,
-    // well under the 4096-byte window in which POSIX makes a single
-    // O_APPEND write to a regular file atomic.
+    // The index line, the payload of one frame:
+    // "<first_step>,<last_step>,<count>,<16-hex hash>".  The longest form is
+    // 20 + 1 + 20 + 1 + 20 + 1 + 16 = 79 bytes, well under kMaxFramePayload.
     //
-    // A crash in the middle of a record leaves a torn last line with no
-    // newline.  The next append cuts it, and load_session_events skips it,
-    // so a crash drops one index entry.  The batch file itself is already
-    // on disk, and the next persist_session_events call re-appends the
-    // entry.
+    // A crash in the middle of a record leaves a torn last frame.  The next
+    // append cuts it, and load_session_events skips it, so a crash drops one
+    // index entry.  The batch file itself is already on disk, and the next
+    // persist_session_events call appends the entry again.
     const ::fixy::FixedText<96> record =
         ::fixy::join_text<96>(::fixy::DecimalText{first_step}, ::fixy::TextLiteral{","}, ::fixy::DecimalText{last_step},
                               ::fixy::TextLiteral{","}, ::fixy::DecimalText{events.size()}, ::fixy::TextLiteral{","},
-                              ::fixy::HexText<16>{hash.raw()}, ::fixy::TextLiteral{"\n"});
+                              ::fixy::HexText<16>{hash.raw()});
     const ::fixy::TextView index_line = record.view();
 
     const EntryPath batch = batch_entry_(hash.raw());
@@ -896,10 +796,10 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
     SessionEventLoad loaded{};
     // A session with no directory or no index holds no event, and the index
     // reads whole.  Each other error of the open or of the read refuses the
-    // load: the bytes that a failed read gave are a part of the index, and a
-    // load of a part gives the events of some batches as the whole session.
-    // A torn last line is no error of the read: the read gives each byte, and
-    // the parse stops at the line.
+    // load: a read that stops gives a part of the index, and a load of a part
+    // gives the events of some batches as the whole session.  A damaged frame
+    // with data after it, and an index of another form, refuse the load too.
+    // A torn last frame is no error of the read: the read stops before it.
     const auto is_missing = [](::foundation::os::Errno error) noexcept {
         return error == ::foundation::os::Errno::enoent;
     };
@@ -913,15 +813,27 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
     }
     auto session_dir = std::move(opened).expect("an open with no error gives the directory");
 
-    ::fixy::GrowText index_text = ::fixy::mint_grow_text(MAX_INDEX_BYTES);
-    const ::fixy::Result<std::size_t, ::foundation::os::Errno> read = with_file_ctx_(file_ctx, [&](auto const& ctx) {
-        return ::fixy::fs::read_whole_at(ctx, allocation, session_dir.ref(), "index", index_text);
-    });
-    if (read.is_err()) {
-        if (!read.err().is_some_and(is_missing)) loaded.index_read = IndexRead::refused;
+    // The lines of the index that parse, in the order of the file.  A line
+    // that does not parse names no batch: the next persist of its batch
+    // appends the line again.  The read takes at most MAX_INDEX_BYTES of the
+    // frames, and it ends at the first frame past them.
+    ::fixy::SegmentList<IndexLine> index_lines{};
+    std::size_t index_bytes = 0;
+    const auto take_record = [&index_lines, &index_bytes, allocation](::fixy::View<std::byte const> payload) noexcept {
+        index_bytes += payload.size() + ::fixy::fs::kFrameOverheadBytes;
+        if (index_bytes > MAX_INDEX_BYTES) return ::foundation::os::Visit::stop;
+        for (IndexLine const& index_line : parse_index_line_(record_text_(payload)))
+            index_lines.append(allocation, index_line);
+        return ::foundation::os::Visit::proceed;
+    };
+    const ::fixy::Result<::fixy::fs::FileOffset, ::fixy::fs::DurableFault> read =
+        with_file_ctx_(file_ctx, [&](auto const& ctx) {
+            return ::fixy::fs::read_frames_at(ctx, session_dir.ref(), "index", take_record);
+        });
+    if (read.is_err() || index_bytes > MAX_INDEX_BYTES) {
+        if (!read.is_err_and(is_missing_file_)) loaded.index_read = IndexRead::refused;
         return loaded;
     }
-    const ::fixy::HeapText index = ::fixy::freeze(std::move(index_text));
 
     uint64_t highest_loaded = from_step.raw();
     bool have_loaded = false;
@@ -1033,16 +945,8 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
                 });
     };
 
-    for (::fixy::TextView rest = index.view(); rest.size() != 0;) {
-        const LineSplit split = split_line_(rest);
-        rest = split.rest;
-        // A last line with no newline is a torn line, also when it parses.
-        // Its append did not end, and the next append cuts it.
-        if (!split.is_terminated) break;
-        // A line that does not parse names no batch.  The next persist of its
-        // batch appends the line again.
-        for (IndexLine const& index_line : parse_index_line_(split.line))
-            load_line(index_line);
+    for (IndexLine const& index_line : index_lines) {
+        load_line(index_line);
     }
     return loaded;
 }
@@ -1144,15 +1048,14 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // The log record is the commit, and it is durable before HEAD moves.
     // A failed append moves no head, so this store and a reopen agree.
     //
-    // Record layout: "<step_id>,<16-hex content_hash>,<order>\n".  The
-    // longest form is 20 decimal digits + 1 + 16 + 1 + 20 decimal digits
-    // + 1 = 59 bytes, so 64 bytes suffices.  That is well under the
-    // 4096-byte window in which POSIX makes a single O_APPEND write to a
-    // regular file atomic.
+    // Record layout, the payload of one frame:
+    // "<step_id>,<16-hex content_hash>,<order>".  The longest form is 20
+    // decimal digits + 1 + 16 + 1 + 20 decimal digits = 58 bytes, so 64 bytes
+    // suffice, well under kMaxFramePayload.
     const ::fixy::FixedText<16> hash_digits = hex_digits_(content_hash.raw());
     const ::fixy::FixedText<64> record =
         ::fixy::join_text<64>(::fixy::DecimalText{step_id.raw()}, ::fixy::TextLiteral{","}, hash_digits,
-                              ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()}, ::fixy::TextLiteral{"\n"});
+                              ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()});
     const ::fixy::TextView log_line = record.view();
     const ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault> appended = with_file_ctx_(
         file_ctx, [&](auto ctx) { return append_entry_at_(ctx, root_directory_, EntryName{"log"}, log_line); });
@@ -1260,6 +1163,12 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case OpenError::log_unreadable:
             return ::fixy::TextView{"the log of the commits does not read whole: a read error, no memory for it, or "
                                     "more than MAX_LOG_BYTES"};
+        case OpenError::log_not_framed:
+            return ::fixy::TextView{"the log of the commits is not a framed log: a store that predates the framed "
+                                    "form of the log, or a file of another kind at the name of the log"};
+        case OpenError::log_damaged:
+            return ::fixy::TextView{"the log of the commits holds a damaged record with records after it, so the "
+                                    "open keeps each byte of the log and takes no head from it"};
         case OpenError::log_poisoned:
             return ::fixy::TextView{"a sync of the log failed in this process, so its records are not sure to be "
                                     "on the disk"};
@@ -1337,11 +1246,12 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const
 
 ::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::load_log(FileCtx const& file_ctx,
                                                                  ::foundation::effects::Alloc allocation) {
-    // The text holds at most MAX_LOG_BYTES.  A missing log is the empty log
-    // of a new store.  Each other error of the read refuses the open: the
-    // bytes that a failed read gave are a part of the log, and an open on a
-    // part of the log takes an older head.  A torn last line is no error of
-    // the read: the read gives each byte, and the parse stops at the line.
+    // The read takes at most MAX_LOG_BYTES of the frames.  A missing log is
+    // the empty log of a new store.  Each other error of the read refuses the
+    // open: a read that stops gives a part of the log, and an open on a part
+    // of the log takes an older head.  A torn last frame is no error of the
+    // read: the read stops before it.  The load replays the lines only after
+    // the read gave each frame.
     //
     // A log that a failed sync of this process poisoned refuses the open,
     // also for a store other than the one that saw the failure.  Linux marks
@@ -1353,16 +1263,34 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const
     if (is_poisoned) {
         return ::fixy::err(OpenError::log_poisoned);
     }
-    ::fixy::GrowText text = ::fixy::mint_grow_text(MAX_LOG_BYTES);
-    const ::fixy::Result<std::size_t, ::foundation::os::Errno> read = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "log", text);
-    });
-    const bool is_missing = read.err().is_some_and(
-        [](::foundation::os::Errno error) noexcept { return error == ::foundation::os::Errno::enoent; });
-    if (read.is_err() && !is_missing) {
+    // The parse of each frame of the log, in the order of the file: the line,
+    // or no value for a line that does not parse.
+    ::fixy::SegmentList<::fixy::Option<LogLine>> parsed_lines{};
+    std::size_t log_bytes = 0;
+    const auto take_record = [&parsed_lines, &log_bytes, allocation](::fixy::View<std::byte const> payload) noexcept {
+        log_bytes += payload.size() + ::fixy::fs::kFrameOverheadBytes;
+        if (log_bytes > MAX_LOG_BYTES) return ::foundation::os::Visit::stop;
+        parsed_lines.append(allocation, parse_log_line_(record_text_(payload)));
+        return ::foundation::os::Visit::proceed;
+    };
+    const ::fixy::Result<::fixy::fs::FileOffset, ::fixy::fs::DurableFault> read = with_file_ctx_(
+        file_ctx, [&](auto ctx) { return ::fixy::fs::read_frames_at(ctx, root_directory_.ref(), "log", take_record); });
+    if (read.is_err_and(is_missing_file_)) {
+        return ::fixy::Unit{};
+    }
+    const bool is_damaged = read.is_err_and(
+        [](::fixy::fs::DurableFault const& fault) noexcept { return fault.step == ::fixy::fs::DurableStep::corrupt; });
+    if (is_damaged) {
+        return ::fixy::err(OpenError::log_damaged);
+    }
+    const bool is_unframed = read.is_err_and(
+        [](::fixy::fs::DurableFault const& fault) noexcept { return fault.step == ::fixy::fs::DurableStep::format; });
+    if (is_unframed) {
+        return ::fixy::err(OpenError::log_not_framed);
+    }
+    if (read.is_err() || log_bytes > MAX_LOG_BYTES) {
         return ::fixy::err(OpenError::log_unreadable);
     }
-    const ::fixy::HeapText log_text = ::fixy::freeze(std::move(text));
     // Appends the commit of one line that parsed, or gives the reason that
     // the load skips the line.
     const auto replay_line = [this, allocation](LogLine const& line) noexcept -> ::fixy::Option<LogLineSkip> {
@@ -1409,24 +1337,14 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const
                        "{}: {}\n",
                        line_number, line.step, line.order, log_line_skip_text_(reason));
     };
-    for (::fixy::TextView rest = log_text.view(); rest.size() != 0;) {
-        const LineSplit split = split_line_(rest);
-        rest = split.rest;
+    for (::fixy::Option<LogLine> const& parsed : parsed_lines) {
         ++line_number;
-        // A last line with no newline is a torn record, also when it parses.
-        // Its append did not end, so advance_head reported no commit and HEAD
-        // did not move.  The next append cuts it.
-        if (!split.is_terminated) {
-            report_line(LogLineSkip::torn);
-            break;
-        }
-        parse_log_line_(split.line)
-            .match(
-                [&](LogLine line) noexcept {
-                    replay_line(line).match([&](LogLineSkip reason) noexcept { report_fields(line, reason); },
-                                            [] noexcept {});
-                },
-                [&] noexcept { report_line(LogLineSkip::malformed); });
+        parsed.match(
+            [&](LogLine const& line) noexcept {
+                replay_line(line).match([&](LogLineSkip reason) noexcept { report_fields(line, reason); },
+                                        [] noexcept {});
+            },
+            [&] noexcept { report_line(LogLineSkip::malformed); });
     }
     return ::fixy::Unit{};
 }

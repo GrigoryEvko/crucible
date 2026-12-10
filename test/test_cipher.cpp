@@ -1,3 +1,5 @@
+#include "cipher_log_text.h"
+
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/Serialize.h>
@@ -152,19 +154,14 @@ static void overwrite_batch_file(crucible::Cipher const& cipher, ::fixy::session
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::write_full(store_ctx(), file.ref(), bytes).is_ok());
 }
 
-// Appends line to the index of the events of session under the root of
-// cipher.
+// Appends text to the index of the events of session under the root of
+// cipher: each line as one frame, and a last part with no newline as a torn
+// frame (test/cipher_log_text.h).
 static void append_index_line(crucible::Cipher const& cipher, ::fixy::session::SessionTagId session,
                               ::fixy::TextView line) {
     ::foundation::os::PathText<64> index = session_events_path(session);
     index.append(::fixy::TextView{"index"}).expect("the index path fits its text");
-    using WriteAppend = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteAppend>;
-    const ::fixy::fs::DirectoryHandle root = root_directory_of(cipher);
-    const ::fixy::fs::FileOf<WriteAppend> file =
-        ::fixy::fs::mint_file_at<WriteAppend>(store_ctx(), root.ref(), index.c_text())
-            .expect("the test opens the index to append a line")
-            .consume();
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::write_full(store_ctx(), file.ref(), line).is_ok());
+    crucible::test::append_framed_text(store_ctx(), root_directory_of(cipher), index.c_text(), line);
 }
 
 // The region of a load that gives one.
@@ -229,24 +226,17 @@ static void write_object_file(::fixy::TextView root, crucible::ContentHash hash,
         .expect("the test opens its store");
 }
 
-// Writes text over the file name under the root of a store, as a writer of the
-// store can.
-static void write_store_file(::fixy::TextView root, ::fixy::CText name, ::fixy::TextView text) {
+// Writes text as the whole log of the store at root, as a writer of the store
+// can: each line as one frame, and a last part with no newline as a torn
+// frame (test/cipher_log_text.h).
+static void write_store_log(::fixy::TextView root, ::fixy::TextView text) {
     const ::fixy::TestRunnerCtx ctx = store_ctx();
     const ::fixy::fs::DirectoryHandle root_dir =
         ::fixy::fs::open_root_directory(
             ctx, ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
                      .expect("the root of a store is a sanitized path"))
             .expect("the root of the store opens");
-    using WriteTruncate = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteTruncate>;
-    const bool is_written = ::fixy::fs::mint_file_at<WriteTruncate>(ctx, root_dir.ref(), name)
-                                .match(
-                                    [&](::fixy::Linear<::fixy::fs::FileOf<WriteTruncate>> opened) {
-                                        const ::fixy::fs::FileOf<WriteTruncate> file = std::move(opened).consume();
-                                        return ::fixy::fs::write_full(ctx, file.ref(), text).is_ok();
-                                    },
-                                    [](::foundation::os::Errno) { return false; });
-    CRUCIBLE_TEST_ASSERT(kTest, is_written && "the test writes the file of the store");
+    crucible::test::write_framed_text(ctx, root_dir, "log", text);
 }
 
 // The path of the file beside the object of hash under the root of a store:
@@ -354,9 +344,8 @@ static void remove_object_file(crucible::Cipher const& cipher, crucible::Content
 // commit.  Complexity: linear in the size of the log.
 static std::uint64_t last_log_order(crucible::Cipher const& cipher) {
     const ::fixy::fs::DirectoryHandle root = root_directory_of(cipher);
-    ::fixy::GrowText log = ::fixy::mint_grow_text(1U << 20U);
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::read_whole_at(store_ctx(), g_test.alloc, root.ref(), "log", log).is_ok());
-    return log.with_view([](::fixy::TextView text) noexcept {
+    const ::fixy::HeapText log = crucible::test::read_framed_text(store_ctx(), root, "log", 1U << 20U);
+    return [](::fixy::TextView text) noexcept {
         ::fixy::TextView last{};
         ::fixy::TextView rest = text;
         while (rest.size() > 0) {
@@ -380,7 +369,7 @@ static std::uint64_t last_log_order(crucible::Cipher const& cipher) {
         ::fixy::Result<std::uint64_t, ::fixy::ParseError> order = ::fixy::parse<std::uint64_t>(field);
         CRUCIBLE_TEST_ASSERT(kTest, order.is_ok());
         return std::move(order).value_or(0);
-    });
+    }(log.view());
 }
 
 // True when a commit gives the error error.
@@ -489,8 +478,7 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
 // step_order.
 static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
     const crucible::Cipher made = open_cipher_under(root, ::fixy::TextView{"high_step"});
-    write_store_file(root_of(made), "log",
-                     ::fixy::TextView{"5,5900000000000001,1\n18446744073709551615,5900000000000002,2\n"});
+    write_store_log(root_of(made), ::fixy::TextView{"5,5900000000000001,1\n18446744073709551615,5900000000000002,2\n"});
     auto cipher = open_cipher_under(root, ::fixy::TextView{"high_step"});
     auto ov = cipher.mint_open_view(store_ctx());
     CRUCIBLE_TEST_ASSERT(
@@ -513,7 +501,7 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "a corrupt step of the log ends no later commit");
 
     const crucible::Cipher at_ceiling_made = open_cipher_under(root, ::fixy::TextView{"ceiling_step"});
-    write_store_file(root_of(at_ceiling_made), "log", ::fixy::TextView{"4611686018427387903,5900000000000004,1\n"});
+    write_store_log(root_of(at_ceiling_made), ::fixy::TextView{"4611686018427387903,5900000000000004,1\n"});
     auto at_ceiling = open_cipher_under(root, ::fixy::TextView{"ceiling_step"});
     auto at_ceiling_ov = at_ceiling.mint_open_view(store_ctx());
     CRUCIBLE_TEST_ASSERT(kTest, at_ceiling.last_committed_step().is_some_and([](::fixy::session::StepId step) {
@@ -527,16 +515,15 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
                 StepId{crucible::Cipher::MAX_COMMIT_STEP});
 }
 
-// A crash in the middle of an append leaves a torn last record with no
-// newline.  The next commit cuts the torn record and appends after the last
-// whole line, so a reopen finds the commit.  The old store wrote the commit
-// after the torn bytes, and the two joined into one line.  A torn record of
-// other characters made a line that does not parse, and the commit was lost.
-// A torn record of digits only made the commit at step 3 a line of the step
-// 13.
+// A crash in the middle of an append leaves a torn last frame.  The next
+// commit cuts the torn frame and appends after the last whole frame, so a
+// reopen finds the commit.  The store of the text log wrote the commit after
+// the torn bytes, and the two joined into one line.  A torn record of other
+// characters made a line that does not parse, and the commit was lost.  A
+// torn record of digits only made the commit at step 3 a line of the step 13.
 static void test_commit_after_a_torn_record(::fixy::TextView root) {
     const crucible::Cipher torn_made = open_cipher_under(root, ::fixy::TextView{"torn_log"});
-    write_store_file(root_of(torn_made), "log", ::fixy::TextView{"1,5b00000000000001,1\n0,01234"});
+    write_store_log(root_of(torn_made), ::fixy::TextView{"1,5b00000000000001,1\n0,01234"});
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_log"});
         auto ov = cipher.mint_open_view(store_ctx());
@@ -548,7 +535,7 @@ static void test_commit_after_a_torn_record(::fixy::TextView root) {
                                     && "the commit after a torn record loads at the reopen");
 
     const crucible::Cipher digit_made = open_cipher_under(root, ::fixy::TextView{"torn_digit"});
-    write_store_file(root_of(digit_made), "log", ::fixy::TextView{"1,5b00000000000003,1\n1"});
+    write_store_log(root_of(digit_made), ::fixy::TextView{"1,5b00000000000003,1\n1"});
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_digit"});
         auto ov = cipher.mint_open_view(store_ctx());
@@ -559,6 +546,130 @@ static void test_commit_after_a_torn_record(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, digit_reopened.hash_at_step(digit_ov, StepId{5})
                                         == crucible::ContentHash{0x5b00000000000004ULL}
                                     && "the commit after a torn digit keeps its step 3");
+}
+
+// The bytes of the log under the root dir of a store, at most 256 of them.
+[[nodiscard]] static ::fixy::FixedList<std::byte, 256> log_bytes_of(::fixy::fs::DirectoryHandle const& dir) {
+    using ReadFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
+    const ReadFile file = ::fixy::fs::mint_file_at<::fixy::fs::read_only>(store_ctx(), dir.ref(), "log")
+                              .expect("the test opens the log of the store")
+                              .consume();
+    const auto [count, buffer] = ::fixy::build_fixed_array<std::byte, 256>([&file](auto run) noexcept {
+        return ::fixy::fs::read_full(store_ctx(), file.ref(), std::move(run)).value_or(0);
+    });
+    ::fixy::FixedList<std::byte, 256> bytes{};
+    for (const std::byte byte : buffer.view().window(0, count).expect("the read fills its buffer")) {
+        static_cast<void>(bytes.append(byte).expect("the bytes fit their list"));
+    }
+    return bytes;
+}
+
+// A writer that ends in the middle of the append of a commit leaves a torn
+// last frame.  The child writes the first half of the frame of a commit of
+// another store to the log, and ends.  The reopen keeps the head of the commit
+// before it, and the next commit loads at a second reopen.
+static void test_commit_after_a_writer_that_ends(::fixy::TextView root) {
+    auto source = open_cipher_under(root, ::fixy::TextView{"frame_source"});
+    auto source_ov = source.mint_open_view(store_ctx());
+    commit_head(source, source_ov, crucible::ContentHash{0x5c00000000000009ULL}, StepId{9});
+    const ::fixy::FixedList<std::byte, 256> source_log = log_bytes_of(root_directory_of(source));
+    const std::size_t header_bytes = ::fixy::fs::kFramedLogHeaderBytes;
+    const std::size_t half = (source_log.size() - header_bytes) / 2;
+    {
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"ended_writer"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        commit_head(cipher, ov, crucible::ContentHash{0x5c00000000000001ULL}, StepId{1});
+        const ::fixy::fs::DirectoryHandle dir = root_directory_of(cipher);
+        ::fixy::check::expect_dies(
+            kTest,
+            [&dir, &source_log, header_bytes, half] noexcept {
+                using WriteAppend = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteAppend>;
+                const ::fixy::fs::FileOf<WriteAppend> file =
+                    ::fixy::fs::mint_file_at<WriteAppend>(store_ctx(), dir.ref(), "log")
+                        .expect("the writer opens the log")
+                        .consume();
+                static_cast<void>(
+                    ::fixy::fs::write_full(
+                        store_ctx(), file.ref(),
+                        source_log.view().window(header_bytes, half).expect("the log holds the half of its frame"))
+                        .is_ok());
+                ::fixy::fatal("the writer ends in the middle of a frame");
+            },
+            ::fixy::TextView{"the writer ends in the middle of a frame"});
+    }
+    {
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"ended_writer"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == crucible::ContentHash{0x5c00000000000001ULL}
+                                        && "the half frame of an ended writer is no commit");
+        commit_head(cipher, ov, crucible::ContentHash{0x5c00000000000002ULL}, StepId{2});
+    }
+    const crucible::Cipher reopened = open_cipher_under(root, ::fixy::TextView{"ended_writer"});
+    CRUCIBLE_TEST_ASSERT(kTest, reopened.head() == crucible::ContentHash{0x5c00000000000002ULL}
+                                    && "the commit after the half frame of an ended writer loads");
+}
+
+// Replaces the log under the root dir of a store with bytes.
+static void replace_log(::fixy::fs::DirectoryHandle const& dir, ::fixy::View<std::byte const> bytes) {
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(store_ctx(), dir.ref(), "log", bytes).is_ok());
+}
+
+// True when the open of the store at the directory name under root refuses
+// with reason.
+[[nodiscard]] static bool is_open_refused(::fixy::TextView root, ::fixy::TextView name,
+                                          crucible::Cipher::OpenError reason) {
+    ::foundation::os::PathText<crucible::Cipher::MAX_ROOT_PATH_BYTES> path{};
+    path.append(root).expect("the root of the test fits its path");
+    path.append('/').expect("the root of the test fits its path");
+    path.append(name).expect("the root of the test fits its path");
+    return crucible::Cipher::open(store_ctx(), g_test.alloc,
+                                  ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
+        .is_err_and([reason](crucible::Cipher::OpenError given) noexcept { return given == reason; });
+}
+
+// A log of the text form, which the store wrote before the framed form,
+// refuses the open with log_not_framed.  A log whose middle record fails its
+// checksum refuses the open with log_damaged.  The open changes no byte of
+// either log.
+static void test_log_of_another_form_refuses_the_open(::fixy::TextView root) {
+    const crucible::Cipher text_made = open_cipher_under(root, ::fixy::TextView{"text_log"});
+    const ::fixy::fs::DirectoryHandle text_dir = root_directory_of(text_made);
+    const ::fixy::TextView text_log{"1,5d00000000000001,1\n"};
+    ::fixy::FixedList<std::byte, 256> text_bytes{};
+    for (const char character : text_log) {
+        static_cast<void>(
+            text_bytes.append(::fixy::bit_cast<std::byte>(character)).expect("the text log fits its list"));
+    }
+    replace_log(text_dir, text_bytes.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_open_refused(root, ::fixy::TextView{"text_log"}, crucible::Cipher::OpenError::log_not_framed));
+    const ::fixy::FixedList<std::byte, 256> text_kept = log_bytes_of(text_dir);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(text_kept.view(), text_bytes.view()) && "the open keeps the text log");
+
+    const crucible::Cipher damaged_made = open_cipher_under(root, ::fixy::TextView{"damaged_log"});
+    const ::fixy::fs::DirectoryHandle damaged_dir = root_directory_of(damaged_made);
+    crucible::test::write_framed_text(store_ctx(), damaged_dir, "log",
+                                      ::fixy::TextView{"1,5d00000000000002,1\n2,5d00000000000003,2\n"
+                                                       "3,5d00000000000004,3\n"});
+    // The first frame starts after the header, and its first character
+    // follows its length word.
+    const std::size_t flipped = ::fixy::fs::kFramedLogHeaderBytes + 4;
+    ::fixy::FixedList<std::byte, 256> damaged_bytes{};
+    std::size_t position = 0;
+    const ::fixy::FixedList<std::byte, 256> whole_bytes = log_bytes_of(damaged_dir);
+    for (const std::byte byte : whole_bytes.view()) {
+        static_cast<void>(
+            damaged_bytes.append(position == flipped ? std::byte{'7'} : byte).expect("the log fits its list"));
+        ++position;
+    }
+    replace_log(damaged_dir, damaged_bytes.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_open_refused(root, ::fixy::TextView{"damaged_log"}, crucible::Cipher::OpenError::log_damaged));
+    const ::fixy::FixedList<std::byte, 256> damaged_kept = log_bytes_of(damaged_dir);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         ::fixy::equal(damaged_kept.view(), damaged_bytes.view()) && "the open keeps the damaged log");
 }
 
 // Another writer holds the temporary file <leaf>.tmp of an object.  A store of
@@ -651,10 +762,10 @@ static void test_two_writers_of_one_object(::fixy::TextView root) {
             && "the object of two writers loads");
 }
 
-// A torn last line of a session-event index, and a persist of a second batch
-// after it.  The persist cuts the torn line, so the load gives the events of
-// the two batches.  The old index joined the line of the second batch to the
-// torn line, and the load skipped the second batch.
+// A torn last frame of a session-event index, and a persist of a second batch
+// after it.  The persist cuts the torn frame, so the load gives the events of
+// the two batches.  The index of the text form joined the line of the second
+// batch to the torn line, and the load skipped the second batch.
 static void test_batch_after_a_torn_index_line(::fixy::TextView root) {
     auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_index"});
     auto ov = cipher.mint_open_view(store_ctx());
@@ -735,8 +846,8 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
     return ::fixy::freeze(std::move(text));
 }
 
-// A persist whose index append fails after a part of its line cuts the index
-// back to its whole lines.  The index holds its bytes of before the persist,
+// A persist whose index append fails after a part of its frame cuts the index
+// back to its whole frames.  The index holds its bytes of before the persist,
 // and a reopen loads the events of the batch before it.  The write fault of
 // the test lets the batch file pass whole, and it cuts the index line after
 // five bytes, as a full disk does.
@@ -845,14 +956,16 @@ static void require_in_read_room(Body body) {
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "the child of a refused read lives and passes");
 }
 
-// A log of the commits that the host cannot hold refuses the open with
-// log_unreadable: the open never takes a part of the log, and the process
-// goes on.  The log of the case has kRoomlessFileBytes bytes, and the open
-// runs in a child with a room of kReadRoomBytes.  The old open read the log
-// with no bound, and a host with no room for it ended the process.
-static void test_log_past_the_room_refuses_the_open(::fixy::TextView root) {
+// A log of the commits whose file the host cannot hold opens in a room of a
+// fixed size: the read holds one frame at a time.  The log of the case holds
+// one commit and a tail of zeros up to kRoomlessFileBytes, as a crash can
+// leave it, and the open runs in a child with a room of kReadRoomBytes.  The
+// open of the text form read the whole file, and it refused such a log.
+static void test_log_past_the_room_opens(::fixy::TextView root) {
     {
-        const crucible::Cipher made = open_cipher_under(root, ::fixy::TextView{"roomless_log"});
+        auto made = open_cipher_under(root, ::fixy::TextView{"roomless_log"});
+        auto made_ov = made.mint_open_view(store_ctx());
+        commit_head(made, made_ov, crucible::ContentHash{0x5e00000000000001ULL}, StepId{1});
         grow_store_file(made, ::fixy::CText{"log"});
     }
     ::foundation::os::PathText<crucible::Cipher::MAX_ROOT_PATH_BYTES> path{};
@@ -861,17 +974,18 @@ static void test_log_past_the_room_refuses_the_open(::fixy::TextView root) {
     require_in_read_room([&path] noexcept {
         const auto opened = crucible::Cipher::open(
             store_ctx(), g_test.alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()));
-        CRUCIBLE_TEST_ASSERT(kTest, opened.is_err_and([](crucible::Cipher::OpenError reason) noexcept {
-            return reason == crucible::Cipher::OpenError::log_unreadable;
+        CRUCIBLE_TEST_ASSERT(kTest, opened.is_ok_and([](crucible::Cipher const& cipher) noexcept {
+            return cipher.head() == crucible::ContentHash{0x5e00000000000001ULL};
         }));
     });
 }
 
-// An index of a session that the host cannot hold refuses the load with
-// IndexRead::refused and no event, so the load never gives the events of a
-// part of the index as the whole session.  The old load read the index with
-// no bound, and a host with no room for it ended the process.
-static void test_index_past_the_room_refuses_the_load(::fixy::TextView root) {
+// An index of a session whose file the host cannot hold loads in a room of a
+// fixed size: the read holds one frame at a time.  The index of the case
+// holds the line of one batch and a tail of zeros up to kRoomlessFileBytes.
+// The load of the text form read the whole file, and it refused such an
+// index.
+static void test_index_past_the_room_loads(::fixy::TextView root) {
     auto cipher = open_cipher_under(root, ::fixy::TextView{"roomless_index"});
     auto ov = cipher.mint_open_view(store_ctx());
     const auto batch = session_batch(10, 5);
@@ -882,8 +996,8 @@ static void test_index_past_the_room_refuses_the_load(::fixy::TextView root) {
     grow_store_file(cipher, index.c_text());
     require_in_read_room([&cipher, &ov, session] noexcept {
         const auto loaded = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded.index_read == crucible::Cipher::IndexRead::refused);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 0 && loaded.skipped_batches == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.index_read == crucible::Cipher::IndexRead::whole);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 5 && loaded.skipped_batches == 0);
     });
 }
 
@@ -1161,13 +1275,13 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, dir2.is_open());
         static_cast<void>(::fixy::fs::make_directory_at(store_ctx(), dir2.ref(), "objects").is_ok());
 
-        write_store_file(dir2.path().view(), "log",
-                         ::fixy::TextView{"10,deadbeef00000001,1000\n"  // valid
-                                          "0x14,deadbeef00000002,2000\n"  // bad: step_id with a hex prefix
-                                          "20,GHI,2000\n"  // bad: invalid hex
-                                          "30,deadbeef00000003\n"  // bad: missing field
-                                          // valid, and then a sound line with no newline, which is a torn record
-                                          "40,deadbeef00000004,4000\n50,deadbeef00000005,5000"});
+        write_store_log(dir2.path().view(),
+                        ::fixy::TextView{"10,deadbeef00000001,1000\n"  // valid
+                                         "0x14,deadbeef00000002,2000\n"  // bad: step_id with a hex prefix
+                                         "20,GHI,2000\n"  // bad: invalid hex
+                                         "30,deadbeef00000003\n"  // bad: missing field
+                                         // valid, and then a sound line in a torn frame
+                                         "40,deadbeef00000004,4000\n50,deadbeef00000005,5000"});
 
         auto cipher = open_cipher(dir2.path().view());
         auto ov = cipher.mint_open_view(store_ctx());
@@ -1175,10 +1289,9 @@ int main() {
                              cipher.hash_at_step(ov, StepId{10}) == crucible::ContentHash{0xdeadbeef00000001ULL});
         CRUCIBLE_TEST_ASSERT(kTest,
                              cipher.hash_at_step(ov, StepId{40}) == crucible::ContentHash{0xdeadbeef00000004ULL});
-        // A writer ends each record with a newline in the same write, so the
-        // last line is a record whose append did not end, and it is no commit.
+        // The last frame is torn: its append did not end, and it is no commit.
         CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{50}) == crucible::ContentHash{0xdeadbeef00000004ULL}
-                                        && "a last line with no newline is a torn record");
+                                        && "a torn last frame is no commit");
         // Step 30 falls where a skipped line claimed a commit.  It must
         // resolve back to step 10, which is what shows the bad line was
         // dropped rather than half-parsed.
@@ -1402,14 +1515,16 @@ int main() {
         test_commit_below_the_last_step(root_of(anchor));
         test_step_above_the_ceiling_is_corrupt(root_of(anchor));
         test_commit_after_a_torn_record(root_of(anchor));
+        test_commit_after_a_writer_that_ends(root_of(anchor));
+        test_log_of_another_form_refuses_the_open(root_of(anchor));
         test_store_leaves_the_file_of_another_writer(root_of(anchor));
         test_two_writers_of_one_object(root_of(anchor));
         test_batch_after_a_torn_index_line(root_of(anchor));
         test_failed_index_append_cuts_back(root_of(anchor));
         test_failed_index_sync_poisons_the_index(root_of(anchor));
         test_keep_rename_faults_of_a_new_object(root_of(anchor));
-        test_log_past_the_room_refuses_the_open(root_of(anchor));
-        test_index_past_the_room_refuses_the_load(root_of(anchor));
+        test_log_past_the_room_opens(root_of(anchor));
+        test_index_past_the_room_loads(root_of(anchor));
         test_object_past_the_room_refuses_the_load(root_of(anchor));
     }
 

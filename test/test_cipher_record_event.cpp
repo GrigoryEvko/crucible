@@ -6,6 +6,8 @@
 // side of that fence, and the stamps of the log.  The negative-compile
 // fixtures hold the rejecting side.
 
+#include "cipher_log_text.h"
+
 #include <crucible/Cipher.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -130,10 +132,8 @@ using LogOrders = ::fixy::FixedList<std::uint64_t, kLogLines>;
 // directory: the place of each commit, in the order of the commits.
 // Complexity: linear in the size of the log.
 [[nodiscard]] static LogOrders log_orders(::fixy::fs::TemporaryDirectory const& scratch, ::fixy::CText path) {
-    ::fixy::GrowText log = ::fixy::mint_grow_text(Cipher::MAX_OBJECT_BYTES);
-    static_cast<void>(
-        ::fixy::fs::read_whole_at(store_ctx(), store_ctx().cap().alloc, scratch.ref(), path, log).is_ok());
-    return log.with_view([](::fixy::TextView text) noexcept {
+    const ::fixy::HeapText log = crucible::test::read_framed_text(store_ctx(), scratch, path, Cipher::MAX_OBJECT_BYTES);
+    return [](::fixy::TextView text) noexcept {
         LogOrders orders{};
         ::fixy::TextView rest = text;
         while (rest.size() > 0) {
@@ -144,7 +144,7 @@ using LogOrders = ::fixy::FixedList<std::uint64_t, kLogLines>;
             rest = rest.window(next, rest.size() - next).expect("the rest of the log is inside the log");
         }
         return orders;
-    });
+    }(log.view());
 }
 
 // The directory of the root of cipher.
@@ -156,13 +156,10 @@ using LogOrders = ::fixy::FixedList<std::uint64_t, kLogLines>;
         .expect("the root of the test opens");
 }
 
-// The whole text of the log of cipher.
+// The text of the log of cipher: each record, followed by a newline
+// (test/cipher_log_text.h).
 [[nodiscard]] static ::fixy::HeapText log_text_of(Cipher const& cipher) {
-    ::fixy::GrowText text = ::fixy::mint_grow_text(Cipher::MAX_OBJECT_BYTES);
-    const ::fixy::fs::DirectoryHandle root = root_directory_of(cipher);
-    CRUCIBLE_TEST_ASSERT(
-        kTest, ::fixy::fs::read_whole_at(store_ctx(), store_ctx().cap().alloc, root.ref(), "log", text).is_ok());
-    return ::fixy::freeze(std::move(text));
+    return crucible::test::read_framed_text(store_ctx(), root_directory_of(cipher), "log", Cipher::MAX_OBJECT_BYTES);
 }
 
 // Writes text as the whole file name under the root of cipher, such as the
@@ -177,8 +174,11 @@ static void write_file_of(Cipher const& cipher, ::fixy::CText name, ::fixy::Text
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::write_full(store_ctx(), file.ref(), text).is_ok());
 }
 
-// Writes text as the whole log of cipher.
-static void write_log_of(Cipher const& cipher, ::fixy::TextView text) { write_file_of(cipher, "log", text); }
+// Writes text as the whole log of cipher: each line as one frame
+// (test/cipher_log_text.h).
+static void write_log_of(Cipher const& cipher, ::fixy::TextView text) {
+    crucible::test::write_framed_text(store_ctx(), root_directory_of(cipher), "log", text);
+}
 
 // The report of an open of the store at the path name under the scratch
 // directory.  The open runs in a child, so the test reads the standard error
@@ -640,8 +640,10 @@ static void test_t17_open_reports_each_skipped_line(::fixy::fs::TemporaryDirecto
 
     const ::fixy::process::ChildReport report = open_report_of(scratch, "t17");
     const ::fixy::TextView output = report.output();
-    CRUCIBLE_TEST_ASSERT(kTest, count_in(output, "[crucible] the Cipher store skips the line ") == 6);
-    constexpr ::fixy::FixedArray<::fixy::TextView, 6> kReports{
+    // The last line is a torn frame, which the read of the framed log stops
+    // before, so it is no line of the load and gets no report.
+    CRUCIBLE_TEST_ASSERT(kTest, count_in(output, "[crucible] the Cipher store skips the line ") == 5);
+    constexpr ::fixy::FixedArray<::fixy::TextView, 5> kReports{
         "the line 2 of its head log: the line is not a decimal step, a hexadecimal hash and a decimal order\n",
         "the line 3 of its head log, with the step 4611686018427387904 and the order 2: the step is above "
         "MAX_COMMIT_STEP\n",
@@ -651,9 +653,8 @@ static void test_t17_open_reports_each_skipped_line(::fixy::fs::TemporaryDirecto
         "that the load took\n",
         "the line 6 of its head log, with the step 2 and the order 1: the order is not above the order of the last "
         "line that the load took\n",
-        "the line 8 of its head log: the last line has no newline, so its append did not end\n",
     };
-    for (::fixy::Index<6> const i : kReports.indices()) {
+    for (::fixy::Index<5> const i : kReports.indices()) {
         CRUCIBLE_TEST_ASSERT(kTest, count_in(output, kReports.at(i)) == 1);
     }
 
@@ -925,18 +926,19 @@ static void test_failed_log_sync_poisons_the_log(::fixy::fs::TemporaryDirectory 
 // A commit whose write of the new HEAD fails after a part of its bytes keeps
 // the old HEAD whole, and the durable replace removes its temporary file.  The
 // log append comes first and passes, so the commit stands: the head moves, and
-// a reopen takes it from the log.  The write fault of the test lets the log
-// line pass whole and cuts the new HEAD after five bytes.
+// a reopen takes it from the log.  The write fault of the test lets the frame
+// of the log record pass whole and cuts the new HEAD after five bytes.
 
 static void test_failed_head_write_keeps_the_old_head(::fixy::fs::TemporaryDirectory const& scratch) {
-    constexpr ::fixy::TextView kSecondLine{"2,000000000000b002,2\n"};
+    constexpr ::fixy::TextView kSecondRecord{"2,000000000000b002,2"};
     {
         auto cipher = open_store(scratch, "head_fault");
         auto view = cipher.mint_open_view(store_ctx());
         record(cipher, store_ctx(), view, ContentHash{0xB001u}, StepId{1u});
         {
             const ::fixy::fs::WriteFaultScope fault = ::fixy::fs::WriteFaultScope::arm(
-                kTest, ::foundation::core::ByteCount{kSecondLine.size() + 5}, ::fixy::fs::WriteFailure::no_space);
+                kTest, ::foundation::core::ByteCount{kSecondRecord.size() + ::fixy::fs::kFrameOverheadBytes + 5},
+                ::fixy::fs::WriteFailure::no_space);
             CRUCIBLE_TEST_ASSERT(kTest,
                                  failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB002u}, StepId{2u}))
                                      == Cipher::CommitError::head_write);
