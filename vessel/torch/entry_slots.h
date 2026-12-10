@@ -467,29 +467,21 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
     }
 }
 
-// The tail that the operation gives to the Vigil before its dispatch
-// (OpRecordStack::give_live_tail): the data scalars past the inline slots of
-// an entry that overflows, or none.  An entry with no overflow keeps each of
-// its scalars inline, and a scalar of its tail is then also in its last slot.
-// O(1).
-[[nodiscard]] inline ::fixy::Option<crucible::ScalarTail> live_tail_of(ScalarArgs<true> const& scalars,
-                                                                       InputOverflow const& inputs) noexcept {
-    if (scalars.tail.empty() || !overflows_slots(scalars, inputs)) return ::fixy::none;
-    return ::fixy::Option<crucible::ScalarTail>::some(scalars.tail);
-}
-
 // Gives the tail of an operation whose entry overflows to the record stack of
 // the Vigil, just before the dispatch of the operation, and counts each data
-// scalar past the tail (OpRecordStack::note_folded_data_scalars).  The caller
-// gives no other op to the Vigil between this call and that dispatch, so the
-// dispatch takes the tail.  Each recording path calls it only for an entry
-// that overflows, so it is cold.  O(1).
+// scalar past the tail (OpRecordStack::note_folded_data_scalars).  The tail
+// is the data scalars past the inline slots of an entry that overflows.  An
+// entry with no overflow keeps each of its scalars inline, and a scalar of
+// its tail is then also in its last slot, so it gives no tail.  The give
+// copies the tail into the slot of the stack one time.  The caller gives no
+// other op to the Vigil between this call and that dispatch, so the dispatch
+// takes the tail.  Each recording path calls it only for an entry that
+// overflows, so it is cold.  O(1).
 [[gnu::cold]] CRUCIBLE_NOINLINE inline void give_scalar_tail(crucible::OpRecordStack& stack,
                                                              ScalarArgs<true> const& scalars,
                                                              InputOverflow const& inputs) noexcept {
     stack.note_folded_data_scalars(scalars.folded_data);
-    for (crucible::ScalarTail const& tail : live_tail_of(scalars, inputs))
-        stack.give_live_tail(tail);
+    if (!scalars.tail.empty() && overflows_slots(scalars, inputs)) stack.give_live_tail(scalars.tail);
 }
 
 // =====================================================================

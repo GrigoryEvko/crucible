@@ -537,13 +537,18 @@ public:
         return ::fixy::Option<TailReservation>::some(TailReservation{head});
     }
 
-    // Writes the tail into the reserved record, and publishes the head of the
-    // tails past it.  The release of the publish carries the record to the
+    // Writes the tail into the reserved record with the position of its op in
+    // the trace ring, and publishes the head of the tails past it.  The
+    // record is the one copy of the tail, so the caller keeps its own tail
+    // as it was.  The release of the publish carries the record to the
     // consumer.  O(1).
-    static void commit_tail(Producer& producer, TailReservation reserved, ScalarTail const& tail) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY {
+    static void commit_tail(Producer& producer, TailReservation reserved, ScalarTail const& tail,
+                            TracePosition position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
-        log.tails_.set(tail_slot_(reserved.head_), tail);
+        log.tails_.update(tail_slot_(reserved.head_), [&tail, position](ScalarTail& record) noexcept {
+            record = tail;
+            record.set_trace_position(position);
+        });
         log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), producer.state_.own_tail_head,
                                                         ::fixy::WideStep<1>::one());
     }

@@ -621,8 +621,9 @@ void test_overflow_keeps_the_first_data_slots() {
     write_scalar_slots(late_moved_entry, late_moved, InputOverflow{});
     CRUCIBLE_FATAL_INVARIANT(guard_word_of(late_entry) == guard_word_of(late_moved_entry)
                              && "a data value of the tail moves no word");
-    const crucible::ScalarTail moved_tail =
-        crucible::vessel::live_tail_of(late_moved, InputOverflow{}).expect("an entry that overflows gives its tail");
+    CRUCIBLE_FATAL_INVARIANT(crucible::vessel::overflows_slots(late_moved, InputOverflow{})
+                             && "an entry that overflows gives its tail");
+    crucible::ScalarTail const& moved_tail = late_moved.tail;
     CRUCIBLE_FATAL_INVARIANT(moved_tail.size() == 1 && moved_tail.slot(::fixy::index<0>()).position == 5
                              && moved_tail.value(::fixy::index<0>()) == 99);
     // The tag of a data scalar of the tail moves the word.

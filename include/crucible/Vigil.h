@@ -1030,13 +1030,13 @@ private:
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_tailed_(VigilFgCtx const& fg, const ValidatedOp& op,
                                                                    ScopeHash scope_hash, CallsiteHash callsite_hash,
                                                                    OpDepth depth) noexcept {
-        const ScalarTail tail = op_record_stack_.take_live_tail().expect("the caller saw the live tail");
+        const ScalarTail tail = op_record_stack_.take_live_tail();
         return record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
     }
 
     // The dispatch of an op with a tail (OpRecordStack::give_live_tail).  It
-    // takes the tail by move, so the next op finds the slot empty, and it
-    // follows the paths of dispatch_op with the tail:
+    // takes the tail, so the next op finds the slot empty.  It follows the
+    // paths of dispatch_op with the tail:
     //   - the compiled mode replays the op and binds each scalar of the tail
     //     (bind_matched_op_)
     //   - a divergence switches to a region that matches with the tail, or
@@ -1047,7 +1047,7 @@ private:
                                                                                ScopeHash scope_hash,
                                                                                CallsiteHash callsite_hash,
                                                                                OpDepth depth) {
-        const ScalarTail tail = op_record_stack_.take_live_tail().expect("the caller saw the live tail");
+        const ScalarTail tail = op_record_stack_.take_live_tail();
         const SchemaHash schema_hash = op.entry().schema_hash;
         const ShapeHash shape_hash = op.entry().shape_hash;
         ::fixy::Option<ReplayStep> replayed =

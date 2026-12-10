@@ -201,19 +201,29 @@ public:
     // the adapter gives to the Vigil next (crucible/ScalarTail.h).  The
     // adapter puts the tail of an op whose entry overflows just before the
     // dispatch of the op, after each op of its nest reached the Vigil, so the
-    // tail belongs to that op.  The dispatch takes the tail by move, so a
-    // second read sees none.  A tail that finds the slot full ends the
+    // tail belongs to that op.  A tail that finds the slot full ends the
     // process in each build: the op before it left its tail, and the pairing
     // of each later tail with its op would slip.  O(1).
     // A tail holds at least one scalar, so the Vigil reads an empty tail as
     // no tail.
     void give_live_tail(ScalarTail const& tail) noexcept {
         CRUCIBLE_PRE(!tail.empty());
-        CRUCIBLE_FATAL_INVARIANT(live_tail_.is_none());
-        live_tail_ = ::fixy::Option<ScalarTail>::some(tail);
+        CRUCIBLE_FATAL_INVARIANT(!is_tail_live_);
+        live_tail_ = tail;
+        is_tail_live_ = true;
     }
-    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return live_tail_.is_some(); }
-    [[nodiscard]] ::fixy::Option<ScalarTail> take_live_tail() noexcept { return live_tail_.take(); }
+    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return is_tail_live_; }
+
+    // Takes the live tail: one copy out of the slot, and the slot is empty
+    // after the take, so a second take ends the process in each build.  The
+    // dispatch keeps its own copy, because the paths of the dispatch reach
+    // this stack, and a reference into the slot could see a later give.
+    // O(1).
+    [[nodiscard]] ScalarTail take_live_tail() noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_tail_live_);
+        is_tail_live_ = false;
+        return live_tail_;
+    }
 
     // Counts the data scalars past the tail of an op, whose values fold into
     // the digest of the op (ScalarArgs<true> of vessel/torch/entry_slots.h).
@@ -285,10 +295,11 @@ private:
     // The slots and their top.  A frame door takes its slots through a window
     // door of the window stack, which opens only when its slots fit.
     OpRecordSlots slots_{};
-    // The live tail (give_live_tail).  Its tag ends the Option, so the test
-    // of each dispatch (has_live_tail) reads the line of the fields that
-    // follow, which note_given writes.
-    ::fixy::Option<ScalarTail> live_tail_{};
+    // The live tail (give_live_tail) and its flag.  The flag follows the
+    // tail, so the test of each dispatch (has_live_tail) reads the line of
+    // the fields that follow, which note_given writes.
+    ScalarTail live_tail_{};
+    bool is_tail_live_ = false;
     OpDepth depth_{};
     // The depth of the last op that note_given saw.
     OpDepth last_given_depth_{};
@@ -748,20 +759,21 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
 // full trace ring drops the op before any write.  The record of the tail ring
 // is reserved next, and a full tail ring drops the op before any write too,
 // so the slot of the trace ring stays free.  Then the records go into the log
-// (a full log gives the op no index, as try_record does), the tail takes the
-// position of the reserved slot and goes into its record, and the entry
-// commits.  The tail is published before the entry, so a stage that sees
+// (a full log gives the op no index, as try_record does), the tail goes into
+// its record with the position of the reserved slot, and the entry commits.
+// The record is the one copy of the tail on this path.  The tail is published before the entry, so a stage that sees
 // the entry sees its tail.  Cold: only an op whose entry overflows takes it.
 [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE inline bool
 try_record_tailed(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
-                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail tail) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail const& tail) noexcept
+    CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
             return MetaLog::try_reserve_tail(log).match(
                 [&](MetaLog::TailReservation tail_reserved) noexcept {
                     const MetaIndex meta_start = MetaLog::try_append(log, op.records());
-                    tail.set_trace_position(TracePosition{TraceRing::reserved_position_(reserved)});
-                    MetaLog::commit_tail(log, std::move(tail_reserved), tail);
+                    MetaLog::commit_tail(log, std::move(tail_reserved), tail,
+                                         TracePosition{TraceRing::reserved_position_(reserved)});
                     TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
                                        depth);
                     return true;

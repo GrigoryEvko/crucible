@@ -427,7 +427,7 @@ public:
         return local_.with_producer([&tail](MetaLog::Producer& end) noexcept {
             return MetaLog::try_reserve_tail(end).match(
                 [&end, &tail](MetaLog::TailReservation reserved) noexcept {
-                    MetaLog::commit_tail(end, std::move(reserved), tail);
+                    MetaLog::commit_tail(end, std::move(reserved), tail, tail.trace_position());
                     return true;
                 },
                 [] noexcept { return false; });
@@ -553,7 +553,7 @@ public:
         return log_.log_.producer_side().with_end(RigProducerProof{}, [&tail](MetaLog::Producer& log) noexcept {
             return MetaLog::try_reserve_tail(log).match(
                 [&log, &tail](MetaLog::TailReservation reserved) noexcept {
-                    MetaLog::commit_tail(log, std::move(reserved), tail);
+                    MetaLog::commit_tail(log, std::move(reserved), tail, tail.trace_position());
                     return true;
                 },
                 [] noexcept { return false; });

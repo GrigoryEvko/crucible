@@ -556,7 +556,7 @@ public:
     friend bool try_record(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
                            CallsiteHash callsite_hash, OpDepth depth) noexcept;
     friend bool try_record_tailed(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
-                                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail tail) noexcept;
+                                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail const& tail) noexcept;
 
     // The append of a pure caller.  The gate reads the row of the context of
     // the caller and its source.  A context that allocates, blocks, performs

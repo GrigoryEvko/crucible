@@ -180,7 +180,7 @@ void test_a_data_scalar_past_the_tail_is_counted() {
     const VigilFgCtx fg = vigil.mint_producer_context();
     crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), args, InputOverflow{});
     CRUCIBLE_FATAL_INVARIANT(vigil.scalar_tail_overflows(fg) == 2);
-    const ScalarTail taken = vigil.op_record_stack(fg).take_live_tail().expect("the tail waits for its op");
+    const ScalarTail taken = vigil.op_record_stack(fg).take_live_tail();
     CRUCIBLE_FATAL_INVARIANT(taken.size() == kScalarTailCapacity);
     ::fixy::check::pass(kTest, "  test_a_data_scalar_past_the_tail:  PASSED\n");
 }
@@ -225,7 +225,7 @@ void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test) {
             give_tail(vigil, fused_of(0));
             give_tail(vigil, fused_of(1));
         },
-        ::fixy::TextView{"foundation: fatal invariant failed: live_tail_.is_none()"});
+        ::fixy::TextView{"foundation: fatal invariant failed: !is_tail_live_"});
     ::fixy::check::pass(test, "  test_a_second_live_tail_is_refused: PASSED\n");
 }
 
