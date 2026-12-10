@@ -1,5 +1,6 @@
 // The child door of the base (foundation/os/ChildProcess.h).  pipe2, dup3,
-// read, write, openat, close, close_range, execve, getrlimit and setrlimit go
+// read, write, openat, close, close_range, execve, getrlimit, setrlimit and
+// prctl go
 // through the raw primitive of foundation/os/Syscall.h, and fork, waitpid and
 // _exit go through the floor of src/foundation/os/Intercepted.cpp.  So this
 // file includes no system header.  The start of a program issues each of its
@@ -22,6 +23,7 @@
 #include <foundation/os/File.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
+#include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 
@@ -49,16 +51,6 @@ namespace {
 
 // The descriptor of the standard error of a process.
 constexpr std::int32_t kStandardError = 2;
-
-// The option of prctl that sets the dumpable flag of the process
-// (PR_SET_DUMPABLE), the value of the flag that refuses each core dump, and
-// the value of the default flag.  <linux/prctl.h> gives them, and no door
-// owns that header.  The test of the child door reads the flag in a child,
-// and a traced child reads its memory only when it is dumpable, so a wrong
-// value fails the test.
-constexpr int kSetDumpable = 4;
-constexpr int kNotDumpable = 0;
-constexpr int kDumpable = 1;
 
 // The two ends of a pipe, as pipe2 writes them: the read end, then the write
 // end.
@@ -350,7 +342,7 @@ core::Result<ChildStart, Errno> start_child_() noexcept {
         close_descriptor(ends.read_end);
         close_descriptor(ends.write_end);
         // Core dump of foundation/os/ChildProcess.h.
-        long const undumped = raw_syscall(ChildProcessKey::make_<Syscall::prctl>(), kSetDumpable, kNotDumpable);
+        long const undumped = raw_syscall(ChildProcessKey::make_<Syscall::prctl>(), kPrctlSetDumpable, kNotDumpable);
         if (moved < 0 || undumped < 0) {
             exit_process(kChildSetupFailed);
         }
@@ -361,7 +353,7 @@ core::Result<ChildStart, Errno> start_child_() noexcept {
 }
 
 void make_child_dumpable_() noexcept {
-    if (raw_syscall(ChildProcessKey::make_<Syscall::prctl>(), kSetDumpable, kDumpable) < 0) {
+    if (raw_syscall(ChildProcessKey::make_<Syscall::prctl>(), kPrctlSetDumpable, kDumpable) < 0) {
         exit_process(kChildSetupFailed);
     }
 }

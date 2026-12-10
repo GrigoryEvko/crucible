@@ -1,0 +1,33 @@
+#pragma once
+
+// The argument words of the prctl calls of the doors: the dumpable flag of
+// the child door (foundation/os/ChildProcess.h), and the setting of the
+// transparent huge pages of the page door (fixy/os/Pages.h).
+//
+// The options are the values of <linux/prctl.h> on x86_64 and aarch64.  The
+// door file src/foundation/os/Syscall.cpp compares each one with that header,
+// so the two doors include no header of the kernel.
+//
+// This header is in the floor layer F0_os of utils/rule-table.txt.
+
+namespace foundation::os {
+
+// The option of prctl that sets the dumpable flag of the process
+// (PR_SET_DUMPABLE).
+inline constexpr int kPrctlSetDumpable = 4;
+
+// The values of the dumpable flag: no core dump and no read of the memory by
+// a tracer, and the default flag.  The kernel names them SUID_DUMP_DISABLE and
+// SUID_DUMP_USER, and <linux/prctl.h> gives no name for them, so the door
+// file has no word to compare.  prctl(2) states the two values.  The test of
+// the child door reads the flag in a child, and a traced child reads its
+// memory only when it is dumpable, so a wrong value fails the test.
+inline constexpr int kNotDumpable = 0;
+inline constexpr int kDumpable = 1;
+
+// The options of prctl that set and read the refusal of transparent huge
+// pages for the process (PR_SET_THP_DISABLE and PR_GET_THP_DISABLE).
+inline constexpr int kPrctlSetThpDisable = 41;
+inline constexpr int kPrctlGetThpDisable = 42;
+
+}  // namespace foundation::os

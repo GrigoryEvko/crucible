@@ -1,8 +1,9 @@
 // The page door of fixy (fixy/os/Pages.h): the lock, the unlock, the fault in
 // and the huge page advice of a range, and the THP setting of the process.  It
-// issues the raw primitive of foundation/os/Syscall.h, and
-// foundation/os/MapWords.h gives the words of the memory calls, so this file
-// includes no system header.
+// issues the raw primitive of foundation/os/Syscall.h.
+// foundation/os/MapWords.h gives the words of the memory calls, and
+// foundation/os/PrctlWords.h the options of prctl for the THP setting, so
+// this file includes no system header.
 
 #include <fixy/os/Pages.h>
 
@@ -10,6 +11,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PrctlWords.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -24,13 +26,6 @@ namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 
 using UnitResult = core::Result<core::Unit, os::Errno>;
-
-// The options of prctl for the THP setting, PR_SET_THP_DISABLE and
-// PR_GET_THP_DISABLE.  <linux/prctl.h> gives them, and no door owns that
-// header.  The test of the page door sets the setting and reads it back, so
-// a wrong value fails it.
-constexpr int kSetThpDisable = 41;
-constexpr int kGetThpDisable = 42;
 
 // The bit of the THP word that refuses huge pages.  The bits above it are
 // the flags of the refusal, which PR_SET_THP_DISABLE takes as its third
@@ -108,12 +103,12 @@ core::Result<bool, os::Errno> mincore_sys(::fixy::GrantKey<sc::SyscallId::mincor
 // third, and an older kernel refuses a third argument that is not zero.  A
 // setting of zero clears the refusal with no flags.
 core::Result<ThpSetting, os::Errno> prctl_sys(::fixy::GrantKey<sc::SyscallId::prctl> key, ThpSetting next) noexcept {
-    CRUCIBLE_TRY(prior, os::result_of(os::raw_syscall(::fixy::granted_call(key), kGetThpDisable, 0, 0, 0, 0)));
+    CRUCIBLE_TRY(prior, os::result_of(os::raw_syscall(::fixy::granted_call(key), os::kPrctlGetThpDisable, 0, 0, 0, 0)));
     auto const prior_word = static_cast<std::uint32_t>(prior);
     std::uint32_t const word = std::to_underlying(next);
     std::uint32_t const refuse = word != 0 ? kRefuseBit : 0;
     std::uint32_t const flags = word & ~kRefuseBit;
-    return os::unit_of(os::raw_syscall(::fixy::granted_call(key), kSetThpDisable, refuse, flags, 0, 0))
+    return os::unit_of(os::raw_syscall(::fixy::granted_call(key), os::kPrctlSetThpDisable, refuse, flags, 0, 0))
         .map([prior_word](core::Unit) noexcept { return static_cast<ThpSetting>(prior_word); });
 }
 

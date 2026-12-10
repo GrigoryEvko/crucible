@@ -4,15 +4,17 @@
 //
 // This file is the one place of the base with the system call instruction,
 // and the one includer of <asm/unistd.h>, <asm-generic/errno-base.h>,
-// <linux/fcntl.h>, <linux/futex.h>, <linux/memfd.h>, <linux/mempolicy.h>,
-// <linux/mman.h>, <linux/resource.h>, <linux/sched.h>, <linux/sched/types.h>,
+// <asm/statfs.h>, <linux/fcntl.h>, <linux/futex.h>, <linux/magic.h>,
+// <linux/memfd.h>, <linux/mempolicy.h>, <linux/mman.h>, <linux/prctl.h>,
+// <linux/resource.h>, <linux/sched.h>, <linux/sched/types.h>,
 // <linux/time_types.h> and <linux/utsname.h>.  It includes no header of the
 // C library, because some declarations of the two kinds of header conflict.
 // In a build with ThreadSanitizer, the primitive gives a read or a write that
-// can block, a map and an unmap to src/foundation/os/Intercepted.cpp, which is
-// the one door of the floor that calls the C library.  It issues a futex
-// call, a clock_nanosleep, a close, an openat and an openat2 raw, between the
-// hooks of that file.
+// can block to src/foundation/os/Intercepted.cpp, which is the one door of
+// the floor that calls the C library.  It issues a futex call, a
+// clock_nanosleep, a close, an openat and an openat2 raw, between the hooks
+// of that file.  In a build with ThreadSanitizer or AddressSanitizer, it gives
+// a map and an unmap to that file too.
 
 #include <foundation/NoObject.h>
 #include <foundation/os/FutexWords.h>
@@ -21,6 +23,7 @@
 #include <foundation/os/MemoryPolicyWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PipeSignal.h>
+#include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/reflect/EnumName.h>
@@ -34,6 +37,7 @@
 #include <linux/memfd.h>
 #include <linux/mempolicy.h>
 #include <linux/mman.h>
+#include <linux/prctl.h>
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/types.h>
@@ -164,6 +168,14 @@ static_assert(kMemoryPolicyStrict == MPOL_MF_STRICT,
 static_assert(kMemoryPolicyMove == MPOL_MF_MOVE, "kMemoryPolicyMove is not MPOL_MF_MOVE of <linux/mempolicy.h>");
 static_assert(kMemoryPolicyOfAddress == MPOL_F_ADDR,
               "kMemoryPolicyOfAddress is not MPOL_F_ADDR of <linux/mempolicy.h>");
+
+// The options of foundation/os/PrctlWords.h are the options of the kernel
+// header.
+static_assert(kPrctlSetDumpable == PR_SET_DUMPABLE, "kPrctlSetDumpable is not PR_SET_DUMPABLE of <linux/prctl.h>");
+static_assert(kPrctlSetThpDisable == PR_SET_THP_DISABLE,
+              "kPrctlSetThpDisable is not PR_SET_THP_DISABLE of <linux/prctl.h>");
+static_assert(kPrctlGetThpDisable == PR_GET_THP_DISABLE,
+              "kPrctlGetThpDisable is not PR_GET_THP_DISABLE of <linux/prctl.h>");
 
 // The argument words of foundation/os/FutexWords.h are the words of the
 // kernel headers.
