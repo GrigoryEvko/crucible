@@ -98,7 +98,14 @@ using NarrowCtx = ::fixy::BgDrainCtx;
 inline void f_plain_with_ctx(fake_consumer<int>&&, fake_producer<int>&&, NarrowCtx const&) noexcept {}
 static_assert(PipelineStage<&f_plain_with_ctx>);
 static_assert(StageArity<&f_plain_with_ctx>::ctx_count == 1 && StageArity<&f_plain_with_ctx>::handle_count == 2);
-static_assert(StageBodyTakesCtx<&f_plain_with_ctx, NarrowCtx> && !StageBodyTakesCtx<&f_plain_with_ctx, WideCtx>);
+// A body that names a context of no stage thread runs in no context: the
+// thread of a stage mints the context of its stage brand, and the context of
+// the mint stays on its own thread.
+static_assert(!StageBodyTakesCtx<&f_plain_with_ctx, NarrowCtx> && !StageBodyTakesCtx<&f_plain_with_ctx, WideCtx>);
+struct PlainStage final {};
+inline void f_plain_with_stage_ctx(fake_consumer<int>&&, fake_producer<int>&&,
+                                   stage_context_t<WideCtx, PlainStage> const&) noexcept {}
+static_assert(StageBodyTakesCtx<&f_plain_with_stage_ctx, WideCtx>);
 static_assert(StageBodyTakesCtx<&f_one_to_one, NarrowCtx> && StageBodyTakesCtx<&f_one_to_one, WideCtx>,
               "a body that names no context runs in each context");
 

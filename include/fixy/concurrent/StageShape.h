@@ -19,10 +19,6 @@
 //   Two pipelines can name one tag: the brand proves a thread of a stage of
 //   that tag, not one thread.
 //
-//   Until each context names a thread, a body can also name the context of
-//   the stage itself, when that context names no thread (its brand is
-//   unnamed_thread).  Its thread then gets the context of the run.
-//
 //   A body that takes a handle of the context form
 //   (fixy/concurrent/HandleTraits.h), such as a parked handle, names the
 //   context, because each door of such a handle takes it.
@@ -200,19 +196,10 @@ template <auto FnPtr, class Ctx>
 concept StageBodyTakesStageCtx =
     StageArity<FnPtr>::ctx_count == 1 && detail::is_stage_context_of<typename detail::stage_ctx_of<FnPtr>::type, Ctx>();
 
-// A body that names the context of its stage itself, a context that names no
-// thread.  Each context names a thread at the end of the move to the brands,
-// and this form goes then.
-template <auto FnPtr, class Ctx>
-concept StageBodyTakesUnbrandedCtx =
-    StageArity<FnPtr>::ctx_count == 1 && std::is_same_v<typename detail::stage_ctx_of<FnPtr>::type, Ctx>
-    && ::foundation::effects::CtxOfThread<Ctx, ::foundation::effects::unnamed_thread>;
-
 // A body that names its context names a context of the thread of its stage,
 // so the stage gives the body the context of its own thread and no other.
 template <auto FnPtr, class Ctx>
-concept StageBodyTakesCtx =
-    StageArity<FnPtr>::ctx_count == 0 || StageBodyTakesStageCtx<FnPtr, Ctx> || StageBodyTakesUnbrandedCtx<FnPtr, Ctx>;
+concept StageBodyTakesCtx = StageArity<FnPtr>::ctx_count == 0 || StageBodyTakesStageCtx<FnPtr, Ctx>;
 
 // The brand of the thread of a stage whose body names a context of the thread
 // of its stage, and void for each other body.

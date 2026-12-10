@@ -179,7 +179,7 @@ void test_a_body_takes_the_context_of_its_thread() {
     auto with_context = [&is_context_body_off_main](auto const& thread_ctx) noexcept {
         using BodyCtx = std::remove_cvref_t<decltype(thread_ctx)>;
         static_assert(std::is_same_v<eff::row_type_of_t<BodyCtx>, WorkerCtx::row_type>);
-        static_assert(!eff::CtxOfThread<BodyCtx, eff::unnamed_thread> && body_index_of<BodyCtx>() == 0);
+        static_assert(!eff::CtxOfThread<BodyCtx, eff::calling_thread> && body_index_of<BodyCtx>() == 0);
         static_assert(!::foundation::transfer::Sendable<BodyCtx> && !::foundation::transfer::Shareable<BodyCtx>);
         is_context_body_off_main.store_release(!is_main_thread);
     };

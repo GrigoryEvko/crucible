@@ -3910,7 +3910,7 @@ fixy_neg_compile_test(neg_sess_release_under_another_thread
   "no matching function for call to .fixy::session::HandleFactory::release\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, neg_sess_release_under_another_thread_types::Elsewhere>"
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = neg_sess_release_under_another_thread_types::Elsewhere. _Up = neg_sess_release_under_another_thread_types::Here\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_sess_pin_under_calling_thread
-  "no matching function for call to .fixy::session::HandleFactory::pin\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::calling_thread>"
+  "no matching function for call to .fixy::session::HandleFactory::pin\\(const foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<"
   "the expression .!\\(same_as<Brand, foundation::effects::calling_thread>\\) \\[with Brand = foundation::effects::calling_thread\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_sess_pin_body_captures_the_handle
   "use of deleted function"
@@ -5801,7 +5801,7 @@ fixy_neg_compile_test(neg_stage_handle_not_sendable
   "required for the satisfaction of .StageCrossesThreads<FnPtr, Ctx>. \\[with FnPtr = &pass_through\\(<unnamed>::ReferringConsumer<int>&&")
 fixy_neg_compile_test(neg_stage_handle_with_thread_affinity
   "no matching function for call to .mint_stage<\\{anonymous\\}::pass_through>"
-  "required for the satisfaction of .StageCrossesThreads<FnPtr, Ctx>. \\[with FnPtr = &pass_through\\(<unnamed>::ForegroundConsumer<int>&&")
+  "required for the satisfaction of .StageHandlesReachNoEffect<FnPtr>. \\[with FnPtr = &pass_through\\(<unnamed>::ForegroundConsumer<int>&&")
 # The end of the stream: the close and the open of the SPSC and the MPSC
 # channel, many threaded rounds, and pipelines with no sentinel.
 fixy_test(test_channel_close)
@@ -5840,7 +5840,7 @@ fixy_neg_compile_test(neg_stage_body_names_another_ctx
   "no matching function for call to .mint_stage<neg_stage_body_names_another_ctx_types::body>"
   "required for the satisfaction of .StageBodyTakesCtx<FnPtr, Ctx>.")
 fixy_neg_compile_test(neg_stage_parks_with_no_block
-  "no matching function for call to .fixy::concurrent::ParkedConsumerHandle<.*receive_waiting<fixy::concurrent::SpinThenPark<0> >\\(const foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >&\\)"
+  "no matching function for call to .fixy::concurrent::ParkedConsumerHandle<.*receive_waiting<fixy::concurrent::SpinThenPark<0> >\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<neg_stage_parks_with_no_block_types::DrainStage> >, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >&\\)"
   "required from .void neg_stage_parks_with_no_block_types::drain\\(Input&&, Sink&&, const Ctx&\\)")
 # A handle that reaches a context or a bare tag is no handle of a stage, so a
 # body takes no effect that the context of its stage does not own.
@@ -7486,6 +7486,14 @@ fixy_neg_compile_test(neg_os_thread_named_start_as_array
 fixy_neg_compile_test(neg_thread_ctx_unwrapped_to_a_thread
   "invalid .static_cast. from type .const foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::main_thread>. to type .const foundation::effects::Bg&."
   "neg_thread_ctx_unwrapped_to_a_thread.cpp:21:[0-9]+: error")
+# A context of calling_thread stays on the thread that holds it, and no route
+# goes from it back to a named brand.
+fixy_neg_compile_test(neg_calling_thread_ctx_crosses_to_a_thread
+  "run_joined: the body captures .erased. \\(field __erased, type const foundation::effects::ExecCtx<foundation::effects::Bg,"
+  "A context names the thread of its owner.  Take the context that the door gives to the body as its parameter, and capture no context")
+fixy_neg_compile_test(neg_calling_thread_ctx_to_a_named_brand
+  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>"
+  "neg_calling_thread_ctx_to_a_named_brand.cpp:20:[0-9]+: error")
 fixy_neg_compile_test(neg_os_thread_name_bg_ctx
   "no matching function for call to .mint_thread_name<\"crux-bg\">\\(const \\{anonymous\\}::BgDrainCtx&\\)."
   "required for the satisfaction of .CtxIsInitPhase<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")

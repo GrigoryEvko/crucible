@@ -26,7 +26,9 @@ struct Wire {
     int last_sent = 0;
 };
 using Proto = s::Loop<s::Send<int, s::Continue>>;
-using CallingCtx = eff::child_context_t<::fixy::BgLoadCtx, eff::calling_thread>;
+// A bare context is the context of calling_thread.
+using CallingCtx = ::fixy::BgLoadCtx;
+static_assert(eff::CtxOfThread<CallingCtx, eff::calling_thread>);
 using Tracked = decltype(s::mint_session<Proto>(std::declval<::fixy::BgLoadCtx const&>(), Wire{}));
 using Back = decltype(s::HandleFactory::pin(std::declval<CallingCtx const&>(), std::declval<Tracked>(),
                                             [](auto pinned) noexcept { return pinned; }));

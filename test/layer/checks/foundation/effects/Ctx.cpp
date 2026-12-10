@@ -434,10 +434,11 @@ static_assert(IsThreadSource<ctx_cap::OnThread<Bg, main_thread>> && !IsThreadSou
 static_assert(std::is_same_v<cap_permitted_row_t<ctx_cap::OnThread<Bg, ChildBrand>>, cap_permitted_row_t<Bg>>);
 static_assert(sizeof(MainBg) == 1 && sizeof(HeldMain) == 1);
 
-// The brand of each context: a bare source names no thread, and a held context
-// keeps the brand of its thread source.
-static_assert(std::is_same_v<brand_of_t<BgBlockWitness>, unnamed_thread>);
-static_assert(std::is_same_v<brand_of_t<HeldLow>, unnamed_thread>);
+// The brand of each context: a bare source is the source of calling_thread,
+// and a held context keeps the brand of its source.
+static_assert(std::is_same_v<brand_of_t<BgBlockWitness>, calling_thread>);
+static_assert(std::is_same_v<brand_of_t<HeldLow>, calling_thread>);
+static_assert(std::is_same_v<brand_of_t<FgWitness>, calling_thread>);
 static_assert(std::is_same_v<brand_of_t<MainBg>, main_thread>);
 static_assert(std::is_same_v<brand_of_t<MainChild>, ChildBrand>);
 static_assert(std::is_same_v<brand_of_t<HeldMain>, main_thread>);
@@ -452,6 +453,25 @@ template <class Brand>
 concept TestDoorMints = requires(BgBlockWitness const& ctx) { testing::on_thread<Brand>(ctx); };
 static_assert(TestDoorMints<ChildBrand> && !TestDoorMints<calling_thread> && !TestDoorMints<main_thread>);
 
+// The bare sources are the sources of calling_thread: none goes to another
+// thread, and no thread source names calling_thread.
+static_assert(!::foundation::transfer::Sendable<Bg> && !::foundation::transfer::Shareable<Bg>
+              && !::foundation::transfer::Sendable<Init> && !::foundation::transfer::Sendable<Test>
+              && !::foundation::transfer::Sendable<ctx_cap::Fg>);
+static_assert(!::foundation::transfer::Sendable<BgBlockWitness> && !::foundation::transfer::Sendable<FgWitness>);
+
+// The erase of the brand: a context of a named thread gives the context of
+// calling_thread over its source, with its row or a narrower one.  No context
+// converts to a named brand or to another source.  The fixture
+// neg_held_thread_ctx_erases_nothing shows that a held context erases
+// nothing.
+static_assert(std::is_same_v<decltype(erase_thread(std::declval<MainBg const&>())), BgBlockWitness>
+              && std::is_same_v<decltype(erase_thread<BgWitness::row_type>(std::declval<MainBg const&>())), BgWitness>);
+static_assert(!std::is_constructible_v<BgBlockWitness, MainBg const&>
+              && !std::is_convertible_v<MainBg const&, BgBlockWitness>
+              && !std::is_constructible_v<MainBg, BgBlockWitness const&>
+              && !std::is_constructible_v<child_context_t<BgWitness, ChildBrand>, BgWitness const&>);
+
 // A held context of a thread holds a deeper gate, and it starts a child
 // thread, which holds no gate.
 static_assert(CtxMayHoldLevel<MainBg, kLowLevel> && CtxHoldsBelow<HeldMain, kHighLevel>
@@ -463,8 +483,9 @@ static_assert(std::is_same_v<child_context_t<HeldMain, ChildBrand>, MainChild>);
 
 // The context of one thread goes to no other thread, by value or by a
 // reference to const.  A copy on its own thread is legal, but no bit copy
-// builds one.  The thread source is no rostered source and converts to none,
-// so no route gives the bare source of a context of one thread.
+// builds one.  The thread source is no rostered source and converts to none.
+// The one route to the bare source is the erase of the whole context above,
+// on the thread of the context.
 static_assert(!::foundation::transfer::Sendable<MainBg> && !::foundation::transfer::Shareable<MainBg>
               && !::foundation::transfer::SendableBeside<MainBg>);
 static_assert(std::is_copy_constructible_v<MainBg> && !std::is_trivially_copyable_v<MainBg>);

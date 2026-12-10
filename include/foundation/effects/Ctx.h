@@ -163,20 +163,8 @@ concept GateLevelBelow =
 // process, a test driver too, has the brand main_thread of
 // foundation/effects/Effect.h.
 //
-// A context of a bare rostered source names no thread, and its brand reads
-// as unnamed_thread.
-struct unnamed_thread final {};
-
-// The brand of "the thread that calls", with no name: a context of this
-// brand stays on its thread, but no door can tell which thread that is.
-struct calling_thread final {};
-
-// A brand that names one thread, which each brand other than calling_thread
-// does.  A pin and each door that needs the thread of a brand take only such
-// a brand, so a context of calling_thread pins no handle.  The concept is no
-// template that a unit can specialize, so no unit widens what it admits.
-template <class Brand>
-concept SoleThreadBrand = !std::same_as<Brand, calling_thread>;
+// A context of a bare source names no thread, and its brand reads as
+// calling_thread of foundation/effects/Effect.h.
 
 // The brand of the thread of the body Index of the door call Site, started
 // by a thread of the brand ParentBrand.  Site is the fresh brand of the call
@@ -191,7 +179,7 @@ namespace ctx_cap {
 // Declared here so that the concept of a thread source and the held source can
 // name it.  The definition is below.
 template <class Source, class Brand>
-    requires IsContext<Source>
+    requires IsContext<Source> && SoleThreadBrand<Brand>
 class OnThread;
 
 }  // namespace ctx_cap
@@ -240,7 +228,7 @@ private:
     friend class Held;
 
     template <class Source, class Brand>
-        requires IsContext<Source>
+        requires IsContext<Source> && SoleThreadBrand<Brand>
     friend class OnThread;
 };
 
@@ -322,7 +310,11 @@ private:
     friend class ::foundation::effects::ExecCtx<BrandedFg, ::foundation::effects::Row<>>;
 };
 
-class[[= ::foundation::lifetime::no_start_over_bytes{}]] Fg {
+// The unbranded source is the foreground source of calling_thread: it names
+// the thread that holds it, with no name, so it goes to no other thread and
+// gives a reference to no other thread, as a bare rostered source does.
+class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
+     [[= ::foundation::transfer::not_shareable{}]] Fg {
 public:
     template <template <Effect...> class R>
     using permitted_as = R<>;
@@ -441,12 +433,17 @@ private:
 // context by value.  The copy assignment is user-provided, so the type is not
 // trivially copyable and std::bit_cast refuses it.
 //
+// The brand names one thread (SoleThreadBrand).  The context of calling_thread
+// holds the bare source, so no thread source names that brand.
+//
 // No door gives the rostered source out of a thread source, and the thread
-// source is no base of it.  So no conversion, no member and no build strips
-// the brand: each context that a thread source builds, a narrowed one, a held
-// one or the context of a child thread, names a brand.
+// source is no base of it.  One build drops the name of the thread: the erase
+// of ExecCtx below gives the context of calling_thread over the same source,
+// on the same thread.  No route goes back from calling_thread to a name, and
+// each other context that a thread source builds, a narrowed one, a held one
+// or the context of a child thread, names a brand.
 template <class Source, class Brand>
-    requires IsContext<Source>
+    requires IsContext<Source> && SoleThreadBrand<Brand>
 class[[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::not_sendable{}]]
      [[= ::foundation::transfer::not_shareable{}]] OnThread
     : public HeldAtoms<typename Source::template permitted_as<Row>> {
@@ -717,7 +714,7 @@ concept CtxMayHoldLevel =
 
 // The brand of the thread of a source: the brand of a thread source, a
 // branded source or a kernel source, the brand of the source that a held
-// source holds, and unnamed_thread for a bare source.  The function is no
+// source holds, and calling_thread for a bare source.  The function is no
 // template, so no unit can specialize its answer.
 [[nodiscard]] consteval std::meta::info thread_brand_of(std::meta::info cap) {
     std::meta::info const bare = std::meta::dealias(cap);
@@ -729,7 +726,7 @@ concept CtxMayHoldLevel =
         return std::meta::dealias(
             ::foundation::reflect::member_named_in(bare, std::meta::access_context::current(), "brand_type"));
     }
-    return ^^unnamed_thread;
+    return ^^calling_thread;
 }
 
 // The rostered source under a source: the source that a held source and a
@@ -931,8 +928,38 @@ public:
         }
     }
 
+    // The erase of the brand reads the source of a context of a named thread
+    // of each row (erase_thread below).
+    template <class NewRow, class Source, class Brand, class FromRow>
+        requires IsEffectRow<NewRow> && Subrow<NewRow, FromRow>
+    friend constexpr auto erase_thread(ExecCtx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
+        -> ExecCtx<Source, NewRow>;
+
     [[nodiscard]] static consteval std::string_view kind_name() noexcept { return "ExecCtx"; }
 };
+
+// The erase of the brand: the context of calling_thread over the bare source
+// of a context of a named thread, with the row NewRow, a subrow of its row.
+// The sources that convert are OnThread<Bg, B>, OnThread<Init, B> and
+// OnThread<Test, B>, each to its bare source (detail::ctx_mint::EraseDoor of
+// foundation/effects/Effect.h).  The erase runs on the thread of the named
+// context, and the bare source goes to no other thread, so the new context
+// still names the thread that calls.  No held source, no branded or kernel
+// source and no bare source converts, so no gate level and no claim drops in
+// silence.  No route goes from calling_thread back to a named brand.
+template <class NewRow, class Source, class Brand, class FromRow>
+    requires IsEffectRow<NewRow> && Subrow<NewRow, FromRow>
+[[nodiscard]] constexpr auto erase_thread(ExecCtx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
+    -> ExecCtx<Source, NewRow> {
+    return ExecCtx<Source, NewRow>{detail::ctx_mint::EraseDoor::bare_source_of(named.cap_)};
+}
+
+// The erase with the row of the named context.
+template <class Source, class Brand, class FromRow>
+[[nodiscard]] constexpr auto erase_thread(ExecCtx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
+    -> ExecCtx<Source, FromRow> {
+    return erase_thread<FromRow>(named);
+}
 
 // The one door of the foreground context.  The key is the evidence: its
 // constructor is private to the foreground owner and to the test witness.

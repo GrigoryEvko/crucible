@@ -169,7 +169,13 @@ struct DriverThread {};
     [[maybe_unused]] fe::cap::Block const block = fe::extract_bare_from_ctx<Effect::Block>(held);
     [[maybe_unused]] fe::cap::Alloc const alloc = fe::extract_bare_from_ctx<Effect::Alloc>(narrowed);
     [[maybe_unused]] fe::cap::IO const io = child.cap().io;
-    return sizeof(main_load) == 1 && sizeof(narrowed) == 1 && sizeof(held) == 1 && sizeof(child) == 1;
+    // The erase drops the name of the thread: the context of calling_thread
+    // over the same source, with the row of the context or a narrower one.
+    auto const erased = fe::erase_thread<Row<Effect::Bg, Effect::Alloc>>(main_load);
+    static_assert(fe::CtxOfThread<decltype(erased), fe::calling_thread>);
+    [[maybe_unused]] fe::cap::Alloc const erased_alloc = fe::extract_bare_from_ctx<Effect::Alloc>(erased);
+    return sizeof(main_load) == 1 && sizeof(narrowed) == 1 && sizeof(held) == 1 && sizeof(child) == 1
+        && sizeof(erased) == 1;
 }
 
 }  // namespace

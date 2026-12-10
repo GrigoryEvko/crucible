@@ -44,7 +44,7 @@ using Once = s::Send<Ping, s::End>;
 
 // The brand of the thread of the context of each cell, which a bind and a
 // pin give to the pinned handle.
-using Here = ::foundation::effects::brand_of_t<decltype(::foundation::effects::testing::foreground())>;
+struct Here final {};
 
 // The brand of another thread.
 struct Elsewhere final {};
@@ -74,7 +74,8 @@ static_assert(s::check::CtxOfPolicyThread<ElsewhereCtx, s::check::Enforced>);
 
 // A context of calling_thread names no thread, so no bind and no pin takes
 // it.
-using CallingCtx = ::foundation::effects::child_context_t<BgCtx, ::foundation::effects::calling_thread>;
+using CallingCtx = BgCtx;
+static_assert(::foundation::effects::CtxOfThread<CallingCtx, ::foundation::effects::calling_thread>);
 template <typename Ctx>
 concept Binds = requires(Ctx const& ctx, TrackedHandle handle) { s::HandleFactory::bind(ctx, std::move(handle)); };
 static_assert(Binds<ElsewhereCtx>);
@@ -89,7 +90,7 @@ static_assert(s::PinBody<decltype([](PinnedHandle pinned) noexcept { return pinn
 // count of the iterations grows only by the iterations of the body: one for
 // each send of Pings, which continues its loop after each send.
 void pin_steps_the_handle(::fixy::TestRunnerCtx const& test) {
-    const auto ctx = ::foundation::effects::testing::foreground();
+    const auto ctx = ::foundation::effects::testing::foreground<Here>();
     auto head = s::mint_session<Pings>(ctx, Wire{});
     const std::uint64_t minted = head.iteration_count();
 
@@ -125,7 +126,7 @@ public:
     explicit Stage(TrackedHandle parked) noexcept { parked_.fill(std::move(parked)); }
 
     [[nodiscard]] TrackedHandle send_three(TrackedHandle handle) noexcept {
-        const auto ctx = ::foundation::effects::testing::foreground();
+        const auto ctx = ::foundation::effects::testing::foreground<Here>();
         return s::HandleFactory::pin(ctx, std::move(handle), [this](PinnedHandle pinned) noexcept {
             for (int round = 1; round <= 3; ++round) {
                 pinned = std::move(pinned).send(Ping{round}, write_ping);
@@ -148,7 +149,7 @@ private:
 };
 
 void pin_a_body_of_a_stage(::fixy::TestRunnerCtx const& test) {
-    const auto ctx = ::foundation::effects::testing::foreground();
+    const auto ctx = ::foundation::effects::testing::foreground<Here>();
     Stage stage{s::mint_session<Pings>(ctx, Wire{})};
     auto head = s::mint_session<Pings>(ctx, Wire{});
     const std::uint64_t minted = head.iteration_count();
@@ -165,7 +166,7 @@ void pin_a_body_of_a_stage(::fixy::TestRunnerCtx const& test) {
 // A body can end the protocol: the turn back gives the handle at End, which
 // closes.
 void pin_reaches_the_end(::fixy::TestRunnerCtx const& test) {
-    const auto ctx = ::foundation::effects::testing::foreground();
+    const auto ctx = ::foundation::effects::testing::foreground<Here>();
     auto head = s::mint_session<Once>(ctx, Wire{});
     using OncePinned =
         s::SessionHandle<Once, Wire, void, s::check::Pinned<Here>, ::foundation::permissions::EmptyPermSet>;
@@ -181,7 +182,7 @@ void pin_reaches_the_end(::fixy::TestRunnerCtx const& test) {
 // A bind and a release are no steps, so the count grows only by the
 // iterations of the sends.
 void bind_and_release_the_handle(::fixy::TestRunnerCtx const& test) {
-    const auto ctx = ::foundation::effects::testing::foreground();
+    const auto ctx = ::foundation::effects::testing::foreground<Here>();
     auto head = s::mint_session<Pings>(ctx, Wire{});
     const std::uint64_t minted = head.iteration_count();
     PinnedHandle bound = s::HandleFactory::bind(ctx, std::move(head));
@@ -199,7 +200,7 @@ void bind_and_release_the_handle(::fixy::TestRunnerCtx const& test) {
 // calling thread, so the mint notes no other holder, and the type keeps each
 // handle of the session on that thread.
 void mint_a_pinned_session(::fixy::TestRunnerCtx const& test) {
-    const auto ctx = ::foundation::effects::testing::foreground();
+    const auto ctx = ::foundation::effects::testing::foreground<Here>();
     auto head = s::mint_session<Once, s::check::Pinned<Here>>(ctx, Wire{});
     static_assert(!::foundation::transfer::Sendable<decltype(head)>);
     auto at_end = std::move(head).send(Ping{5}, write_ping);
@@ -211,7 +212,7 @@ void mint_a_pinned_session(::fixy::TestRunnerCtx const& test) {
 // A pinned handle that the body drops is a dropped protocol, as under the
 // tracked policy, and the report names the site of the mint.
 void drop_a_pinned_handle() {
-    const auto ctx = ::foundation::effects::testing::foreground();
+    const auto ctx = ::foundation::effects::testing::foreground<Here>();
     auto head = s::mint_session<Pings>(ctx, Wire{});
     auto back = s::HandleFactory::pin(ctx, std::move(head), [](PinnedHandle pinned) noexcept -> PinnedHandle {
         {

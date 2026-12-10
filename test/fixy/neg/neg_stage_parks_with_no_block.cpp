@@ -36,6 +36,9 @@ void drain(Input&& in, Sink&& /*out*/, Ctx const& ctx) noexcept {
     ::foundation::linear::drop(std::move(in).release());
 }
 
+struct DrainStage final {};
+using DrainCtx = cc::stage_context_t<::fixy::BgDrainCtx, DrainStage>;
+
 }  // namespace neg_stage_parks_with_no_block_types
 
 int main() {
@@ -48,8 +51,8 @@ int main() {
     auto [producer_perm, consumer_perm] =
         ::foundation::permissions::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
     cc::with_consumer(channel, std::move(consumer_perm), [&ctx](auto consumer) noexcept {
-        auto stage = cc::mint_stage<&drain<decltype(consumer), ::fixy::BgDrainCtx>>(ctx, std::move(consumer), Sink{});
-        std::move(stage).run();
+        auto stage = cc::mint_stage<&drain<decltype(consumer), DrainCtx>>(ctx, std::move(consumer), Sink{});
+        std::move(stage).run(ctx);
     });
     ::foundation::linear::drop(std::move(producer_perm));
     return 0;

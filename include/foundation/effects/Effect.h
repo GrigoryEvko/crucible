@@ -64,6 +64,7 @@
 //     reads each spelling.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Text.h>
@@ -359,12 +360,16 @@ struct InitOwner;
 // public, so a holder can pass a key along.
 namespace detail::ctx_mint {
 
+// The door of the erase of a brand, defined below the contexts.
+struct EraseDoor;
+
 class bg_key {
 private:
     constexpr bg_key() noexcept {}
 
     friend struct ::foundation::effects::host::BackgroundOwner;
     friend struct ::foundation::effects::testing::TestWitness;
+    friend struct EraseDoor;
 
 public:
     constexpr bg_key(const bg_key&) noexcept {}
@@ -376,6 +381,7 @@ private:
 
     friend struct ::foundation::effects::host::InitOwner;
     friend struct ::foundation::effects::testing::TestWitness;
+    friend struct EraseDoor;
 
 public:
     constexpr init_key(const init_key&) noexcept {}
@@ -386,6 +392,7 @@ private:
     constexpr test_key() noexcept {}
 
     friend struct ::foundation::effects::testing::TestWitness;
+    friend struct EraseDoor;
 
 public:
     constexpr test_key(const test_key&) noexcept {}
@@ -432,11 +439,24 @@ concept IsContext = is_rostered_context(^^T);
 template <class Ctx, class Key>
 concept CanMintContext = IsContext<Ctx> && std::same_as<Key, typename Ctx::key_type>;
 
-// The source of a context of one thread (foundation/effects/Ctx.h holds the
-// definition).  The owner doors below give one.
+// The brand of "the thread that calls", with no name: the brand of a context
+// of a bare source (Bg, Init, Test and the foreground source).  Such a context
+// stays on its thread, but no door can tell which thread that is.
+struct calling_thread final {};
+
+// A brand that names one thread, which each brand other than calling_thread
+// does.  A pin and each door that needs the thread of a brand take only such
+// a brand, so a context of calling_thread pins nothing.  The concept is no
+// template that a unit can specialize, so no unit widens what it admits.
+template <class Brand>
+concept SoleThreadBrand = !std::same_as<Brand, calling_thread>;
+
+// The source of a context of one named thread (foundation/effects/Ctx.h holds
+// the definition).  The owner doors below give one.  The bare source is the
+// form of calling_thread, so no thread source names that brand.
 namespace ctx_cap {
 template <class Source, class Brand>
-    requires IsContext<Source>
+    requires IsContext<Source> && SoleThreadBrand<Brand>
 class OnThread;
 }  // namespace ctx_cap
 
@@ -598,8 +618,19 @@ private:
 // The factory is constexpr so a friended caller can build a context
 // during constant evaluation.
 
-class Bg final : public detail::ContextBase<Bg, detail::ctx_mint::bg_key, Effect::Bg, Effect::Alloc, Effect::IO,
-                                            Effect::Block, Effect::Nondet, Effect::Div> {
+//
+// A bare source is the source of a context of calling_thread: the thread that
+// holds it, with no name.  So it goes to no other thread and gives a
+// reference to no other thread (foundation/Transfer.h), and each door that
+// starts a thread refuses it.  Apart from the owners and the test witness,
+// one door builds a bare source: detail::ctx_mint::EraseDoor below, from the
+// source of a named thread (the erase of the brand, erase_thread of
+// foundation/effects/Ctx.h).  The erase runs on the thread of the context, so
+// the bare source stays on that thread.
+
+class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Bg final
+    : public detail::ContextBase<Bg, detail::ctx_mint::bg_key, Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block,
+                                 Effect::Nondet, Effect::Div> {
     constexpr Bg() noexcept : ContextBase(host::AtomOwner{}) {}
 
     template <class Ctx, class Key>
@@ -607,8 +638,9 @@ class Bg final : public detail::ContextBase<Bg, detail::ctx_mint::bg_key, Effect
     friend constexpr Ctx mint_context(Key) noexcept;
 };
 
-class Init final : public detail::ContextBase<Init, detail::ctx_mint::init_key, Effect::Init, Effect::Alloc, Effect::IO,
-                                              Effect::Block, Effect::Nondet, Effect::Div> {
+class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Init final
+    : public detail::ContextBase<Init, detail::ctx_mint::init_key, Effect::Init, Effect::Alloc, Effect::IO,
+                                 Effect::Block, Effect::Nondet, Effect::Div> {
     constexpr Init() noexcept : ContextBase(host::AtomOwner{}) {}
 
     template <class Ctx, class Key>
@@ -616,8 +648,9 @@ class Init final : public detail::ContextBase<Init, detail::ctx_mint::init_key, 
     friend constexpr Ctx mint_context(Key) noexcept;
 };
 
-class Test final : public detail::ContextBase<Test, detail::ctx_mint::test_key, Effect::Test, Effect::Alloc, Effect::IO,
-                                              Effect::Block, Effect::Nondet, Effect::Div> {
+class[[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]] Test final
+    : public detail::ContextBase<Test, detail::ctx_mint::test_key, Effect::Test, Effect::Alloc, Effect::IO,
+                                 Effect::Block, Effect::Nondet, Effect::Div> {
     constexpr Test() noexcept : ContextBase(host::AtomOwner{}) {}
 
     template <class Ctx, class Key>
@@ -635,6 +668,23 @@ template <class Ctx, class Key>
                                    "default member initializer must never throw.");
     return Ctx{};
 }
+
+namespace detail::ctx_mint {
+
+// The door of the erase of a brand (erase_thread of
+// foundation/effects/Ctx.h): the bare source of the source of a named thread.
+// It takes the source of a named thread, which only a context of that thread
+// holds, so it gives a bare source only on a thread that holds a named one.
+// It keeps the kind of the source: Bg gives Bg, Init gives Init and Test gives
+// Test.  No door goes the other way.
+struct EraseDoor final {
+    template <class Source, class Brand>
+    [[nodiscard]] static constexpr Source bare_source_of(ctx_cap::OnThread<Source, Brand> const& /*named*/) noexcept {
+        return mint_context<Source>(typename Source::key_type{});
+    }
+};
+
+}  // namespace detail::ctx_mint
 
 namespace host {
 
@@ -659,7 +709,10 @@ namespace host {
 // of its own thread, and the context goes to no other thread.  The brand
 // main_thread takes a MainThreadKey, the proof of the thread, which
 // claim_main_init_context of fixy/os/Process.h gives.  The unit of the call
-// includes foundation/effects/Ctx.h, which defines the source.
+// includes foundation/effects/Ctx.h, which defines the source.  The form with
+// no brand gives the bare source, the source of calling_thread, for an entry
+// that runs on a thread with no name, such as an entry of the vessel on a
+// thread of Python.
 struct InitOwner final {
     [[nodiscard]] static constexpr Init mint_init_context() noexcept {
         report_fallbacks_();
@@ -704,6 +757,7 @@ private:
 // As for the init door, the door gives the source of the context of the
 // thread of the brand Brand, which the entry names.  The main thread of the
 // process holds no background context, so the brand main_thread has no form.
+// The form with no brand gives the bare source, the source of calling_thread.
 struct BackgroundOwner final {
     [[nodiscard]] static constexpr Bg mint_background_context() noexcept {
         return mint_context<Bg>(detail::ctx_mint::bg_key{});

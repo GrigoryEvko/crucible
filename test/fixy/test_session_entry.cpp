@@ -234,8 +234,11 @@ static_assert(
     return 0;
 }
 
+// The brand of the thread of the context of callback_lends_the_resource.
+struct EntryThread final {};
+
 [[nodiscard]] int callback_lends_the_resource() {
-    const BgCtx ctx{eff::testing::bg()};
+    const auto ctx = eff::testing::on_thread<EntryThread>(BgCtx{eff::testing::bg()});
     const Counter back = s::with_session<Stream>(ctx, Counter{}, [](auto head) noexcept {
         // The session opens under check::Pinned of the brand of the thread of
         // the context, so its handles stay on the thread of the body.
@@ -243,7 +246,7 @@ static_assert(
         static_assert(
             std::is_same_v<
                 Head, s::SessionHandle<typename Head::protocol, typename Head::resource_type, typename Head::loop_ctx,
-                                       s::check::Pinned<eff::brand_of_t<BgCtx>>, typename Head::perm_set>>,
+                                       s::check::Pinned<EntryThread>, typename Head::perm_set>>,
             "with_session must open a session of the default policy as check::Pinned of the brand of the "
             "thread of its context");
         static_assert(!::foundation::transfer::Sendable<decltype(head)>,
@@ -257,6 +260,25 @@ static_assert(
         std::fprintf(stderr, "callback_lends_the_resource: sent %d values, want 3\n", back.sent);
         return 1;
     }
+    return 0;
+}
+
+// A context of calling_thread names no thread, so the type cannot prove the
+// thread there.  with_session keeps the tracked policy under it, with its
+// holder check at each step.
+[[nodiscard]] int callback_under_calling_thread_keeps_the_holder_check() {
+    const BgCtx ctx{eff::testing::bg()};
+    const Counter back = s::with_session<Stream>(ctx, Counter{}, [](auto head) noexcept {
+        using Head = decltype(head);
+        static_assert(
+            std::is_same_v<Head,
+                           s::SessionHandle<typename Head::protocol, typename Head::resource_type,
+                                            typename Head::loop_ctx, s::check::Enforced, typename Head::perm_set>>,
+            "with_session under calling_thread must keep check::Enforced");
+        head = std::move(head).template select<0>(s::no_label).send(1, count_one);
+        return std::move(head).template select<1>(s::no_label);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, back.sent == 1);
     return 0;
 }
 
@@ -282,6 +304,7 @@ int main() {
     if (const int rc = mint_walks_to_end(); rc != 0) return rc;
     if (const int rc = loop_head_is_the_choice(); rc != 0) return rc;
     if (const int rc = callback_lends_the_resource(); rc != 0) return rc;
+    if (const int rc = callback_under_calling_thread_keeps_the_holder_check(); rc != 0) return rc;
     if (const int rc = body_consumes_a_linear_capture(); rc != 0) return rc;
     ::fixy::check::pass(kTest, "test_session_entry: OK\n");
     return 0;

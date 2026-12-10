@@ -43,7 +43,10 @@ static_assert(CtxFitsStage<&stage_pass_through, BgDrainCtx>);
 static_assert(CtxFitsStage<&stage_transform_int_to_float, HotFgCtx>);
 static_assert(CtxFitsStage<&stage_bg_input, BgDrainCtx>);
 static_assert(CtxFitsStage<&stage_io_output, BgCompileCtx>);
-static_assert(CtxFitsStage<&stage_alloc_cap_input, BgDrainCtx>);
+// A capability of a bare source names the source of calling_thread, which
+// goes to no other thread, so the token does not cross to the thread of a
+// stage.
+static_assert(!CtxFitsStage<&stage_alloc_cap_input, BgDrainCtx>);
 static_assert(!CtxFitsStage<&stage_wrong_arity, HotFgCtx>);
 static_assert(!CtxFitsStage<&stage_returns_int, HotFgCtx>);
 static_assert(!CtxFitsStage<&stage_pass_through, int>);
@@ -207,7 +210,13 @@ template <class Ctx>
 struct NamesCtx {
     int value = 0;
 };
-static_assert(takes_held<int> && takes_held<Plain> && takes_held<NamesCtx<BgLoadCtx>> && takes_held<Plain, HotFgCtx>);
+static_assert(takes_held<int> && takes_held<Plain> && takes_held<Plain, HotFgCtx>);
+
+// A class whose argument names a context of calling_thread holds no effect.
+// The walk of the transfer reads a type argument as a part that a class can
+// hold, so the class does not cross to the thread of a stage.
+static_assert(StageHandlesReachNoEffect<&stage_of_consumer<NamesCtx<BgLoadCtx>>>
+              && !CtxFitsStage<&stage_of_consumer<NamesCtx<BgLoadCtx>>, BgLoadCtx>);
 
 struct Nested {
     Plain plain{};

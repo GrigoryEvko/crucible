@@ -5,6 +5,10 @@
 // (foundation/effects/Ctx.h, foundation/Transfer.h).  A stage whose consumer
 // handle keeps a reference to a branded context would use the context on the
 // thread of the stage.
+//
+// Expected diagnostic: the gate of a stage reads the effects of the handles
+// before their transfer, so the refusal names a handle that reaches a
+// context.  neg_stage_handle_not_sendable holds the refusal of the transfer.
 
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/Stage.h>

@@ -580,6 +580,11 @@ foundation_neg_compile_test(neg_held_context_level_of_no_layer
 foundation_neg_compile_test(neg_held_thread_ctx_loses_its_brand
   "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, [^>]*> >::ExecCtx\\(const foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>, \\(foundation::GateLevel\\)1>&\\)."
   "neg_held_thread_ctx_loses_its_brand.cpp:26:[0-9]+: error")
+# The erase of a brand takes only a context of a thread source, so a held
+# context keeps its gate level.
+foundation_neg_compile_test(neg_held_thread_ctx_erases_nothing
+  "no matching function for call to .erase_thread\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>"
+  "neg_held_thread_ctx_erases_nothing.cpp:26:[0-9]+: error")
 
 # The init door mints the brand of the main thread only with the key of the
 # main thread, and only the grant of fixy/os/Process.h builds that key.

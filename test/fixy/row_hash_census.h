@@ -1718,11 +1718,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^fe::MainThreadKeyGrant,
      "the grant of the key of the main thread: it has static members only, no object of it exists, and it is never "
      "a value"},
-    {^^fe::unnamed_thread,
-     "the brand of a context of a bare source: a thread source names it, it holds no value, and it is never a value"},
     {^^fe::calling_thread,
-     "the brand of the thread that calls, with no name: a thread source names it, it holds no value, and it is never "
-     "a value"},
+     "the brand of the thread that calls, with no name: a context of a bare source names it, it holds no value, and "
+     "it is never a value"},
     {^^fe::child_thread,
      "the brand of the thread of one body of a thread door: a thread source names it, it holds no value, and it is "
      "never a value"},
