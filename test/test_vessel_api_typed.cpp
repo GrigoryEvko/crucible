@@ -194,6 +194,46 @@ void test_meta_roundtrip() {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
+// encode_ffi_meta writes each field of a meta into a record, so the decode
+// of the record gives the meta again, and the encode of that meta gives the
+// record again, byte for byte.  The fill of the dispatch library writes the
+// record of each tensor of the mode with the encode.
+void test_meta_encode_inverts_the_decode() {
+    CrucibleMeta record{};
+    record.sizes[0] = 3;
+    record.sizes[1] = 5;
+    record.strides[0] = 10;
+    record.strides[1] = 2;
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
+    void* const data = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xBEEF00));
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    record.data_ptr = data;
+    record.ndim = 2;
+    record.dtype = static_cast<int8_t>(crucible::ScalarType::BFloat16);
+    record.device_type = static_cast<int8_t>(crucible::DeviceType::CUDA);
+    record.device_idx = 3;
+    record.layout = static_cast<int8_t>(crucible::Layout::Strided);
+    record.requires_grad = 1;
+    record.flags = 0x2D;
+    record.output_nr = 4;
+    record.storage_offset = 7;
+    record.version = 9;
+    record.storage_nbytes = 4096;
+    record.grad_fn_hash = 0x0F1E2D3C4B5A6978ULL;
+
+    const crucible::TensorMeta meta =
+        crucible::vessel::decode_ffi_meta(record).expect("the record states each claim of a meta");
+    CrucibleMeta encoded{};
+    encoded.pad0 = 0xFFFFFFFFU;
+    crucible::vessel::encode_ffi_meta(meta, data, encoded);
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the case compares the bytes of two records of the C ABI")
+    EXPECT(std::memcmp(&encoded, &record, sizeof(record)) == 0, "the encode of a decoded meta gives its record");
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    const bool is_same_meta = crucible::vessel::decode_ffi_meta(encoded).match(
+        [&meta](crucible::TensorMeta decoded) noexcept { return decoded == meta; }, [] noexcept { return false; });
+    EXPECT(is_same_meta, "the decode of an encoded meta gives the meta");
+}
+
 void test_meta_zero_n_with_null() {
     // A zero count reads no record.  The door gives a typed null that
     // round-trips, which is what an op with no tensor arguments uses.
@@ -988,6 +1028,7 @@ void test_c10_decoders_map_by_name() {
 
 int main() {
     test_meta_roundtrip();
+    test_meta_encode_inverts_the_decode();
     test_meta_zero_n_with_null();
     test_array_door_judges_each_pair();
     test_data_ptr_typed();

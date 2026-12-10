@@ -234,6 +234,36 @@ template <class Element>
     return decode_tensor_meta(fields, external_data_ptr(record.data_ptr));
 }
 
+// The record of a meta in the layout of CrucibleMeta, with data_ptr as its
+// data pointer: the inverse of decode_ffi_meta, field by field.  The fill of
+// the dispatch library writes the record of a tensor with it
+// (crucible_dispatch_fill_metas), so a record of the mode holds the meta that
+// the native paths record.  The caller gives the data pointer, because the
+// meta keeps only a key of it.  The record holds no storage generation, and
+// decode_ffi_meta reads none.  Linear in kMaxTensorNDim.
+inline void encode_ffi_meta(const TensorMeta& meta, void* data_ptr, CrucibleMeta& record) noexcept {
+    const ::fixy::View<int64_t const, kMaxTensorNDim> sizes = meta.sizes.lanes();
+    const ::fixy::View<int64_t const, kMaxTensorNDim> strides = meta.strides.lanes();
+    for (const TensorDimArray::LaneIndex lane : ::fixy::IndexRange<kMaxTensorNDim>{}) {
+        record.sizes[lane.raw()] = sizes.at(lane);
+        record.strides[lane.raw()] = strides.at(lane);
+    }
+    record.data_ptr = data_ptr;
+    record.ndim = meta.ndim.count();
+    record.dtype = ::fixy::bit_cast<int8_t>(meta.dtype);
+    record.device_type = ::fixy::bit_cast<int8_t>(meta.device_type);
+    record.device_idx = meta.device_idx;
+    record.layout = ::fixy::bit_cast<int8_t>(meta.layout);
+    record.requires_grad = meta.requires_grad ? 1 : 0;
+    record.flags = meta.flags.bits();
+    record.output_nr = meta.output_nr;
+    record.storage_offset = meta.storage_offset;
+    record.version = meta.version;
+    record.pad0 = 0;
+    record.storage_nbytes = meta.storage_nbytes;
+    record.grad_fn_hash = raw_grad_fn_hash(meta);
+}
+
 namespace detail {
 
 // Decodes one record at typed into each slot of slots, in order: the loop of

@@ -16,6 +16,8 @@
 // can throw gives CRUCIBLE_HANDLE_FOREIGN_ERROR for an error of PyTorch, and
 // crucible_dispatch_last_error then gives the text of that error.
 
+#include "vessel_api.h"
+
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 
@@ -57,6 +59,15 @@ CRUCIBLE_API uint64_t crucible_dispatch_cpu_allocator() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_generation_allocator() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_inner_allocator() noexcept;
 CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexcept;
+// The records of count tensors in out, as the native paths fill them
+// (fill_meta of record_kernel.h).  tensors holds the address of the TensorImpl
+// of each tensor (Tensor._cdata of Python), or 0 for a position that the entry
+// does not write.  A record of a tensor that a meta cannot describe gets the
+// rank 255, past each rank of a meta, so the trust ladder refuses it.  The entry
+// reads the tensors only while the calling thread holds the GIL.  It gives
+// LIVE, REFUSED with no GIL or a null array, and FOREIGN_ERROR for an error of
+// PyTorch.
+CRUCIBLE_API uint32_t crucible_dispatch_fill_metas(void* const* tensors, uint32_t count, CrucibleMeta* out) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

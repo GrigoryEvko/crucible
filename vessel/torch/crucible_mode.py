@@ -45,6 +45,7 @@ from crucible_native import (
     _DispatchLib,
     _VesselLib as _NativeVesselLib,
     check_handle_status,
+    is_gil_enabled,
 )
 
 
@@ -72,87 +73,21 @@ class _VesselLib(_NativeVesselLib):
         return SchemaNameResult(code.value)
 
 
-# ─── Dtype mapping ──────────────────────────────────────────────────
+# ─── The record of a Python number ──────────────────────────────────
+#
+# The dispatch library fills the record of each tensor (fill_meta of
+# record_kernel.h).  This mode fills only the record of a Python number
+# (_fill_number_meta), which lives on the host in the strided layout.
 
-# c10::ScalarType ordinals — must match Types.h exactly.
-_DTYPE_MAP = {
-    torch.uint8: 0,
-    torch.int8: 1,
-    torch.int16: 2,
-    torch.int32: 3,
-    torch.int64: 4,
-    torch.float16: 5,
-    torch.float32: 6,
-    torch.float64: 7,
-    torch.complex32: 8,
-    torch.complex64: 9,
-    torch.complex128: 10,
-    torch.bool: 11,
-    torch.bfloat16: 15,
-}
-# Add FP8/extended types if available in this PyTorch build.  uint16, uint32
-# and uint64 keep their c10 ordinals, which name no crucible element type, so
-# the trust ladder of the C ABI refuses an operation with such a tensor.
-for _name, _ord in [
-    ("float8_e5m2", 23), ("float8_e4m3fn", 24),
-    ("float8_e5m2fnuz", 25), ("float8_e4m3fnuz", 26),
-    ("uint16", 27), ("uint32", 28), ("uint64", 29),
-    ("float8_e8m0fnu", 44), ("float4_e2m1fn_x2", 45),
-]:
-    _dt = getattr(torch, _name, None)
-    if _dt is not None:
-        _DTYPE_MAP[_dt] = _ord
+# The crucible ordinals of the host device and of the strided layout
+# (crucible::DeviceType::CPU and crucible::Layout::Strided of Types.h).
+_CPU_DEVICE_ORDINAL = 0
+_STRIDED_LAYOUT_ORDINAL = 0
 
-# c10::DeviceType ordinals — must match Types.h exactly.
-_DEVICE_MAP = {
-    "cpu": 0,
-    "cuda": 1,
-    "mkldnn": 2,
-    "hip": 6,
-    "xla": 9,
-    "mps": 13,
-    "meta": 14,
-    "privateuseone": 20,
-}
-
-# The ordinals of crucible::Layout, which differ from the c10 ordinals from
-# sparse_csc on.
-_LAYOUT_MAP = {
-    torch.strided: 0,
-    torch.sparse_coo: 1,
-}
-# Add layouts that may not exist in all builds.
-for _name, _ord in [("sparse_csr", 2), ("sparse_csc", 3),
-                     ("sparse_bsr", 4), ("sparse_bsc", 5)]:
-    _ly = getattr(torch, _name, None)
-    if _ly is not None:
-        _LAYOUT_MAP[_ly] = _ord
-
-# The byte of an element type, a device or a layout that crucible does not
-# name.  No enumerator of crucible::ScalarType, crucible::DeviceType or
-# crucible::Layout has this value, so the trust ladder of the C ABI refuses
-# the operation, as the decoders of the native vessel refuse it.
+# The byte of an element type that crucible does not name.  No enumerator of
+# crucible::ScalarType has this value, so the trust ladder of the C ABI
+# refuses the operation, as the decoders of the native vessel refuse it.
 _UNNAMED_ORDINAL = 127
-
-# The lanes of the sizes and of the strides of a CrucibleMeta (kMaxTensorNDim
-# of crucible/TensorMeta.h), and the largest rank that its byte holds.
-MAX_META_LANES = 8
-MAX_META_RANK_BYTE = 255
-
-
-def _dtype_ordinal(dtype: torch.dtype) -> int:
-    """Return the crucible ordinal of an element type, or _UNNAMED_ORDINAL."""
-    return _DTYPE_MAP.get(dtype, _UNNAMED_ORDINAL)
-
-
-def _device_ordinal(device_type: str) -> int:
-    """Return the crucible ordinal of a device type name, or _UNNAMED_ORDINAL."""
-    return _DEVICE_MAP.get(device_type, _UNNAMED_ORDINAL)
-
-
-def _layout_ordinal(layout: torch.layout) -> int:
-    """Return the crucible ordinal of a layout, or _UNNAMED_ORDINAL."""
-    return _LAYOUT_MAP.get(layout, _UNNAMED_ORDINAL)
 
 
 # ─── Scalar encoding ───────────────────────────────────────────────
@@ -275,8 +210,8 @@ _KWARG_ONLY = sys.maxsize
 # The c10 ordinal of each element type (c10::ScalarType of
 # torch/headeronly/core/ScalarType.h), which the boxed stack holds for an
 # argument of the type ScalarType.  These differ from the crucible ordinals of
-# _DTYPE_MAP, which name only the element types of a tensor that crucible
-# reads.  test_mode_entries.py compares each row with torch.ops.prim.dtype.
+# crucible::ScalarType, which name only the element types of a tensor that
+# crucible reads.  test_mode_entries.py compares each row with torch.ops.prim.dtype.
 _C10_DTYPE_ORDINALS = {
     getattr(torch, name): ordinal for name, ordinal in (
         ("uint8", 0), ("int8", 1), ("int16", 2), ("int32", 3), ("int64", 4), ("float16", 5), ("float32", 6),
@@ -488,11 +423,11 @@ def _fill_number_meta(meta, number, is_input: bool) -> None:
     meta.ndim = 0
     is_refused = is_input and kind is complex
     meta.dtype = _UNNAMED_ORDINAL if is_refused else _WRAPPED_DTYPE.get(kind, _UNNAMED_ORDINAL)
-    meta.device_type = _DEVICE_MAP["cpu"]
+    meta.device_type = _CPU_DEVICE_ORDINAL
     meta.device_idx = -1
-    meta.layout = _LAYOUT_MAP[torch.strided]
+    meta.layout = _STRIDED_LAYOUT_ORDINAL
     if is_input:
-        # A leaf and contiguous (the flags of _fill_meta).
+        # A leaf and contiguous (the flags of fill_meta of record_kernel.h).
         meta.flags = 0x03
         meta.storage_nbytes = _WRAPPED_NBYTES.get(kind, 0)
 
@@ -533,6 +468,12 @@ class CrucibleMode(TorchDispatchMode):
         # PyTorch keeps partly in the FP control register.  This mode includes
         # no Crucible dispatch key, so the kernels of the library never fire.
         self._dispatch = _DispatchLib()
+        # The dispatch library reads each tensor of an op by its address
+        # (_DispatchLib.fill_metas), and only the GIL keeps the other threads
+        # out of that read.
+        if not is_gil_enabled():
+            raise RuntimeError("the interpreter runs with no GIL, so the dispatch library reads no tensor by its "
+                               "address.  Use an interpreter with the GIL")
         # The create raises ValueError for a word that the library refuses,
         # and CrucibleWrongThreadError while another thread holds a live Vigil.
         self._handle = self._vessel.create(self._dispatch.eager_numerics())
@@ -642,21 +583,21 @@ class CrucibleMode(TorchDispatchMode):
         num_inputs = len(inputs)
         num_outputs = len(outputs)
 
-        # The records of the op: [inputs..., outputs...]
+        # The records of the op: [inputs..., outputs...].  The dispatch library
+        # fills the record of each tensor in one call, as the native paths
+        # fill it (fill_meta of record_kernel.h).  A Python number has no
+        # TensorImpl, so its address stays None and this mode fills its record.
         n_metas = num_inputs + num_outputs
         metas = None
         if n_metas > 0:
             metas = (CrucibleMeta * n_metas)()
-            for i, item in enumerate(inputs):
-                if isinstance(item, torch.Tensor):
-                    self._fill_meta(metas[i], item)
-                else:
-                    _fill_number_meta(metas[i], item, is_input=True)
-            for i, item in enumerate(outputs, num_inputs):
-                if isinstance(item, torch.Tensor):
-                    self._fill_meta(metas[i], item)
-                else:
-                    _fill_number_meta(metas[i], item, is_input=False)
+            items = inputs + outputs
+            addresses = (ctypes.c_void_p * n_metas)(
+                *[item._cdata if isinstance(item, torch.Tensor) else None for item in items])
+            self._dispatch.fill_metas(addresses, n_metas, metas)
+            for i, item in enumerate(items):
+                if not isinstance(item, torch.Tensor):
+                    _fill_number_meta(metas[i], item, is_input=i < num_inputs)
 
         # The slots of the op as three arrays.  A count past the bound gives
         # the action REFUSED, and the entry reads no slot.  The count has 16
@@ -728,86 +669,6 @@ class CrucibleMode(TorchDispatchMode):
                     f"crucible: the schema table has no room for the op {op_name}.  Raise "
                     f"LATE_SCHEMA_TABLE_CAP or SCHEMA_NAME_BYTES_MAX in crucible/SchemaTable.h")
         return h
-
-    @staticmethod
-    def _fill_meta(meta, tensor):
-        ndim = tensor.dim()
-        # The record holds the true rank, and the sizes and the strides of at
-        # most MAX_META_LANES dimensions.  The rank saturates at the largest
-        # value of its byte, so a rank of 264 cannot wrap to 8.  The C entry
-        # refuses each rank above 8 with the action REFUSED, so a tensor that
-        # a TensorMeta cannot describe keeps its op out of the ring, as on the
-        # native path.
-        meta.ndim = min(ndim, MAX_META_RANK_BYTE)
-        lanes = min(ndim, MAX_META_LANES)
-        if tensor.layout == torch.strided:
-            for d in range(lanes):
-                meta.sizes[d] = tensor.size(d)
-                meta.strides[d] = tensor.stride(d)
-        else:
-            # Sparse tensors: sizes available, strides not.
-            for d in range(lanes):
-                meta.sizes[d] = tensor.size(d)
-                meta.strides[d] = 0
-        for d in range(lanes, MAX_META_LANES):
-            meta.sizes[d] = 0
-            meta.strides[d] = 0
-        meta.data_ptr = tensor.data_ptr() if tensor.layout == torch.strided else 0
-        meta.dtype = _dtype_ordinal(tensor.dtype)
-        dev = tensor.device
-        meta.device_type = _device_ordinal(dev.type)
-        meta.device_idx = dev.index if dev.index is not None else -1
-        meta.layout = _layout_ordinal(tensor.layout)
-        meta.requires_grad = 1 if tensor.requires_grad else 0
-
-        # Packed flags: is_leaf|is_contiguous|has_grad_fn|is_view|is_neg|is_conj
-        flags = 0
-        if tensor.is_leaf:
-            flags |= 0x01
-        if tensor.is_contiguous():
-            flags |= 0x02
-        if tensor.grad_fn is not None:
-            flags |= 0x04
-        if tensor.storage_offset() != 0 or (
-                tensor.data_ptr() != 0 and hasattr(tensor, '_base')
-                and tensor._base is not None):
-            flags |= 0x08  # is_view
-        if tensor.is_neg():
-            flags |= 0x10
-        if tensor.is_conj():
-            flags |= 0x20
-        meta.flags = flags
-
-        # Autograd output number
-        try:
-            meta.output_nr = getattr(tensor, 'output_nr', 0) & 0xFF
-        except Exception:
-            meta.output_nr = 0
-
-        # Storage offset (view chain tracking)
-        try:
-            meta.storage_offset = tensor.storage_offset() if tensor.layout == torch.strided else 0
-        except Exception:
-            meta.storage_offset = 0
-
-        # Data version counter (in-place mutation detection)
-        try:
-            meta.version = tensor._version & 0xFFFFFFFF
-        except Exception:
-            meta.version = 0
-
-        # Actual storage size in bytes (may differ from view size)
-        try:
-            meta.storage_nbytes = tensor.untyped_storage().nbytes()
-        except Exception:
-            meta.storage_nbytes = 0
-
-        # grad_fn class name hash (forward↔backward pairing)
-        gfn = tensor.grad_fn
-        if gfn is not None:
-            meta.grad_fn_hash = _fnv1a(type(gfn).__name__.encode("ascii"))
-        else:
-            meta.grad_fn_hash = 0
 
     def _plan_of(self, func) -> _OpPlan:
         """Build the walk plan of an operator overload, keep it in the table of the plans, and return it.

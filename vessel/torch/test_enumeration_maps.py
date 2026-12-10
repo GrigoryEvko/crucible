@@ -1,20 +1,32 @@
 #!/usr/bin/env python3
-"""The enumeration maps of crucible_mode.py give no crucible enumerator for a value they do not name.
+"""The fill of the dispatch library records each tensor as the native paths record it.
 
 The C ABI takes a crucible::TensorMeta, so each element type, device and
-layout of a tensor becomes the byte of a crucible enumerator.  The native
-vessel refuses an operation with a value that crucible does not name.  The
-maps of crucible_mode.py must give such a value a byte that names no
-enumerator, so that the trust ladder of the C ABI refuses the operation too.
-A map that falls back to CPU, to the strided layout or to the undefined
-element type records the tensor as something it is not.
+layout of a tensor becomes the byte of a crucible enumerator.  CrucibleMode
+fills the record of each tensor through crucible_dispatch_fill_metas, which
+runs fill_meta of record_kernel.h, the fill of the native vessel.  The checks:
+
+    named       a tensor of an element type and a layout that crucible names
+                gets its crucible ordinals and its rank
+    refused     a tensor that a meta cannot describe gets the rank 255, past
+                each rank of a meta, so the trust ladder of the C ABI refuses
+                its op, as the native vessel refuses it.  A fallback to CPU, to
+                the strided layout or to the undefined element type would
+                record the tensor as something it is not
+    fields      a view, a negative view and a tensor of an autograd graph get
+                the sizes, the strides, the offset and the flags of PyTorch
+    numbers     a position with no address keeps the record that the caller
+                wrote, so the mode fills the record of a Python number
 
 Usage:
     python test_enumeration_maps.py
 
-Exit 0 when each map agrees with the crucible enumerations, 1 otherwise.
+Exit 0 when each check passes, 1 otherwise.
 """
 
+from __future__ import annotations
+
+import ctypes
 import sys
 from pathlib import Path
 
@@ -24,70 +36,123 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch  # noqa: E402
 
-import crucible_mode  # noqa: E402
-import crucible_native  # noqa: E402
+from crucible_native import CrucibleMeta, _DispatchLib  # noqa: E402
 
-# The largest ordinal of crucible::ScalarType, crucible::DeviceType and
-# crucible::Layout in include/crucible/Types.h.  The unnamed byte must be
-# larger than each.
-LARGEST_NAMED_ORDINAL = 45
+# The rank of the record of a tensor that a meta cannot describe.
+REFUSED_RANK = 255
+# The bits of the flags byte of a record (meta_flags of crucible/TensorMeta.h).
+IS_LEAF = 1 << 0
+IS_CONTIGUOUS = 1 << 1
+HAS_GRAD_FN = 1 << 2
+IS_VIEW = 1 << 3
+IS_NEG = 1 << 4
+# The crucible ordinals of the element types, the device and the layout that
+# the named check reads (include/crucible/Types.h).
+FLOAT32 = 6
+BFLOAT16 = 15
+FLOAT8_E8M0FNU = 44
+CPU = 0
+STRIDED = 0
+SPARSE_CSC = 3
 
 
-def check_unnamed_values() -> list[str]:
-    """Return one line for each value that does not get the unnamed byte."""
+def records_of(lib: _DispatchLib, tensors: list[torch.Tensor | None]) -> list[CrucibleMeta]:
+    """Fill the records of tensors in one call of the entry, and return them.
+
+    A position of None keeps the record that this function wrote first, a
+    record whose output_nr is 77.
+    """
+    count = len(tensors)
+    metas = (CrucibleMeta * count)()
+    for meta in metas:
+        meta.output_nr = 77
+    addresses = (ctypes.c_void_p * count)(*[None if tensor is None else tensor._cdata for tensor in tensors])
+    lib.fill_metas(addresses, count, metas)
+    return list(metas)
+
+
+def check_named(lib: _DispatchLib) -> list[str]:
+    """Return one line for each named tensor that does not get its crucible ordinals."""
+    cases = [
+        (torch.ones(2, 3), FLOAT32, STRIDED, 2),
+        (torch.ones(4, dtype=torch.bfloat16), BFLOAT16, STRIDED, 1),
+        (torch.ones(4).to(torch.float8_e8m0fnu), FLOAT8_E8M0FNU, STRIDED, 1),
+        (torch.eye(3).to_sparse_csc(), FLOAT32, SPARSE_CSC, 2),
+    ]
     problems: list[str] = []
-    unnamed = crucible_mode._UNNAMED_ORDINAL
-    if unnamed <= LARGEST_NAMED_ORDINAL:
-        problems.append(f"the unnamed byte {unnamed} names a crucible enumerator")
-    if crucible_mode._device_ordinal("xpu") != unnamed:
-        problems.append("the device xpu, which crucible does not name, gets a crucible device")
-    if crucible_mode._layout_ordinal(torch.jagged) != unnamed:
-        problems.append("the jagged layout, which crucible does not name, gets a crucible layout")
-    if crucible_mode._layout_ordinal(torch._mkldnn) != unnamed:
-        problems.append("the mkldnn layout, which crucible does not name, gets a crucible layout")
-    if crucible_mode._dtype_ordinal(torch.qint8) != unnamed:
-        problems.append("the element type qint8, which crucible does not name, gets a crucible element type")
+    records = records_of(lib, [tensor for tensor, _, _, _ in cases])
+    for (tensor, dtype, layout, rank), meta in zip(cases, records, strict=True):
+        seen = (meta.dtype, meta.device_type, meta.layout, meta.ndim)
+        if seen != (dtype, CPU, layout, rank):
+            problems.append(f"a {tensor.dtype} tensor of the layout {tensor.layout} gets the record "
+                            f"(dtype, device, layout, rank) {seen}, not {(dtype, CPU, layout, rank)}")
     return problems
 
 
-def check_named_values() -> list[str]:
-    """Return one line for each named value that does not get its crucible ordinal."""
-    expected_dtypes = {
-        torch.float32: 6,
-        torch.bfloat16: 15,
-        torch.float8_e8m0fnu: 44,
-        torch.float4_e2m1fn_x2: 45,
+def check_refused(lib: _DispatchLib) -> list[str]:
+    """Return one line for each tensor that a meta cannot describe and whose record the ladder takes."""
+    quantized = torch.quantize_per_tensor(torch.arange(1, 9, dtype=torch.float32), 0.1, 0, torch.qint8)
+    cases = {
+        "a qint8 tensor": quantized,
+        "a uint16 tensor": torch.ones(4, dtype=torch.uint16),
+        "a tensor of rank 9": torch.ones([1] * 9),
     }
     problems: list[str] = []
-    for dtype, ordinal in expected_dtypes.items():
-        if crucible_mode._dtype_ordinal(dtype) != ordinal:
-            problems.append(f"the element type {dtype} does not get the crucible ordinal {ordinal}")
-    if crucible_mode._device_ordinal("cpu") != 0 or crucible_mode._device_ordinal("cuda") != 1:
-        problems.append("the devices cpu and cuda do not get their crucible ordinals")
-    if crucible_mode._layout_ordinal(torch.sparse_csc) != 3:
-        problems.append("the layout sparse_csc does not get the crucible ordinal 3")
+    records = records_of(lib, list(cases.values()))
+    for name, meta in zip(cases, records, strict=True):
+        if meta.ndim != REFUSED_RANK:
+            problems.append(f"{name} gets the rank {meta.ndim}, which the trust ladder takes")
     return problems
 
 
-def check_fill_meta() -> list[str]:
-    """Return one line when _fill_meta records a quantized tensor with a crucible element type."""
-    source = torch.arange(1, 9, dtype=torch.float32)
-    quantized = torch.quantize_per_tensor(source, 0.1, 0, torch.qint8)
-    meta = crucible_native.CrucibleMeta()
-    crucible_mode.CrucibleMode._fill_meta(meta, quantized)
-    if meta.dtype != crucible_mode._UNNAMED_ORDINAL:
-        return [f"_fill_meta records a qint8 tensor with the element type byte {meta.dtype}"]
+def check_fields(lib: _DispatchLib) -> list[str]:
+    """Return one line for each field of a view or a graph tensor that differs from PyTorch."""
+    base = torch.arange(24, dtype=torch.float32).reshape(4, 6)
+    view = base[1:, ::2]
+    negative = torch.ones(3, dtype=torch.complex64)._neg_view()
+    leaf = torch.ones(3, requires_grad=True)
+    graph = leaf * 2
+    problems: list[str] = []
+    view_meta, negative_meta, graph_meta = records_of(lib, [view, negative, graph])
+    sizes = list(view_meta.sizes[:view_meta.ndim])
+    strides = list(view_meta.strides[:view_meta.ndim])
+    if sizes != list(view.shape) or strides != list(view.stride()):
+        problems.append(f"a view gets the sizes {sizes} and the strides {strides}, not {list(view.shape)} and "
+                        f"{list(view.stride())}")
+    if view_meta.storage_offset != view.storage_offset() or not view_meta.flags & IS_VIEW:
+        problems.append("a view gets no offset or no view bit")
+    if view_meta.flags & IS_CONTIGUOUS or view_meta.data_ptr != view.data_ptr():
+        problems.append("a view with a step gets the contiguous bit or a wrong data pointer")
+    if view_meta.storage_nbytes != base.untyped_storage().nbytes() or view_meta.version != view._version:
+        problems.append("a view gets a wrong storage size or a wrong version")
+    if not negative_meta.flags & IS_NEG:
+        problems.append("a negative view gets no negative bit")
+    if not graph_meta.flags & HAS_GRAD_FN or graph_meta.flags & IS_LEAF or graph_meta.grad_fn_hash == 0:
+        problems.append("a tensor of an autograd graph gets no grad_fn bit or no grad_fn hash, or the leaf bit")
+    if graph_meta.requires_grad != 1:
+        problems.append("a tensor of an autograd graph gets no requires_grad")
+    return problems
+
+
+def check_numbers(lib: _DispatchLib) -> list[str]:
+    """Return one line when the fill writes a record that has no address."""
+    tensor_meta, number_meta = records_of(lib, [torch.ones(2), None])
+    if number_meta.output_nr != 77 or number_meta.ndim != 0:
+        return ["the fill wrote the record of a position with no address"]
+    if tensor_meta.output_nr != 0 or tensor_meta.ndim != 1:
+        return ["the fill did not write the record of a tensor"]
     return []
 
 
 def main() -> int:
-    """Check each map and report."""
-    problems = check_unnamed_values() + check_named_values() + check_fill_meta()
+    """Run each check and report."""
+    lib = _DispatchLib()
+    problems = check_named(lib) + check_refused(lib) + check_fields(lib) + check_numbers(lib)
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:
         return 1
-    print("test_enumeration_maps: each map agrees with the crucible enumerations")
+    print("test_enumeration_maps: the fill records each tensor as the native paths record it")
     return 0
 
 

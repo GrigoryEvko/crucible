@@ -1356,7 +1356,7 @@ def load_dispatch_library(lib_path: str | None = None) -> DeclaredEntries:
 # The entries of the dispatch library that read a PyTorch object by its
 # address.  Each one reads the object only while the calling thread holds the
 # GIL (gil_held.h), and it gives its refusal and reads nothing with no GIL.
-GIL_ENTRIES: tuple[str, ...] = ("crucible_dispatch_storage_generation",)
+GIL_ENTRIES: tuple[str, ...] = ("crucible_dispatch_storage_generation", "crucible_dispatch_fill_metas")
 
 
 def is_gil_enabled() -> bool:
@@ -1701,6 +1701,24 @@ class _DispatchLib:
             raise RuntimeError("the interpreter runs with no GIL, so the dispatch library reads no PyTorch "
                                "object by its address.  Use an interpreter with the GIL")
         return self._gil_lib.crucible_dispatch_storage_generation(ctypes.c_void_p(tensor.untyped_storage()._cdata))
+
+    def fill_metas(self, addresses: Any, count: int, metas: Any) -> None:
+        """Fill the records of count tensors in metas, as the native paths fill them (fill_meta of record_kernel.h).
+
+        addresses is a ctypes array of count c_void_p: the Tensor._cdata of
+        each tensor, or None for a record that the fill keeps.  A tensor that
+        a record cannot describe gets the rank 255, which the trust ladder of
+        the C entries refuses.  The call keeps the GIL (GIL_ENTRIES), so no
+        other Python thread drops a tensor during the read.  The caller makes
+        sure that the interpreter has the GIL (is_gil_enabled).  Complexity:
+        O(count).
+
+        Raises:
+            RuntimeError: If PyTorch raised an error in the read of a tensor
+            ValueError: If the calling thread does not hold the GIL
+        """
+        check_handle_status(self._gil_lib.crucible_dispatch_fill_metas(addresses, count, metas),
+                            "crucible_dispatch_fill_metas")
 
     def training_phase(self, is_foreach: bool, grad_enabled: bool) -> int:
         """The training phase of an op on this thread, from the rule of the native paths (derive_training_phase).
