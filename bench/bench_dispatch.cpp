@@ -792,15 +792,29 @@ int main() {
         const uint8_t* const role_array = &roles.at(::fixy::index<0>());
         uint64_t recorded = 0;
         uint64_t tick = 0;
+        // One argument block for the shape of the op, as crucible_mode.py keeps
+        // it.  Each call writes a new schema hash, so each op records.
+        CrucibleDispatchArgs block{.handle = handle,
+                                   .schema_hash = 0,
+                                   .metas = metas,
+                                   .scalar_values = value_array,
+                                   .scalar_tags = tag_array,
+                                   .scalar_roles = role_array,
+                                   .n_metas = 2,
+                                   .num_inputs = 1,
+                                   .num_outputs = 1,
+                                   .num_scalars = 7,
+                                   .op_flags = crucible::OpFlags{}.with_grad_enabled().bits(),
+                                   .pad0 = 0,
+                                   .pad1 = 0};
         auto report = bench::Run("crucible_dispatch_op_ex [RECORDING, 2 records, 7 scalars]")
                           .warmup(RECORD_WARMUP)
                           .samples(RECORD_SAMPLES)
                           .batch(RECORD_BATCH)
                           .core(bench::env_core())
                           .measure([&] {
-                              const CrucibleDispatchResult r = crucible_dispatch_op_ex(
-                                  handle, 0x1000000u + tick++, 1, 1, metas, 2, value_array, tag_array, role_array, 7,
-                                  crucible::OpFlags{}.with_grad_enabled().bits());
+                              block.schema_hash = 0x1000000u + tick++;
+                              const CrucibleDispatchResult r = crucible_dispatch_op_ex(&block);
                               recorded += static_cast<uint64_t>(r.action == CRUCIBLE_ACTION_RECORD);
                               bench::do_not_optimize(r);
                           });

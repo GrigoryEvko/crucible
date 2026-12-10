@@ -285,8 +285,32 @@ enum {
     CRUCIBLE_MAX_FFI_SCALARS = 4096
 };
 
-// Extended dispatch with scalar arguments and op flags.  The entry writes the
-// entry that the native recording paths write for the same op.
+// The arguments of one call of crucible_dispatch_op_ex, in one block.  A
+// caller keeps one block for each shape of an op, with the arrays that its
+// pointers name, and writes only the fields that change from call to call.
+// The pad words are zero, and the entry refuses a block with a pad word that
+// is not zero.  ctypes has no const, so its mirror (crucible_native.py)
+// declares each pointer of the block with POINTER of its element type.
+typedef struct {
+    CrucibleHandle handle;
+    uint64_t schema_hash;
+    const CrucibleMeta* metas;
+    const int64_t* scalar_values;
+    const uint8_t* scalar_tags;
+    const uint8_t* scalar_roles;
+    uint32_t n_metas;
+    uint16_t num_inputs;
+    uint16_t num_outputs;
+    uint16_t num_scalars;
+    uint8_t op_flags;
+    uint8_t pad0;
+    uint32_t pad1;
+} CrucibleDispatchArgs;
+
+// Extended dispatch with scalar arguments and op flags, with its arguments in
+// one block (CrucibleDispatchArgs).  The entry writes the entry that the
+// native recording paths write for the same op.  A null block gives the
+// action REFUSED with the handle status REFUSED.
 //
 // metas holds n_metas records: num_inputs inputs, then num_outputs outputs.
 // The entry keeps the first 32 records (MAX_INLINE_METAS of entry_slots.h):
@@ -316,10 +340,8 @@ enum {
 // mutability at bit 1, the training phase in bits 2 and 3, the torch function
 // mode at bit 4 and the gradient mode at bit 5.  A bit of the tag of slot 4 in
 // bits 6 and 7, which the entry writes, gives the action REFUSED.
-CRUCIBLE_VESSEL_API CrucibleDispatchResult crucible_dispatch_op_ex(
-    CrucibleHandle h, uint64_t schema_hash, uint16_t num_inputs, uint16_t num_outputs, const CrucibleMeta* metas,
-    uint32_t n_metas, const int64_t* scalar_values, const uint8_t* scalar_tags, const uint8_t* scalar_roles,
-    uint16_t num_scalars, uint8_t op_flags) CRUCIBLE_VESSEL_NOEXCEPT;
+CRUCIBLE_VESSEL_API CrucibleDispatchResult crucible_dispatch_op_ex(const CrucibleDispatchArgs* args)
+    CRUCIBLE_VESSEL_NOEXCEPT;
 
 // 1 when the argument at position of the operator of schema_hash is a
 // structural scalar by the list of the vessel (kStructuralScalars of

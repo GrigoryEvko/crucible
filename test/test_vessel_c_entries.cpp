@@ -110,6 +110,28 @@ struct CallerBytes {
 // write of a record is in an ABI region.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case calls the C entries of the vessel library with raw pointers")
 
+// One call of crucible_dispatch_op_ex with an argument block that holds these
+// arguments (CrucibleDispatchArgs), with the pad words zero.
+[[nodiscard]] CrucibleDispatchResult dispatch_ex(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_inputs,
+                                                 uint16_t num_outputs, const CrucibleMeta* metas, uint32_t n_metas,
+                                                 const int64_t* values, const uint8_t* tags, const uint8_t* roles,
+                                                 uint16_t num_scalars, uint8_t op_flags) noexcept {
+    const CrucibleDispatchArgs block{.handle = handle,
+                                     .schema_hash = schema_hash,
+                                     .metas = metas,
+                                     .scalar_values = values,
+                                     .scalar_tags = tags,
+                                     .scalar_roles = roles,
+                                     .n_metas = n_metas,
+                                     .num_inputs = num_inputs,
+                                     .num_outputs = num_outputs,
+                                     .num_scalars = num_scalars,
+                                     .op_flags = op_flags,
+                                     .pad0 = 0,
+                                     .pad1 = 0};
+    return crucible_dispatch_op_ex(&block);
+}
+
 // The record of a contiguous float tensor of four elements at a synthetic
 // address.  No code reads through the address.
 [[nodiscard]] CrucibleMeta record_at(crucible::SyntheticAddress address) noexcept {
@@ -201,9 +223,9 @@ void run_iteration(CrucibleHandle handle, LoopRecords const& loop) noexcept {
     const ::fixy::FixedArray<int64_t, 1> step{std::bit_cast<int64_t>(0.5)};
     const ::fixy::FixedArray<uint8_t, 1> step_tag{kDoubleTag};
     const ::fixy::FixedArray<uint8_t, 1> step_role{kData};
-    static_cast<void>(crucible_dispatch_op_ex(handle, kScaleSchema, 1, 1, &loop.scale.at(::fixy::index<0>()), 2,
-                                              &step.at(::fixy::index<0>()), &step_tag.at(::fixy::index<0>()),
-                                              &step_role.at(::fixy::index<0>()), 1, 0));
+    static_cast<void>(dispatch_ex(handle, kScaleSchema, 1, 1, &loop.scale.at(::fixy::index<0>()), 2,
+                                  &step.at(::fixy::index<0>()), &step_tag.at(::fixy::index<0>()),
+                                  &step_role.at(::fixy::index<0>()), 1, 0));
     static_cast<void>(crucible_dispatch_op(handle, kAddSchema, 1, 1, &loop.add.at(::fixy::index<0>()), 2));
 }
 
@@ -224,19 +246,17 @@ void test_dispatch_pairs(CrucibleHandle handle) {
         return crucible_dispatch_op(handle, kAddSchema, 1, 0, record, 1).action;
     };
     const auto misaligned_meta_ex_action = [handle, scalars, tags, roles](CrucibleMeta* record) noexcept {
-        return crucible_dispatch_op_ex(handle, kScaleSchema, 1, 0, record, 1, scalars, tags, roles, 1, 0).action;
+        return dispatch_ex(handle, kScaleSchema, 1, 0, record, 1, scalars, tags, roles, 1, 0).action;
     };
     const auto misaligned_scalar_action = [handle, metas, tags, roles](int64_t* values_at) noexcept {
-        return crucible_dispatch_op_ex(handle, kScaleSchema, 1, 1, metas, 2, values_at, tags, roles, 1, 0).action;
+        return dispatch_ex(handle, kScaleSchema, 1, 1, metas, 2, values_at, tags, roles, 1, 0).action;
     };
     const auto ex_action = [handle, metas](const int64_t* values_at, const uint8_t* tags_at, const uint8_t* roles_at,
                                            uint16_t count) noexcept {
-        return crucible_dispatch_op_ex(handle, kScaleSchema, 1, 1, metas, 2, values_at, tags_at, roles_at, count, 0)
-            .action;
+        return dispatch_ex(handle, kScaleSchema, 1, 1, metas, 2, values_at, tags_at, roles_at, count, 0).action;
     };
     const auto flags_action = [handle, metas](uint8_t op_flags) noexcept {
-        return crucible_dispatch_op_ex(handle, kScaleSchema, 1, 1, metas, 2, nullptr, nullptr, nullptr, 0, op_flags)
-            .action;
+        return dispatch_ex(handle, kScaleSchema, 1, 1, metas, 2, nullptr, nullptr, nullptr, 0, op_flags).action;
     };
 
     // The cases that the old entries recorded or judged with a contract
@@ -278,17 +298,35 @@ void test_dispatch_pairs(CrucibleHandle handle) {
            "scalar arrays with a count of 0 read no value");
     EXPECT(ex_action(nullptr, nullptr, nullptr, 0) == CRUCIBLE_ACTION_RECORD,
            "null scalar arrays with a count of 0 record");
-    EXPECT(crucible_dispatch_op_ex(handle, kScaleSchema, 1, 1, nullptr, 2, scalars, tags, roles, 1, 0).action
+    EXPECT(dispatch_ex(handle, kScaleSchema, 1, 1, nullptr, 2, scalars, tags, roles, 1, 0).action
                == CRUCIBLE_ACTION_REFUSED,
            "a null meta array with a count above 0 is refused by the extended entry");
-    EXPECT(crucible_dispatch_op_ex(handle, kScaleSchema, 0, 0, metas, 0, scalars, tags, roles, 1, 0).action
+    EXPECT(dispatch_ex(handle, kScaleSchema, 0, 0, metas, 0, scalars, tags, roles, 1, 0).action
                == CRUCIBLE_ACTION_RECORD,
            "a meta array with a count of 0 reads no record in the extended entry");
     EXPECT(call_with_array(meta_bytes, Place::OneBytePast, misaligned_meta_ex_action) == CRUCIBLE_ACTION_REFUSED,
            "a misaligned meta array with a count above 0 is refused by the extended entry");
     // The array holds two records, so a read of a third is a defect that
     // AddressSanitizer reports.
-    EXPECT(crucible_dispatch_op_ex(handle, kScaleSchema, 2, 1, metas, 2, nullptr, nullptr, nullptr, 0, 0).action
+    const CrucibleDispatchResult null_block = crucible_dispatch_op_ex(nullptr);
+    EXPECT(null_block.action == CRUCIBLE_ACTION_REFUSED && null_block.handle_status == CRUCIBLE_HANDLE_REFUSED,
+           "a null argument block is refused with the handle status REFUSED");
+    const CrucibleDispatchArgs padded{.handle = handle,
+                                      .schema_hash = kScaleSchema,
+                                      .metas = metas,
+                                      .scalar_values = nullptr,
+                                      .scalar_tags = nullptr,
+                                      .scalar_roles = nullptr,
+                                      .n_metas = 2,
+                                      .num_inputs = 1,
+                                      .num_outputs = 1,
+                                      .num_scalars = 0,
+                                      .op_flags = 0,
+                                      .pad0 = 1,
+                                      .pad1 = 0};
+    EXPECT(crucible_dispatch_op_ex(&padded).handle_status == CRUCIBLE_HANDLE_REFUSED,
+           "an argument block with a pad byte that is not zero is refused");
+    EXPECT(dispatch_ex(handle, kScaleSchema, 2, 1, metas, 2, nullptr, nullptr, nullptr, 0, 0).action
                == CRUCIBLE_ACTION_REFUSED,
            "counts of the inputs and the outputs that do not add up to the records are refused");
 
@@ -314,16 +352,14 @@ void test_dispatch_pairs(CrucibleHandle handle) {
     ::fixy::FixedArray<CrucibleMeta, 40> wide{};
     for (::fixy::Index<40> position : ::fixy::FixedArray<CrucibleMeta, 40>::indices())
         wide.set(position, record_at(crucible::SyntheticAddress{0x100000 + 0x1000 * position.raw()}));
-    EXPECT(crucible_dispatch_op_ex(handle, kScaleSchema, 39, 1, &wide.at(::fixy::index<0>()), 40, nullptr, nullptr,
-                                   nullptr, 0, 0)
+    EXPECT(dispatch_ex(handle, kScaleSchema, 39, 1, &wide.at(::fixy::index<0>()), 40, nullptr, nullptr, nullptr, 0, 0)
                    .action
                == CRUCIBLE_ACTION_RECORD,
            "an op of 39 inputs and one output records its first 32 inputs and the digest of the others");
     CrucibleMeta broken = record_at(crucible::SyntheticAddress{0x200000});
     broken.requires_grad = 2;
     wide.set(::fixy::index<36>(), broken);
-    EXPECT(crucible_dispatch_op_ex(handle, kScaleSchema, 39, 1, &wide.at(::fixy::index<0>()), 40, nullptr, nullptr,
-                                   nullptr, 0, 0)
+    EXPECT(dispatch_ex(handle, kScaleSchema, 39, 1, &wide.at(::fixy::index<0>()), 40, nullptr, nullptr, nullptr, 0, 0)
                    .action
                == CRUCIBLE_ACTION_REFUSED,
            "an input past the kept records that the decode refuses is refused");

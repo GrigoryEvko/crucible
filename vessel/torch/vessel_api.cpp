@@ -174,6 +174,16 @@ constexpr bool kChecksExportedNames = ::foundation::has_test_oracles;
     return refused;
 }
 
+// The C answer for a block of arguments that the entry cannot read: a null
+// block, a block with no alignment of its type, or a pad word that is not
+// zero.  The entry reads no handle, so the status names an argument other
+// than the handle.
+[[nodiscard]] static constexpr CrucibleDispatchResult refused_block_result() noexcept {
+    CrucibleDispatchResult result = refused_dispatch_result();
+    result.handle_status = CRUCIBLE_HANDLE_REFUSED;
+    return result;
+}
+
 // The C answer for an op whose handle the table refused.
 [[nodiscard]] static constexpr CrucibleDispatchResult
 refused_dispatch_result(crucible::vessel::HandleRefusal refused) noexcept {
@@ -538,12 +548,15 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
     });
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
-CrucibleDispatchResult crucible_dispatch_op_ex(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_inputs,
-                                               uint16_t num_outputs, const CrucibleMeta* metas, uint32_t n_metas,
-                                               const int64_t* scalar_values, const uint8_t* scalar_tags,
-                                               const uint8_t* scalar_roles, uint16_t num_scalars,
-                                               uint8_t op_flags) noexcept {
+// The dispatch of the fields of one argument block (crucible_dispatch_op_ex).
+// It stays out of line, so the entry that reads the block stays small, and
+// GCC inlines the same doors into this body as into an entry of its own.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fields of an argument block hold the raw pointers of the C caller")
+CRUCIBLE_NOINLINE static CrucibleDispatchResult
+dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_inputs, uint16_t num_outputs,
+                      const CrucibleMeta* metas, uint32_t n_metas, const int64_t* scalar_values,
+                      const uint8_t* scalar_tags, const uint8_t* scalar_roles, uint16_t num_scalars,
+                      uint8_t op_flags) noexcept {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return on_dispatch_vigil(handle, [&](crucible::Vigil& vigil) noexcept -> CrucibleDispatchResult {
         // The counts and the flags come from the caller, so a count past the
@@ -606,6 +619,20 @@ CrucibleDispatchResult crucible_dispatch_op_ex(CrucibleHandle handle, uint64_t s
             },
             metas_typed, ::foundation::core::WindowCount{uint32_t{kept_inputs} + uint32_t{kept_outputs}});
     });
+}
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CrucibleDispatchResult crucible_dispatch_op_ex(const CrucibleDispatchArgs* args) noexcept {
+    // The entry reads each field of the block one time, so a field that the
+    // caller writes during the call changes nothing that the entry reads.
+    CRUCIBLE_LET_ELSE(checked_args, crucible::vessel::as_array_typed(args, 1), refused_block_result());
+    const CrucibleDispatchArgs& block = *checked_args.value();
+    const bool has_pad = block.pad0 != 0 || block.pad1 != 0;
+    if (has_pad) return refused_block_result();
+    return dispatch_block_fields(block.handle, block.schema_hash, block.num_inputs, block.num_outputs, block.metas,
+                                 block.n_metas, block.scalar_values, block.scalar_tags, block.scalar_roles,
+                                 block.num_scalars, block.op_flags);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // The position of the C caller is a number, and a position past the

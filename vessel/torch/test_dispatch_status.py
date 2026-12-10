@@ -82,6 +82,39 @@ def records(count: int) -> ctypes.Array:
     return metas
 
 
+def op_ex_call(dispatch_op_ex, handle: int, inputs: int, outputs: int, metas, count: int, values, tags, roles,
+               num_scalars: int, flags: int) -> DispatchResult:
+    """Call crucible_dispatch_op_ex with one argument block that holds these arguments (CrucibleDispatchArgs)."""
+    def pointer_of(array, element):
+        return None if array is None else ctypes.cast(array, ctypes.POINTER(element))
+
+    block = crucible_native.CrucibleDispatchArgs(
+        handle=handle, schema_hash=SCHEMA_HASH, metas=pointer_of(metas, Meta),
+        scalar_values=pointer_of(values, ctypes.c_int64), scalar_tags=pointer_of(tags, ctypes.c_uint8),
+        scalar_roles=pointer_of(roles, ctypes.c_uint8), n_metas=count, num_inputs=inputs, num_outputs=outputs,
+        num_scalars=num_scalars, op_flags=flags)
+    return dispatch_op_ex(ctypes.byref(block))
+
+
+def check_blocks(dispatch_op_ex, handle: int) -> list[str]:
+    """Return one line for each argument block that crucible_dispatch_op_ex reads, which it must refuse.
+
+    A null block and a block with a pad word that is not zero give the action
+    REFUSED with the handle status REFUSED, and the entry reads no handle.
+    """
+    problems: list[str] = []
+    entry = "crucible_dispatch_op_ex"
+    pair = records(2)
+    padded = crucible_native.CrucibleDispatchArgs(
+        handle=handle, schema_hash=SCHEMA_HASH, metas=ctypes.cast(pair, ctypes.POINTER(Meta)), n_metas=2,
+        num_inputs=1, num_outputs=1, pad1=1)
+    for case, result in (("a null block", dispatch_op_ex(None)),
+                         ("a block with a pad word of 1", dispatch_op_ex(ctypes.byref(padded)))):
+        if result.action != DispatchAction.REFUSED or result.handle_status != HandleStatus.REFUSED:
+            problems.append(f"{entry}: {case} gives the action {action_name(result.action)} and the handle status "
+                            f"{result.handle_status}, not REFUSED and REFUSED")
+    return problems
+
 
 def action_name(action: int) -> str:
     """Return the name of an action byte, or the byte itself when no action has it."""
@@ -165,12 +198,12 @@ def check_scalar_claims(dispatch_op_ex, handle: int) -> list[str]:
         ("257 scalars with five data slots", values, tags, data_roles, many, DispatchAction.RECORD),
     )
     for case, values_at, tags_at, roles_at, count, expected in cases:
-        result = dispatch_op_ex(handle, SCHEMA_HASH, 1, 1, pair, 2, values_at, tags_at, roles_at, count, 0)
+        result = op_ex_call(dispatch_op_ex, handle, 1, 1, pair, 2, values_at, tags_at, roles_at, count, 0)
         check(problems, entry, case, result, expected)
     # Bits 6 and 7 of the op flags hold the tag of slot 4, which the entry
     # writes from the scalars.
     check(problems, entry, "the bit of the tag of slot 4 in the op flags",
-          dispatch_op_ex(handle, SCHEMA_HASH, 1, 1, pair, 2, None, None, None, 0, 1 << 6), DispatchAction.REFUSED)
+          op_ex_call(dispatch_op_ex, handle, 1, 1, pair, 2, None, None, None, 0, 1 << 6), DispatchAction.REFUSED)
     return problems
 
 
@@ -212,10 +245,11 @@ def main() -> int:
             handle, DispatchAction.REFUSED)
         problems += run_entry(
             "crucible_dispatch_op_ex",
-            lambda h, inputs, outputs, metas, count: dispatch_op_ex(h, SCHEMA_HASH, inputs, outputs, metas, count,
-                                                                    None, None, None, 0, 0),
+            lambda h, inputs, outputs, metas, count: op_ex_call(dispatch_op_ex, h, inputs, outputs, metas, count,
+                                                                None, None, None, 0, 0),
             handle, DispatchAction.RECORD)
         problems += check_scalar_claims(dispatch_op_ex, handle)
+        problems += check_blocks(dispatch_op_ex, handle)
         problems += check_eager_words(vessel, handle)
     finally:
         vessel.destroy(handle)

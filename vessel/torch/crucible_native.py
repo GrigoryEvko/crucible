@@ -212,6 +212,31 @@ class CrucibleDispatchResult(ctypes.Structure):
     ]
 
 
+class CrucibleDispatchArgs(ctypes.Structure):
+    """The arguments of one dispatch in one block, in the layout of CrucibleDispatchArgs of vessel_api.h.
+
+    A caller keeps one block for each shape of an op, with the arrays that
+    its pointers name, and writes only the fields that change from call to
+    call.  The pad words stay zero.
+    """
+
+    _fields_ = [
+        ("handle", ctypes.c_uint64),
+        ("schema_hash", ctypes.c_uint64),
+        ("metas", ctypes.POINTER(CrucibleMeta)),
+        ("scalar_values", ctypes.POINTER(ctypes.c_int64)),
+        ("scalar_tags", ctypes.POINTER(ctypes.c_uint8)),
+        ("scalar_roles", ctypes.POINTER(ctypes.c_uint8)),
+        ("n_metas", ctypes.c_uint32),
+        ("num_inputs", ctypes.c_uint16),
+        ("num_outputs", ctypes.c_uint16),
+        ("num_scalars", ctypes.c_uint16),
+        ("op_flags", ctypes.c_uint8),
+        ("pad0", ctypes.c_uint8),
+        ("pad1", ctypes.c_uint32),
+    ]
+
+
 # The library names of the two vessel libraries, and their build commands.
 VESSEL_LIBRARY = "libcrucible_vessel.so"
 DISPATCH_LIBRARY = "libcrucible_dispatch.so"
@@ -901,6 +926,7 @@ _LAYOUT_DESCRIPTOR_SIZE = 8
 MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleMeta": CrucibleMeta,
     "CrucibleDispatchResult": CrucibleDispatchResult,
+    "CrucibleDispatchArgs": CrucibleDispatchArgs,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -1214,7 +1240,9 @@ def check_mirrors(table: LayoutTable) -> None:
 
     A field type is the type word of its ctypes type (word_of_ctypes), so a
     field of int8 against a member of uint8 is refused, although its size and
-    its offset are the same.  Complexity: O(fields of the mirrors).
+    its offset are the same.  ctypes has no const, so the check compares the
+    two words with no const mark: a POINTER field mirrors a member that points
+    to a const element.  Complexity: O(fields of the mirrors).
 
     Raises:
         CrucibleAbiMismatchError: If the table names no such struct, or if
@@ -1224,8 +1252,10 @@ def check_mirrors(table: LayoutTable) -> None:
         if name not in table.sizes:
             raise CrucibleAbiMismatchError(f"the layout table names no struct {name}, which {mirror.__name__} of "
                                            f"crucible_native.py mirrors.  Rebuild the libraries:\n{VESSEL_BUILD}")
-        expected = {field: (offset, table.field_types[name][field]) for field, offset in table.offsets[name].items()}
-        observed = {field: (getattr(mirror, field).offset, word_of_ctypes(kind)) for field, kind, *_ in mirror._fields_}
+        expected = {field: (offset, table.field_types[name][field].replace(_CONST_MARK, ""))
+                    for field, offset in table.offsets[name].items()}
+        observed = {field: (getattr(mirror, field).offset, word_of_ctypes(kind).replace(_CONST_MARK, ""))
+                    for field, kind, *_ in mirror._fields_}
         if ctypes.sizeof(mirror) != table.sizes[name] or observed != expected:
             raise CrucibleAbiMismatchError(
                 f"{mirror.__name__} of crucible_native.py does not mirror {name} of vessel_api.h:\n"

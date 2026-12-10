@@ -190,6 +190,7 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "digest {}\n", crucible::vessel::library_layout_digest());
     write_struct<CrucibleMeta>("CrucibleMeta");
     write_struct<CrucibleDispatchResult>("CrucibleDispatchResult");
+    write_struct<CrucibleDispatchArgs>("CrucibleDispatchArgs");
     write_struct<CrucibleSlot>("CrucibleSlot");
     write_struct<CrucibleBoundScalar>("CrucibleBoundScalar");
     write_constants<CRUCIBLE_ACTION_REFUSED>();

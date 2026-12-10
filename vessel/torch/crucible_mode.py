@@ -37,6 +37,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from crucible_native import (
+    CrucibleDispatchArgs,
     CrucibleMeta,
     DispatchAction,
     DispatchLimit,
@@ -451,6 +452,43 @@ class _OpPlan(NamedTuple):
     is_foreach: bool
 
 
+class _CallBlock:
+    """The argument block of one shape of an op, which the mode keeps from call to call (CrucibleDispatchArgs).
+
+    A shape is the schema hash, the count of the inputs, the count of the
+    outputs and the count of the scalars.  The block holds its arrays, and
+    its pointers name them, so a call writes only the elements of the arrays
+    and the flags, and it passes one pointer to the C entry.  The entry reads
+    each array only during the call, so the next call can write them again.
+    """
+
+    __slots__ = ("args", "pointer", "metas", "addresses", "values", "tags", "roles")
+
+    def __init__(self, handle: int, schema_hash: int, num_inputs: int, num_outputs: int, num_scalars: int) -> None:
+        """Make the block and its arrays for one shape, with the handle of the Vigil of the mode.
+
+        A count of scalars past DispatchLimit.FFI_SCALARS gives the count word
+        of the bound plus one, so the entry refuses the op and reads no slot.
+        """
+        n_metas = num_inputs + num_outputs
+        self.metas = (CrucibleMeta * n_metas)() if n_metas > 0 else None
+        self.addresses = (ctypes.c_void_p * n_metas)() if n_metas > 0 else None
+        self.values = (ctypes.c_int64 * num_scalars)() if num_scalars > 0 else None
+        self.tags = (ctypes.c_uint8 * num_scalars)() if num_scalars > 0 else None
+        self.roles = (ctypes.c_uint8 * num_scalars)() if num_scalars > 0 else None
+        self.args = CrucibleDispatchArgs(
+            handle=handle, schema_hash=schema_hash,
+            metas=ctypes.cast(self.metas, ctypes.POINTER(CrucibleMeta)) if self.metas is not None else None,
+            scalar_values=ctypes.cast(self.values, ctypes.POINTER(ctypes.c_int64)) if self.values is not None
+            else None,
+            scalar_tags=ctypes.cast(self.tags, ctypes.POINTER(ctypes.c_uint8)) if self.tags is not None else None,
+            scalar_roles=ctypes.cast(self.roles, ctypes.POINTER(ctypes.c_uint8)) if self.roles is not None
+            else None,
+            n_metas=n_metas, num_inputs=num_inputs, num_outputs=num_outputs,
+            num_scalars=min(num_scalars, DispatchLimit.FFI_SCALARS + 1))
+        self.pointer = ctypes.pointer(self.args)
+
+
 # ─── CrucibleMode ──────────────────────────────────────────────────
 
 class CrucibleMode(TorchDispatchMode):
@@ -486,6 +524,13 @@ class CrucibleMode(TorchDispatchMode):
         # the fork), so the table holds at most that many plans and the
         # overloads of the custom operators of the program.
         self._plans: dict = {}
+        # The argument block of each shape of an op that the mode saw
+        # (_CallBlock), by (schema hash, inputs, outputs, scalars).  An op of a
+        # list argument has one shape for each length of its list, so the
+        # table holds the shapes of the program: a finite set for a model
+        # whose layers do not change.
+        self._blocks: dict = {}
+        self._dispatch_op_ex = self._vessel._lib.crucible_dispatch_op_ex
         self._prev_compiled = False
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -582,45 +627,36 @@ class CrucibleMode(TorchDispatchMode):
         outputs = _extract_outputs(result, plan.num_returns)
         num_inputs = len(inputs)
         num_outputs = len(outputs)
+        num_scalars = len(values)
+        shape = (plan.schema_hash, num_inputs, num_outputs, num_scalars)
+        block = self._blocks.get(shape)
+        if block is None:
+            block = _CallBlock(self._handle, plan.schema_hash, num_inputs, num_outputs, num_scalars)
+            self._blocks[shape] = block
 
         # The records of the op: [inputs..., outputs...].  The dispatch library
         # fills the record of each tensor in one call, as the native paths
-        # fill it (fill_meta of record_kernel.h).  A Python number has no
-        # TensorImpl, so its address stays None and this mode fills its record.
-        n_metas = num_inputs + num_outputs
-        metas = None
-        if n_metas > 0:
-            metas = (CrucibleMeta * n_metas)()
+        # fill it (fill_meta of record_kernel.h), each field of it.  A Python
+        # number has no TensorImpl, so its address stays None, and this mode
+        # clears its record and fills it.
+        if block.metas is not None:
             items = inputs + outputs
-            addresses = (ctypes.c_void_p * n_metas)(
-                *[item._cdata if isinstance(item, torch.Tensor) else None for item in items])
-            self._dispatch.fill_metas(addresses, n_metas, metas)
+            block.addresses[:] = [item._cdata if isinstance(item, torch.Tensor) else None for item in items]
+            self._dispatch.fill_metas(block.addresses, num_inputs + num_outputs, block.metas)
             for i, item in enumerate(items):
                 if not isinstance(item, torch.Tensor):
-                    _fill_number_meta(metas[i], item, is_input=i < num_inputs)
+                    ctypes.memset(ctypes.addressof(block.metas[i]), 0, ctypes.sizeof(CrucibleMeta))
+                    _fill_number_meta(block.metas[i], item, is_input=i < num_inputs)
 
-        # The slots of the op as three arrays.  A count past the bound gives
-        # the action REFUSED, and the entry reads no slot.  The count has 16
-        # bits, so a longer list gives the bound plus one.
-        num_scalars = len(values)
-        value_array = tag_array = role_array = None
-        if num_scalars > 0:
-            value_array = (ctypes.c_int64 * num_scalars)(*values)
-            tag_array = (ctypes.c_uint8 * num_scalars)(*tags)
-            role_array = (ctypes.c_uint8 * num_scalars)(*roles)
-        count_word = min(num_scalars, DispatchLimit.FFI_SCALARS + 1)
-
-        flags = self._op_flags(plan, types)
+        # The slots of the op as three arrays of the block.
+        if block.values is not None:
+            block.values[:] = values
+            block.tags[:] = tags
+            block.roles[:] = roles
+        block.args.op_flags = self._op_flags(plan, types)
 
         # Dispatch to Vigil
-        dr = self._vessel._lib.crucible_dispatch_op_ex(
-            self._handle,
-            plan.schema_hash,
-            num_inputs, num_outputs,
-            metas, n_metas,
-            value_array, tag_array, role_array, count_word,
-            flags,
-        )
+        dr = self._dispatch_op_ex(block.pointer)
         # A handle that the library refuses, such as on a thread that does not
         # hold the Vigil, raises its error here.  The op already ran eagerly.
         check_handle_status(dr.handle_status, "crucible_dispatch_op_ex")
