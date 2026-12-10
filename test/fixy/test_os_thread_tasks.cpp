@@ -342,6 +342,15 @@ void test_each_option_reaches_each_thread() {
             .expect("the door starts two threads with the probe options");
     expect_probe_options(first_facts, options, main_facts);
     expect_probe_options(second_facts, options, main_facts);
+
+    // The thread beside the caller takes each option too, the name as well.
+    auto beside = []() noexcept { return read_calling_thread_facts(); };
+    auto waits_for_nothing = []() noexcept {};
+    auto [beside_facts, continued] =
+        ::fixy::thread::run_beside(WorkerCtx{eff::testing::bg()}, options, std::move(beside), waits_for_nothing)
+            .expect("the door starts a thread beside the caller with the probe options");
+    static_cast<void>(continued);
+    expect_probe_options(beside_facts, options, main_facts);
 }
 
 // Under OneCpuEach the thread of the task k takes only the CPU k of the mask,

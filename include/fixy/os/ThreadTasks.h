@@ -851,7 +851,9 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     ::foundation::core::Option<joined_result_t_<BodyCtx, Body>> slot{};
     joined_body_ joined{::foundation::core::mint_erased_address(owned), &ctx,
                         ::foundation::core::mint_erased_address(slot)};
-    thread_task task{::foundation::core::mint_erased_address(joined), &run_joined_body_<Ctx, BodyCtx, Body>};
+    // The task names the name of the options, which live until the join.
+    thread_task task{::foundation::core::mint_erased_address(joined), &run_joined_body_<Ctx, BodyCtx, Body>,
+                     &options.name};
     // The start keeps a test and an expect.  The refusal gives the body and
     // the continuation back, and the join takes the handle, each in this
     // frame.  An arm of a match would move the two through its captures.
