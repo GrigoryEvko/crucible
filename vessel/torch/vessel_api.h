@@ -356,6 +356,13 @@ typedef struct {
     uint32_t pad1;
 } CrucibleModeOpArgs;
 
+// One entry of a schema table, for crucible_dispatch_schema_entries: the
+// schema hash and its name, a C text.
+typedef struct {
+    uint64_t hash;
+    const char* name;
+} CrucibleSchemaEntry;
+
 // The options of a session (CrucibleSession.options).
 enum {
     // The session counts in the sessions of the generation allocator

@@ -386,6 +386,15 @@ class SessionStep(enum.IntEnum):
     DESTROY = 6
 
 
+class CrucibleSchemaEntry(ctypes.Structure):
+    """One entry of a schema table, in the layout of CrucibleSchemaEntry of vessel_api.h."""
+
+    _fields_ = [
+        ("hash", ctypes.c_uint64),
+        ("name", ctypes.c_char_p),
+    ]
+
+
 class CrucibleExportResult(ctypes.Structure):
     """The result of an export of the trace, in the layout of CrucibleExportResult of vessel_api.h.
 
@@ -1117,6 +1126,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleSchemaPlan": CrucibleSchemaPlan,
     "CrucibleSession": CrucibleSession,
     "CrucibleExportResult": CrucibleExportResult,
+    "CrucibleSchemaEntry": CrucibleSchemaEntry,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -2035,28 +2045,31 @@ class _DispatchLib:
         """The scope hash of this thread."""
         return self._lib.crucible_dispatch_get_tls_scope()
 
-    def schema_count(self) -> int:
-        """The number of entries in the two schema tables of the process.
+    def schema_entries(self, handle: int) -> list[tuple[int, str]]:
+        """Return all (schema_hash, name) pairs from the two schema tables of the process.
 
-        A hash registered before the seal and again after it counts two times.
+        This thread holds the Vigil of HANDLE for the read, so no other thread
+        writes the tables during it.  One call reads each entry into an array
+        of the count of the last call (crucible_dispatch_schema_entries).  When
+        the tables hold more entries, the entry writes none and gives the
+        count, and a second call reads them into an array of that count.  A
+        hash registered before the seal and again after it comes two times.
+        Complexity: O(entries).
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle, such as
+                CrucibleWrongThreadError on a thread that does not hold it
+            ValueError: If the library refuses the array
         """
-        return self._lib.crucible_dispatch_schema_count()
-
-    def schema_entries(self) -> list[tuple[int, str]]:
-        """Return all (schema_hash, name) pairs from the two schema tables of the process."""
-        n = self.schema_count()
-        result = []
-        for i in range(n):
-            h = ctypes.c_uint64(0)
-            name = ctypes.c_char_p(None)
-            ok = self._lib.crucible_dispatch_schema_entry(
-                ctypes.c_uint32(i),
-                ctypes.byref(h),
-                ctypes.byref(name),
-            )
-            if ok and name.value is not None:
-                result.append((h.value, name.value.decode("utf-8")))
-        return result
+        count = ctypes.c_uint32(0)
+        while True:
+            capacity = max(count.value, 1)
+            entries = (CrucibleSchemaEntry * capacity)()
+            status = self._lib.crucible_dispatch_schema_entries(handle, entries, capacity, ctypes.byref(count))
+            if status == HandleStatus.REFUSED and count.value > capacity:
+                continue
+            check_handle_status(status, "crucible_dispatch_schema_entries")
+            return [(entry.hash, entry.name.decode("utf-8")) for entry in entries[:count.value]]
 
 
 # =====================================================================

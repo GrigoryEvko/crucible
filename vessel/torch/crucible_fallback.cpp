@@ -1629,28 +1629,46 @@ CRUCIBLE_API uint64_t crucible_dispatch_get_tls_scope() noexcept {
 // hash registered before the seal and again after it is listed two times.
 // Call these on the thread that records, or after it stops.
 
-CRUCIBLE_API uint32_t crucible_dispatch_schema_count() noexcept {
-    return crucible::global_schema_table().count() + crucible::late_schema_table().count();
-}
-
-// Get the schema hash and name for the i-th entry.
-// Returns 0 if i >= count.  Writes hash and name pointer.
-CRUCIBLE_API int crucible_dispatch_schema_entry(uint32_t i, uint64_t* out_hash, const char** out_name) noexcept {
-    const auto global_entries = crucible::global_schema_table().entries();
-    const auto late_entries = crucible::late_schema_table().entries();
-    const auto write_entry = [out_hash, out_name](const crucible::SchemaEntry& entry) noexcept {
-        if (out_hash) *out_hash = entry.hash.raw();
-        // The C caller reads the name as a C text up to its zero.
-        if (out_name) *out_name = ::foundation::core::foreign_c_str(crucible::SchemaTable::name_of(entry).value());
-        return 1;
-    };
-    if (i < global_entries.size()) {
-        for (const auto& entry : global_entries.get(i))
-            return write_entry(*entry);
-    }
-    for (const auto& entry : late_entries.get(i - global_entries.size()))
-        return write_entry(*entry);
-    return 0;
+// Each entry of the two schema tables (dispatch_api.h).  Each writer of the
+// tables registers through the foreground context of a Vigil, which only the
+// producer thread of the live Vigils holds (Vigil::register_schema_name).  The
+// entry holds the Vigil of the handle for the whole read, so no other thread
+// holds a Vigil and no other thread writes the tables while it reads.  The
+// proof rests on the rule that no two threads hold live Vigils at the same
+// time, so a change that lets Vigils record on two threads gives the tables a
+// concurrent form first.  Linear
+// in the entries.  The count of each table fits a uint32_t, because each
+// table holds at most 65536 names (crucible/SchemaTable.h).
+CRUCIBLE_API uint32_t crucible_dispatch_schema_entries(uint64_t handle, CrucibleSchemaEntry* out, uint32_t capacity,
+                                                       uint32_t* out_count) noexcept {
+    if (out_count == nullptr) return CRUCIBLE_HANDLE_REFUSED;
+    CRUCIBLE_LET_ELSE(checked_out, crucible::vessel::as_array_typed(out, capacity), CRUCIBLE_HANDLE_REFUSED);
+    CrucibleSchemaEntry* const first = checked_out.value();
+    return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
+        .match(
+            [first, capacity, out_count](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
+                static_cast<void>(held);
+                const auto global_entries = crucible::global_schema_table().entries();
+                const auto late_entries = crucible::late_schema_table().entries();
+                const uint32_t count = ::fixy::narrow<uint32_t>(global_entries.size() + late_entries.size())
+                                           .expect("the two schema tables hold at most 2^17 names");
+                *out_count = count;
+                if (count > capacity) return CRUCIBLE_HANDLE_REFUSED;
+                uint32_t written = 0;
+                // The C caller reads each name as a C text up to its zero.
+                const auto write_entry = [first, &written](const crucible::SchemaEntry& entry) noexcept {
+                    first[written] = CrucibleSchemaEntry{
+                        .hash = entry.hash.raw(),
+                        .name = ::foundation::core::foreign_c_str(crucible::SchemaTable::name_of(entry).value())};
+                    ++written;
+                };
+                for (const crucible::SchemaEntry& entry : global_entries)
+                    write_entry(entry);
+                for (const crucible::SchemaEntry& entry : late_entries)
+                    write_entry(entry);
+                return CRUCIBLE_HANDLE_LIVE;
+            },
+            [](crucible::vessel::HandleRefusal refused) noexcept { return crucible::vessel::handle_code_of(refused); });
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

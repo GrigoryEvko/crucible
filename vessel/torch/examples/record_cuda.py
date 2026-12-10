@@ -204,7 +204,7 @@ def run_arm(device: str, iters: int, out_path: str, verbose: bool,
                      ctx.is_compiled())
 
         serialised_iters = ctx.serialised_backward_windows
-        schemas = {name for _, name in ctx._dispatch.schema_entries()}
+        schemas = {name for _, name in ctx._dispatch.schema_entries(ctx._handle)}
         result = {
             "device": device,
             "host_embedding": host_embedding,

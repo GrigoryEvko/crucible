@@ -198,6 +198,7 @@ int main() {
     write_struct<CrucibleSchemaPlan>("CrucibleSchemaPlan");
     write_struct<CrucibleSession>("CrucibleSession");
     write_struct<CrucibleExportResult>("CrucibleExportResult");
+    write_struct<CrucibleSchemaEntry>("CrucibleSchemaEntry");
     write_struct<CrucibleSlot>("CrucibleSlot");
     write_struct<CrucibleBoundScalar>("CrucibleBoundScalar");
     write_constants<CRUCIBLE_ACTION_REFUSED>();

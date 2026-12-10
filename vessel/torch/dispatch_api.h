@@ -37,8 +37,25 @@ CRUCIBLE_API uint8_t crucible_dispatch_get_tls_mode() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_get_tls_context() noexcept;
 CRUCIBLE_API void crucible_dispatch_set_tls_scope(uint64_t scope_hash) noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_get_tls_scope() noexcept;
-CRUCIBLE_API uint32_t crucible_dispatch_schema_count() noexcept;
-CRUCIBLE_API int crucible_dispatch_schema_entry(uint32_t i, uint64_t* out_hash, const char** out_name) noexcept;
+// Each entry of the two schema tables of the process in one call: the global
+// table, then the late table, in the order of each table.  The calling thread
+// holds the Vigil of handle for the read, as each entry that takes a handle:
+// only the thread that holds the Vigils writes the tables, so no write runs
+// during the read.  A stale handle gives STALE, and a handle on another
+// thread gives WRONG_THREAD, each with no write.  out_count gets the count of
+// the entries.  When capacity holds them all, the entry writes each one into
+// out and gives LIVE.  When capacity is short, it writes no element and gives
+// REFUSED, and the caller calls again with a capacity of the count.  A null
+// out_count, and a capacity above 0 with an out that is null or not aligned,
+// give REFUSED and write nothing.  Each name points into the table:
+// the name of an entry is a HeapText of its own (SchemaEntry of
+// crucible/SchemaTable.h), so an insert that moves the entries moves the
+// owners and not the characters.  The two tables are objects of the process,
+// and no code that ships removes a name, so each name lives until the end of
+// the process.  test_schema_entries reads the old names again after more
+// registrations.
+CRUCIBLE_API uint32_t crucible_dispatch_schema_entries(uint64_t handle, CrucibleSchemaEntry* out, uint32_t capacity,
+                                                       uint32_t* out_count) noexcept;
 // The eager word of the calling thread, and a CRUCIBLE_HANDLE_* status:
 // FOREIGN_ERROR for an error of PyTorch, and REFUSED for a null out_bits or a
 // precision that the vessel does not name.
