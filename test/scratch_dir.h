@@ -11,19 +11,19 @@
 // a live process.  make_scratch_path gives the path of an entry under the
 // scratch directory.
 //
-// ScopedCacheHome sets XDG_CACHE_HOME to a scratch directory through the C
-// library, because the environment door of the base reads the environment one
-// time at the start and has no set door.
+// CacheHome owns a scratch directory, and puts the entry XDG_CACHE_HOME with
+// its path into the environment of a program that a test starts (the start of
+// a program of fixy/os/Process.h).  The environment of the test process does
+// not change.
 
 #include <fixy/Core.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
+#include <fixy/os/Process.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PathText.h>
 
-#include <cstddef>
-#include <cstdlib>
 #include <utility>
 
 namespace crucible::test {
@@ -53,55 +53,35 @@ make_scratch_directory(Ctx const& ctx) noexcept {
     return path;
 }
 
-// The cache root of one test process.  A store finds its root through
-// XDG_CACHE_HOME, so a test that commits sets that variable to a scratch
-// directory, and the store never writes to the real cache of the machine.  The
-// end puts back the value that the variable had before, and the scratch
-// directory then removes its tree.  The process stops when the directory or
-// the variable cannot be set, and when the value before holds more characters
-// than a path.
-class ScopedCacheHome final {
-    // The value of XDG_CACHE_HOME before, which can be a relative path.
-    using EarlierValue = ::foundation::os::PathText<::fixy::kPathBytes>;
-
+// The cache root of a program that a test starts.  A store finds its root
+// through XDG_CACHE_HOME, so a test that starts a program that commits puts
+// that entry into the environment of the program, and the program never
+// writes to the real cache of the machine.  The end of the owner removes the
+// scratch directory and its tree.  The process stops when the directory
+// cannot be made.
+class CacheHome final {
 public:
     template <::foundation::effects::IsExecCtx Ctx>
         requires ::fixy::fs::CtxFitsTemporaryDirectoryMint<Ctx>
-    explicit ScopedCacheHome(Ctx const& ctx) noexcept
-        : scratch_{make_scratch_directory(ctx).expect("the cache root makes its scratch directory")} {
-        if (char const* const earlier = ::getenv("XDG_CACHE_HOME"); earlier != nullptr) {
-            EarlierValue value{};
-            for (std::size_t index = 0; earlier[index] != '\0'; ++index) {
-                value.append(earlier[index]).expect("the value of XDG_CACHE_HOME before fits a path");
-            }
-            earlier_ = ::fixy::Option<EarlierValue>::some(value);
-        }
-        if (::setenv("XDG_CACHE_HOME", ::foundation::core::detail::c_text_first_(scratch_.path().c_text()), 1) != 0) {
-            ::fixy::fatal("the cache root sets XDG_CACHE_HOME");
-        }
-    }
+    explicit CacheHome(Ctx const& ctx) noexcept
+        : scratch_{make_scratch_directory(ctx).expect("the cache root makes its scratch directory")} {}
 
-    ~ScopedCacheHome() {
-        earlier_.match(
-            [](EarlierValue const& value) noexcept {
-                static_cast<void>(
-                    ::setenv("XDG_CACHE_HOME", ::foundation::core::detail::c_text_first_(value.c_text()), 1));
-            },
-            [] noexcept { static_cast<void>(::unsetenv("XDG_CACHE_HOME")); });
-    }
+    CacheHome(CacheHome const&) = delete("one cache root has one owner");
+    CacheHome& operator=(CacheHome const&) = delete("one cache root has one owner");
 
-    ScopedCacheHome(ScopedCacheHome const&) = delete("one cache root has one owner");
-    ScopedCacheHome& operator=(ScopedCacheHome const&) = delete("one cache root has one owner");
-
-    // The path of the scratch directory, the value of XDG_CACHE_HOME.
+    // The path of the scratch directory, the value of the entry.
     [[nodiscard]] ::fixy::CText path() const& noexcept { return scratch_.path().c_text(); }
     void path() const&& = delete("the path of a temporary cache root dangles at the end of the full expression");
 
+    // Puts the entry XDG_CACHE_HOME with the path of the scratch directory into
+    // environment, or gives the refusal of the environment.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::process::EnvironmentError>
+    add_to(::fixy::process::ProgramEnvironment& environment) const noexcept {
+        return environment.set(::fixy::process::EnvironmentName{"XDG_CACHE_HOME"}, path().view());
+    }
+
 private:
     ::fixy::fs::TemporaryDirectory scratch_{};
-    // The value of XDG_CACHE_HOME before, or no value when the variable was
-    // absent.
-    ::fixy::Option<EarlierValue> earlier_{};
 };
 
 }  // namespace crucible::test

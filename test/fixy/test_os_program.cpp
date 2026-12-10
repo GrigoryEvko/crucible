@@ -7,7 +7,8 @@
 // close_range and with the close of each descriptor.  A path with no file and
 // a directory give the errno of the exec in the parent.  The builders refuse a
 // zero, a second entry of a name, a name that is no name, and an overflow.
-// The switches of the parent reach the program as entries.  Two threads start
+// The switches of the parent reach the program as entries, and so does the
+// cache root of test/scratch_dir.h.  Two threads start
 // programs at the same time while they allocate, so a child that took a lock
 // of the allocator after the fork would wait for ever.  cat reads its input
 // of /dev/null to its end, and stop_program ends a program that sleeps.
@@ -20,6 +21,8 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Effect.h>
+
+#include "../scratch_dir.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -189,6 +192,20 @@ run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::Pr
     return 0;
 }
 
+// The cache root of scratch_dir.h puts XDG_CACHE_HOME with its path into the
+// environment of a program, and env prints that entry.
+[[nodiscard]] int check_passes_the_cache_home() {
+    crucible::test::CacheHome const cache{kCtx};
+    fp::ProgramEnvironment environment{};
+    if (cache.add_to(environment).is_err()) return 101;
+    ::fixy::FixedText<4200> expected{};
+    expected.append("XDG_CACHE_HOME=").expect("the entry fits its text");
+    expected.append(cache.path().view()).expect("the entry fits its text");
+    expected.append('\n').expect("the entry fits its text");
+    if (!has_output(run_program("/usr/bin/env", fp::ProgramArguments{}, environment), expected.view())) return 102;
+    return 0;
+}
+
 // The count of the starts of each thread of the fork-safety case.
 constexpr int kStartsPerThread = 16;
 
@@ -248,6 +265,7 @@ int main() {
     if (failed == 0) failed = check_gives_the_errno_of_the_exec();
     if (failed == 0) failed = check_refuses_bad_texts();
     if (failed == 0) failed = check_passes_the_switches();
+    if (failed == 0) failed = check_passes_the_cache_home();
     if (failed == 0) failed = check_starts_from_two_threads();
     if (failed == 0) failed = check_reads_no_input_and_stops();
     if (failed != 0) {
