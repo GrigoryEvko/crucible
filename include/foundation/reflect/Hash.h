@@ -713,8 +713,10 @@ using canonicalize_pack_t = typename canonicalize_pack<Ts...>::type;
 //
 // A class cannot hold itself by value, so the recursion ends.  The fold
 // visits a type again each time that a part holds it, so its cost is linear
-// in the parts of the tree of values.  The digest reads no address, so each
-// host gives the same value.
+// in the parts of the tree of values.  The stable id of each type comes from
+// one specialization of layout_name_id, so the name of a type is printed one
+// time in a unit, not one time for each part that holds it.  The digest reads
+// no address, so each host gives the same value.
 //
 // c_entry_digest<Scope>(prefix) folds the name and the type of each function
 // of the namespace Scope with C linkage whose name starts with prefix, in the
@@ -736,9 +738,19 @@ inline constexpr std::uint64_t layout_mark_value = 7;
 inline constexpr std::uint64_t layout_mark_no_name = 8;
 inline constexpr std::uint64_t layout_mark_entry = 9;
 
-// The stable id of a type, or the mark of no name.
+// The stable id of the type Type, or the mark of no name, one time for each
+// type in a unit.  The compiler keeps the value of each specialization, so a
+// fold that meets a type again reads the value and does not print the name of
+// the type again.  The initializer of each specialization is its own constant
+// evaluation, so its operations do not count against the evaluation of the
+// digest.
+template <std::meta::info Type>
+inline constexpr std::uint64_t layout_name_id = has_stable_identity(Type) ? stable_type_id(Type) : layout_mark_no_name;
+
+// The stable id of a type, or the mark of no name (layout_name_id).
 [[nodiscard]] consteval std::uint64_t layout_name_of(std::meta::info type) {
-    return has_stable_identity(type) ? stable_type_id(type) : layout_mark_no_name;
+    return std::meta::extract<std::uint64_t>(
+        std::meta::substitute(^^layout_name_id, {std::meta::reflect_constant(type)}));
 }
 
 // The fold of one type into state.  Complexity: linear in the parts that the
