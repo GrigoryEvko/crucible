@@ -459,32 +459,33 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
 // three paths write one entry for one op: the first five scalars stay inline,
 // the scalars past them fold into the overflow digest, and the data scalars
 // past them go into the tail of the op.  The door of the
-// arrays checked each pointer, so each array holds count elements.  A tag
-// that names no ScalarType2, or a role that names no ScalarRole, gives no
-// value.  O(count).
+// arrays checked each pointer, so each array holds count elements.  The fold
+// pushes into the scalars of the caller, so the scalars and their tail are
+// never copied.  A tag that names no ScalarType2, or a role that names no
+// ScalarRole, gives false, and the caller then refuses the op.  O(count).
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fold reads the three scalar arrays of a C caller")
-[[nodiscard]] static ::fixy::Option<crucible::vessel::ScalarArgs<true>>
-fold_ffi_scalars(crucible::vessel::TypedArray<const int64_t> values, crucible::vessel::TypedArray<const uint8_t> tags,
-                 crucible::vessel::TypedArray<const uint8_t> roles, uint16_t count) noexcept {
+[[nodiscard]] static bool fold_ffi_scalars(crucible::vessel::TypedArray<const int64_t> values,
+                                           crucible::vessel::TypedArray<const uint8_t> tags,
+                                           crucible::vessel::TypedArray<const uint8_t> roles, uint16_t count,
+                                           crucible::vessel::ScalarArgs<true>& scalars) noexcept {
     const ::fixy::View<const int64_t> value_view = ::fixy::mint_foreign_view(values.value(), count);
     const ::fixy::View<const uint8_t> tag_view = ::fixy::mint_foreign_view(tags.value(), count);
     const ::fixy::View<const uint8_t> role_view = ::fixy::mint_foreign_view(roles.value(), count);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    crucible::vessel::ScalarArgs<true> scalars{};
     std::size_t position = 0;
     for (const int64_t value : value_view) {
         CRUCIBLE_LET_ELSE(
             tag,
             ::fixy::enum_from<crucible::ScalarType2>(*tag_view.get(position).expect("the tags hold count elements")),
-            ::fixy::none);
+            false);
         CRUCIBLE_LET_ELSE(
             role,
             ::fixy::enum_from<crucible::ScalarRole>(*role_view.get(position).expect("the roles hold count elements")),
-            ::fixy::none);
+            false);
         scalars.push(value, tag, role);
         ++position;
     }
-    return ::fixy::Option<crucible::vessel::ScalarArgs<true>>::some(scalars);
+    return true;
 }
 
 // The overflow digest of the input records of a caller of
@@ -564,8 +565,9 @@ CrucibleDispatchResult crucible_dispatch_op_ex(CrucibleHandle handle, uint64_t s
                           refused_dispatch_result());
         CRUCIBLE_LET_ELSE(checked_roles, crucible::vessel::as_array_typed(scalar_roles, num_scalars),
                           refused_dispatch_result());
-        CRUCIBLE_LET_ELSE(scalars, fold_ffi_scalars(checked_values, checked_tags, checked_roles, num_scalars),
-                          refused_dispatch_result());
+        crucible::vessel::ScalarArgs<true> scalars{};
+        if (!fold_ffi_scalars(checked_values, checked_tags, checked_roles, num_scalars, scalars))
+            return refused_dispatch_result();
         CRUCIBLE_LET_ELSE(metas_typed, crucible::vessel::as_meta_typed(metas, n_metas), refused_dispatch_result());
 
         // The entry keeps the records of the native paths (extract_inputs and

@@ -785,6 +785,32 @@ void test_each_fact_of_a_tensor_moves_the_hash_and_the_digest() {
     CRUCIBLE_FATAL_INVARIANT(overflow_digest_of(live) == base_digest && "the flags that no op reads move no digest");
 }
 
+// Two scalars that differ only in the tag give two overflow digests, at each
+// position.  The value of the second pair is the first value with the bits of
+// the tag in its top byte, which a digest that put the tag into the word of
+// the value would fold to one word.  The digest keeps the tag in the step
+// word with the position, so each pair gives two digests.
+void test_digest_tells_two_tags_of_one_value_apart() {
+    constexpr uint32_t kCount = kInlineScalars + 3;
+    constexpr int64_t kValue = 0x1234;
+    constexpr int64_t kTagInTopByte = int64_t{1} << 56;
+    for (uint32_t probe = 0; probe < kCount; ++probe) {
+        ScalarArgs<true> integer{};
+        ScalarArgs<true> floating{};
+        ScalarArgs<true> shifted_integer{};
+        for (uint32_t index = 0; index < kCount; ++index) {
+            const bool is_probe = index == probe;
+            integer.push(kValue, ScalarType2::INT, kStructural);
+            floating.push(kValue, is_probe ? ScalarType2::FLOAT : ScalarType2::INT, kStructural);
+            shifted_integer.push(is_probe ? kValue ^ kTagInTopByte : kValue, ScalarType2::INT, kStructural);
+        }
+        CRUCIBLE_FATAL_INVARIANT(integer.digest != floating.digest && "the tag alone moves the digest");
+        CRUCIBLE_FATAL_INVARIANT(floating.digest != shifted_integer.digest
+                                 && "a tag in the top byte of the value is not the tag");
+    }
+    ::fixy::check::pass(kTest, "  test_digest_tells_two_tags_of_one_value_apart: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -792,6 +818,7 @@ int main() {
     test_scalar_past_the_slots_reaches_the_digest();
     test_scalar_count_reaches_the_digest();
     test_tag_tells_an_integer_from_a_double();
+    test_digest_tells_two_tags_of_one_value_apart();
     test_absent_optional_takes_a_slot();
     test_input_past_the_limit_reaches_the_digest();
     test_host_index_is_one_device();

@@ -323,6 +323,8 @@ struct ScalarArgs<true> {
     static constexpr uint16_t kCapacity = kInlineScalars;
     // The largest position of a scalar of the tail.
     static constexpr uint32_t kMaxTailPosition = 255;
+    // The odd multiplier of the step word of push.
+    static constexpr uint64_t kStepMix = 0xbf58476d1ce4e5b9ULL;
 
     StoredScalars inline_scalars{};
     uint32_t count = 0;
@@ -337,8 +339,17 @@ struct ScalarArgs<true> {
         if (is_data && can_go_into_digest) [[unlikely]]
             is_value_bound = push_tail_(value, tag);
         inline_scalars.push(value, tag, role);
-        digest = ::foundation::reflect::combine_ids(digest, is_value_bound ? 0 : static_cast<uint64_t>(value));
-        digest = ::foundation::reflect::combine_ids(digest, static_cast<uint64_t>(tag));
+        // One combine for each scalar, over two words.  The step word holds
+        // the position in its high 32 bits and the tag in its low 8 bits.
+        // The value word is the 64 bits of the value, or 0 for a bound value.
+        // No bit of the step word shares a bit of the value word, so the pair
+        // of words is injective over (position, tag, value): two scalars that
+        // differ only in the tag give two step words.  The odd multiply is a
+        // bijection of the step word, and it does not wait for the state, so
+        // the chain of the state holds one xor and one combine.
+        const uint64_t step = (uint64_t{count} << 32) | uint64_t{::fixy::bit_cast<uint8_t>(tag)};
+        digest = ::foundation::reflect::combine_ids(digest ^ (step * kStepMix),
+                                                    is_value_bound ? 0 : static_cast<uint64_t>(value));
         count = ::fixy::saturating_add(count, uint32_t{1});
     }
 
