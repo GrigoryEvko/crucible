@@ -12,6 +12,9 @@
 
 namespace fixy::session {
 
-using StepId = ::foundation::core::Id<struct StepKind, std::uint64_t>;
+// The kind is an empty class with a definition, so the walk of a gate reads
+// a type that holds a step (foundation/core/TypeWalk.h).
+struct StepKind final {};
+using StepId = ::foundation::core::Id<StepKind, std::uint64_t>;
 
 }  // namespace fixy::session

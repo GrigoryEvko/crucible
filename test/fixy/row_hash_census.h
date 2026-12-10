@@ -2040,9 +2040,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::CrashSessionDoor, kDoor},
 
     {^^::fixy::session::SessionTagKind,
-     "the kind of the session of an event log: an incomplete class that an Id names, and never a value"},
+     "the kind of the session of an event log: an empty class that an Id names, and never a value"},
     {^^::fixy::session::RoleTagKind,
-     "the kind of the role of a session event: an incomplete class that an Id names, and never a value"},
+     "the kind of the role of a session event: an empty class that an Id names, and never a value"},
     {^^::fixy::session::SchemaHashKind,
      "the kind of the hash of a payload type: an incomplete class that a Digest names, and never a value"},
     {^^::fixy::session::PayloadHashKind,
@@ -2058,7 +2058,7 @@ inline constexpr StatedZero kZeros[] = {
      "the kind of the branch of a choice in a session event: an incomplete class that an Id names, and never a "
      "value"},
     {^^::fixy::session::StepKind,
-     "the kind of the step of a session event: an incomplete class that an Id names, and never a value"},
+     "the kind of the step of a session event: an empty class that an Id names, and never a value"},
     {^^::fixy::session::CipherEventOrderTag,
      "the tag of the place of a persistence event: an incomplete class that an Id names, and never a value"},
     {^^::fixy::session::SessionEvent,

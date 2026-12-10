@@ -148,9 +148,16 @@ namespace fixy::session {
 // value of a hash is a hash: a Digest has no niche.  A stored log keeps the
 // word zero in a lane for "none", and the constant no_* of each type below
 // names that word.
+//
+// The kinds of the identifiers that an event holds are empty classes with a
+// definition, so the walk of a gate (foundation/core/TypeWalk.h) reads a type
+// that holds an event, such as the cursor of a replay (fixy/session/
+// Replay.h).
 
-using SessionTagId = ::foundation::core::Id<struct SessionTagKind, std::uint64_t>;
-using RoleTagId = ::foundation::core::Id<struct RoleTagKind, std::uint64_t>;
+struct SessionTagKind final {};
+struct RoleTagKind final {};
+using SessionTagId = ::foundation::core::Id<SessionTagKind, std::uint64_t>;
+using RoleTagId = ::foundation::core::Id<RoleTagKind, std::uint64_t>;
 // The hash of a payload type.
 using SchemaHash = ::foundation::core::Digest<struct SchemaHashKind>;
 // The hash of a payload value.
