@@ -7327,6 +7327,7 @@ fixy_neg_compile_test(neg_os_empty_ptp_clock_reader_bg_ctx
   "no matching function for call to .mint_empty_ptp_clock_reader\\(const \\{anonymous\\}::BackgroundFsCtx&\\)"
   "required for the satisfaction of .CtxFitsEmptyPtpClockReaderMint<Ctx>.")
 fixy_test(test_os_sched)
+fixy_test(test_os_grant_key_set)
 fixy_test(test_os_pages)
 # qemu-user has no mlock2, and it refuses the THP options of prctl with
 # einval.  The page test accepts those two refusals only under the emulator.
@@ -7506,6 +7507,18 @@ fixy_neg_compile_test(neg_os_grant_key_context_not_admitted
 fixy_neg_compile_test(neg_os_grant_key_context_not_primitive
   "no matching function for call to .mint_grant_key<"
   "required for the satisfaction of .PrimitiveCall<S>.")
+# The mint of a key set refuses a context whose row does not admit one of the
+# calls, and a call that stands twice.  The subset of a set takes only calls of
+# the set.
+fixy_neg_compile_test(neg_os_grant_keys_context_not_admitted
+  "no matching function for call to .mint_grant_keys<"
+  "the expression .\\(ContextAdmitsCall<Calls, Ctx> && \\.\\.\\.\\) .* evaluated to .false.")
+fixy_neg_compile_test(neg_os_grant_keys_call_twice
+  "no matching function for call to .mint_grant_keys<"
+  "required for the satisfaction of .GrantCallSet<")
+fixy_neg_compile_test(neg_os_grant_keys_subset_outside
+  "no matching function for call to .*subset<fixy::atom::syscall::SyscallId::write>"
+  "holds_call_v<")
 
 # ── Every scheduling door reads one gate ─────────────────────────────
 #

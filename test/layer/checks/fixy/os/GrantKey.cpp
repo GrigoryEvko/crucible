@@ -70,6 +70,45 @@ static_assert(granted_v<sc::SyscallId::munlock> == os::Syscall::munlock);
 static_assert(granted_v<sc::SyscallId::madvise> == os::Syscall::madvise);
 static_assert(granted_v<sc::SyscallId::mincore> == os::Syscall::mincore);
 static_assert(granted_v<sc::SyscallId::prctl> == os::Syscall::prctl);
+// A key set holds one or more distinct calls of the primitive.
+static_assert(GrantCallSet<sc::SyscallId::mlock, sc::SyscallId::madvise>);
+static_assert(!GrantCallSet<>);
+static_assert(!GrantCallSet<sc::SyscallId::mlock, sc::SyscallId::mlock>);
+static_assert(!GrantCallSet<sc::SyscallId::mlock, sc::SyscallId::getcpu_vdso>);
+
+using LockSet = GrantKeySet<sc::SyscallId::mlock, sc::SyscallId::madvise>;
+
+// A set comes only from its keys: no default construction, no braced list,
+// no copy of bytes, and no conversion of one key to a set.  It holds no state,
+// and it copies as its keys copy.
+static_assert(!std::is_default_constructible_v<LockSet>);
+static_assert(!std::is_aggregate_v<LockSet>);
+static_assert(!std::is_trivially_copyable_v<LockSet>);
+static_assert(!std::is_convertible_v<GrantKey<sc::SyscallId::mlock>, GrantKeySet<sc::SyscallId::mlock>>);
+static_assert(std::is_constructible_v<LockSet, GrantKey<sc::SyscallId::mlock>, GrantKey<sc::SyscallId::madvise>>);
+static_assert(!std::is_constructible_v<LockSet, GrantKey<sc::SyscallId::madvise>, GrantKey<sc::SyscallId::mlock>>);
+static_assert(std::is_empty_v<LockSet>);
+static_assert(std::is_nothrow_copy_constructible_v<LockSet>);
+
+// key gives the key of a call of the set, and subset a set of its calls in the
+// order that the subset names.
+template <class Set, sc::SyscallId S>
+concept gives_key = requires(Set const& set) { set.template key<S>(); };
+template <class Set, sc::SyscallId... Fewer>
+concept gives_subset = requires(Set const& set) { set.template subset<Fewer...>(); };
+static_assert(gives_key<LockSet, sc::SyscallId::mlock>);
+static_assert(!gives_key<LockSet, sc::SyscallId::munlock>);
+static_assert(gives_subset<LockSet, sc::SyscallId::madvise>);
+static_assert(gives_subset<LockSet, sc::SyscallId::madvise, sc::SyscallId::mlock>);
+static_assert(!gives_subset<LockSet, sc::SyscallId::munlock>);
+static_assert(!gives_subset<LockSet, sc::SyscallId::mlock, sc::SyscallId::mlock>);
+static_assert(!gives_subset<LockSet>);
+static_assert(std::is_same_v<decltype(std::declval<LockSet const&>().key<sc::SyscallId::madvise>()),
+                             GrantKey<sc::SyscallId::madvise>>);
+static_assert(
+    std::is_same_v<decltype(std::declval<LockSet const&>().subset<sc::SyscallId::madvise, sc::SyscallId::mlock>()),
+                   GrantKeySet<sc::SyscallId::madvise, sc::SyscallId::mlock>>);
+
 // A key of the primitive comes only from a grant or a source of a door file.
 static_assert(!std::is_default_constructible_v<os::SyscallKey<os::Syscall::read>>);
 static_assert(!std::is_trivially_copyable_v<os::SyscallKey<os::Syscall::read>>);

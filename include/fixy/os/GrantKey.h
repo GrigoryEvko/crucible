@@ -179,6 +179,85 @@ template <::fixy::atom::syscall::SyscallId S, class Ctx>
     return GrantKey<S>{};
 }
 
+// Key sets
+//   A GrantKeySet<Calls...> holds one key for each of its calls, so a helper
+//   that issues some calls takes one parameter.  The set gives no new
+//   authority: its constructor takes the keys, and only a mint makes a key.
+//   key<S>() gives the key of one of its calls, and subset<Fewer...>() gives
+//   a set of some of its calls.  A call outside the set is a compile error
+//   for each of the two.  The set copies as its keys copy, and a copy of bytes
+//   builds no set, because a copy of bytes builds no key.
+
+namespace detail {
+
+// True when no call of Calls stands twice in it.  Complexity: quadratic in
+// the count of the calls.
+template <::fixy::atom::syscall::SyscallId... Calls>
+[[nodiscard]] consteval bool are_distinct_calls_() noexcept {
+    ::fixy::atom::syscall::SyscallId const calls[] = {Calls...};
+    std::size_t const count = sizeof...(Calls);
+    for (std::size_t first = 0; first < count; ++first) {
+        for (std::size_t second = first + 1; second < count; ++second) {
+            if (calls[first] == calls[second]) return false;
+        }
+    }
+    return true;
+}
+
+// True when Call is one of Calls.  Complexity: linear in the count of the
+// calls.
+template <::fixy::atom::syscall::SyscallId Call, ::fixy::atom::syscall::SyscallId... Calls>
+inline constexpr bool holds_call_v = ((Call == Calls) || ...);
+
+// The slot of the key of one call of a set.  The calls of a set are distinct,
+// so each slot is a distinct base.
+template <::fixy::atom::syscall::SyscallId S>
+struct GrantKeySlot {
+    [[no_unique_address]] GrantKey<S> key_;
+};
+
+}  // namespace detail
+
+// True when Calls is a set of calls: one call or more, no call twice, and
+// each one a call of the primitive.
+template <::fixy::atom::syscall::SyscallId... Calls>
+concept GrantCallSet = sizeof...(Calls) > 0 && (PrimitiveCall<Calls> && ...) && detail::are_distinct_calls_<Calls...>();
+
+// True when Calls is a set of calls, and the effect row of the context Ctx
+// admits the row of the atom of each of them.
+template <class Ctx, ::fixy::atom::syscall::SyscallId... Calls>
+concept ContextAdmitsCallSet = GrantCallSet<Calls...> && (ContextAdmitsCall<Calls, Ctx> && ...);
+
+template <::fixy::atom::syscall::SyscallId... Calls>
+    requires GrantCallSet<Calls...>
+class GrantKeySet final : private detail::GrantKeySlot<Calls>... {
+public:
+    constexpr explicit GrantKeySet(GrantKey<Calls>... keys) noexcept : detail::GrantKeySlot<Calls>{keys}... {}
+
+    // The key of the call S of the set.
+    template <::fixy::atom::syscall::SyscallId S>
+        requires detail::holds_call_v<S, Calls...>
+    [[nodiscard]] constexpr GrantKey<S> key() const noexcept {
+        return static_cast<detail::GrantKeySlot<S> const&>(*this).key_;
+    }
+
+    // The set of the calls Fewer, each one a call of this set.
+    template <::fixy::atom::syscall::SyscallId... Fewer>
+        requires GrantCallSet<Fewer...> && (detail::holds_call_v<Fewer, Calls...> && ...)
+    [[nodiscard]] constexpr GrantKeySet<Fewer...> subset() const noexcept {
+        return GrantKeySet<Fewer...>{key<Fewer>()...};
+    }
+};
+
+// Makes the set of the keys of the calls Calls from the context of a door,
+// with one mint_grant_key for each call.  A context whose row does not admit
+// the row of one call is a compile error, and so is a call that stands twice.
+template <::fixy::atom::syscall::SyscallId... Calls, class Ctx>
+    requires ContextAdmitsCallSet<Ctx, Calls...>
+[[nodiscard]] constexpr auto mint_grant_keys(Ctx const& ctx) noexcept -> GrantKeySet<Calls...> {
+    return GrantKeySet<Calls...>{mint_grant_key<Calls>(ctx)...};
+}
+
 namespace detail {
 
 // The enumerator of the primitive with the name of the call S.  PrimitiveCall

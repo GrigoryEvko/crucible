@@ -2295,6 +2295,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::GrantKey,
      "the proof that a grant set holds one system call: it holds no value, and it is never a template argument of a "
      "kernel signature"},
+    {^^::fixy::GrantKeySet,
+     "the keys of some system calls, each one from a mint: it holds no value, and it is never a template argument of "
+     "a kernel signature"},
     {^^::fixy::sched::CpuIndexTag, "the tag of the id of a CPU index: it holds no value and makes no claim"},
     {^^::fixy::session::witness::AtProtocol, kVocabulary},
     {^^::fixy::session::witness::UnderRow, kVocabulary},
