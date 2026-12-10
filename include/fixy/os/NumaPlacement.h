@@ -757,6 +757,93 @@ struct ThreadMemoryPolicy final {
     }
 }
 
+// Policy of a range
+//   The memory policy of a range places each page of the range, and the
+//   policy of the thread places no page of it (mbind(2)).  The placement doors
+//   above set it.  read_range_memory_policy reads it back from the kernel with
+//   get_mempolicy(MPOL_F_ADDR): the kind and the nodes that the kernel holds,
+//   not the nodes that the pages are on.  So a test of a placement door
+//   compares the policy with the policy that the door asked, and the free
+//   memory of a node does not change the answer.
+//
+//   The read proves only the two ends of the range.  It reads the policy at
+//   the first byte and at the last byte, and it refuses two ends that differ
+//   (ends_differ).  A range whose middle has another policy and whose two ends
+//   agree reads as one policy.  A walk of each page would be one call for each
+//   page, and the kernel gives no end of the area of one policy.
+
+// The kind of the memory policy of a range.
+enum class RangePolicyKind : std::uint8_t {
+    // The range has no policy of its own, so the policy of the thread that
+    // touches a page places it (MPOL_DEFAULT).  The policy has no nodes.
+    follows_thread,
+    // Each page on a node of the mask, and on no other node (MPOL_BIND).
+    bind,
+    // The pages on the nodes of the mask in turn (MPOL_INTERLEAVE).
+    interleave,
+    // Each page on the one node of the mask, or on another node when that
+    // node is low on free memory (MPOL_PREFERRED).
+    preferred,
+};
+
+// The memory policy of a range: its kind and its nodes.  follows_thread has
+// no nodes, and each other kind has at least one.
+struct RangeMemoryPolicy final {
+    RangePolicyKind kind = RangePolicyKind::follows_thread;
+    NumaNodeMask nodes{};
+
+    [[nodiscard]] friend constexpr bool operator==(RangeMemoryPolicy const& left,
+                                                   RangeMemoryPolicy const& right) noexcept {
+        return left.kind == right.kind && left.nodes == right.nodes;
+    }
+};
+
+// The kind of the policy word that get_mempolicy gives for a range, or no
+// value for a word that the door does not name, as thread_policy_kind_of.
+[[nodiscard]] constexpr Option<RangePolicyKind> range_policy_kind_of(int word) noexcept {
+    switch (word) {
+        case ::foundation::os::kMemoryPolicyDefault:
+            return Option<RangePolicyKind>::some(RangePolicyKind::follows_thread);
+        case ::foundation::os::kMemoryPolicyBind:
+            return Option<RangePolicyKind>::some(RangePolicyKind::bind);
+        case ::foundation::os::kMemoryPolicyInterleave:
+            return Option<RangePolicyKind>::some(RangePolicyKind::interleave);
+        case ::foundation::os::kMemoryPolicyPreferred:
+            return Option<RangePolicyKind>::some(RangePolicyKind::preferred);
+        default:
+            return none;
+    }
+}
+
+// Why the read of the policy of a range gave no policy.
+enum class RangePolicyFault : std::uint8_t {
+    // The process maps no page at an end of the range, or the range is
+    // empty.  The error is efault.
+    not_mapped,
+    // The kernel holds a policy that the door does not name: a policy of a
+    // later kernel, such as MPOL_LOCAL or MPOL_WEIGHTED_INTERLEAVE, or a word
+    // with a mode flag.  The error is eopnotsupp.
+    unnamed_policy,
+    // The mask holds a node past the nodes that NumaNodeId names.  The error
+    // is eoverflow.
+    node_past_mask,
+    // The first byte and the last byte have two policies.  The error is the
+    // zero Errno.
+    ends_differ,
+    // The kernel refused the call for another reason, such as enosys on a
+    // kernel with no NUMA.
+    kernel_refused,
+};
+
+// The refusal of a read of the policy of a range: the fault, and the error of
+// the kernel.
+struct RangePolicyRefusal final {
+    RangePolicyFault fault = RangePolicyFault::kernel_refused;
+    ::foundation::os::Errno error{};
+
+    [[nodiscard]] friend constexpr bool operator==(RangePolicyRefusal, RangePolicyRefusal) noexcept = default;
+};
+
 // get_mempolicy and set_mempolicy are calls of the memory-policy family, as
 // mbind is, so the gate is the gate of the other memory-policy doors: the
 // context must own IO and Block.
@@ -766,9 +853,10 @@ concept CtxFitsThreadPolicy =
 
 // The gate of each door of the thread policy also admits the row of its own
 // call, whose key the door mints.  The read of a policy lifts Nondet, and the
-// write does not.
+// write does not.  The read gate admits the read of the thread policy and the
+// read of the policy of a range, which make the same call.
 template <typename Ctx>
-concept CtxFitsThreadPolicyRead =
+concept CtxFitsMemoryPolicyRead =
     CtxFitsThreadPolicy<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::get_mempolicy, Ctx>;
 
 template <typename Ctx>
@@ -786,6 +874,17 @@ namespace detail {
 [[nodiscard]] Result<numa::ThreadMemoryPolicy, ::foundation::os::Errno>
 get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempolicy> key) noexcept;
 
+// Reads the memory policy of the range of the `bytes` bytes that start at
+// `first` with get_mempolicy(MPOL_F_ADDR), at the first byte and at the last
+// byte (the policy of a range).  An empty range or a byte that the process
+// does not map gives not_mapped, a word that range_policy_kind_of does not
+// name gives unnamed_policy, a node past the nodes that NumaNodeId names gives
+// node_past_mask, and two ends with two policies give ends_differ.  The body
+// is in src/fixy/os/NumaPlacement.cpp.
+[[nodiscard]] Result<numa::RangeMemoryPolicy, numa::RangePolicyRefusal>
+get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempolicy> key, void const* first,
+                  std::size_t bytes) noexcept;
+
 // Sets the memory policy of the calling thread with set_mempolicy.  A policy
 // that is_settable_thread_policy refuses gives einval and makes no system
 // call.  The body is in src/fixy/os/NumaPlacement.cpp.
@@ -801,10 +900,25 @@ namespace numa {
 // more nodes than NumaNodeId names gives the error of the kernel, einval.
 // Not a mint: it reads the kernel and synthesizes no authority.
 template <::foundation::effects::IsExecCtx Ctx>
-    requires CtxFitsThreadPolicyRead<Ctx>
+    requires CtxFitsMemoryPolicyRead<Ctx>
 [[nodiscard]] Result<ThreadMemoryPolicy, ::foundation::os::Errno> read_thread_memory_policy(Ctx const& ctx) noexcept {
     return ::fixy::detail::get_mempolicy_sys(
         ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::get_mempolicy>(ctx));
+}
+
+// The memory policy of a range, as the kernel holds it at the first byte and
+// at the last byte of the range (the policy of a range).  Only the two ends
+// are proven: two ends that differ give ends_differ, and a middle with
+// another policy is not seen.  An empty range gives not_mapped with no call.
+// Not a mint: it reads the kernel and synthesizes no authority.  Complexity:
+// two system calls, and a walk of the bits of two node masks.
+template <::foundation::effects::IsExecCtx Ctx, typename T, std::size_t Extent>
+    requires CtxFitsMemoryPolicyRead<Ctx>
+[[nodiscard]] Result<RangeMemoryPolicy, RangePolicyRefusal> read_range_memory_policy(Ctx const& ctx,
+                                                                                     View<T, Extent> range) noexcept {
+    return ::fixy::detail::get_mempolicy_sys(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::get_mempolicy>(ctx),
+        first_of_(::foundation::core::detail::BaseLayerRead{}, range), range.size() * sizeof(T));
 }
 
 // Sets the memory policy of the calling thread to policy (the thread

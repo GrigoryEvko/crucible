@@ -2222,6 +2222,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::numa::NodeAllocationCounters, kPayload},
     {^^::fixy::numa::NumaQueryError, kPayload},
     {^^::fixy::numa::ThreadMemoryPolicy, kPayload},
+    {^^::fixy::numa::RangeMemoryPolicy, kPayload},
+    {^^::fixy::numa::RangePolicyRefusal, kPayload},
     {^^::fixy::net::SocketDoor, kDescriptorDoor},
     {^^::fixy::net::StreamReadHalf, kDescriptor},
     {^^::fixy::net::StreamWriteHalf, kDescriptor},

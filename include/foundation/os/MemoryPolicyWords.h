@@ -35,4 +35,8 @@ inline constexpr unsigned kMemoryPolicyStrict = 1U << 0;
 // node of the policy (MPOL_MF_MOVE).
 inline constexpr unsigned kMemoryPolicyMove = 1U << 1;
 
+// The flag of get_mempolicy that reads the policy of the range that holds an
+// address, and not the policy of the thread (MPOL_F_ADDR).
+inline constexpr unsigned kMemoryPolicyOfAddress = 1U << 1;
+
 }  // namespace foundation::os

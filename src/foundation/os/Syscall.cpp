@@ -162,6 +162,8 @@ static_assert(kMemoryPolicyInterleave == MPOL_INTERLEAVE,
 static_assert(kMemoryPolicyStrict == MPOL_MF_STRICT,
               "kMemoryPolicyStrict is not MPOL_MF_STRICT of <linux/mempolicy.h>");
 static_assert(kMemoryPolicyMove == MPOL_MF_MOVE, "kMemoryPolicyMove is not MPOL_MF_MOVE of <linux/mempolicy.h>");
+static_assert(kMemoryPolicyOfAddress == MPOL_F_ADDR,
+              "kMemoryPolicyOfAddress is not MPOL_F_ADDR of <linux/mempolicy.h>");
 
 // The argument words of foundation/os/FutexWords.h are the words of the
 // kernel headers.

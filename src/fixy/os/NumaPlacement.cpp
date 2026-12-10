@@ -146,6 +146,60 @@ get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempoli
     return ::foundation::core::err(::foundation::os::Errno::eopnotsupp);
 }
 
+namespace {
+
+using RangeRead = ::foundation::core::Result<numa::RangeMemoryPolicy, numa::RangePolicyRefusal>;
+
+// The refusal of a read of the policy of a range for a fault and an error.
+[[nodiscard]] RangeRead range_refusal(numa::RangePolicyFault fault, ::foundation::os::Errno error) noexcept {
+    return ::foundation::core::err(numa::RangePolicyRefusal{.fault = fault, .error = error});
+}
+
+// The policy of the range that holds address, from one get_mempolicy with
+// MPOL_F_ADDR.  The kernel gives efault for an address that the process does
+// not map.
+[[nodiscard]] RangeRead read_policy_at(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempolicy> key,
+                                       void const* address) noexcept {
+    int word = -1;
+    unsigned long mask[numa_mask_words]{};
+    for (::foundation::os::Errno const error :
+         ::foundation::os::unit_of(::foundation::os::raw_syscall(::fixy::granted_call(key), &word,
+                                                                 static_cast<void*>(mask), numa_mask_bits + 1, address,
+                                                                 ::foundation::os::kMemoryPolicyOfAddress))
+             .err()) {
+        return range_refusal(error == ::foundation::os::Errno::efault ? numa::RangePolicyFault::not_mapped
+                                                                      : numa::RangePolicyFault::kernel_refused,
+                             error);
+    }
+    for (numa::RangePolicyKind const kind : numa::range_policy_kind_of(word)) {
+        for (::foundation::os::Errno const error : nodes_of_mask_words(mask).err()) {
+            return range_refusal(numa::RangePolicyFault::node_past_mask, error);
+        }
+        return numa::RangeMemoryPolicy{.kind = kind,
+                                       .nodes = nodes_of_mask_words(mask).expect("the check above read the mask")};
+    }
+    return range_refusal(numa::RangePolicyFault::unnamed_policy, ::foundation::os::Errno::eopnotsupp);
+}
+
+}  // namespace
+
+// Two calls: the policy at the first byte and the policy at the last byte.
+// The last byte is first + bytes - 1, which the range holds when bytes is not
+// zero.
+::foundation::core::Result<numa::RangeMemoryPolicy, numa::RangePolicyRefusal>
+get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempolicy> key, void const* first,
+                  std::size_t bytes) noexcept {
+    if (bytes == 0) {
+        return range_refusal(numa::RangePolicyFault::not_mapped, ::foundation::os::Errno::efault);
+    }
+    CRUCIBLE_TRY(at_first, read_policy_at(key, first));
+    CRUCIBLE_TRY(at_last, read_policy_at(key, static_cast<std::byte const*>(first) + (bytes - 1)));
+    if (!(at_first == at_last)) {
+        return range_refusal(numa::RangePolicyFault::ends_differ, ::foundation::os::Errno{});
+    }
+    return at_first;
+}
+
 // set_mempolicy reads the node count less one bits of the mask.  The policy
 // first_touch takes no mask, and the door passes none.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>

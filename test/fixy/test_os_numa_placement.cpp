@@ -2,8 +2,11 @@
 //
 // Each case maps a real anonymous region and asks the mint to bind it.
 // A proof that the mint hands back is then checked against the kernel's
-// own answer: get_mempolicy(2) must report MPOL_BIND with the one node
-// of the proof, and a page that the test wrote must sit on that node.
+// own answer: read_range_memory_policy must give the kind and the nodes that
+// the mint was given, for a bind, an interleave and a preferred policy, and a
+// page that the test wrote must sit on a node of the policy.  The read proves
+// the two ends of a range: an unmapped page and a range whose ends differ are
+// refused.
 //
 // A kernel without NUMA support answers ENOSYS, and a cpuset that does
 // not admit node 0 answers EINVAL or EPERM.  The cases that need a
@@ -20,9 +23,8 @@
 #include <fixy/os/Mmap.h>
 #include <fixy/os/NumaCounters.h>
 #include <fixy/os/NumaPlacement.h>
+#include <foundation/Quarantine.h>
 
-#include <linux/mempolicy.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -30,7 +32,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -86,58 +87,43 @@ template <typename T>
     return error == Errno::enosys || error == Errno::eperm || error == Errno::einval;
 }
 
-// The policy the kernel keeps for the page at the address.  mode is
-// MPOL_BIND and the mask holds only node 0 when the binding took.
-struct AddressPolicy {
-    int mode = -1;
-    unsigned long mask[fixy::detail::numa_mask_bits / fixy::detail::numa_mask_word_bits]{};
-    bool is_known = false;
-};
-
-[[nodiscard]] AddressPolicy policy_at(void* address) noexcept {
-    AddressPolicy policy;
-    long const status =
-        ::syscall(SYS_get_mempolicy, &policy.mode, policy.mask, fixy::detail::numa_mask_bits + 1, address, MPOL_F_ADDR);
-    policy.is_known = status == 0;
-    return policy;
+// True when the kernel holds the policy expected for each end of the bytes
+// (read_range_memory_policy).  A refusal writes its fault and its error.
+[[nodiscard]] bool reads_back(BgCtx const& ctx, fixy::View<std::byte const> bytes,
+                              fixy::numa::RangeMemoryPolicy const& expected, fixy::TextView policy) noexcept {
+    return fixy::numa::read_range_memory_policy(ctx, bytes)
+        .match(
+            [&expected, policy](fixy::numa::RangeMemoryPolicy read) noexcept {
+                bool const is_same = read == expected;
+                if (!is_same) {
+                    fixy::report(fixy::Sink::Err, "the kernel holds another policy for the {} range\n", policy);
+                }
+                return is_same;
+            },
+            [policy](fixy::numa::RangePolicyRefusal refusal) noexcept {
+                fixy::report(fixy::Sink::Err,
+                             "the read of the policy of the {} range was refused (fault {}, errno {})\n", policy,
+                             std::size_t{std::to_underlying(refusal.fault)},
+                             std::size_t{std::to_underlying(refusal.error)});
+                return false;
+            });
 }
 
-// The node that holds the page at the address, or -1.
-[[nodiscard]] int node_of_page(void* address) noexcept {
-    int node = -1;
-    long const status = ::syscall(SYS_get_mempolicy, &node, nullptr, 0UL, address, MPOL_F_NODE | MPOL_F_ADDR);
-    return status == 0 ? node : -1;
-}
-
-// The checks of a placement over node 0, with no end of the placement: the
-// caller ends it after the checks, on each path.
-template <typename Placement>
-[[nodiscard]] int check_bound_region(Placement const& placement) {
-    if (placement.node() != kNodeZero || placement.size() != 2 * page_bytes()) {
-        std::fprintf(stderr, "the proof states a node or a length that the mint was not given\n");
-        return 1;
-    }
-
-    std::memset(placement.data(), 0x5a, placement.size());
-
-    AddressPolicy const policy = policy_at(placement.data());
-    if (!policy.is_known || policy.mode != MPOL_BIND) {
-        std::fprintf(stderr, "the kernel does not report MPOL_BIND for a region with a proof (mode %d)\n", policy.mode);
-        return 1;
-    }
-    if (policy.mask[0] != 1UL) {
-        std::fprintf(stderr, "the kernel reports a mask other than node 0 for the region (%lx)\n", policy.mask[0]);
-        return 1;
-    }
-    for (std::size_t word = 1; word < std::size(policy.mask); ++word) {
-        if (policy.mask[word] != 0UL) {
-            std::fprintf(stderr, "the kernel reports a node past 63 for the region\n");
-            return 1;
-        }
-    }
-    auto* const second_page = static_cast<unsigned char*>(placement.data()) + page_bytes();
-    if (node_of_page(placement.data()) != 0 || node_of_page(second_page) != 0) {
-        std::fprintf(stderr, "a page that the test wrote is not on node 0\n");
+// The checks of the region of a placement over node 0: the kernel holds a
+// bind over node 0 alone for the range, and each page that the test wrote is
+// on node 0.
+template <typename Region>
+[[nodiscard]] int check_bound_region(BgCtx const& ctx, Region& region) {
+    fixy::View<std::byte> const bytes = region.template view<std::byte>().expect("the region is whole pages");
+    fixy::fill(bytes, std::byte{0x5a});
+    fixy::NumaNodeMask const node_zero = fixy::make_numa_node_mask(kNodeZero).expect("node 0 is concrete");
+    fixy::numa::RangeMemoryPolicy const bound{.kind = fixy::numa::RangePolicyKind::bind, .nodes = node_zero};
+    if (!reads_back(ctx, bytes, bound, fixy::TextView{"bound"})) return 1;
+    fixy::numa::PageNodeCensus const census =
+        fixy::numa::census_page_nodes(ctx, bytes).expect("the kernel answers the census of a mapped range");
+    if (census.pages_on(kNodeZero) != census.pages()) {
+        fixy::report(fixy::Sink::Err, "{} of the {} pages that the test wrote are not on node 0\n",
+                     census.pages_off(kNodeZero), census.pages());
         return 1;
     }
     return 0;
@@ -156,9 +142,13 @@ template <typename Placement>
         return 1;
     }
     auto placement = std::move(placed).expect("the binding succeeded");
-    int const status = check_bound_region(placement);
-    drop(std::move(placement).consume());
-    return status;
+    if (placement.node() != kNodeZero || placement.size() != 2 * page_bytes()) {
+        fixy::report(fixy::Sink::Err, "the proof states a node or a length that the mint was not given\n");
+        drop(std::move(placement).consume());
+        return 1;
+    }
+    auto region = std::move(placement).consume().consume();
+    return check_bound_region(ctx, region);
 }
 
 // The checks of a moved placement and of its source.  The caller ends the
@@ -325,19 +315,22 @@ enum class PlacementVerdict : std::uint8_t {
         []() noexcept { return PlacementVerdict::uncounted; });
 }
 
-// The census of the pages of a region after the test wrote each byte, and the
-// growth of the counters of the nodes of a mask over the write.  The region
+// The census of the pages of a region after the test wrote each byte, the
+// growth of the counters of the nodes of a mask over the write, and whether
+// the kernel holds the policy that the case asked for the range.  The region
 // leaves its proof, and the kernel keeps the policy of the range.
 struct TouchedRegion {
     fixy::numa::PageNodeCensus census{};
     fixy::Option<CounterSums> growth{};
+    bool holds_policy = false;
 };
 
 template <class Proof>
-[[nodiscard]] TouchedRegion touch_region(BgCtx const& ctx, Proof&& placement,
-                                         fixy::NumaNodeMask const& counted) noexcept {
+[[nodiscard]] TouchedRegion touch_region(BgCtx const& ctx, Proof&& placement, fixy::NumaNodeMask const& counted,
+                                         fixy::numa::RangeMemoryPolicy const& asked, fixy::TextView policy) noexcept {
     auto region = std::move(placement).consume().consume();
     fixy::View<std::byte> const bytes = region.template view<std::byte>().expect("the region is whole pages");
+    bool const holds_policy = reads_back(ctx, bytes, asked, policy);
     fixy::Option<CounterSums> const before = sum_counters(ctx, counted);
     fixy::fill(bytes, std::byte{0x5a});
     fixy::Option<CounterSums> const after = sum_counters(ctx, counted);
@@ -354,7 +347,8 @@ template <class Proof>
         []() noexcept { return fixy::Option<CounterSums>{}; });
     return TouchedRegion{
         .census = fixy::numa::census_page_nodes(ctx, bytes).expect("the kernel answers the census of a mapped range"),
-        .growth = growth};
+        .growth = growth,
+        .holds_policy = holds_policy};
 }
 
 // The return of a case for a verdict: 0 for a page on its node or a counted
@@ -449,7 +443,9 @@ template <class Proof>
         fixy::report(fixy::Sink::Err, "the interleave proof states a mask that the mint was not given\n");
         return 1;
     }
-    TouchedRegion const touched = touch_region(ctx, std::move(placement), nodes);
+    fixy::numa::RangeMemoryPolicy const asked{.kind = fixy::numa::RangePolicyKind::interleave, .nodes = nodes};
+    TouchedRegion const touched = touch_region(ctx, std::move(placement), nodes, asked, fixy::TextView{"interleaved"});
+    if (!touched.holds_policy) return 1;
     auto const slots = nodes.slots();
     std::size_t const nodes_with_a_page = slots.with_keys([&touched](auto const& keys) noexcept {
         std::size_t count = 0;
@@ -498,7 +494,10 @@ template <class Proof>
                      std::size_t{std::to_underlying(node)}, foundation::os::error_number_of(placed));
         return 1;
     }
-    TouchedRegion const touched = touch_region(ctx, std::move(placed).expect("the policy was set"), one_node);
+    fixy::numa::RangeMemoryPolicy const asked{.kind = fixy::numa::RangePolicyKind::preferred, .nodes = one_node};
+    TouchedRegion const touched =
+        touch_region(ctx, std::move(placed).expect("the policy was set"), one_node, asked, fixy::TextView{"preferred"});
+    if (!touched.holds_policy) return 1;
     fixy::numa::PageNodeCensus const& census = touched.census;
     if (pages_on_nodes(census, allowed) != census.pages()) {
         fixy::report(fixy::Sink::Err, "a preferred region has a page off the allowed nodes\n");
@@ -601,7 +600,92 @@ template <class Proof>
     return 0;
 }
 
+// A new anonymous range has no policy of its own, so it follows the policy of
+// its thread, and the read gives no node.  An empty range gives not_mapped
+// with no call.
+[[nodiscard]] int a_new_range_follows_its_thread() {
+    BgCtx ctx{eff::testing::bg()};
+    auto region = map_two_pages(ctx).consume();
+    fixy::View<std::byte const> const bytes =
+        std::as_const(region).template view<std::byte const>().expect("the region is whole pages");
+    // qemu user mode has no get_mempolicy, and it answers enosys.
+    bool const has_no_call = fixy::numa::read_range_memory_policy(ctx, bytes)
+                                 .is_err_and([](fixy::numa::RangePolicyRefusal const& refusal) noexcept {
+                                     return refusal.error == Errno::enosys;
+                                 });
+    if (kIsUnderEmulator && has_no_call) {
+        fixy::report(fixy::Sink::Err, "[skipped] the read of a range policy (qemu-user has no get_mempolicy)\n");
+        return kSkip;
+    }
+    fixy::numa::RangeMemoryPolicy const follows{};
+    if (!reads_back(ctx, bytes, follows, fixy::TextView{"new"})) return 1;
+    auto const empty = fixy::numa::read_range_memory_policy(ctx, fixy::View<std::byte const>{});
+    fixy::numa::RangePolicyRefusal const not_mapped{.fault = fixy::numa::RangePolicyFault::not_mapped,
+                                                    .error = Errno::efault};
+    if (!empty.is_err_and(
+            [&not_mapped](fixy::numa::RangePolicyRefusal const& refusal) noexcept { return refusal == not_mapped; })) {
+        fixy::report(fixy::Sink::Err, "the read of an empty range was not refused as not_mapped\n");
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test unmaps a page and binds one page of two with raw calls")
+#include <linux/mempolicy.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+
+namespace {
+
+// The refusal of the read of the policy of `bytes` bytes at a raw address.
+[[nodiscard]] fixy::Result<fixy::numa::RangeMemoryPolicy, fixy::numa::RangePolicyRefusal>
+read_raw_range(BgCtx const& ctx, void const* first, std::size_t bytes) noexcept {
+    return fixy::detail::get_mempolicy_sys(fixy::mint_grant_key<fixy::atom::syscall::SyscallId::get_mempolicy>(ctx),
+                                           first, bytes);
+}
+
+// A page that the process mapped and unmapped gives not_mapped with efault.
+// A range of two pages with a bind on its first page alone gives ends_differ.
+[[nodiscard]] int an_unmapped_page_and_two_ends_are_refused() {
+    BgCtx ctx{eff::testing::bg()};
+    std::size_t const page = page_bytes();
+    void* const gone = ::mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CRUCIBLE_FATAL_INVARIANT(gone != MAP_FAILED && ::munmap(gone, page) == 0);
+    auto const unmapped = read_raw_range(ctx, gone, page);
+    bool const is_not_mapped = unmapped.is_err_and([](fixy::numa::RangePolicyRefusal const& refusal) noexcept {
+        return refusal.fault == fixy::numa::RangePolicyFault::not_mapped && refusal.error == Errno::efault;
+    });
+    if (!is_not_mapped) {
+        fixy::report(fixy::Sink::Err, "the read of an unmapped page was not refused as not_mapped\n");
+        return 1;
+    }
+
+    void* const pair = ::mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CRUCIBLE_FATAL_INVARIANT(pair != MAP_FAILED);
+    unsigned long node_zero = 1UL;
+    long const bound = ::syscall(SYS_mbind, pair, page, MPOL_BIND, &node_zero, sizeof(node_zero) * CHAR_BIT + 1, 0U);
+    int status = 0;
+    if (bound != 0) {
+        status = kSkip;
+    } else {
+        auto const split = read_raw_range(ctx, pair, 2 * page);
+        bool const is_split = split.is_err_and([](fixy::numa::RangePolicyRefusal const& refusal) noexcept {
+            return refusal.fault == fixy::numa::RangePolicyFault::ends_differ;
+        });
+        if (!is_split) {
+            fixy::report(fixy::Sink::Err, "a range with a bind on its first page alone was not refused\n");
+            status = 1;
+        }
+    }
+    CRUCIBLE_FATAL_INVARIANT(::munmap(pair, 2 * page) == 0);
+    return status;
+}
+
+}  // namespace
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 int main() {
     int const refusals = the_mint_refuses_a_sentinel_node() + the_mint_refuses_an_empty_region()
@@ -611,6 +695,12 @@ int main() {
     if (refusals != 0) return 1;
     int const thread_policy = the_thread_policy_reads_back_as_set();
     if (thread_policy != 0 && thread_policy != kSkip) return 1;
+    int const new_range = a_new_range_follows_its_thread();
+    if (new_range != 0 && new_range != kSkip) return 1;
+    if (new_range == 0) {
+        int const refused = an_unmapped_page_and_two_ends_are_refused();
+        if (refused != 0 && refused != kSkip) return 1;
+    }
     int const interleaved = an_interleaved_region_spreads_over_its_nodes();
     if (interleaved != 0 && interleaved != kSkip) return 1;
     int const preferred = a_preferred_region_is_on_its_node();

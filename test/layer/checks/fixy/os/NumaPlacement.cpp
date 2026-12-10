@@ -120,6 +120,27 @@ static_assert(!is_settable_thread_policy(ThreadMemoryPolicy{.kind = ThreadPolicy
                                                             .nodes = nodes(0, 1)}));
 static_assert(!(ThreadMemoryPolicy{.kind = ThreadPolicyKind::bind, .nodes = nodes(0)}
                 == ThreadMemoryPolicy{.kind = ThreadPolicyKind::interleave, .nodes = nodes(0)}));
+
+// The policy of a range: the words that the read names, and a new range that
+// follows its thread with no node.
+using ::fixy::numa::range_policy_kind_of;
+using ::fixy::numa::RangeMemoryPolicy;
+using ::fixy::numa::RangePolicyKind;
+static_assert(range_policy_kind_of(0).is_some_and([](RangePolicyKind kind) {
+    return kind == RangePolicyKind::follows_thread;
+}));
+static_assert(range_policy_kind_of(1).is_some_and([](RangePolicyKind kind) {
+    return kind == RangePolicyKind::preferred;
+}));
+static_assert(range_policy_kind_of(2).is_some_and([](RangePolicyKind kind) { return kind == RangePolicyKind::bind; }));
+static_assert(range_policy_kind_of(3).is_some_and([](RangePolicyKind kind) {
+    return kind == RangePolicyKind::interleave;
+}));
+static_assert(range_policy_kind_of(4).is_none(), "MPOL_LOCAL is a policy that the door does not name.");
+static_assert(range_policy_kind_of(2 | (1 << 15)).is_none(), "a word with a mode flag is no plain policy.");
+static_assert(RangeMemoryPolicy{} == RangeMemoryPolicy{.kind = RangePolicyKind::follows_thread, .nodes = nodes()});
+static_assert(!(RangeMemoryPolicy{.kind = RangePolicyKind::bind, .nodes = nodes(0)}
+                == RangeMemoryPolicy{.kind = RangePolicyKind::bind, .nodes = nodes(0, 1)}));
 static_assert(numa::parse_numa_node_list("").is_none() && numa::parse_numa_node_list("254").is_none(),
               "an empty list and a node past 253 give no mask");
 static_assert(numa::parse_numa_node_list("3-1").is_none() && numa::parse_numa_node_list("0,,1").is_none()
