@@ -8,10 +8,10 @@
 //       the types that it reaches through a pointer: the ring, the metadata
 //       log and a region with its ops
 //     - crucible::TensorMeta, the record of a tensor
-//     - the nine structs of the C ABI that ctypes mirrors: CrucibleMeta,
+//     - the ten structs of the C ABI that ctypes mirrors: CrucibleMeta,
 //       CrucibleDispatchResult, CrucibleDispatchArgs, CrucibleModeOpArgs,
 //       CrucibleModeOpResult, CrucibleStatus, CrucibleOpAddresses,
-//       CrucibleSlot and CrucibleBoundScalar.  The dispatch library gives a
+//       CrucibleSchemaPlan, CrucibleSlot and CrucibleBoundScalar.  The dispatch library gives a
 //       CrucibleDispatchArgs to the vessel library too
 //     - the table of the handles of the Vigils (vigil_handles.h), one
 //       object of the process that the two libraries read
@@ -41,8 +41,8 @@ constexpr std::uint64_t kSharedLayoutDigest = ::foundation::reflect::combine_ids
     ::foundation::reflect::layout_digest_of<
         crucible::Vigil, crucible::TraceRing, crucible::MetaLog, crucible::RegionNode, crucible::TraceEntry,
         crucible::TensorMeta, CrucibleMeta, CrucibleDispatchResult, CrucibleDispatchArgs, CrucibleModeOpArgs,
-        CrucibleModeOpResult, CrucibleStatus, CrucibleOpAddresses, CrucibleSlot, CrucibleBoundScalar,
-        VigilHandleTable<kVigilSlots>>(),
+        CrucibleModeOpResult, CrucibleStatus, CrucibleOpAddresses, CrucibleSchemaPlan, CrucibleSlot,
+        CrucibleBoundScalar, VigilHandleTable<kVigilSlots>>(),
     ::foundation::reflect::c_entry_digest<^^::>("crucible_"));
 
 // ctypes calls each C entry of the two libraries with no C++ unwind, so an

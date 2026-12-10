@@ -265,6 +265,21 @@ class CrucibleOpAddresses(ctypes.Structure):
     ]
 
 
+class CrucibleSchemaPlan(ctypes.Structure):
+    """The plan of the schema of one op name, in the layout of CrucibleSchemaPlan of vessel_api.h.
+
+    The caller gives name.  The entry writes the schema hash, the code of the
+    registration of the name, and the bit set of the structural positions.
+    """
+
+    _fields_ = [
+        ("name", ctypes.c_char_p),
+        ("schema_hash", ctypes.c_uint64),
+        ("structural_positions", ctypes.c_uint32),
+        ("name_result", ctypes.c_uint32),
+    ]
+
+
 class CrucibleModeOpResult(ctypes.Structure):
     """The answer of crucible_dispatch_mode_op, in the layout of CrucibleModeOpResult of vessel_api.h.
 
@@ -1037,6 +1052,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleModeOpResult": CrucibleModeOpResult,
     "CrucibleStatus": CrucibleStatus,
     "CrucibleOpAddresses": CrucibleOpAddresses,
+    "CrucibleSchemaPlan": CrucibleSchemaPlan,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }

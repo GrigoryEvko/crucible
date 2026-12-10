@@ -172,6 +172,11 @@ constexpr uint32_t kRefused = UINT32_MAX;
     return crucible_bound_scalars(handle, out, capacity, &count) == CRUCIBLE_HANDLE_LIVE ? count : kRefused;
 }
 
+// The status of crucible_plan_schema on the block plan.
+[[nodiscard]] uint32_t plan_status(CrucibleHandle handle, CrucibleSchemaPlan& plan) noexcept {
+    return crucible_plan_schema(handle, &plan);
+}
+
 // The code that crucible_register_schema_name writes, or kRefused.
 [[nodiscard]] uint32_t register_code(CrucibleHandle handle, uint64_t hash, const char* name) noexcept {
     uint32_t code = 0;
@@ -534,6 +539,43 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});
 }
 
+// The plan of a schema holds what the three single entries give: the hash of
+// crucible_hash_string, the code of crucible_register_schema_name, and the
+// bit of each position below 32 that crucible_is_structural_scalar names.
+// aten::arange.start names its positions 0 and 1, and aten::add.Tensor none.
+// A null block or a null name is refused, and a refusal writes nothing.
+void test_schema_plans(CrucibleHandle handle) {
+    for (const char* const name :
+         ::fixy::FixedArray<const char*, 5>{"aten::arange.start", "aten::arange.start_step", "aten::pow.Tensor_Scalar",
+                                            "aten::linalg_vector_norm", "aten::add.Tensor"}) {
+        CrucibleSchemaPlan plan{.name = name, .schema_hash = 0, .structural_positions = 0, .name_result = 7};
+        EXPECT(plan_status(handle, plan) == CRUCIBLE_HANDLE_LIVE, "the plan of a live handle is live");
+        uint32_t structural_positions = 0;
+        for (uint32_t position = 0; position < 32; ++position)
+            if (crucible_is_structural_scalar(plan.schema_hash, position) != 0)
+                structural_positions |= uint32_t{1} << position;
+        EXPECT(plan.schema_hash == crucible_hash_string(name) && plan.schema_hash != 0,
+               "the plan gives the hash of crucible_hash_string");
+        EXPECT(plan.name_result == CRUCIBLE_SCHEMA_NAME_REGISTERED
+                   && register_code(handle, plan.schema_hash, name) == CRUCIBLE_SCHEMA_NAME_REGISTERED,
+               "the plan registers the name, and the single entry finds it registered");
+        EXPECT(plan.structural_positions == structural_positions,
+               "the plan gives the bit of each structural position of the single entry");
+    }
+    CrucibleSchemaPlan arange{
+        .name = "aten::arange.start", .schema_hash = 0, .structural_positions = 0, .name_result = 0};
+    EXPECT(plan_status(handle, arange) == CRUCIBLE_HANDLE_LIVE && arange.structural_positions == 0b11,
+           "aten::arange.start has the structural positions 0 and 1");
+    CrucibleSchemaPlan empty{.name = "", .schema_hash = 0, .structural_positions = 0, .name_result = 0};
+    EXPECT(plan_status(handle, empty) == CRUCIBLE_HANDLE_LIVE && empty.name_result == CRUCIBLE_SCHEMA_NAME_REFUSED,
+           "the plan of an empty name gives the code REFUSED of the registration");
+    CrucibleSchemaPlan unnamed{.name = nullptr, .schema_hash = 7, .structural_positions = 7, .name_result = 7};
+    EXPECT(crucible_plan_schema(handle, nullptr) == CRUCIBLE_HANDLE_REFUSED, "a plan with no block is refused");
+    EXPECT(plan_status(handle, unnamed) == CRUCIBLE_HANDLE_REFUSED && unnamed.schema_hash == 7
+               && unnamed.structural_positions == 7 && unnamed.name_result == 7,
+           "a plan with no name is refused, and writes nothing");
+}
+
 // The pairs of a handle with no region, from create to destroy.
 void test_pairs_with_no_region() {
     const CrucibleHandle handle = create_vigil();
@@ -542,6 +584,7 @@ void test_pairs_with_no_region() {
         return;
     }
     test_dispatch_pairs(handle);
+    test_schema_plans(handle);
     test_out_pairs(handle, RegionPhase::NoRegion);
     EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
 }
@@ -578,6 +621,10 @@ void test_stale_handles() {
         EXPECT(crucible_read_status(stale, &stale_status) == CRUCIBLE_HANDLE_STALE && stale_status.is_compiled == 7
                    && stale_status.diverged_count == 7,
                "a status of a stale handle writes no out value");
+        CrucibleSchemaPlan stale_plan{
+            .name = "aten::add.Tensor", .schema_hash = 7, .structural_positions = 0, .name_result = 0};
+        EXPECT(plan_status(stale, stale_plan) == CRUCIBLE_HANDLE_STALE && stale_plan.schema_hash == 7,
+               "a plan of a stale handle writes no out value");
         EXPECT(crucible_flush(stale, &flag) == CRUCIBLE_HANDLE_STALE, "a flush of a stale handle is stale");
         EXPECT(crucible_observe_eager_numerics(stale, 0) == CRUCIBLE_HANDLE_STALE, "an eager word of a stale handle");
         EXPECT(slots_of(stale, nullptr, 0) == kRefused, "the slots of a stale handle are refused");

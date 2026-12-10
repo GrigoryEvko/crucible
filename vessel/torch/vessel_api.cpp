@@ -783,7 +783,27 @@ uint32_t crucible_register_schema_name(CrucibleHandle h, uint64_t schema_hash, c
     });
 }
 
+// The plan of a schema takes its hash from crucible_hash_string and its
+// registration from crucible_register_schema_name, so it holds the rules of
+// each.  Its structural positions come from one walk of the rows of the list
+// (structural_positions_of), with the answer of crucible_is_structural_scalar
+// at each position.  The entry writes the block only after the registration
+// gives LIVE.  Linear in the length of the name and in the rows of the list.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+uint32_t crucible_plan_schema(CrucibleHandle h, CrucibleSchemaPlan* io) noexcept {
+    CRUCIBLE_LET_ELSE(checked_io, crucible::vessel::as_array_typed(io, 1), CRUCIBLE_HANDLE_REFUSED);
+    CrucibleSchemaPlan& plan = *checked_io.value();
+    if (plan.name == nullptr) return CRUCIBLE_HANDLE_REFUSED;
+    const uint64_t schema_hash = crucible_hash_string(plan.name);
+    uint32_t name_result = 0;
+    const uint32_t status = crucible_register_schema_name(h, schema_hash, plan.name, &name_result);
+    if (status != CRUCIBLE_HANDLE_LIVE) return status;
+    plan.schema_hash = schema_hash;
+    plan.structural_positions = crucible::vessel::structural_positions_of(crucible::SchemaHash{schema_hash});
+    plan.name_result = name_result;
+    return CRUCIBLE_HANDLE_LIVE;
+}
+
 const char* crucible_schema_name(uint64_t schema_hash) noexcept {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     // crucible::schema_name reads through both tables.  A caller cannot tell

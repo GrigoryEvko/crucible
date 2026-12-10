@@ -485,6 +485,27 @@ enum {
     CRUCIBLE_SCHEMA_NAME_FULL = 3
 };
 
+// The plan of the schema of one op name in one block, which
+// crucible_plan_schema fills.  The caller gives name, a C text.  The entry
+// writes schema_hash (crucible_hash_string of the name), name_result (the
+// CRUCIBLE_SCHEMA_NAME_* code of its registration under that hash), and
+// structural_positions: bit i is set when the argument at position i is a
+// structural scalar by the list of the vessel (crucible_is_structural_scalar),
+// for each position below 32, the positions that the native paths give a
+// role.  The struct has no padding.
+typedef struct {
+    const char* name;
+    uint64_t schema_hash;
+    uint32_t structural_positions;
+    uint32_t name_result;
+} CrucibleSchemaPlan;
+
+// io: the plan of the schema of io->name (CrucibleSchemaPlan) in one call: its
+// hash, the registration of the name under it, and its structural positions.
+// A null block or a null name gives REFUSED, and the entry writes nothing.
+// The tables take names only from the thread that holds the Vigil h.
+CRUCIBLE_VESSEL_API uint32_t crucible_plan_schema(CrucibleHandle h, CrucibleSchemaPlan* io) CRUCIBLE_VESSEL_NOEXCEPT;
+
 // Register an op name for a schema hash, for the labels of trace
 // visualization and diagnostics.  out: a CRUCIBLE_SCHEMA_NAME_* code.  The
 // tables take names only from the thread that holds the Vigil h.

@@ -210,6 +210,18 @@ inline constexpr ::fixy::FixedArray<StructuralScalar, 16> kStructuralScalars{
     return false;
 }
 
+// The positions of the operator of schema_hash that kStructuralScalars names,
+// one bit for each: bit i for the position i.  The same answer as
+// is_structural_scalar at each position, from one walk of the rows, so O(rows).
+[[nodiscard]] constexpr uint32_t structural_positions_of(crucible::SchemaHash schema_hash) noexcept {
+    uint32_t positions = 0;
+    for (const StructuralScalar& row : kStructuralScalars) {
+        if (row.position < kMaxSchemaArguments && schema_hash_of_name(row.schema).value() == schema_hash)
+            positions |= uint32_t{1} << row.position;
+    }
+    return positions;
+}
+
 // The arguments of a schema whose slots are data: the set of their positions.
 // An argument past kMaxSchemaArguments is structural.  The set is a BitSet of
 // one word of 32 bits, keyed by the position.  A cache slot of the boxed

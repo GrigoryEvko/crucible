@@ -39,6 +39,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from crucible_native import (
     CrucibleMeta,
     CrucibleModeOpArgs,
+    CrucibleSchemaPlan,
     DispatchAction,
     DispatchLimit,
     DispatchStatus,
@@ -63,16 +64,19 @@ class _VesselLib(_NativeVesselLib):
     only the entries of the table.
     """
 
-    def register_schema_name(self, h: int, schema_hash: int, name: bytes) -> SchemaNameResult:
-        """Register the name of an op for its schema hash in the tables of the process, and give the result.
+    def plan_schema(self, h: int, name: bytes) -> CrucibleSchemaPlan:
+        """The plan of the schema of the op NAME in one call (crucible_plan_schema).
+
+        The plan holds the schema hash of the name, the code of the
+        registration of the name in the tables of the process, and the bit
+        set of the positions that the list of the vessel makes structural.
 
         Raises:
             CrucibleHandleError: If the library refuses the handle
         """
-        code = ctypes.c_uint32(0)
-        check_handle_status(self._lib.crucible_register_schema_name(h, schema_hash, name, ctypes.byref(code)),
-                            "crucible_register_schema_name")
-        return SchemaNameResult(code.value)
+        plan = CrucibleSchemaPlan(name=name)
+        check_handle_status(self._lib.crucible_plan_schema(h, ctypes.byref(plan)), "crucible_plan_schema")
+        return plan
 
 
 # ─── The record of a Python number ──────────────────────────────────
@@ -682,24 +686,33 @@ class CrucibleMode(TorchDispatchMode):
 
     # ── Helpers ──────────────────────────────────────────────────────
 
-    def _get_schema_hash(self, op_name):
-        h = self._schema_cache.get(op_name)
-        if h is None:
-            h = self._vessel._lib.crucible_hash_string(op_name.encode("ascii"))
-            self._schema_cache[op_name] = h
-            # Register name in the global SchemaTable for visualization/diagnostics.
-            # A collision means that two op names give one schema hash.  The
-            # table keeps the first name, and two ops share one schema hash.
-            # A full table keeps each name, and this op has no name in it.
-            result = self._vessel.register_schema_name(self._handle, h, op_name.encode("ascii"))
-            if result == SchemaNameResult.COLLISION:
-                raise RuntimeError(
-                    f"crucible: the schema hash {h} of the op {op_name} names a different op in the schema table")
-            if result == SchemaNameResult.FULL:
-                raise RuntimeError(
-                    f"crucible: the schema table has no room for the op {op_name}.  Raise "
-                    f"LATE_SCHEMA_TABLE_CAP or SCHEMA_NAME_BYTES_MAX in crucible/SchemaTable.h")
-        return h
+    def _schema_of(self, op_name: str) -> tuple[int, int]:
+        """Give the schema hash of the op OP_NAME and the bit set of its structural positions.
+
+        The first call for a name reads both in one C call (plan_schema), which
+        also registers the name in the schema tables for the labels of trace
+        visualization and diagnostics.  Each later call reads the cache.
+
+        Raises:
+            RuntimeError: If the tables hold a different name for the hash
+                (COLLISION), or have no room for the name (FULL)
+        """
+        cached = self._schema_cache.get(op_name)
+        if cached is not None:
+            return cached
+        plan = self._vessel.plan_schema(self._handle, op_name.encode("ascii"))
+        # A collision means that two op names give one schema hash, and the
+        # table keeps the first name.  A full table keeps each name that it
+        # holds, and this op has no name in it.
+        if plan.name_result == SchemaNameResult.COLLISION:
+            raise RuntimeError(f"crucible: the schema hash {plan.schema_hash} of the op {op_name} names a different "
+                               f"op in the schema table")
+        if plan.name_result == SchemaNameResult.FULL:
+            raise RuntimeError(f"crucible: the schema table has no room for the op {op_name}.  Raise "
+                               f"LATE_SCHEMA_TABLE_CAP or SCHEMA_NAME_BYTES_MAX in crucible/SchemaTable.h")
+        cached = (plan.schema_hash, plan.structural_positions)
+        self._schema_cache[op_name] = cached
+        return cached
 
     def _plan_of(self, func) -> _OpPlan:
         """Build the walk plan of an operator overload, keep it in the table of the plans, and return it.
@@ -708,7 +721,8 @@ class CrucibleMode(TorchDispatchMode):
         its role.  An argument of the type Scalar or float, an optional of one,
         or a list of one, is data (_is_data_type), unless its position is past
         the positions that the native paths name (MAX_SCHEMA_ARGUMENTS) or the
-        list of the vessel makes it structural (crucible_is_structural_scalar).
+        list of the vessel makes it structural (the structural positions of
+        crucible_plan_schema).
         A tensor, a list of tensors and an optional of each other kind can
         give an input or a slot.  An argument of each other kind gives
         neither, and the plan leaves it out.
@@ -716,7 +730,7 @@ class CrucibleMode(TorchDispatchMode):
         Complexity: O(arguments of the schema), once for each overload.
         """
         name = func.name()
-        schema_hash = self._get_schema_hash(name)
+        schema_hash, structural_positions = self._schema_of(name)
         schema = func._schema
         steps = []
         for position, argument in enumerate(schema.arguments):
@@ -724,7 +738,7 @@ class CrucibleMode(TorchDispatchMode):
             if kind == _KIND_OTHER and not is_optional:
                 continue
             is_data = (position < MAX_SCHEMA_ARGUMENTS and _is_data_type(argument.real_type)
-                       and not self._vessel._lib.crucible_is_structural_scalar(schema_hash, position))
+                       and not (structural_positions >> position) & 1)
             default = argument.default_value if argument.has_default_value() else None
             steps.append((_KWARG_ONLY if argument.kwarg_only else position, argument.name, default, kind,
                           is_optional, ROLE_DATA if is_data else ROLE_STRUCTURAL))
