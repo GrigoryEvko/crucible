@@ -26,9 +26,11 @@
 #include <foundation/reflect/EnumName.h>
 
 #include <asm-generic/errno-base.h>
+#include <asm/statfs.h>
 #include <asm/unistd.h>
 #include <linux/fcntl.h>
 #include <linux/futex.h>
+#include <linux/magic.h>
 #include <linux/memfd.h>
 #include <linux/mempolicy.h>
 #include <linux/mman.h>
@@ -143,6 +145,11 @@ static_assert(kAdviseCollapse == MADV_COLLAPSE, "kAdviseCollapse is not MADV_COL
 static_assert(kLockOnFault == MLOCK_ONFAULT, "kLockOnFault is not MLOCK_ONFAULT of <linux/mman.h>");
 static_assert(kRemapMayMove == MREMAP_MAYMOVE, "kRemapMayMove is not MREMAP_MAYMOVE of <linux/mman.h>");
 static_assert(kRemapFixed == MREMAP_FIXED, "kRemapFixed is not MREMAP_FIXED of <linux/mman.h>");
+static_assert(sizeof(::statfs) == kFileSystemRecordWords * sizeof(std::uint64_t),
+              "kFileSystemRecordWords is not the size of struct statfs of <asm/statfs.h>");
+static_assert(offsetof(::statfs, f_type) == 0 && sizeof(::statfs::f_type) == sizeof(std::uint64_t),
+              "the word f_type of struct statfs of <asm/statfs.h> is not the first word of 8 bytes");
+static_assert(kHugetlbfsMagic == HUGETLBFS_MAGIC, "kHugetlbfsMagic is not HUGETLBFS_MAGIC of <linux/magic.h>");
 
 // The argument words of foundation/os/MemoryPolicyWords.h are the words of the
 // kernel header.
@@ -377,6 +384,8 @@ constexpr long kNoCall = -1;
             return __NR_close_range;
         case Syscall::execve:
             return __NR_execve;
+        case Syscall::fstatfs:
+            return __NR_fstatfs;
         default:
             return kNoCall;
     }
@@ -695,6 +704,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::ftruncate:
         case Syscall::mremap:
         case Syscall::execve:
+        case Syscall::fstatfs:
         default:
             break;
     }

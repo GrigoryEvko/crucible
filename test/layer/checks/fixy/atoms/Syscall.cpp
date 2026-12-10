@@ -75,7 +75,7 @@ static_assert(syscall_family_table.size() == ::foundation::reflect::enum_count<S
               "fixy/atoms/Syscall.h: the table and the catalog must have the same size.");
 
 // The catalog is append-only.  A new call raises this count.
-static_assert(::foundation::reflect::enum_count<SI> == 86,
+static_assert(::foundation::reflect::enum_count<SI> == 87,
               "fixy/atoms/Syscall.h: SyscallId has a different number of calls than this pin records.  A new "
               "call appends at the next free ordinal and raises the count.  A call that disappeared moves "
               "stored federation keys, and somebody has to justify it.");
@@ -125,11 +125,11 @@ static_assert(every_roster_member_on_axis_<syscall_atom_roster, Axis::SyscallSur
               "fixy/atoms/Syscall.h: every system-call atom engages Axis::SyscallSurface.");
 static_assert(every_roster_member_lifts_<syscall_atom_roster>(),
               "fixy/atoms/Syscall.h: every system-call atom lifts to an effect row.");
-static_assert(std::tuple_size_v<syscall_atom_roster> == 86 + 10,
+static_assert(std::tuple_size_v<syscall_atom_roster> == 87 + 10,
               "fixy/atoms/Syscall.h: the roster holds one atom per call and one per family.");
 static_assert(std::is_same_v<std::tuple_element_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
 static_assert(std::is_same_v<std::tuple_element_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
-static_assert(std::is_same_v<std::tuple_element_t<86 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
+static_assert(std::is_same_v<std::tuple_element_t<87 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
 
 // The family of a call, read off the atom, at one call per family.
 static_assert(syscall::per<SI::clock_gettime>::family == SF::VdsoOnly);
@@ -138,6 +138,7 @@ static_assert(syscall::per<SI::write>::family == SF::FileMutation);
 static_assert(syscall::per<SI::fstat>::family == SF::FileMetadataRead);
 static_assert(syscall::per<SI::newfstatat>::family == SF::FileMetadataRead);
 static_assert(syscall::per<SI::statx>::family == SF::FileMetadataRead);
+static_assert(syscall::per<SI::fstatfs>::family == SF::FileMetadataRead);
 static_assert(syscall::per<SI::openat2>::family == SF::FileMutation);
 static_assert(syscall::per<SI::mmap>::family == SF::MemoryMapping);
 static_assert(syscall::per<SI::mlock2>::family == SF::MemoryMapping);
@@ -263,7 +264,7 @@ concept per_is_admitted_ = requires { typename syscall::per<Id>; };
 template <SF F>
 concept family_is_admitted_ = requires { typename syscall::family<F>; };
 static_assert(per_is_admitted_<SI::bpf>);
-static_assert(!per_is_admitted_<static_cast<SI>(86)>);
+static_assert(!per_is_admitted_<static_cast<SI>(87)>);
 static_assert(family_is_admitted_<SF::Privilege>);
 static_assert(family_is_admitted_<SF::FileMetadataRead>);
 static_assert(!family_is_admitted_<static_cast<SF>(10)>);
@@ -307,6 +308,7 @@ static_assert(std::to_underlying(SI::pipe2) == 82);
 static_assert(std::to_underlying(SI::dup3) == 83);
 static_assert(std::to_underlying(SI::close_range) == 84);
 static_assert(std::to_underlying(SI::getrlimit) == 85);
+static_assert(std::to_underlying(SI::fstatfs) == 86);
 // The ordinal of a family is frozen too: a new family appends at the next
 // free ordinal, and the chain gives its place.
 static_assert(std::to_underlying(SF::FileMutation) == 3);

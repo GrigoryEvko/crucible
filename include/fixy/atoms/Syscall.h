@@ -218,6 +218,10 @@ enum class SyscallId : std::uint16_t {
     dup3 = 83,
     close_range = 84,
     getrlimit = 85,
+
+    // The type of the file system of a descriptor, which the locked map door
+    // of fixy/os/LockedMmap.h reads to refuse a file of hugetlbfs.
+    fstatfs = 86,
 };
 
 }  // namespace fixy::atom::syscall
@@ -236,7 +240,7 @@ struct SyscallFamilyRow final {
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<SyscallFamilyRow, 86> syscall_family_table{{
+inline constexpr std::array<SyscallFamilyRow, 87> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -261,6 +265,8 @@ inline constexpr std::array<SyscallFamilyRow, 86> syscall_family_table{{
     {sc::SyscallId::fstat, sc::SyscallFamily::FileMetadataRead},
     {sc::SyscallId::newfstatat, sc::SyscallFamily::FileMetadataRead},
     {sc::SyscallId::statx, sc::SyscallFamily::FileMetadataRead},
+    // The type of a file system is a status read of the file of a descriptor.
+    {sc::SyscallId::fstatfs, sc::SyscallFamily::FileMetadataRead},
 
     {sc::SyscallId::open, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::openat, sc::SyscallFamily::FileMutation},
@@ -624,8 +630,8 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::mkdirat>, syscall::per<sc::SyscallId::newfstatat>, syscall::per<sc::SyscallId::openat2>,
     syscall::per<sc::SyscallId::renameat>, syscall::per<sc::SyscallId::renameat2>,
     syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>, syscall::per<sc::SyscallId::pipe2>,
-    syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>,
-    syscall::per<sc::SyscallId::getrlimit>>;
+    syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
+    syscall::per<sc::SyscallId::fstatfs>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

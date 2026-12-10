@@ -1,11 +1,11 @@
 #pragma once
 
 // The argument words of a memory map of the doors: the protections, the
-// flags of a map, the advice words of madvise, the flag of mlock2 and the
-// flags of mremap.  The values are the
-// values of <linux/mman.h> on x86_64 and on aarch64.  The door file
-// src/foundation/os/Syscall.cpp holds a check of each value against that
-// header.  A door that includes a header of the C library cannot include
+// flags of a map, the advice words of madvise, the flag of mlock2, the
+// flags of mremap, and the record of fstatfs with the type of hugetlbfs.  The
+// values are the values of <linux/mman.h>, <asm/statfs.h> and <linux/magic.h>
+// on x86_64 and on aarch64.  The door file src/foundation/os/Syscall.cpp
+// holds a check of each value against its header.  A door that includes a header of the C library cannot include
 // <linux/mman.h>, because some declarations of the two kinds of header
 // conflict, so the doors take the values from here.
 //
@@ -86,5 +86,14 @@ inline constexpr unsigned kLockOnFault = 0x01;
 // (MREMAP_MAYMOVE), and the new address is the fifth argument (MREMAP_FIXED).
 inline constexpr unsigned kRemapMayMove = 0x01;
 inline constexpr unsigned kRemapFixed = 0x02;
+
+// The record of fstatfs: struct statfs of <asm/statfs.h>, which is 15 words of
+// 8 bytes on x86_64 and on aarch64, with the type of the file system in the
+// first word (f_type).
+inline constexpr unsigned kFileSystemRecordWords = 15;
+
+// The type of the file system of hugetlbfs in the word f_type.  HUGETLBFS_MAGIC
+// of <linux/magic.h>.
+inline constexpr unsigned long kHugetlbfsMagic = 0x958458f6;
 
 }  // namespace foundation::os

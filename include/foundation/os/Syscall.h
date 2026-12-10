@@ -198,6 +198,9 @@ enum class Syscall : std::uint8_t {
     // and the exec of the program.
     close_range,
     execve,
+    // The type of the file system of a descriptor, which the locked map door
+    // of fixy/os/LockedMmap.h reads to refuse a file of hugetlbfs.
+    fstatfs,
 };
 
 // True when the call can wait for a long time: for another thread or process
