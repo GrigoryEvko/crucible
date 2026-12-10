@@ -1511,7 +1511,9 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
             });
         },
         [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
-    if (status != CRUCIBLE_HANDLE_LIVE) result.dispatch.handle_status = static_cast<uint8_t>(status);
+    if (status != CRUCIBLE_HANDLE_LIVE)
+        result.dispatch.handle_status =
+            ::fixy::narrow<uint8_t>(status).expect("a CRUCIBLE_HANDLE_* status fits its byte");
     return result;
 }
 
