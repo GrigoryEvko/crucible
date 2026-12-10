@@ -28,6 +28,7 @@
 #include <fixy/os/Signal.h>
 #include <foundation/Linear.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/PathText.h>
 #include <foundation/permissions/Permission.h>
 
@@ -167,7 +168,8 @@ void refuses_a_map_past_the_end(IoBlockCtx const& ctx, perm::Permission<SealedRe
 // Two maps of the memory share each page.  A second open of the memory goes
 // through the magic link of /proc/self/fd, and each door of a path opens
 // under a root and follows no link at its last part, so the door refuses that
-// open with eloop.
+// open.  A kernel with OPENAT2_REGULAR refuses the link in the open with
+// eftype, and an older kernel gives eloop.
 template <class Brand>
 void refuses_a_second_open_through_its_link(IoBlockCtx const& ctx, perm::Permission<SealedRegion, Brand> const& owner) {
     Minted const minted = mint_memory(ctx, kMemoryBytes);
@@ -182,8 +184,13 @@ void refuses_a_second_open_through_its_link(IoBlockCtx const& ctx, perm::Permiss
         fs::open_root_directory(ctx, fixy::absolute_path("/proc/self/fd/")).expect("/proc/self/fd opens");
     NumberText const name = number_of(minted.memory);
     using OpenReadWrite = fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
+    Errno const link_error =
+        foundation::os::judge_flag(foundation::os::KernelFlag::open_regular_only, foundation::os::running_kernel())
+                == foundation::os::FlagVerdict::admitted
+            ? Errno::eftype
+            : Errno::eloop;
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<OpenReadWrite>(ctx, descriptors.ref(), name.c_text()))
-                                    == Errno::eloop);
+                                    == link_error);
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 17) && shares_a_word(second, first, 1, 19));
     fixy::check::pass(kTest, "  refuses_a_second_open_through_its_link: PASSED\n");
 }

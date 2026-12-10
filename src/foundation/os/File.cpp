@@ -3,6 +3,7 @@
 
 #include <foundation/os/File.h>
 
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/Syscall.h>
 
@@ -52,7 +53,14 @@ constexpr int kReadOnly = kOpenReadOnly | kOpenCloseOnExec;
 
 core::Result<std::size_t, Errno> detail::read_file_floor_(AbsoluteCText path, core::View<char> buffer) noexcept {
     char const* const first = core::detail::c_text_first_(path.c_text());
-    return result_of_restarted([first] { return raw_syscall(Syscall::openat, kAtCurrentDirectory, first, kReadOnly); })
+    // The path is absolute, so the open takes no resolve flag.
+    OpenHow const how{.flags = OpenHowFlags{kReadOnly}.with_regular_only().raw()};
+    bool const is_regular_open = judge_flag(KernelFlag::open_regular_only, running_kernel()) == FlagVerdict::admitted;
+    return result_of_restarted([first, &how, is_regular_open] {
+               return is_regular_open ? raw_syscall(Syscall::openat2, kAtCurrentDirectory, first,
+                                                    static_cast<void const*>(&how), sizeof how)
+                                      : raw_syscall(Syscall::openat, kAtCurrentDirectory, first, kReadOnly);
+           })
         .and_then([&buffer](std::uint64_t descriptor) noexcept {
             return read_and_close(static_cast<int>(descriptor), buffer);
         });

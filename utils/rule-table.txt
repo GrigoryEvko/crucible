@@ -1498,6 +1498,9 @@ witness <fixy/os/Io.h> deleted | fixy::io::IoRingDoor | fixy::io::IoRingDoor{}
 # read of the generation now makes one.
 witness <fixy/os/Fd.h> private | fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file> | fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file>{3}
 witness <fixy/os/Fd.h> private | fixy::fs::DescriptorStamp | fixy::fs::DescriptorStamp{forge::rvalue<int>(), forge::rvalue<std::uint32_t>()}
+# A checked open holds the number of a regular file, and only the open that
+# checked the type makes one, so a forger with a number gets no regular file.
+witness <fixy/os/Fd.h> private | fixy::fs::CheckedRegularOpen | fixy::fs::CheckedRegularOpen{forge::rvalue<foundation::core::Result<int, foundation::os::Errno>>()}
 # A Handle claims one descriptor with the rights of its type, and a borrow
 # holds the stamp of the descriptor of a Handle.  The constructor of each is
 # private, and the friends of a Handle are the door classes that open a

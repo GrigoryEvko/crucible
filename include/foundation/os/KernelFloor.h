@@ -213,6 +213,9 @@ enum class KernelFlag : std::uint8_t {
     // MFD_NOEXEC_SEAL of the sealed memory.  Its door itself makes the memory
     // again with no such word on a kernel that lacks it.
     memory_file_no_exec,
+    // OPENAT2_REGULAR of the open of a file of fixy/os/Fs.h and of the read
+    // of a file of foundation/os/File.h.
+    open_regular_only,
 };
 
 // What a door does on a kernel that lacks the word of a row.
@@ -500,6 +503,13 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "MFD_NOEXEC_SEAL",
                              .fallback = "The mint of sealed memory makes the memory with no such seal. A program in "
                                          "the memory can start."};
+        case KernelFlag::open_regular_only:
+            return FlagFloor{.release = {7, 2, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "OPENAT2_REGULAR",
+                             .fallback = "The open of a file reads the type of the file after the open. The open of "
+                                         "a FIFO with no peer waits for its peer, and the open of a device runs its "
+                                         "driver."};
         default:
             break;
     }

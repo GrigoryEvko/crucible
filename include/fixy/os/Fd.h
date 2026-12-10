@@ -223,13 +223,17 @@ concept MakesItsFile = (Flags & (::foundation::os::kOpenCreate | ::foundation::o
 //   (admit_opened_number_).
 //
 //   A path can name each type of file: a regular file, a directory, a device,
-//   a FIFO or a socket.  The door of an open that has no other proof reads the
-//   type of the opened file (admit_regular_file_), and it closes a file of
-//   another type and gives eftype.  The type of a file never changes, so the
-//   answer stays true for the life of the Handle.  The read asks for the type
-//   alone, and it asks no server of a network file system.  The open itself
-//   comes before the read.  So the open of a FIFO with no writer waits for a
-//   writer before the refusal, and the open of a device runs its driver.
+//   a FIFO or a socket.  On a kernel with OPENAT2_REGULAR (7.2), the open of a
+//   regular file asks the kernel for a regular file, and the kernel refuses
+//   each other type with eftype in the open (admit_regular_by_open_).  So the
+//   open of a FIFO with no peer does not wait, and the open of a device runs
+//   no driver.  On an older kernel, the door reads the type of the opened file
+//   after the open (admit_regular_file_), and it closes a file of another
+//   type and gives eftype.  The open itself comes before that read, so the
+//   open of a FIFO with no peer waits for its peer, and the open of a device
+//   runs its driver.  The read asks for the type alone, and it asks no server
+//   of a network file system.  The type of a file never changes, so the
+//   answer stays true for the life of the Handle.
 template <OpenedType Type>
 class OpenedDescriptor final {
     int number_ = -1;
@@ -267,10 +271,62 @@ admit_opened_number_(::foundation::core::Result<int, ::foundation::os::Errno> op
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 admit_regular_file_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
 
+// The number of admit_opened_number_ of an open whose call held
+// OPENAT2_REGULAR.  The kernel opened a regular file or refused, so the door
+// reads no type (the opened descriptor).
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+admit_regular_by_open_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
+
 // The number of admit_opened_number_ when its file is a character device, with
 // the refusals of admit_regular_file_.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 admit_character_device_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
+
+}  // namespace detail
+
+class CheckedRegularOpen;
+
+namespace detail {
+
+struct OpenedDescriptorDoor;
+
+// Opens path beneath the directory of the descriptor directory with the open
+// flags flags, which make no file, and checks that the file is a regular
+// file (the opened descriptor).  A kernel with OPENAT2_REGULAR checks in the
+// open, and an older kernel gets the read of the type after the open.  The
+// release comes from the start-up check of foundation/os/KernelFloor.h.  The
+// door is in fixy/os/Fs.cpp, beside the other opens beneath a directory.
+[[nodiscard]] CheckedRegularOpen open_regular_beneath_(int directory, char const* path, int flags,
+                                                       std::uint32_t mode) noexcept;
+
+}  // namespace detail
+
+// The result of open_regular_beneath_: the number of a regular file, or the
+// error of the open or of the check.  Only open_regular_beneath_ makes one, so
+// a number in it is a regular file, and the door admits it with no read.
+class CheckedRegularOpen final {
+public:
+    CheckedRegularOpen(CheckedRegularOpen const&) = delete("a checked open holds one number: a copy gives it to two "
+                                                           "Handles");
+    CheckedRegularOpen& operator=(CheckedRegularOpen const&) = delete("a checked open holds one number");
+    // The move and the end are user-provided, so no copy of bytes builds a
+    // checked open with no call of open_regular_beneath_.
+    CheckedRegularOpen(CheckedRegularOpen&& other) noexcept : opened_{other.opened_} {}
+    CheckedRegularOpen& operator=(CheckedRegularOpen&&) = delete("a door takes a checked open one time");
+    ~CheckedRegularOpen() {}
+
+private:
+    friend CheckedRegularOpen detail::open_regular_beneath_(int, char const*, int, std::uint32_t) noexcept;
+    friend struct detail::OpenedDescriptorDoor;
+
+    explicit CheckedRegularOpen(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept
+        : opened_{opened} {}
+
+    ::foundation::core::Result<int, ::foundation::os::Errno> opened_{
+        ::foundation::core::err(::foundation::os::Errno::ebadf)};
+};
+
+namespace detail {
 
 // The door that makes an opened descriptor.  No object of it exists.
 struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor> {
@@ -308,6 +364,16 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
                                              Make make) noexcept {
         return admit_opened_number_(opened).map(
             [&make](int descriptor) noexcept { return make(OpenedDescriptor<OpenedType::regular_file>{descriptor}); });
+    }
+
+    // Gives make(opened descriptor) for an open whose type the open checked
+    // (CheckedRegularOpen), so the door reads no type again.
+    template <class Make>
+    [[nodiscard]] static auto admit_checked_regular(CheckedRegularOpen&& opened, Make make) noexcept {
+        CheckedRegularOpen held{std::move(opened)};
+        return std::move(held.opened_).map([&make](int descriptor) noexcept {
+            return make(OpenedDescriptor<OpenedType::regular_file>{descriptor});
+        });
     }
 
     // Gives make(opened descriptor) for the second number of an open file whose

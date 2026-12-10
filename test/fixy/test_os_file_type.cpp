@@ -22,6 +22,8 @@
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
+#include <foundation/os/File.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
 
 #include "../scratch_dir.h"
@@ -130,6 +132,18 @@ using WriteTruncate = ::fixy::atom::fs::mode<fs::open_mode::WriteTruncate>;
 using ReadWrite = ::fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
 using WriteExclusive = ::fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
 
+// True when the running kernel refuses a file of another type in the open
+// (OPENAT2_REGULAR of 7.2).  Such a kernel gives eftype where an older kernel
+// gives eloop for a link at the last part.  The modes of the file doors that
+// write also make a file, so a directory gives eisdir on each kernel.
+[[nodiscard]] bool is_refused_in_the_open() noexcept {
+    return foundation::os::judge_flag(foundation::os::KernelFlag::open_regular_only, foundation::os::running_kernel())
+        == foundation::os::FlagVerdict::admitted;
+}
+
+// The error of the open of a file at a link at the last part of its path.
+[[nodiscard]] Errno link_error() noexcept { return is_refused_in_the_open() ? Errno::eftype : Errno::eloop; }
+
 [[nodiscard]] fixy::AbsolutePath sanitized(fixy::TextView text) {
     return fixy::sanitize_absolute_path(fixy::mint_tagged<src::External>(text))
         .expect("each test path passes the sanitizer");
@@ -217,8 +231,8 @@ void expect_each_mode_refuses(fixy::TextView text, Errno of_creating = Errno::ef
 }
 
 // A path of a device, of a terminal, of a link to a device, of a FIFO or of a
-// directory names no File.  A link at the last part gives eloop, because the
-// doors under a directory follow none.
+// directory names no File.  A link at the last part gives link_error(),
+// because the doors under a directory follow none.
 void test_no_file_door_opens_another_type() {
     fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
@@ -232,7 +246,7 @@ void test_no_file_door_opens_another_type() {
     expect_each_mode_refuses("/dev/null");
     expect_each_mode_refuses("/dev/zero");
     expect_each_mode_refuses(terminal.path());
-    expect_each_mode_refuses(link_path.c_text().view(), Errno::eloop, Errno::eloop);
+    expect_each_mode_refuses(link_path.c_text().view(), link_error(), link_error());
     expect_each_mode_refuses(fifo_path.c_text().view());
     // The kernel itself refuses an open of a directory that can make a file.
     expect_each_mode_refuses(scratch.path().view(), Errno::eisdir);
@@ -241,7 +255,7 @@ void test_no_file_door_opens_another_type() {
 }
 
 // The doors beneath a directory refuse the same types.  A link at the last part
-// gives eloop, because these doors follow none.
+// gives link_error(), because these doors follow none.
 void test_no_door_beneath_opens_another_type() {
     fs::DirectoryHandle const devices = fs::open_root_directory(kTest, sanitized("/dev")).expect("/dev opens");
     fs::TemporaryDirectory const scratch =
@@ -252,7 +266,7 @@ void test_no_door_beneath_opens_another_type() {
                          error_of(fs::mint_file_at<fs::read_only>(kTest, devices.ref(), "null")) == Errno::eftype);
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<ReadWrite>(kTest, devices.ref(), "null")) == Errno::eftype);
     CRUCIBLE_TEST_ASSERT(kTest,
-                         error_of(fs::mint_file_at<fs::read_only>(kTest, scratch.ref(), "link")) == Errno::eloop);
+                         error_of(fs::mint_file_at<fs::read_only>(kTest, scratch.ref(), "link")) == link_error());
     CRUCIBLE_TEST_ASSERT(kTest, error_of(fs::mint_file_at<fs::read_only>(kTest, scratch.ref(), ".")) == Errno::eftype);
     fixy::GrowText text = fixy::mint_grow_text(64);
     CRUCIBLE_TEST_ASSERT(
@@ -260,6 +274,65 @@ void test_no_door_beneath_opens_another_type() {
                    == Errno::eftype);
     CRUCIBLE_TEST_ASSERT(kTest, count_descriptors() == before && "a refusal closes the number of its open");
     fixy::check::pass(kTest, "  test_no_door_beneath_opens_another_type: PASSED\n");
+}
+
+// The text of the end of a child whose open of a FIFO gives eftype.
+// The bound of the wait for a child whose open of a FIFO must not wait.
+constexpr fixy::process::WaitLimit kOpenLimit{20000};
+
+// Runs open in a child, and expects that open gives true: a refusal of the
+// FIFO with no wait.  The parent waits for the child at most kOpenLimit, so
+// an open that waits for the peer ends at the limit, and the case fails.
+template <class Open>
+void expect_refusal_with_no_wait(Open const& open) {
+    fixy::process::Child child = fixy::process::spawn_child(kTest, [&open] noexcept {
+                                     if (!open()) fixy::fatal("the open of the FIFO gives a result other than eftype");
+                                 }).expect("the test starts a child");
+    fixy::process::ChildReport const report =
+        fixy::process::wait_within(std::move(child), kOpenLimit).expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(kTest, !report.is_ended_at_limit() && "the open of the FIFO does not wait for its peer");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "the open of the FIFO gives eftype");
+}
+
+// On a kernel with OPENAT2_REGULAR, the open of a FIFO with no peer gives
+// eftype at once: the read of read_file of foundation/os/File.h, a read open
+// with no writer, a write open with no reader, and the mint of a durable log
+// at the name of the FIFO.  The FIFO is closed at each end before the cases.
+// On an older kernel such an open waits for its peer, so the case reports a
+// skip there.
+void test_fifo_with_no_peer_is_refused_at_once() {
+    if (!is_refused_in_the_open()) {
+        fixy::check::pass(kTest, "  test_fifo_with_no_peer_is_refused_at_once: SKIPPED, the kernel is before 7.2\n");
+        return;
+    }
+    fs::TemporaryDirectory const scratch =
+        crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
+    ScratchPath const fifo_path = make_scratch_path(scratch, "fifo");
+    int const fifo = make_open_fifo(fifo_path);
+    CRUCIBLE_TEST_ASSERT(kTest, fifo >= 0);
+    close_fifo(fifo);
+    fs::DirectoryRef<fs::directory_rights> const root = scratch.ref();
+    expect_refusal_with_no_wait([&fifo_path] {
+        fixy::FixedText<8> text{};
+        return foundation::os::read_file(kTest.cap().io, kTest.cap().block, fifo_path.c_text(), text)
+            .is_err_and([](Errno const& error) noexcept { return error == Errno::eftype; });
+    });
+    expect_refusal_with_no_wait(
+        [root] { return error_of(fs::mint_file_at<fs::read_only>(kTest, root, "fifo")) == Errno::eftype; });
+    expect_refusal_with_no_wait(
+        [root] { return error_of(fs::mint_file_at<WriteAppend>(kTest, root, "fifo")) == Errno::eftype; });
+    expect_refusal_with_no_wait([root] {
+        return fs::mint_durable_log_at(kTest, root, "fifo")
+            .match(
+                [](fs::DurableLog log) {
+                    fs::close_log(kTest, std::move(log));
+                    return false;
+                },
+                [](fs::DurableFault fault) {
+                    return fault.step == fs::DurableStep::open && fault.error == Errno::eftype;
+                });
+    });
+    fixy::check::pass(kTest, "  test_fifo_with_no_peer_is_refused_at_once: PASSED\n");
 }
 
 // A regular file opens in each mode, and so do a file of procfs and a file
@@ -379,6 +452,7 @@ int main() {
     test_device_door_opens_devices();
     test_device_door_refuses_another_type();
     test_no_open_takes_a_controlling_terminal();
+    test_fifo_with_no_peer_is_refused_at_once();
     ::fixy::check::pass(kTest, "test_os_file_type: all tests passed\n");
     return 0;
 }

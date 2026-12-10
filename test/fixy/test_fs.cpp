@@ -25,6 +25,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/KernelFloor.h>
 
 namespace eff = foundation::effects;
 namespace fs = fixy::fs;
@@ -651,9 +652,14 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 }
 
 // /proc/self is a symbolic link on each Linux host.  An open under a
-// directory does not follow a symbolic link at the last part of its path,
-// and gives ELOOP.  The link is an entry of its directory.
+// directory does not follow a symbolic link at the last part of its path.
+// A kernel with OPENAT2_REGULAR refuses the link with EFTYPE in the open, and
+// an older kernel gives ELOOP.  The link is an entry of its directory.
 [[nodiscard]] int open_under_a_directory_refuses_a_symbolic_link() {
+    bool const is_refused_in_the_open =
+        foundation::os::judge_flag(foundation::os::KernelFlag::open_regular_only, foundation::os::running_kernel())
+        == foundation::os::FlagVerdict::admitted;
+    int const link_error = is_refused_in_the_open ? std::to_underlying(foundation::os::Errno::eftype) : ELOOP;
     IoBlockCtx ctx{eff::testing::test()};
     auto opened_proc = fs::open_root_directory(ctx, absolute("/proc"));
     if (opened_proc.is_err()) {
@@ -662,7 +668,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     }
     fs::DirectoryHandle const proc_handle = std::move(opened_proc).expect("/proc opened");
     fs::DirectoryRef<fs::directory_rights> const proc = proc_handle.ref();
-    if (opened_of(fs::mint_file_at<fs::read_only>(ctx, proc, "self")).error_number != ELOOP) {
+    if (opened_of(fs::mint_file_at<fs::read_only>(ctx, proc, "self")).error_number != link_error) {
         fixy::report(fixy::Sink::Err, "mint_file_at followed the symbolic link /proc/self\n");
         return 1;
     }

@@ -139,6 +139,52 @@ inline constexpr int kOpenTemporary = 020000000 | kOpenDirectory;
 inline constexpr std::uint64_t kResolveNoMagicLinks = 0x02;
 inline constexpr std::uint64_t kResolveBeneath = 0x08;
 
+// The open of openat2 gives EFTYPE when the path names no regular file: a
+// directory, a device, a FIFO, a socket, or a symbolic link at the last part
+// of an open with kOpenNoFollow (OPENAT2_REGULAR).  The kernel refuses in the
+// open, so the open of a FIFO with no peer does not wait.  The bit is above
+// the 32 bits of an int, so only openat2 takes it.  The kernel refuses it
+// with EINVAL beside kOpenTemporary or kOpenPath, and a kernel before 7.2
+// refuses it with EINVAL in each open.
+inline constexpr std::uint64_t kOpenat2Regular = std::uint64_t{1} << 32U;
+
+// The flags word of openat2: the flags of an open of the int of open(2) in
+// the low 32 bits, and the bits that only openat2 takes above them.  The
+// flags of an int are not negative, so the word keeps each bit of them.
+class OpenHowFlags final {
+public:
+    // The word of the flags of an int.
+    explicit constexpr OpenHowFlags(int flags) noexcept : open_bits_{__builtin_bit_cast(std::uint32_t, flags)} {}
+
+    // The word with kOpenat2Regular.
+    [[nodiscard]] constexpr OpenHowFlags with_regular_only() const noexcept {
+        return OpenHowFlags{open_bits_, openat2_bits_ | kRegularBit};
+    }
+
+    // The flags of the int, without the bits of openat2.
+    [[nodiscard]] constexpr int open_flags() const noexcept { return __builtin_bit_cast(int, open_bits_); }
+
+    // True when the word holds kOpenat2Regular.
+    [[nodiscard]] constexpr bool is_regular_only() const noexcept { return (openat2_bits_ & kRegularBit) != 0U; }
+
+    // The word, for the flags of OpenHow.
+    [[nodiscard]] constexpr std::uint64_t raw() const noexcept {
+        return (std::uint64_t{openat2_bits_} << 32U) | std::uint64_t{open_bits_};
+    }
+
+private:
+    // The bit of kOpenat2Regular in the high half of the word.
+    static constexpr std::uint32_t kRegularBit = 1U;
+
+    constexpr OpenHowFlags(std::uint32_t open_bits, std::uint32_t openat2_bits) noexcept
+        : open_bits_{open_bits}, openat2_bits_{openat2_bits} {}
+
+    // The low half: the bits of the int of open(2).
+    std::uint32_t open_bits_ = 0;
+    // The high half: the bits that only openat2 takes.
+    std::uint32_t openat2_bits_ = 0;
+};
+
 // The argument of openat2 (struct open_how of <linux/openat2.h>): the open
 // flags, the permission bits of a new file, and the resolve flags.  The
 // kernel refuses permission bits with EINVAL when the flags hold neither

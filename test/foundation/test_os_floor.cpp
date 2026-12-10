@@ -58,13 +58,18 @@ void test_gives_the_error_of_the_open() {
     CRUCIBLE_FATAL_INVARIANT(text.size() == 0);
 }
 
-// A directory opens, and its read gives EISDIR.  The door closes the
-// descriptor and gives the error of the read.
+// A kernel with OPENAT2_REGULAR refuses a directory in the open with EFTYPE.
+// On an older kernel the directory opens, and its read gives EISDIR: the door
+// closes the descriptor and gives the error of the read.
 void test_gives_the_error_of_the_read() {
     core::FixedText<8> text;
+    os::Errno const expected =
+        os::judge_flag(os::KernelFlag::open_regular_only, os::running_kernel()) == os::FlagVerdict::admitted
+            ? os::Errno::eftype
+            : os::Errno::eisdir;
     bool const is_directory =
         os::read_file(kTest.io, kTest.block, "/proc", text)
-            .match([](core::Unit) { return false; }, [](os::Errno error) { return error == os::Errno::eisdir; });
+            .match([](core::Unit) { return false; }, [expected](os::Errno error) { return error == expected; });
     CRUCIBLE_FATAL_INVARIANT(is_directory);
     CRUCIBLE_FATAL_INVARIANT(text.size() == 0);
 }
@@ -315,6 +320,10 @@ void test_judges_each_flag_above_the_floor() {
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::memory_file_no_exec, KernelVersion{6, 3, 0})
                              == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::open_regular_only, KernelVersion{7, 1, 9})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::open_regular_only, KernelVersion{7, 2, 0})
+                             == FlagVerdict::admitted);
     // The release of the BPF atomics is 5.12 on x86-64 and 5.18 on aarch64.
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::bpf_atomics, KernelVersion{5, 11, 22})
                              == FlagVerdict::fallback);
@@ -359,7 +368,8 @@ void test_refuses_a_flag_of_each_call() {
 // The text of the report of the init door holds one line for each row of the need
 // fallback that a release lacks, and nothing for a release that has each
 // word.  The release of the floor lacks each row above it.  The release just
-// before TCP_RTO_MIN_US lacks that word and the refusal flags of THP.
+// before TCP_RTO_MIN_US lacks that word, the refusal flags of THP and
+// OPENAT2_REGULAR.
 void test_reports_each_fallback_row_of_a_release() {
     core::FixedText<os::kernel_fallback_text_capacity> text{};
     os::KernelVersion const floor{5, 6, 0};
@@ -372,8 +382,9 @@ void test_reports_each_fallback_row_of_a_release() {
     CRUCIBLE_FATAL_INVARIANT(core::find(at_floor, "MADV_COLLAPSE, which 6.1.0 added. ").is_some());
 
     os::KernelVersion const before_rto{6, 14, 11};
-    core::TextView const at_rto = os::format_kernel_fallbacks(before_rto, text).expect("two rows fit the text");
-    CRUCIBLE_FATAL_INVARIANT(count_lines(at_rto) == 2 && count_fallback_rows(before_rto) == 2);
+    core::TextView const at_rto = os::format_kernel_fallbacks(before_rto, text).expect("three rows fit the text");
+    CRUCIBLE_FATAL_INVARIANT(count_lines(at_rto) == 3 && count_fallback_rows(before_rto) == 3);
+    CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "OPENAT2_REGULAR, which 7.2.0 added. ").is_some());
     CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "TCP_RTO_MIN_US, which 6.15.0 added. ").is_some());
     CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "The option door gives enoprotoopt.").is_some());
 

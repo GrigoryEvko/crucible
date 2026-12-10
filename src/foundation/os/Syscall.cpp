@@ -78,6 +78,9 @@ static_assert(kOpenTemporary == O_TMPFILE, "kOpenTemporary is not O_TMPFILE of <
 static_assert(kResolveNoMagicLinks == RESOLVE_NO_MAGICLINKS,
               "kResolveNoMagicLinks is not RESOLVE_NO_MAGICLINKS of <linux/openat2.h>");
 static_assert(kResolveBeneath == RESOLVE_BENEATH, "kResolveBeneath is not RESOLVE_BENEATH of <linux/openat2.h>");
+static_assert(kOpenat2Regular == OPENAT2_REGULAR, "kOpenat2Regular is not OPENAT2_REGULAR of <linux/openat2.h>");
+static_assert(OpenHowFlags{kOpenCloseOnExec}.with_regular_only().raw() == (OPENAT2_REGULAR | O_CLOEXEC),
+              "the word of OpenHowFlags does not put OPENAT2_REGULAR above the flags of the int");
 static_assert(sizeof(OpenHow) == sizeof(::open_how),
               "OpenHow does not have the size of struct open_how of <linux/openat2.h>");
 static_assert(offsetof(OpenHow, flags) == offsetof(::open_how, flags),

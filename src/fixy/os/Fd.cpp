@@ -103,6 +103,11 @@ admit_opened_number_(::foundation::core::Result<int, ::foundation::os::Errno> op
 }
 
 ::foundation::core::Result<int, ::foundation::os::Errno>
+admit_regular_by_open_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
+    return admit_opened_number_(std::move(opened));
+}
+
+::foundation::core::Result<int, ::foundation::os::Errno>
 admit_regular_file_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
     return admit_type(std::move(opened), ::foundation::os::FileType::regular);
 }

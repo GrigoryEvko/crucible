@@ -42,7 +42,14 @@
 //     handle, and asks for the rights of its work in its constraint.  A file
 //     is a regular file: an open of a path that names a directory, a device,
 //     a FIFO or a socket gives eftype, or the error of the kernel.  A
-//     character device has its own kind and its own mints.
+//     character device has its own kind and its own mints.  The error is
+//     outside data, so it depends on the release of the kernel.  A kernel
+//     with OPENAT2_REGULAR (7.2) refuses in the open with eftype, also for a
+//     symbolic link at the last part, where an older kernel gives eloop.  An
+//     older kernel also opens a FIFO before the refusal, so the open of a FIFO
+//     with no peer waits for its peer (the opened descriptor of
+//     fixy/os/Fd.h).  A mode that writes also makes a file, so a directory
+//     gives eisdir on each kernel.
 //
 //  5. open_directory takes a context and a sanitized path, so the path
 //     discipline and the effect row reach it as they reach each other
@@ -247,15 +254,15 @@ sync_data_(::foundation::os::OpenNumber descriptor) noexcept;
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync_all_(::foundation::os::OpenNumber descriptor) noexcept;
 
-// Opens path beneath directory with the open flags of
+// Opens path beneath directory with the flags word of openat2 of
 // foundation/os/OpenFlags.h, and gives the descriptor (openat2 with
 // RESOLVE_BENEATH and RESOLVE_NO_MAGICLINKS).  A path that leaves the
 // directory gives exdev, and a magic link of procfs gives eloop.  The door
-// gives mode to the kernel only when flags holds kOpenCreate.  It tries again
-// after eagain, as open_beneath_steps_ tells.  FileDoor is the one caller
-// that keeps the descriptor.
+// gives mode to the kernel only when flags holds kOpenCreate or
+// kOpenTemporary.  It tries again after eagain, as open_beneath_steps_ tells.
+// FileDoor is the one caller that keeps the descriptor.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
-open_beneath_(int directory, char const* path, int flags, std::uint32_t mode) noexcept;
+open_beneath_(int directory, char const* path, ::foundation::os::OpenHowFlags flags, std::uint32_t mode) noexcept;
 
 // The count of the tries of an open beneath a directory.  The kernel gives
 // eagain for RESOLVE_BENEATH when a rename or a mount on the host races the
@@ -925,21 +932,6 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
             });
     }
 
-    // The file Owned of an open with Flags, in a Linear, or an error of own_.
-    // An open that makes its file needs no read of the type.
-    template <class Owned, int Flags>
-    [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
-    own_file_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
-        if constexpr (MakesItsFile<Flags>) {
-            return detail::OpenedDescriptorDoor::admit_new_file<Flags>(
-                opened, [](OpenedDescriptor<OpenedType::regular_file> descriptor) noexcept {
-                    return mint_linear<Owned>(Owned{std::move(descriptor)});
-                });
-        } else {
-            return own_linear_<Owned>(opened);
-        }
-    }
-
     // The descriptor is what a later fsync flushes the entry through.
     [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
     open_directory_(const char* dir_path) noexcept {
@@ -948,16 +940,29 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
 
     // Opens path beneath the directory of the descriptor directory with Flags
     // and gives the file Owned.  The open reads perms only when Flags holds
-    // O_CREAT and ignores it otherwise, so it is passed in each case.
+    // O_CREAT and ignores it otherwise, so it is passed in each case.  An open
+    // that makes its file needs no check of the type.  Each other open checks
+    // that its file is a regular file (open_regular_beneath_).
     template <class Owned, int Flags>
     [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
     open_file_at_(int directory, const char* path, FileMode perms) noexcept {
-        return own_file_<Owned, Flags>(detail::open_beneath_(directory, path, Flags, std::to_underlying(perms)));
+        auto const make = [](OpenedDescriptor<OpenedType::regular_file> descriptor) noexcept {
+            return mint_linear<Owned>(Owned{std::move(descriptor)});
+        };
+        if constexpr (MakesItsFile<Flags>) {
+            return detail::OpenedDescriptorDoor::admit_new_file<Flags>(
+                detail::open_beneath_(directory, path, ::foundation::os::OpenHowFlags{Flags},
+                                      std::to_underlying(perms)),
+                make);
+        } else {
+            return detail::OpenedDescriptorDoor::admit_checked_regular(
+                detail::open_regular_beneath_(directory, path, Flags, std::to_underlying(perms)), make);
+        }
     }
 
     [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
     open_directory_at_(int directory, const char* path) noexcept {
-        return detail::open_beneath_(directory, path, directory_flags_, 0);
+        return detail::open_beneath_(directory, path, ::foundation::os::OpenHowFlags{directory_flags_}, 0);
     }
 
     // The open of a character device of the access Access.
@@ -965,7 +970,8 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     [[nodiscard]] static ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
     open_device_at_(int directory, const char* path) noexcept {
         constexpr int flags = detail::device_open_flags<Access>() | ::foundation::os::kOpenNoFollow;
-        return own_linear_<CharacterDevice<Access>>(detail::open_beneath_(directory, path, flags, 0));
+        return own_linear_<CharacterDevice<Access>>(
+            detail::open_beneath_(directory, path, ::foundation::os::OpenHowFlags{flags}, 0));
     }
 };
 

@@ -104,6 +104,9 @@ namespace {
 // The numbers of the system calls that the traced child makes.
 constexpr fp::SyscallNumber kGetpidNumber{SYS_getpid};
 constexpr fp::SyscallNumber kOpenatNumber{SYS_openat};
+// read_file opens with openat2 on a kernel with OPENAT2_REGULAR, and with
+// openat on an older kernel.  The path is the second argument of each.
+constexpr fp::SyscallNumber kOpenat2Number{SYS_openat2};
 constexpr fp::SyscallNumber kWriteNumber{SYS_write};
 
 }  // namespace
@@ -408,15 +411,15 @@ void traced_child_stops_at_its_system_calls(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, has_seen_the_id);
 }
 
-// The reads of the path of each openat of a traced child: the count that gave
+// The reads of the path of each open of a traced child: the count that gave
 // the path of the child, and the count that the kernel refused with eio.
 struct PathReads {
     int found = 0;
     int refused = 0;
 };
 
-// Traces a child that opens kStatusPath, and reads the path of each openat
-// from the memory of the child.  None on a host that refuses the trace.
+// Traces a child that opens kStatusPath, and reads the path of each openat or
+// openat2 from the memory of the child.  None on a host that refuses the trace.
 [[nodiscard]] ::fixy::Option<PathReads> read_the_paths_of_a_child(::fixy::TestRunnerCtx const& test,
                                                                   fp::TracedMemory memory) {
     ::fixy::Option<fp::TracedChild> started = start_traced(test, memory, [] noexcept {
@@ -427,30 +430,31 @@ struct PathReads {
     if (started.is_none()) return ::fixy::none;
     PathReads reads{};
     fp::ChildReport const report =
-        fp::trace_within(std::move(started).expect("the host traces the child"), kLongLimit,
-                         [&reads](fp::SyscallStop const& stop) noexcept {
-                             stop.match(
-                                 [&reads, &stop](fp::SyscallEntry const& entry) noexcept {
-                                     if (entry.number() != kOpenatNumber) return;
-                                     ::fixy::FixedText<kPathCapacity> path{};
-                                     fp::ChildAddress const address{entry.argument(fp::SyscallArgument::second)};
-                                     ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const read =
-                                         stop.read_text(address, path);
-                                     if (read.is_ok() && path.view() == kStatusPath.view()) ++reads.found;
-                                     if (read.is_err()
-                                         && read.err().value_or(::foundation::os::Errno::eio)
-                                                == ::foundation::os::Errno::eio) {
-                                         ++reads.refused;
-                                     }
-                                 },
-                                 [](fp::SyscallExit const&) noexcept {});
-                         })
+        fp::trace_within(
+            std::move(started).expect("the host traces the child"), kLongLimit,
+            [&reads](fp::SyscallStop const& stop) noexcept {
+                stop.match(
+                    [&reads, &stop](fp::SyscallEntry const& entry) noexcept {
+                        bool const is_open = entry.number() == kOpenatNumber || entry.number() == kOpenat2Number;
+                        if (!is_open) return;
+                        ::fixy::FixedText<kPathCapacity> path{};
+                        fp::ChildAddress const address{entry.argument(fp::SyscallArgument::second)};
+                        ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const read =
+                            stop.read_text(address, path);
+                        if (read.is_ok() && path.view() == kStatusPath.view()) ++reads.found;
+                        if (read.is_err()
+                            && read.err().value_or(::foundation::os::Errno::eio) == ::foundation::os::Errno::eio) {
+                            ++reads.refused;
+                        }
+                    },
+                    [](fp::SyscallExit const&) noexcept {});
+            })
             .expect("the test traces its child");
     CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
     return ::fixy::Option<PathReads>::some(reads);
 }
 
-// The visitor reads the path of an openat from the memory of a readable
+// The visitor reads the path of an open from the memory of a readable
 // child.  The kernel refuses the same read in a sealed child, which is not
 // dumpable.
 void traced_child_gives_a_text_of_its_memory(::fixy::TestRunnerCtx const& test) {

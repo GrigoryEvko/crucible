@@ -18,6 +18,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PipeSignal.h>
 #include <foundation/os/Syscall.h>
@@ -105,7 +106,7 @@ enum class RenameKind : std::uint8_t {
 // The open flags of a directory part (the final name of fixy/os/Fs.h).  The
 // descriptor of O_PATH is the directory of a call of the *at family, and the
 // open reads no data of the directory.
-constexpr int kDirectoryPartFlags = os::kOpenPath | os::kOpenDirectory | os::kOpenCloseOnExec;
+constexpr os::OpenHowFlags kDirectoryPartFlags{os::kOpenPath | os::kOpenDirectory | os::kOpenCloseOnExec};
 
 // Gives ACT(PARENT, NAME), where PARENT is the descriptor of the directory
 // PART beneath DIRECTORY.  The door closes PARENT after ACT.
@@ -194,12 +195,14 @@ UnitResult link_beneath_(os::OpenNumber number, int directory, core::CText name)
     }));
 }
 
-core::Result<int, os::Errno> open_beneath_(int directory, char const* path, int flags, std::uint32_t mode) noexcept {
-    // The flags are not negative, so the cast to a word keeps each bit.  The
-    // kernel reads the mode only for an open that makes a file.
-    bool const makes_file = (flags & os::kOpenCreate) != 0 || (flags & os::kOpenTemporary) == os::kOpenTemporary;
+core::Result<int, os::Errno> open_beneath_(int directory, char const* path, os::OpenHowFlags flags,
+                                           std::uint32_t mode) noexcept {
+    // The kernel reads the mode only for an open that makes a file.
+    int const open_flags = flags.open_flags();
+    bool const makes_file =
+        (open_flags & os::kOpenCreate) != 0 || (open_flags & os::kOpenTemporary) == os::kOpenTemporary;
     os::OpenHow const how{
-        .flags = static_cast<std::uint32_t>(flags),
+        .flags = flags.raw(),
         .mode = makes_file ? mode : 0U,
         .resolve = os::kResolveBeneath | os::kResolveNoMagicLinks,
     };
@@ -207,6 +210,20 @@ core::Result<int, os::Errno> open_beneath_(int directory, char const* path, int 
         return os::result_of(
             os::raw_syscall(os::Syscall::openat2, directory, path, static_cast<void const*>(&how), sizeof how));
     });
+}
+
+// The release comes from the start-up check, which runs before each
+// constructor with no priority.  So each open of a file after the start of
+// the program reads the release of the running kernel.
+CheckedRegularOpen open_regular_beneath_(int directory, char const* path, int flags, std::uint32_t mode) noexcept {
+    os::OpenHowFlags const word{flags};
+    bool const is_regular_open =
+        os::judge_flag(os::KernelFlag::open_regular_only, os::running_kernel()) == os::FlagVerdict::admitted;
+    if (is_regular_open) {
+        return CheckedRegularOpen{
+            admit_regular_by_open_(open_beneath_(directory, path, word.with_regular_only(), mode))};
+    }
+    return CheckedRegularOpen{admit_regular_file_(open_beneath_(directory, path, word, mode))};
 }
 
 UnitResult unlink_beneath_(int directory, core::CText path) noexcept {
@@ -220,7 +237,7 @@ UnitResult make_directory_beneath_(int directory, core::CText path, std::uint32_
 }
 
 core::Result<bool, os::Errno> has_entry_beneath_(int directory, core::CText path) noexcept {
-    constexpr int kEntryFlags = os::kOpenPath | os::kOpenNoFollow | os::kOpenCloseOnExec;
+    constexpr os::OpenHowFlags kEntryFlags{os::kOpenPath | os::kOpenNoFollow | os::kOpenCloseOnExec};
     return open_beneath_(directory, core::detail::c_text_first_(path), kEntryFlags, 0)
         .match(
             [](int entry) -> core::Result<bool, os::Errno> {
@@ -238,7 +255,8 @@ namespace {
 // The open flags of a directory of the walk of a tree removal (the tree
 // removal of fixy/os/Fs.h): a read lists its entries, O_DIRECTORY refuses an
 // entry of another kind, and O_NOFOLLOW refuses a symbolic link.
-constexpr int kTreeLevelFlags = os::kOpenReadOnly | os::kOpenDirectory | os::kOpenNoFollow | os::kOpenCloseOnExec;
+constexpr os::OpenHowFlags kTreeLevelFlags{os::kOpenReadOnly | os::kOpenDirectory | os::kOpenNoFollow
+                                           | os::kOpenCloseOnExec};
 
 // Removes the empty directory NAME of DIRECTORY.
 [[nodiscard]] UnitResult remove_directory_entry(int directory, char const* name) noexcept {
@@ -397,7 +415,8 @@ UnitResult remove_empty_directory_beneath_(int directory, core::CText path) noex
 
 // An O_PATH descriptor reads no data, and fstat reads its inode.
 core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(int directory, core::CText name) noexcept {
-    constexpr int kDirectoryOnlyFlags = os::kOpenPath | os::kOpenDirectory | os::kOpenNoFollow | os::kOpenCloseOnExec;
+    constexpr os::OpenHowFlags kDirectoryOnlyFlags{os::kOpenPath | os::kOpenDirectory | os::kOpenNoFollow
+                                                   | os::kOpenCloseOnExec};
     return open_beneath_(directory, core::detail::c_text_first_(name), kDirectoryOnlyFlags, 0)
         .and_then([](int entry) noexcept -> core::Result<::fixy::process::UserId, os::Errno> {
             ScopedNumber const held{CloseNumber{}, entry};

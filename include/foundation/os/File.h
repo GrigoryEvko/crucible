@@ -2,8 +2,15 @@
 
 // The file door of the base: a read of one file into a buffer of the caller.
 //
-// read_file opens the file at its path with openat, reads it from its start
-// until the end of the file or a full buffer, and closes it.  No descriptor
+// read_file opens the file at its path, reads it from its start until the end
+// of the file or a full buffer, and closes it.  On a kernel with
+// OPENAT2_REGULAR (7.2), the open is openat2 with that flag, so a path that
+// names no regular file gives eftype in the open, and the read of a FIFO with
+// no writer does not wait.  On an older kernel, the open is openat, and the
+// read of such a FIFO waits for its writer.  The release comes from the
+// start-up check of foundation/os/KernelFloor.h, at the priority 101 of the
+// constructors.  A read that runs before that check, in a constructor of a
+// priority of 101 or less, reads no release and opens with openat.  No descriptor
 // leaves the door, so no caller can leak one or close one twice.  A read that
 // a signal interrupts is issued again, and each other error of the kernel is
 // the error of the Result.  The door is for a small file, such as a file of
