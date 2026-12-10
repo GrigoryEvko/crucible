@@ -125,6 +125,15 @@ build_round_trip_region(::foundation::effects::Alloc alloc, crucible::DagFrame<F
                                           ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{i * 10}));
         crucible::TraceEntry::set_scalar_args(frame, holder,
                                               ::fixy::check::run_of(kTest, alloc, frame, static_cast<int64_t>(i * 42)));
+        // The last op has a tail of two data scalars (crucible/ScalarTail.h).
+        if (i == NUM_OPS - 1) {
+            crucible::TraceEntry::set_scalar_tail(
+                frame, holder,
+                ::fixy::check::run_of(
+                    kTest, alloc, frame,
+                    crucible::ScalarTailSlot{.value = -7, .position = 5, .tag = crucible::ScalarType2::FLOAT},
+                    crucible::ScalarTailSlot{.value = 1 << 20, .position = 9, .tag = crucible::ScalarType2::INT}));
+        }
     }
     return crucible::make_region(alloc, frame, ops_run);
 }
@@ -427,6 +436,9 @@ static void check_descriptor_images_agree() {
             kTest,
             *loaded_op.scalar_args().get(0).expect("a test reads an element at or past the count of its View")
                 == *source_op.scalar_args().get(0).expect("a test reads an element at or past the count of its View"));
+        // The tail keeps each scalar: its value, its position and its tag.
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.scalar_tail(), source_op.scalar_tail()));
+        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_tail_scalars() == (i == NUM_OPS - 1 ? 2 : 0));
 
         CRUCIBLE_TEST_ASSERT(kTest, *loaded_op.input_trace_indices().get(0).expect(
                                         "a test reads an element at or past the count of its View")
@@ -465,7 +477,7 @@ static void check_descriptor_images_agree() {
     // The byte length catches size drift, the hash catches content
     // drift at a stable size.
     {
-        static constexpr uint32_t EXPECTED_CDAG_VERSION = 20;
+        static constexpr uint32_t EXPECTED_CDAG_VERSION = 21;
         static_assert(crucible::CDAG_VERSION.value() == EXPECTED_CDAG_VERSION,
                       "CDAG_VERSION bump detected — update wire-byte golden below "
                       "after confirming the new bytes hash to the expected value.");
@@ -494,9 +506,12 @@ static void check_descriptor_images_agree() {
         // the image with the 32 bytes of the checksum of each byte before it.
         // CDAG_VERSION 20 takes the element type of a tensor as one byte.  The
         // tensors of this region are Float, so only the version word and the
-        // checksum move the bytes.
-        constexpr size_t EXPECTED_WIRE_BYTES = 1716;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0xda0fde7e7e034713ULL;
+        // checksum move the bytes.  CDAG_VERSION 21 writes the count byte of
+        // the tail of each op, and 10 bytes for each scalar of a tail.  The
+        // last op has a tail of two scalars, so the image is 23 bytes longer,
+        // and the content hash of the header folds the tail.
+        constexpr size_t EXPECTED_WIRE_BYTES = 1739;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0xa58532573a7a4667ULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,

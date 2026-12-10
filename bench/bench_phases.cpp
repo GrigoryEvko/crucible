@@ -292,7 +292,8 @@ void check_ops_without_metas(::fixy::View<const TraceEntry> ops, ::fixy::View<co
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState& state, MetaLogConsumerView meta_log,
                                             const LoadedTrace& trace CRUCIBLE_LIFETIMEBOUND,
                                             FoldableNumericsHash numerics, TraceScratch::Epoch& scratch) {
-    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.ops.view(), numerics);
+    return BackgroundThread::build_trace_from(state, meta_log, A, scratch, trace.ops.view(), trace.tails.view(),
+                                              numerics);
 }
 BackgroundThread::TraceBuild build_recorded(BackgroundThread::TraceBuildState&, MetaLogConsumerView, LoadedTrace&&,
                                             FoldableNumericsHash,

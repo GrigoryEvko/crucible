@@ -18,7 +18,8 @@
 namespace crucible::fuzz::boundary {
 
 // The bytes of one operation with one input and one output, two metadata
-// records, and a name table of two names, with the second hash of the call.
+// records, no tail, and a name table of two names, with the second hash of the
+// call.
 // The header, the record and the metadata come from the encoders of the
 // writer.
 [[nodiscard]] inline SeedBytes write_trace_seed(SchemaHash second_hash) noexcept {
@@ -38,6 +39,8 @@ namespace crucible::fuzz::boundary {
     const auto meta_bytes = encode_trace_meta(meta);
     seed.append_bytes(meta_bytes.view());
     seed.append_bytes(meta_bytes.view());
+    // No tail.
+    seed.append_raw(std::uint32_t{0});
     seed.append_raw(std::uint32_t{2});
     seed.append_raw(std::uint64_t{0xABCD});
     seed.append_raw(std::uint16_t{7});

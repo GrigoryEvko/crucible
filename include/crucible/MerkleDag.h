@@ -4,6 +4,7 @@
 #include <crucible/DagArena.h>
 #include <crucible/DimHash.h>
 #include <crucible/NumericalRecipe.h>
+#include <crucible/ScalarTail.h>
 #include <crucible/StorageNbytes.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
@@ -199,15 +200,16 @@ private:
     static constexpr std::size_t kInputCount = 0;
     static constexpr std::size_t kOutputCount = 1;
     static constexpr std::size_t kScalarCount = 2;
+    static constexpr std::size_t kTailCount = 3;
     static constexpr std::size_t kOutputSlotIds = 0;
     static constexpr std::size_t kInputSlotIds = 1;
     static constexpr std::size_t kInputTraceIndices = 2;
     static constexpr std::size_t kInputMetas = 3;
     static constexpr std::size_t kOutputMetas = 4;
     static constexpr std::size_t kScalarArgs = 5;
+    static constexpr std::size_t kScalarTail = 6;
 
-    // The members after this one take the two bytes of pad at its end, so a
-    // TraceEntry stays 96 bytes with the tags of its scalars.
+    // The members after this one take the bytes of pad at its end.
     //
     // An entry only reads its arrays, so each run holds const elements.  The
     // slot takes only runs of the frame of the op, and its type names the
@@ -215,7 +217,8 @@ private:
     [[no_unique_address]] ::foundation::core::FrameRunSetSlot<
         uint16_t, DagArena, ::fixy::RunOf<SlotId const, kOutputCount>, ::fixy::RunOf<SlotId const, kInputCount>,
         ::fixy::RunOf<OpIndex const, kInputCount>, ::fixy::RunOf<TensorMeta const, kInputCount>,
-        ::fixy::RunOf<TensorMeta const, kOutputCount>, ::fixy::RunOf<int64_t const, kScalarCount>> arrays_{};
+        ::fixy::RunOf<TensorMeta const, kOutputCount>, ::fixy::RunOf<int64_t const, kScalarCount>,
+        ::fixy::RunOf<ScalarTailSlot const, kTailCount>> arrays_{};
 
 public:
     bool grad_enabled = false;
@@ -243,6 +246,14 @@ public:
     [[nodiscard]] uint16_t num_inputs() const noexcept { return arrays_.count<kInputCount>(); }
     [[nodiscard]] uint16_t num_outputs() const noexcept { return arrays_.count<kOutputCount>(); }
     [[nodiscard]] uint16_t num_scalar_args() const noexcept { return arrays_.count<kScalarCount>(); }
+    [[nodiscard]] uint16_t num_tail_scalars() const noexcept { return arrays_.count<kTailCount>(); }
+
+    // The tail of the op (crucible/ScalarTail.h): each data scalar past the
+    // inline slots, with its position and its tag, in the order of the
+    // arguments.  The replay binds the value of each.
+    [[nodiscard]] ::fixy::View<const ScalarTailSlot> scalar_tail() const noexcept {
+        return arrays_.view<kScalarTail>();
+    }
 
     // The arrays.  Each array holds the count of its kind.
     [[nodiscard]] ::fixy::View<const TensorMeta> input_metas() const noexcept { return arrays_.view<kInputMetas>(); }
@@ -288,6 +299,16 @@ public:
     static void set_scalar_args(DagFrame<Fresh>& frame, Holder const& op,
                                 std::type_identity_t<DagFrameRun<int64_t const, Fresh>> scalars) noexcept {
         frame.template store_runs<kScalarCount, kScalarArgs>(op, &TraceEntry::arrays_, scalars);
+    }
+
+    // The tail of the op that op holds.  The op and the run are of the frame.
+    // The run holds at most kScalarTailCapacity slots in each run that a
+    // build or a load makes.
+    template <class Fresh, class Holder>
+        requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
+    static void set_scalar_tail(DagFrame<Fresh>& frame, Holder const& op,
+                                std::type_identity_t<DagFrameRun<ScalarTailSlot const, Fresh>> tail) noexcept {
+        frame.template store_runs<kTailCount, kScalarTail>(op, &TraceEntry::arrays_, tail);
     }
 };
 
@@ -1071,6 +1092,18 @@ private:
                 .expect("the minimum is a count of the slots");
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state,
                                                                 uint64_t{op_record.scalar_kinds.first(tagged).bits()});
+        // The tail: the position and the tag of each data scalar past the
+        // inline slots, and no value, as for a data slot.  Only an op whose
+        // entry overflows has a tail, so an op with no tail folds nothing
+        // more.
+        const ::fixy::View<const ScalarTailSlot> tail = op_record.scalar_tail();
+        if (tail.size() != 0) [[unlikely]] {
+            content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, uint64_t{tail.size()});
+            for (const ScalarTailSlot& slot : tail) {
+                content_hash_state = ::foundation::reflect::combine_ids(
+                    content_hash_state, (uint64_t{slot.position} << 8) | uint64_t{::fixy::bit_cast<uint8_t>(slot.tag)});
+            }
+        }
     }
 
     // The golden-ratio constant, matching the seed every other fold in this

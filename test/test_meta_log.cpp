@@ -526,8 +526,70 @@ static void test_try_append_pure_concurrent() {
                         N, lost_spin.load_acquire());
 }
 
+// A tail of count data scalars with the values base, base + 1, and so on, at
+// the positions from 5, for the op at the ring position position.
+[[nodiscard]] static ScalarTail tail_of(uint32_t count, int64_t base, uint64_t position) {
+    ScalarTail tail{};
+    for (uint32_t index = 0; index < count; ++index)
+        CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(base + index,
+                                                    ::fixy::narrow<uint8_t>(5 + index).expect("a test tail is short"),
+                                                    ScalarType2::FLOAT));
+    tail.set_trace_position(TracePosition{position});
+    return tail;
+}
+
+// The tail ring: a tail goes in at the head and comes back by its index, with
+// each of its scalars and its ring position.  A full ring refuses a tail
+// until the consumer releases one, and a reset empties the ring.  A tail
+// holds at most kScalarTailCapacity scalars.
+static void test_tail_ring_appends_copies_and_releases() {
+    ScalarTail full{};
+    for (uint32_t index = 0; index < kScalarTailCapacity; ++index)
+        CRUCIBLE_TEST_ASSERT(
+            kTest, full.try_append(index, ::fixy::narrow<uint8_t>(index).expect("a tail is short"), ScalarType2::INT));
+    CRUCIBLE_TEST_ASSERT(kTest, !full.try_append(99, 99, ScalarType2::INT) && full.size() == kScalarTailCapacity);
+
+    crucible::test::OpenLog log{};
+    CRUCIBLE_TEST_ASSERT(kTest, log.try_append_tail(tail_of(3, 40, 7)) && log.try_append_tail(tail_of(1, 50, 9)));
+    CRUCIBLE_TEST_ASSERT(kTest, log.tails_produced() == TailRecord{2} && log.tails_released() == TailRecord{0});
+    const ScalarTail first = log.copy_tail(TailRecord{0});
+    CRUCIBLE_TEST_ASSERT(kTest, first == tail_of(3, 40, 7) && first.trace_position() == TracePosition{7});
+    CRUCIBLE_TEST_ASSERT(kTest, first.slot(::fixy::index<2>()).value == 42
+                                    && first.slot(::fixy::index<2>()).position == 7
+                                    && first.slot(::fixy::index<2>()).tag == ScalarType2::FLOAT);
+    CRUCIBLE_TEST_ASSERT(kTest, log.copy_tail(TailRecord{1}).trace_position() == TracePosition{9});
+
+    // Fill the ring, then release one tail to free one record.
+    for (uint64_t index = 2; index < MetaLog::TAIL_CAPACITY; ++index)
+        CRUCIBLE_TEST_ASSERT(kTest, log.try_append_tail(tail_of(1, 0, index)));
+    CRUCIBLE_TEST_ASSERT(kTest, !log.try_append_tail(tail_of(1, 0, 0)) && "a full ring refuses a tail");
+    log.release_tails_to(TailRecord{1});
+    CRUCIBLE_TEST_ASSERT(kTest, log.tails_released() == TailRecord{1} && log.try_append_tail(tail_of(2, 70, 100)));
+    CRUCIBLE_TEST_ASSERT(kTest, log.copy_tail(TailRecord{MetaLog::TAIL_CAPACITY}) == tail_of(2, 70, 100)
+                                    && "the new tail takes the record of the released one");
+
+    log.reset();
+    CRUCIBLE_TEST_ASSERT(kTest, log.tails_produced() == TailRecord{0} && log.tails_released() == TailRecord{0});
+    CRUCIBLE_TEST_ASSERT(kTest, log.try_append_tail(tail_of(1, 1, 1)) && log.tails_produced() == TailRecord{1});
+    ::fixy::check::pass(kTest, "  test_tail_ring:                 PASSED\n");
+}
+
+// A copy of a tail past the head, or of a released tail, ends the process in
+// each build.
+static void test_copy_tail_refuses_an_index_outside_the_ring(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            crucible::test::OpenLog log{};
+            static_cast<void>(log.copy_tail(TailRecord{0}));
+        },
+        ::fixy::TextView{"foundation: fatal invariant failed: raw < tail_head_.get()"});
+    ::fixy::check::pass(test, "  test_copy_tail_refuses_outside:  PASSED\n");
+}
+
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    test_copy_tail_refuses_an_index_outside_the_ring(test);
     // First, while the test process has one thread: the refused copy runs in
     // a child process.
     test_copy_run_refuses_a_run_longer_than_the_buffer(test);
@@ -545,6 +607,7 @@ int main() {
     test_spsc_concurrent_integrity();
     test_try_append_pure();
     test_try_append_pure_concurrent();
-    ::fixy::check::pass(test, "test_meta_log: 13 groups, all passed\n");
+    test_tail_ring_appends_copies_and_releases();
+    ::fixy::check::pass(test, "test_meta_log: 15 groups, all passed\n");
     return 0;
 }

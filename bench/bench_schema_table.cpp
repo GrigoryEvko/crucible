@@ -126,6 +126,8 @@ using FullName = ::fixy::FixedText<crucible::SCHEMA_NAME_MAX>;
         const bool is_put = image.append(header_byte).is_ok();
         CRUCIBLE_FATAL_INVARIANT(is_put);
     }
+    // No tail.
+    append_word<uint32_t>(image, 0);
     append_word<uint32_t>(image, kTimedNames);
     for (uint64_t index = 1; index <= kTimedNames; ++index) {
         append_word<uint64_t>(image, kSpread * index);

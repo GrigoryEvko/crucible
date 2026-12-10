@@ -618,9 +618,10 @@ struct IndexLine {
         const size_t n_in = te.num_inputs();
         const size_t n_out = te.num_outputs();
         const size_t n_sca = te.num_scalar_args();
-        sz += 40;  // fixed per-op header
+        sz += 41;  // fixed per-op header, with the count of the tail
         sz += (n_in + n_out) * sizeof(TensorMeta);
         sz += n_sca * sizeof(int64_t);
+        sz += size_t{te.num_tail_scalars()} * (sizeof(int64_t) + 2);  // the tail
         sz += n_in * sizeof(uint32_t);  // input_trace_indices
         sz += n_in * sizeof(uint32_t);  // input_slot_ids
         sz += n_out * sizeof(uint32_t);  // output_slot_ids

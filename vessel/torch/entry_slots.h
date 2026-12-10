@@ -30,9 +30,11 @@
 // holds no PyTorch type, so a test of each build can drive it.
 
 #include <crucible/MerkleDag.h>
+#include <crucible/ScalarTail.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
+#include <crucible/ValidatedOp.h>
 #include <fixy/Core.h>
 #include <foundation/reflect/Hash.h>
 
@@ -303,34 +305,58 @@ struct ScalarArgs<false> {
 // in the first kCapacity - 1 slots, because those slots stay inline in each
 // entry and the replay binds them.  An entry that overflows puts its digest
 // in the last slot or before it, so a data scalar at or past the last slot
-// can go into the digest.  Its value folds, and in such an entry it is
-// structural (write_scalar_slots).  O(1) for each push.
+// can go into the digest.  Such a scalar goes into the tail of the operation
+// (crucible/ScalarTail.h), and the digest folds its tag and no value.  The
+// replay binds the value from the tail.  O(1) for each push.
 //
-// The limit of the rule: the entry has no slot for a data value in the
-// digest, so the replay cannot bind it.  The value therefore folds, and a
-// changed value is a divergence, after which the operation records again.
-// A fold of the tag alone would replay a changed value as a match with no
-// value to bind.  A wrapped number is a data scalar too, so the same limit
-// holds for it (push_wrapped_number of record_kernel.h).
+// The limit of the rule: the tail holds kScalarTailCapacity scalars, each at
+// a position below 256.  A data scalar past that limit has no place for its
+// value, so its value folds, and in the entry it is structural
+// (write_scalar_slots).  A changed value is then a divergence, after which the
+// operation records again.  A fold of the tag alone would replay a changed
+// value as a match with no value to bind.  `folded_data` counts such scalars,
+// and the Vigil counts them in scalar_tail_overflows.  A wrapped number is a
+// data scalar too, so the same rule holds for it (push_wrapped_number of
+// record_kernel.h).
 template <>
 struct ScalarArgs<true> {
     static constexpr uint16_t kCapacity = kInlineScalars;
+    // The largest position of a scalar of the tail.
+    static constexpr uint32_t kMaxTailPosition = 255;
 
     StoredScalars inline_scalars{};
     uint32_t count = 0;
     uint64_t digest = kOverflowSeed;
+    crucible::ScalarTail tail{};
+    uint32_t folded_data = 0;
 
     void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
         const bool can_go_into_digest = count >= uint32_t{kCapacity} - 1;
-        const bool is_bound_inline = role == crucible::ScalarRole::DATA && !can_go_into_digest;
+        const bool is_data = role == crucible::ScalarRole::DATA;
+        bool is_value_bound = is_data && !can_go_into_digest;
+        if (is_data && can_go_into_digest) [[unlikely]]
+            is_value_bound = push_tail_(value, tag);
         inline_scalars.push(value, tag, role);
-        digest = ::foundation::reflect::combine_ids(digest, is_bound_inline ? 0 : static_cast<uint64_t>(value));
+        digest = ::foundation::reflect::combine_ids(digest, is_value_bound ? 0 : static_cast<uint64_t>(value));
         digest = ::foundation::reflect::combine_ids(digest, static_cast<uint64_t>(tag));
         count = ::fixy::saturating_add(count, uint32_t{1});
     }
 
     // An argument that boxes into None.  Its absence is structural.
     void push_absent() noexcept { push(0, crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL); }
+
+private:
+    // Puts a data scalar at the position count into the tail, or counts it in
+    // folded_data when the tail is full or the position is past
+    // kMaxTailPosition.  Gives true when the tail took the value.
+    [[gnu::cold]] bool push_tail_(int64_t value, crucible::ScalarType2 tag) noexcept {
+        if (count <= kMaxTailPosition
+            && tail.try_append(value, ::fixy::narrow<uint8_t>(count).expect("the test keeps the position in 8 bits"),
+                               tag))
+            return true;
+        folded_data = ::fixy::saturating_add(folded_data, uint32_t{1});
+        return false;
+    }
 };
 
 // The input tensors of an operation past the metadata limit.  Each one folds
@@ -406,6 +432,13 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<fal
     copy_stored_scalars(entry, scalars.inline_scalars);
 }
 
+// True when the entry of the operation holds the overflow digest
+// (write_scalar_slots).  Only then do the scalars of the tail stay out of the
+// inline slots.
+[[nodiscard]] inline bool overflows_slots(ScalarArgs<true> const& scalars, InputOverflow const& inputs) noexcept {
+    return scalars.count > kInlineScalars || inputs.count != 0;
+}
+
 // Writes the scalar slots of an entry for an operation that can overflow.
 // With no overflow, the slots hold the scalars as they are.  With one, the
 // first scalars stay, and the slot after them holds the overflow digest.
@@ -414,7 +447,7 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
                                InputOverflow const& inputs) noexcept {
     copy_stored_scalars(entry, scalars.inline_scalars);
     const uint16_t stored = scalars.inline_scalars.stored;
-    const bool overflows = scalars.count > kInlineScalars || inputs.count != 0;
+    const bool overflows = overflows_slots(scalars, inputs);
     if (overflows) [[unlikely]] {
         const uint16_t digest_slot = ::fixy::min(stored, static_cast<uint16_t>(kInlineScalars - 1));
         uint64_t digest = ::foundation::reflect::combine_ids(scalars.digest, scalars.count);
@@ -432,6 +465,31 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
         entry.set_data_slots(scalars.inline_scalars.data.first(
             crucible::ScalarCount::check(digest_slot).expect("the digest slot is a count of the slots")));
     }
+}
+
+// The tail that the operation gives to the Vigil before its dispatch
+// (OpRecordStack::give_live_tail): the data scalars past the inline slots of
+// an entry that overflows, or none.  An entry with no overflow keeps each of
+// its scalars inline, and a scalar of its tail is then also in its last slot.
+// O(1).
+[[nodiscard]] inline ::fixy::Option<crucible::ScalarTail> live_tail_of(ScalarArgs<true> const& scalars,
+                                                                       InputOverflow const& inputs) noexcept {
+    if (scalars.tail.empty() || !overflows_slots(scalars, inputs)) return ::fixy::none;
+    return ::fixy::Option<crucible::ScalarTail>::some(scalars.tail);
+}
+
+// Gives the tail of an operation whose entry overflows to the record stack of
+// the Vigil, just before the dispatch of the operation, and counts each data
+// scalar past the tail (OpRecordStack::note_folded_data_scalars).  The caller
+// gives no other op to the Vigil between this call and that dispatch, so the
+// dispatch takes the tail.  Each recording path calls it only for an entry
+// that overflows, so it is cold.  O(1).
+[[gnu::cold]] CRUCIBLE_NOINLINE inline void give_scalar_tail(crucible::OpRecordStack& stack,
+                                                             ScalarArgs<true> const& scalars,
+                                                             InputOverflow const& inputs) noexcept {
+    stack.note_folded_data_scalars(scalars.folded_data);
+    for (crucible::ScalarTail const& tail : live_tail_of(scalars, inputs))
+        stack.give_live_tail(tail);
 }
 
 // =====================================================================

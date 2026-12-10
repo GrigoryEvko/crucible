@@ -476,14 +476,15 @@ CRUCIBLE_VESSEL_API uint32_t crucible_active_pool_bytes(CrucibleHandle h, uint64
 
 // ── The data scalars of the replayed region ──────────────────────────
 
-// One data slot of the region of the last activation or switch (BoundScalar of
-// crucible/Vigil.h), 16 bytes.  A data slot holds a scalar of the type Scalar,
-// float or double, such as a step size, and the replay binds its value at each
-// iteration.  An op index is the position of the op in the region, in the
-// order of crucible_export_crtrace.
+// One data scalar of the region of the last activation or switch (BoundScalar
+// of crucible/Vigil.h), 16 bytes.  A data scalar holds a scalar of the type
+// Scalar, float or double, such as a step size, and the replay binds its value
+// at each iteration.  An op index is the position of the op in the region, in
+// the order of crucible_export_crtrace.  The scalars of an op come in the
+// order of their positions.
 typedef struct {
     uint32_t op_index;
-    uint32_t slot;  // the scalar slot of the op, 0 to 4
+    uint32_t slot;  // the position of the scalar among the scalar arguments of the op, 0 to 255
     int64_t value;  // the bits of the value that the replay bound last, as a slot of a trace holds them
 } CrucibleBoundScalar;
 

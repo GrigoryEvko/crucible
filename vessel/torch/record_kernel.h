@@ -420,8 +420,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 // its argument in the schema, as CrucibleMode pushes the Python number.  An
 // operator whose scalars cannot overflow keeps only the inline slots, so a
 // value past them refuses the operation, and no value is lost.  An operator
-// that can overflow folds a value past the inline slots into its digest,
-// whose value the content hash reads (ScalarArgs<true> of entry_slots.h).
+// that can overflow puts a value past the inline slots into its tail, or
+// folds it into its digest past the tail (ScalarArgs<true> of entry_slots.h).
 // fill_meta refused each wrapped number of another element type, so the push
 // gives it no slot.  The tensor is on the host, so the read of its one
 // element is a load.
@@ -1360,6 +1360,21 @@ void write_recorded_scalars(crucible::TraceRing::Entry& entry,
     write_scalar_slots(entry, recording.scalars, recording.overflow);
 }
 
+// The tail of a Recording goes to the Vigil just before the dispatch of its
+// operation (give_scalar_tail of entry_slots.h).  Each operation of the
+// redispatch reached the Vigil before this call, so the tail belongs to this
+// operation.
+template <uint32_t Capacity, class Home>
+CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& /*stack*/,
+                                        const Recording<Capacity, false, Home>& /*recording*/) noexcept {}
+
+template <uint32_t Capacity, class Home>
+CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
+                                        const Recording<Capacity, true, Home>& recording) noexcept {
+    if (overflows_slots(recording.scalars, recording.overflow)) [[unlikely]]
+        give_scalar_tail(stack, recording.scalars, recording.overflow);
+}
+
 // Builds the entry of a Recording that fill_meta described in full, and hands
 // it to the Vigil (append_trace_entry).  The Vigil builds the entry in the
 // slot of the ring or of the replay, so this frame holds no entry and does
@@ -1397,6 +1412,10 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // The build reads the Recording and writes no capture, so it captures
     // each part by value or by const reference.  The source keeps the build,
     // and a body of a lap that reaches it then reaches no writer.
+    //
+    // The tail goes to the Vigil first, and the door always calls its body,
+    // so the dispatch below takes the tail.
+    give_recorded_tail(vigil.op_record_stack(fg), recording);
     crucible::with_recorded_source<Capacity>(
         recording.take_slots(), recording.counted(),
         [&held = ::fixy::as_const(recording), schema_hash, op_flags,

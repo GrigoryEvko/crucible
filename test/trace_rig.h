@@ -422,6 +422,26 @@ public:
         local_.with_consumer([floor](MetaLog::Consumer& end) noexcept { MetaLog::release_to(end, floor); });
     }
 
+    // Appends one tail to the tail ring, or gives false when the ring is full.
+    [[nodiscard]] bool try_append_tail(ScalarTail const& tail) noexcept {
+        return local_.with_producer([&tail](MetaLog::Producer& end) noexcept {
+            return MetaLog::try_reserve_tail(end).match(
+                [&end, &tail](MetaLog::TailReservation reserved) noexcept {
+                    MetaLog::commit_tail(end, std::move(reserved), tail);
+                    return true;
+                },
+                [] noexcept { return false; });
+        });
+    }
+
+    void release_tails_to(TailRecord floor) noexcept {
+        local_.with_consumer([floor](MetaLog::Consumer& end) noexcept { MetaLog::release_tails_to(end, floor); });
+    }
+
+    [[nodiscard]] ScalarTail copy_tail(TailRecord index) const noexcept { return view_->copy_tail(index); }
+    [[nodiscard]] TailRecord tails_produced() const noexcept { return view_->tails_produced(); }
+    [[nodiscard]] TailRecord tails_released() const noexcept { return view_->tails_released(); }
+
     // Empties the log, with the pair of its two ends.
     void reset() noexcept {
         local_.with_end_pair([](MetaLog::EndPair& ends) noexcept { MetaLog::reset(ends); });
@@ -494,6 +514,19 @@ public:
             });
     }
 
+    // Records one op with its tail (try_record_tailed of
+    // crucible/ValidatedOp.h).  Returns false when the ring or the tail ring
+    // is full.
+    [[nodiscard]] bool record_tailed(ValidatedOp const& op, ScalarTail const& tail, ScopeHash scope_hash = {},
+                                     CallsiteHash callsite_hash = {}, OpDepth depth = {}) noexcept {
+        RigProducerProof const proof{};
+        return ::fixy::concurrent::with_held_ends(
+            ring_.ring_.producer_side(), proof, log_.log_.producer_side(), proof,
+            [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
+                return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
+            });
+    }
+
     [[nodiscard]] bool append_entry(TraceRing::Entry const& entry, MetaIndex meta_start = MetaIndex::none(),
                                     ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {},
                                     OpDepth depth = {}) noexcept {
@@ -502,6 +535,24 @@ public:
     [[nodiscard]] MetaIndex append_metas(::fixy::View<const TensorMeta> metas) noexcept {
         return log_.append_metas(metas);
     }
+
+    // Appends one tail to the tail ring of the log, with the position that it
+    // holds, and no entry.  A test that pairs a tail with no op, or two
+    // tails out of order, takes it.  Returns false when the ring is full.
+    [[nodiscard]] bool append_tail(ScalarTail const& tail) noexcept {
+        return log_.log_.producer_side().with_end(RigProducerProof{}, [&tail](MetaLog::Producer& log) noexcept {
+            return MetaLog::try_reserve_tail(log).match(
+                [&log, &tail](MetaLog::TailReservation reserved) noexcept {
+                    MetaLog::commit_tail(log, std::move(reserved), tail);
+                    return true;
+                },
+                [] noexcept { return false; });
+        });
+    }
+
+    // The counters of the tail ring.
+    [[nodiscard]] TailRecord tails_produced() & noexcept { return log_.view()->tails_produced(); }
+    [[nodiscard]] TailRecord tails_released() & noexcept { return log_.view()->tails_released(); }
 
     [[nodiscard]] BackgroundThread::TraceRingSide& ring_side() & noexcept { return ring_.side(); }
     [[nodiscard]] BackgroundThread::MetaLogSide& log_side() & noexcept { return log_.side(); }

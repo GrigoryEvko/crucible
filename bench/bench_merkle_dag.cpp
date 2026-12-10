@@ -498,11 +498,12 @@ int run_bench(::fixy::os::Args const& arguments) {
             },
             [&depths = std::as_const(depth_batch), slot_at](std::size_t position) noexcept -> OpDepth {
                 return depths.read(slot_at(position));
-            });
+            },
+            [](std::size_t /*position*/) noexcept { return OpTail{}; });
         const auto build_drained = [&drained, &log](BackgroundThread::TraceBuildState& state, auto alloc,
                                                     TraceScratch::Epoch& epoch,
                                                     FoldableNumericsHash numerics) noexcept {
-            auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch, drained.view(), numerics);
+            auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch, drained.view(), {}, numerics);
             bench::do_not_optimize(built);
         };
 
@@ -582,8 +583,8 @@ int run_bench(::fixy::os::Args const& arguments) {
                             bench::refill_meta_log(meta_log, loaded);
                             scratch.arena.with_epoch([&state, &log, alloc = test.alloc, &loaded,
                                                       numerics](TraceScratch::Epoch& epoch) noexcept {
-                                auto built = BackgroundThread::build_trace_from(state, log, alloc, epoch,
-                                                                                loaded.ops.view(), numerics);
+                                auto built = BackgroundThread::build_trace_from(
+                                    state, log, alloc, epoch, loaded.ops.view(), loaded.tails.view(), numerics);
                                 bench::do_not_optimize(built);
                             });
                         });

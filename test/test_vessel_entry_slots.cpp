@@ -589,9 +589,12 @@ void test_guard_word_reads_no_data_value() {
 
 // An op with more scalars than the slots keeps a data scalar of the first four
 // slots inline, and the digest folds no value of it.  A data scalar that can go
-// into the digest slot folds its value, so it is structural in an entry that
-// overflows.  The overflow digest of the old code folded each value, so the
-// first check gave two words.
+// into the digest slot goes into the tail of the op, and the digest folds its
+// tag and no value.  Only a data scalar past the tail folds its value, and it
+// is structural in an entry that overflows.  The overflow digest of the old
+// code folded each value, so the first check gave two words.  The digest
+// before the tail folded the value of each data scalar from the fifth on, so
+// the check of the tail gave two words.
 void test_overflow_keeps_the_first_data_slots() {
     constexpr uint32_t kCount = 7;
     const TraceRing::Entry first = entry_with_data_first(kCount, 100);
@@ -604,8 +607,8 @@ void test_overflow_keeps_the_first_data_slots() {
     CRUCIBLE_FATAL_INVARIANT(guard_word_of(first) == guard_word_of(second)
                              && "a data value of an inline slot moves no word of an op that overflows");
 
-    // A data scalar at the last slot or past it folds its value into the
-    // digest.
+    // A data scalar at the last slot or past it goes into the tail.  Its value
+    // moves no word, and the tail holds it at its position.
     ScalarArgs<true> late{};
     ScalarArgs<true> late_moved{};
     for (uint32_t index = 0; index < kCount; index++) {
@@ -616,8 +619,37 @@ void test_overflow_keeps_the_first_data_slots() {
     TraceRing::Entry late_moved_entry{};
     write_scalar_slots(late_entry, late, InputOverflow{});
     write_scalar_slots(late_moved_entry, late_moved, InputOverflow{});
-    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(late_entry) == guard_word_of(late_moved_entry))
-                             && "a data value in the digest moves the word");
+    CRUCIBLE_FATAL_INVARIANT(guard_word_of(late_entry) == guard_word_of(late_moved_entry)
+                             && "a data value of the tail moves no word");
+    const crucible::ScalarTail moved_tail =
+        crucible::vessel::live_tail_of(late_moved, InputOverflow{}).expect("an entry that overflows gives its tail");
+    CRUCIBLE_FATAL_INVARIANT(moved_tail.size() == 1 && moved_tail.slot(::fixy::index<0>()).position == 5
+                             && moved_tail.value(::fixy::index<0>()) == 99);
+    // The tag of a data scalar of the tail moves the word.
+    ScalarArgs<true> late_integer{};
+    for (uint32_t index = 0; index < kCount; index++)
+        late_integer.push(index, index == 5 ? ScalarType2::INT : ScalarType2::FLOAT, index == 5 ? kData : kStructural);
+    TraceRing::Entry late_integer_entry{};
+    write_scalar_slots(late_integer_entry, late_integer, InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(late_entry) == guard_word_of(late_integer_entry))
+                             && "the tag of a data scalar of the tail moves the word");
+
+    // A data scalar past the sixteen scalars of the tail folds its value into
+    // the digest.
+    constexpr uint32_t kPastTail = 4 + crucible::kScalarTailCapacity + 1;
+    ScalarArgs<true> past{};
+    ScalarArgs<true> past_moved{};
+    for (uint32_t index = 0; index < kPastTail; index++) {
+        past.push(index, ScalarType2::FLOAT, kData);
+        past_moved.push(index + 1 == kPastTail ? 99 : index, ScalarType2::FLOAT, kData);
+    }
+    CRUCIBLE_FATAL_INVARIANT(past.tail.size() == crucible::kScalarTailCapacity && past.folded_data == 1);
+    TraceRing::Entry past_entry{};
+    TraceRing::Entry past_moved_entry{};
+    write_scalar_slots(past_entry, past, InputOverflow{});
+    write_scalar_slots(past_moved_entry, past_moved, InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(past_entry) == guard_word_of(past_moved_entry))
+                             && "a data value past the tail moves the word");
 
     // With no overflow, a data scalar of the last slot stays a data slot, and
     // the two scalar sets give one entry.

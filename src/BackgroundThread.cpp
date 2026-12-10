@@ -497,9 +497,24 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
                                                                          ::foundation::effects::Alloc alloc,
                                                                          uint32_t count) const {
     MetaIndex const meta_floor = this->meta_floor(stage);
-    return ::fixy::mint_box_built<BgBuildWork>(alloc, [count, meta_floor]() noexcept {
-        return BgBuildWork{.commit_only = true, .commit_count = count, .meta_floor = meta_floor};
+    TailRecord const tail_floor = this->tail_floor(stage);
+    return ::fixy::mint_box_built<BgBuildWork>(alloc, [count, meta_floor, tail_floor]() noexcept {
+        return BgBuildWork{
+            .commit_only = true, .commit_count = count, .meta_floor = meta_floor, .tail_floor = tail_floor};
     });
+}
+
+HeldTail BackgroundThread::DetectState::take_tail(DetectStage const& /*stage*/, MetaLogConsumerView log) noexcept {
+    const uint64_t position = ::fixy::bit_cast<uint64_t>(trace_cursor);
+    trace_cursor = TracePosition{position + 1};
+    const HeldTail no_tail{.start = tail_cursor};
+    if (tail_cursor == log->tails_produced()) [[likely]]
+        return no_tail;
+    const uint64_t paired = ::fixy::bit_cast<uint64_t>(log->copy_tail(tail_cursor).trace_position());
+    CRUCIBLE_FATAL_INVARIANT(paired >= position);
+    if (paired != position) return no_tail;
+    tail_cursor = TailRecord{::fixy::bit_cast<uint64_t>(tail_cursor) + 1};
+    return HeldTail{.start = no_tail.start, .has_tail = true};
 }
 
 // The record path reserves the slot of the ring before the log takes the
@@ -534,6 +549,8 @@ void PendingOps::grow_(::foundation::effects::Alloc alloc) {
         ::fixy::mint_masked_array<MetaIndex>(alloc, ::fixy::ElementCount{new_capacity});
     ::fixy::MaskedArray<MetaIndex> record_starts =
         ::fixy::mint_masked_array<MetaIndex>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedArray<HeldTail> tails =
+        ::fixy::mint_masked_array<HeldTail>(alloc, ::fixy::ElementCount{new_capacity});
     ::fixy::MaskedArray<ScopeHash> scope_hashes =
         ::fixy::mint_masked_array<ScopeHash>(alloc, ::fixy::ElementCount{new_capacity});
     ::fixy::MaskedArray<CallsiteHash> callsite_hashes =
@@ -543,6 +560,7 @@ void PendingOps::grow_(::foundation::effects::Alloc alloc) {
         entries.set_masked(index, entry(index));
         meta_starts.set_masked(index, meta_start(index));
         record_starts.set_masked(index, record_start(index));
+        tails.set_masked(index, tail(index));
         scope_hashes.set_masked(index, scope_hash(index));
         callsite_hashes.set_masked(index, callsite_hash(index));
         depths.set_masked(index, depth(index));
@@ -550,6 +568,7 @@ void PendingOps::grow_(::foundation::effects::Alloc alloc) {
     entries_ = std::move(entries);
     meta_starts_ = std::move(meta_starts);
     record_starts_ = std::move(record_starts);
+    tails_ = std::move(tails);
     scope_hashes_ = std::move(scope_hashes);
     callsite_hashes_ = std::move(callsite_hashes);
     depths_ = std::move(depths);
@@ -565,6 +584,7 @@ void PendingOps::push(::foundation::effects::Alloc alloc, TraceRing::Entry const
     entries_.set_masked(slot, entry);
     meta_starts_.set_masked(slot, positions.meta_start);
     record_starts_.set_masked(slot, positions.record_start);
+    tails_.set_masked(slot, positions.tail);
     scope_hashes_.set_masked(slot, scope_hash);
     callsite_hashes_.set_masked(slot, callsite_hash);
     depths_.set_masked(slot, depth);
@@ -577,8 +597,10 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
     if (oldest_claimable > first_held) pending_ops.drop_oldest(oldest_claimable - first_held);
 }
 
-::fixy::Option<::fixy::Box<BgBuildWork>> BackgroundThread::DetectState::prepare_iteration_build_work(
-    DetectStage const& /*stage*/, ::foundation::effects::Alloc alloc, StreamPoint reset_point) {
+::fixy::Option<::fixy::Box<BgBuildWork>>
+BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /*stage*/,
+                                                            ::foundation::effects::Alloc alloc, MetaLogConsumerView log,
+                                                            StreamPoint reset_point) {
     uint32_t total = static_cast<uint32_t>(pending_ops.size());
     const uint32_t iter_len = detector.last_completed_len;
 
@@ -595,8 +617,22 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
         // the held ops.  The object starts in the storage of the Box.
         PendingOps const& held = pending_ops;
         FoldableNumericsHash const numerics = stream_numerics;
+        // The tails of the ops of the iteration: one pass counts them, and
+        // the second copies each from the log in the order of the ops.  The
+        // tails of the held ops are one run of the log from the tail start
+        // of the first op.  O(completed_len) for the count, and one copy for
+        // each tail.
+        uint32_t tail_count = 0;
+        for (uint32_t index = 0; index < completed_len; ++index) {
+            if (held.tail(index).has_tail) ++tail_count;
+        }
+        const uint64_t first_tail = ::fixy::bit_cast<uint64_t>(held.tail(0).start);
+        ::fixy::HeapArray<ScalarTail> tails = ::fixy::mint_heap_array_with<ScalarTail>(
+            alloc, ::fixy::ElementCount{tail_count}, [log, first_tail](size_t position) noexcept -> ScalarTail {
+                return log->copy_tail(TailRecord{first_tail + position});
+            });
         built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point,
-                                                                         numerics]() noexcept {
+                                                                         numerics, &tails, first_tail]() noexcept {
             return BgBuildWork{.reset_point = reset_point,
                                .numerics = numerics,
                                .ops = ::fixy::mint_heap_columns(
@@ -605,7 +641,15 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
                                    [&held](size_t index) noexcept -> MetaIndex { return held.meta_start(index); },
                                    [&held](size_t index) noexcept -> ScopeHash { return held.scope_hash(index); },
                                    [&held](size_t index) noexcept -> CallsiteHash { return held.callsite_hash(index); },
-                                   [&held](size_t index) noexcept -> OpDepth { return held.depth(index); })};
+                                   [&held](size_t index) noexcept -> OpDepth { return held.depth(index); },
+                                   [&held, first_tail](size_t index) noexcept -> OpTail {
+                                       const HeldTail tail = held.tail(index);
+                                       if (!tail.has_tail) return OpTail{};
+                                       return OpTail::at(
+                                           ::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.start) - first_tail)
+                                               .expect("an iteration holds fewer tails than 2^32"));
+                                   }),
+                               .tails = std::move(tails)};
         }));
     }
 
@@ -649,6 +693,11 @@ void BackgroundThread::ResetCells::apply_due(DetectStage const& stage, DetectSta
 // the head would give the producer slots that it did not write.
 void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex meta_floor) {
     meta_log_->with_end(stage, [meta_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_to(log, meta_floor); });
+}
+
+void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_floor) {
+    meta_log_->with_end(stage,
+                        [tail_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_tails_to(log, tail_floor); });
 }
 
 // The node and the plan go into the arena of the parts of the region, and
@@ -695,7 +744,7 @@ void BackgroundThread::publish_region(::foundation::effects::Bg const& bg, Publi
         std::move(built_parts.parcel),
         [alloc = bg.alloc, &scratch = publish_scratch_, target = plan_target_(), content_hash,
          numerics](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
-                   auto& slots) noexcept {
+                   auto& slots, auto& /*tails*/) noexcept {
             const auto made = mint_dag_node<RegionNode>(alloc, frame);
             init_region_node(frame, made, ops, content_hash, numerics);
             if (slots.size() > 0) {
@@ -993,6 +1042,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
     // stage, and it opens the state of the stage.
     DetectStage const stage{};
     DetectState& detect = owner.detect_state_(stage);
+    // The view of the log, from which the stage reads the tail of each op.
+    const MetaLogConsumerView log = owner.meta_log_->owner_view();
     // One receive and its batch.  The two ends of the stage are parameters, so
     // the body captures no linear end.  The receive waits for a batch or for
     // the end of the stream, and it wakes the drain stage when that stage
@@ -1005,12 +1056,12 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
     // captures a writer, and no body stores a borrow of the batch.  The owner
     // is no argument: it holds erased callables, which no gate of a frame
     // reads through.
-    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc](Input& input, Output& sink) noexcept {
+    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log](Input& input, Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, input.template receive_waiting<detail::bg_pipeline::StagePolicy>(ctx), StageStep::End);
-        const auto detect_rows = [&stage, &ctx, alloc](auto rows, ResetCells& reset,
-                                                       ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                                       DetectState& state, Output& output) noexcept {
+        const auto detect_rows = [&stage, &ctx, alloc, log](auto rows, ResetCells& reset,
+                                                            ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                                            DetectState& state, Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
@@ -1020,7 +1071,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
                 state.pending_ops.push(
                     alloc, entry,
                     HeldRecordPositions{.meta_start = meta_start,
-                                        .record_start = state.take_record_start(stage, entry, meta_start)},
+                                        .record_start = state.take_record_start(stage, entry, meta_start),
+                                        .tail = state.take_tail(stage, log)},
                     rows.at(::fixy::index<2>(), row), rows.at(::fixy::index<3>(), row),
                     rows.at(::fixy::index<4>(), row));
 
@@ -1028,7 +1080,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, ::f
                     (void)iterations.bump();
                     detail::bg_pipeline::push_some(
                         ctx, output,
-                        state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage)));
+                        state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage)));
                 }
                 state.drop_unclaimable_ops(stage);
             }
@@ -1089,9 +1141,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
             // being computed.
             ::fixy::Box<BgGraphPublish> marker =
                 ::fixy::mint_box_built<BgGraphPublish>(ctx.cap().alloc, [&work]() noexcept {
-                    return BgGraphPublish{
-                        .payload = BgGraphCommit{.commit_count = work.commit_count, .meta_floor = work.meta_floor},
-                        .reset_point = work.reset_point};
+                    return BgGraphPublish{.payload = BgGraphCommit{.commit_count = work.commit_count,
+                                                                   .meta_floor = work.meta_floor,
+                                                                   .tail_floor = work.tail_floor},
+                                          .reset_point = work.reset_point};
                 });
             detail::bg_pipeline::push_item(ctx, sink, std::move(marker));
             return StageStep::Next;
@@ -1129,7 +1182,8 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, ::fixy::
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
         build.scratch.arena.with_epoch(
             [&build_state, meta_log, alloc, &work, &publish](TraceScratch::Epoch& epoch) noexcept {
-                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.numerics)
+                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.tails.view(),
+                                               work.numerics)
                     .match(
                         [&](BuiltTrace trace) noexcept {
                             publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
@@ -1195,6 +1249,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     // count after a flush sees the tail too.  The bump's release
                     // pairs with the foreground's acquire load.
                     owner.release_meta_log(PublishStage{}, commit.meta_floor);
+                    owner.release_tails(PublishStage{}, commit.tail_floor);
                     (void)owner.total_processed.bump_by(PublishStage{}, commit.commit_count);
                     // The count comes first, and then the notify wakes each flush
                     // that parks.  With no flush that parks, the notify is one
@@ -1256,8 +1311,13 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
         // not released.  A later start keeps the cursor, because the ring
         // keeps the ops that the last pipeline did not read.  The pipeline
         // thread starts below, so the start owns the state of the detect stage.
-        detect_state_(DetectStage{}).meta_cursor =
-            meta_log_->with_owner([](MetaLog const& log) noexcept { return log.total_released(); });
+        DetectState& detect = detect_state_(DetectStage{});
+        detect.meta_cursor = meta_log_->with_owner([](MetaLog const& log) noexcept { return log.total_released(); });
+        // The same for the position of the first op in the ring and its
+        // first tail.
+        detect.trace_cursor =
+            TracePosition{ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_consumed(); })};
+        detect.tail_cursor = meta_log_->with_owner([](MetaLog const& log) noexcept { return log.tails_released(); });
     }
     // The lambda is the entry of the pipeline thread, so it takes the
     // background context of that thread from the door.  It borrows this

@@ -67,7 +67,7 @@ using BuildState = BackgroundThread::TraceBuildState;
 struct Work {
     static constexpr uint32_t CAPACITY = 8;
     ::fixy::FixedColumns<CAPACITY, TraceRing::Entry, MetaIndex, crucible::ScopeHash, crucible::CallsiteHash,
-                         crucible::OpDepth>
+                         crucible::OpDepth, crucible::OpTail>
         ops{};
 
     // The graph of the ops of the work, in the epoch, with the state of the
@@ -78,7 +78,7 @@ struct Work {
                                                      crucible::FoldableNumericsHash numerics,
                                                      ::foundation::effects::Alloc alloc,
                                                      crucible::TraceScratch::Epoch& scratch) const {
-        return BackgroundThread::build_trace_from(state, log, alloc, scratch, ops.view(), numerics);
+        return BackgroundThread::build_trace_from(state, log, alloc, scratch, ops.view(), {}, numerics);
     }
 
     // The region of the work, which the handle of a thread that runs no
@@ -103,8 +103,9 @@ struct Work {
     // Puts the row of one op after the last op.  A work of the test holds at
     // most CAPACITY ops.
     void push_row(TraceRing::Entry const& entry, MetaIndex meta_start, crucible::OpDepth depth) {
-        CRUCIBLE_TEST_ASSERT(
-            kTest, ops.append(entry, meta_start, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, ops.append(entry, meta_start, crucible::ScopeHash{}, crucible::CallsiteHash{},
+                                               depth, crucible::OpTail{})
+                                        .is_ok());
     }
 
     // The entry of an op with one output tensor.
@@ -499,7 +500,8 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
         [first](std::size_t position) noexcept { return MetaIndex{first.raw() + position * kInputs}; },
         [](std::size_t /*position*/) noexcept { return crucible::ScopeHash{}; },
         [](std::size_t /*position*/) noexcept { return crucible::CallsiteHash{}; },
-        [](std::size_t /*position*/) noexcept { return crucible::OpDepth{}; });
+        [](std::size_t /*position*/) noexcept { return crucible::OpDepth{}; },
+        [](std::size_t /*position*/) noexcept { return crucible::OpTail{}; });
     const crucible::MetaLogConsumerView log = metalog.view();
     crucible::FoldableNumericsHash const numerics = stopped.numerics();
     crucible::TraceScratch scratch{Bytes{size_t{1} << 20}};
@@ -508,7 +510,7 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
         scratch.arena.with_epoch(
             [&ops, &state, log, numerics, alloc = test.alloc, &built](crucible::TraceScratch::Epoch& epoch) noexcept {
                 built = ::fixy::Option<BuiltRegion>::some(
-                    BuiltRegion{BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), numerics)
+                    BuiltRegion{BackgroundThread::build_trace_from(state, log, alloc, epoch, ops.view(), {}, numerics)
                                     .expect("the trace of the storages builds")
                                     .region});
             });

@@ -19,6 +19,7 @@
 // from a source that has no writer for the life of the op: the one writer of
 // the run of a frame, which the mint takes by move, or a Sealed list.
 
+#include <crucible/ScalarTail.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 
@@ -196,6 +197,33 @@ public:
     [[nodiscard]] constexpr uint64_t given() const noexcept { return given_; }
     [[nodiscard]] constexpr OpDepth last_given_depth() const noexcept { return last_given_depth_; }
 
+    // The live tail: the data scalars past the inline slots of the op that
+    // the adapter gives to the Vigil next (crucible/ScalarTail.h).  The
+    // adapter puts the tail of an op whose entry overflows just before the
+    // dispatch of the op, after each op of its nest reached the Vigil, so the
+    // tail belongs to that op.  The dispatch takes the tail by move, so a
+    // second read sees none.  A tail that finds the slot full ends the
+    // process in each build: the op before it left its tail, and the pairing
+    // of each later tail with its op would slip.  O(1).
+    // A tail holds at least one scalar, so the Vigil reads an empty tail as
+    // no tail.
+    void give_live_tail(ScalarTail const& tail) noexcept {
+        CRUCIBLE_PRE(!tail.empty());
+        CRUCIBLE_FATAL_INVARIANT(live_tail_.is_none());
+        live_tail_ = ::fixy::Option<ScalarTail>::some(tail);
+    }
+    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return live_tail_.is_some(); }
+    [[nodiscard]] ::fixy::Option<ScalarTail> take_live_tail() noexcept { return live_tail_.take(); }
+
+    // Counts the data scalars past the tail of an op, whose values fold into
+    // the digest of the op (ScalarArgs<true> of vessel/torch/entry_slots.h).
+    // A changed value of such a scalar diverges the replay.  The count
+    // saturates.
+    void note_folded_data_scalars(uint32_t count) noexcept {
+        folded_data_scalars_ = ::fixy::saturating_add(folded_data_scalars_, uint64_t{count});
+    }
+    [[nodiscard]] constexpr uint64_t folded_data_scalars() const noexcept { return folded_data_scalars_; }
+
     // The frame doors of the records of one op: the window doors of
     // foundation/core/WindowStack.h over the slots of the stack.
     // with_frame(count, on_open, on_closed) lends on_open the ViewMut of count
@@ -257,12 +285,18 @@ private:
     // The slots and their top.  A frame door takes its slots through a window
     // door of the window stack, which opens only when its slots fit.
     OpRecordSlots slots_{};
+    // The live tail (give_live_tail).  Its tag ends the Option, so the test
+    // of each dispatch (has_live_tail) reads the line of the fields that
+    // follow, which note_given writes.
+    ::fixy::Option<ScalarTail> live_tail_{};
     OpDepth depth_{};
     // The depth of the last op that note_given saw.
     OpDepth last_given_depth_{};
     // The count of the ops that note_given saw.  It wraps after 2^64 ops,
     // which a stream of one op in each nanosecond reaches after 584 years.
     uint64_t given_ = 0;
+    // The count of note_folded_data_scalars.
+    uint64_t folded_data_scalars_ = 0;
 };
 
 // The nest of the record of one op on an OpRecordStack.  The constructor
@@ -700,6 +734,39 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
             const MetaIndex meta_start = MetaLog::try_append(log, op.records());
             TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
             return true;
+        },
+        [] noexcept { return false; });
+}
+
+// Records one op with its tail (crucible/ScalarTail.h): the entry goes into
+// the trace ring, the records into the metadata log, and the tail into the
+// tail ring of the log, all three or none.  The background pairs each tail
+// with the entry at the ring position that the tail holds, so a tail with no
+// entry, or an entry of a tail with no tail, would slip each later pairing.
+//
+// The order of the drops: the slot of the trace ring is reserved first, and a
+// full trace ring drops the op before any write.  The record of the tail ring
+// is reserved next, and a full tail ring drops the op before any write too,
+// so the slot of the trace ring stays free.  Then the records go into the log
+// (a full log gives the op no index, as try_record does), the tail takes the
+// position of the reserved slot and goes into its record, and the entry
+// commits.  The tail is published before the entry, so a stage that sees
+// the entry sees its tail.  Cold: only an op whose entry overflows takes it.
+[[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE inline bool
+try_record_tailed(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
+                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail tail) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    return TraceRing::try_reserve_(ring).match(
+        [&](TraceRing::Reservation reserved) noexcept {
+            return MetaLog::try_reserve_tail(log).match(
+                [&](MetaLog::TailReservation tail_reserved) noexcept {
+                    const MetaIndex meta_start = MetaLog::try_append(log, op.records());
+                    tail.set_trace_position(TracePosition{TraceRing::reserved_position_(reserved)});
+                    MetaLog::commit_tail(log, std::move(tail_reserved), tail);
+                    TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
+                                       depth);
+                    return true;
+                },
+                [] noexcept { return false; });
         },
         [] noexcept { return false; });
 }

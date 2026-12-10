@@ -167,7 +167,9 @@ class BoundScalar(NamedTuple):
     A data slot holds a scalar of the type Scalar, float or double, and the
     replay binds the value of the live op at each iteration.  An op index is
     the position of the op in the region, in the order of export_trace.  The
-    value is the bits of the scalar, as a slot of a trace holds them.
+    slot is the position of the scalar among the scalar arguments of the op,
+    an inline slot or a scalar of the tail of the op.  The value is the bits of
+    the scalar, as a slot of a trace holds them.
     """
 
     op_index: int

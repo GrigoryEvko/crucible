@@ -264,6 +264,8 @@ public:
                                                            CallsiteHash callsite_hash = {}, OpDepth depth = {}) {
         const VigilFgCtx fg = assert_producer_thread_();
         op_record_stack_.note_given(depth);
+        if (op_record_stack_.has_live_tail()) [[unlikely]]
+            return record_tailed_(fg, op, scope_hash, callsite_hash, depth);
         return record_proven_(fg, op, scope_hash, callsite_hash, depth);
     }
 
@@ -316,6 +318,9 @@ public:
         // path, so a nest can tell if its own op reached it
         // (OpNest::is_unrecorded).
         op_record_stack_.note_given(depth);
+        // An op with a tail takes the cold path, which takes the tail.
+        if (op_record_stack_.has_live_tail()) [[unlikely]]
+            return dispatch_tailed_(fg, op, scope_hash, callsite_hash, depth);
 
         // The scope of the context is open only while the context replays, so
         // the advance runs only in the compiled mode.  The body advances, binds
@@ -396,6 +401,10 @@ public:
         // The same gate of the thread as dispatch_op.
         const VigilFgCtx fg = assert_producer_thread_();
         op_record_stack_.note_given(depth);
+        // An op with a tail builds its entry on the stack, and takes the cold
+        // path of dispatch_op.
+        if (op_record_stack_.has_live_tail()) [[unlikely]]
+            return dispatch_built_tailed_(fg, source, scope_hash, callsite_hash, depth);
 
         ::fixy::Option<ReplayStep> replayed =
             replay_.with_compiled([&slot = compiled_entry_, &bound = bound_scalars_,
@@ -748,11 +757,18 @@ public:
                    [] noexcept -> Registered { refuse_call_outside_replay_(); });
     }
 
-    // One data slot of an op of a replayed region (ScalarRole of Types.h),
-    // and the value that the replay bound to it last.
+    // Where the replay reads the value of a data scalar of the live op: an
+    // inline slot of its entry, or a scalar of its tail (crucible/ScalarTail.h).
+    using ScalarPlace = ::fixy::OneOf<ScalarSlot, TailIndex>;
+
+    // One data scalar of an op of a replayed region (ScalarRole of Types.h):
+    // its op, its place, the index of its argument among the scalar arguments
+    // of the op, and the value that the replay bound to it last.  An inline
+    // slot is at the position of its slot.
     struct BoundScalar {
         OpIndex op{};
-        ScalarSlot slot{::fixy::index<0>()};
+        ScalarPlace place{ScalarSlot{::fixy::index<0>()}};
+        uint8_t position = 0;
         int64_t value = 0;
     };
 
@@ -777,6 +793,14 @@ public:
     template <class Body>
     void with_bound_scalars(VigilFgCtx const&, Body&& body) const&& =
         delete("a temporary Vigil releases its slots at the end of the statement. Use a Vigil that has a name");
+
+    // The count of the data scalars past the tail of an op whose values folded
+    // into the digest of the op (OpRecordStack::note_folded_data_scalars).  A
+    // changed value of such a scalar diverges the replay, so a count above
+    // zero names an op whose data scalars the replay cannot bind.
+    [[nodiscard]] uint64_t scalar_tail_overflows(VigilFgCtx const&) const noexcept {
+        return op_record_stack_.folded_data_scalars();
+    }
 
     // The count of loads whose arena the Vigil keeps: the last load, and each
     // earlier load whose region a holder of the foreground named at the last
@@ -985,6 +1009,78 @@ private:
                                                   });
     }
 
+    // Records one op with its tail: the entry, the records and the tail go
+    // into the two rings together, or none of them does
+    // (try_record_tailed of crucible/ValidatedOp.h).  An empty tail records
+    // as record_proven_.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_proven_tailed_(VigilFgCtx const& fg, const ValidatedOp& op,
+                                                                          ScopeHash scope_hash,
+                                                                          CallsiteHash callsite_hash, OpDepth depth,
+                                                                          ScalarTail const& tail) noexcept {
+        if (tail.empty()) return record_proven_(fg, op, scope_hash, callsite_hash, depth);
+        const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
+        return ::fixy::concurrent::with_held_ends(
+            ring_.producer_side(), proof, meta_log_.producer_side(), proof,
+            [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
+                return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
+            });
+    }
+
+    // The take of the live tail of record_op: the op records with its tail.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE bool record_tailed_(VigilFgCtx const& fg, const ValidatedOp& op,
+                                                                   ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                                   OpDepth depth) noexcept {
+        const ScalarTail tail = op_record_stack_.take_live_tail().expect("the caller saw the live tail");
+        return record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
+    }
+
+    // The dispatch of an op with a tail (OpRecordStack::give_live_tail).  It
+    // takes the tail by move, so the next op finds the slot empty, and it
+    // follows the paths of dispatch_op with the tail:
+    //   - the compiled mode replays the op and binds each scalar of the tail
+    //     (bind_matched_op_)
+    //   - a divergence switches to a region that matches with the tail, or
+    //     records nothing, as for each op
+    //   - the record mode records the op with its tail (record_proven_tailed_)
+    //   - an alignment records nothing, so the tail goes with the op.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_tailed_(VigilFgCtx const& fg, ValidatedOp op,
+                                                                               ScopeHash scope_hash,
+                                                                               CallsiteHash callsite_hash,
+                                                                               OpDepth depth) {
+        const ScalarTail tail = op_record_stack_.take_live_tail().expect("the caller saw the live tail");
+        const SchemaHash schema_hash = op.entry().schema_hash;
+        const ShapeHash shape_hash = op.entry().shape_hash;
+        ::fixy::Option<ReplayStep> replayed =
+            replay_.with_compiled([schema_hash, shape_hash, &live = ::fixy::as_const(op), &bound = bound_scalars_,
+                                   &tail](CompiledScope& scope) noexcept {
+                return replay_op_(scope, schema_hash, shape_hash, live, bound, tail);
+            });
+        return std::move(replayed).match(
+            [this, &fg, &op, &tail](ReplayStep step) -> DispatchResult {
+                return step.match(
+                    [](MatchedStep matched) noexcept { return DispatchResult::compiled(matched); },
+                    [this, &fg, &op, &tail]() -> DispatchResult { return handle_divergence_(fg, op, tail); });
+            },
+            [this, &fg, &op, &tail, scope_hash, callsite_hash, depth]() -> DispatchResult {
+                if (pending_region_.load_acquire().is_some() || pending_activation_.is_held())
+                    return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth, tail);
+                (void)record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
+                return DispatchResult::record();
+            });
+    }
+
+    // The dispatch of a built op with a tail: the entry starts on the stack
+    // from the same source, and the op takes dispatch_tailed_.
+    template <uint32_t Capacity, class Build>
+    [[nodiscard]] CRUCIBLE_COLD DispatchResult dispatch_built_tailed_(VigilFgCtx const& fg,
+                                                                      RecordedOpSource<Capacity, Build> const& source,
+                                                                      ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                                      OpDepth depth) {
+        return source.with_local_op([this, &fg, scope_hash, callsite_hash, depth](ValidatedOp const& op) noexcept {
+            return dispatch_tailed_(fg, op, scope_hash, callsite_hash, depth);
+        });
+    }
+
     // Records one built op: one frame opens the two producer sides, the ring
     // reserves its head slot, the source builds the entry in that slot, the
     // log takes the records, and the slot commits with the index of the
@@ -1180,19 +1276,37 @@ private:
     // one test of the mode serves them.  The body of the scope reaches the data
     // slots of this Vigil and no other part of it, because this Vigil holds the
     // context.  A DIVERGED step binds nothing.
+    //
+    // tail is the tail of the live op (crucible/ScalarTail.h), and an empty
+    // tail for an op with none.  The hot path gives kNoTail, so its tests of
+    // the tail fold away.
     [[nodiscard]] CRUCIBLE_INLINE static ReplayStep replay_op_(CompiledScope& scope, SchemaHash schema_hash,
                                                                ShapeHash shape_hash, const ValidatedOp& op,
-                                                               BoundScalars& bound) {
+                                                               BoundScalars& bound, ScalarTail const& tail = kNoTail) {
         const ReplayStep step = scope.advance(schema_hash, shape_hash);
-        step.match([&scope, &op, &bound] [[gnu::always_inline]] (
-                       MatchedStep matched) noexcept { bind_matched_op_(scope, matched, op, bound); },
+        step.match([&scope, &op, &bound, &tail] [[gnu::always_inline]] (
+                       MatchedStep matched) noexcept { bind_matched_op_(scope, matched, op, bound, tail); },
                    [] [[gnu::always_inline]] () noexcept {});
         return step;
     }
 
+    // The tail of an op with no tail.
+    static constexpr ScalarTail kNoTail{};
+
     // The binds of replay_op_ for the op of a step that matched.
+    //
+    // The guard of the op matched the tags and the positions of its tail,
+    // which the digest of its entry folds, so the region op has a scalar of
+    // its tail for each scalar of the live tail.  Two refusals hold that rule
+    // in each build, and each ends the process, because a bind with no value
+    // would replay the value of an earlier iteration with no sign:
+    //   - a region op with a scalar of a tail, and a live op with no tail
+    //   - a live op with a tail, and a region op that binds none of it.
+    // A recording path that gives no tail for an entry that overflows
+    // reaches the first.  A path that gives a tail to the wrong op reaches
+    // the second.
     CRUCIBLE_INLINE static void bind_matched_op_(CompiledScope& scope, MatchedStep matched_step, const ValidatedOp& op,
-                                                 BoundScalars& bound) {
+                                                 BoundScalars& bound, ScalarTail const& tail) {
         const uint32_t matched = matched_step.op_index().value().raw();
         // A new iteration starts the cursors again.  The COMPLETE below does
         // that too, but the switch of a region advances the engine with no
@@ -1211,22 +1325,58 @@ private:
         enum class SlotStep : uint8_t {
             Stop,
             Next,
+            // The next slot, after a bind of a scalar of the tail.
+            NextOfTail,
         };
-        while (bound.slots.with_element(
-                   bound.next,
-                   [matched, &op](BoundScalar& slot) noexcept {
-                       if (slot.op.raw() > matched) return SlotStep::Stop;
-                       if (slot.op.raw() == matched) slot.value = op.entry().scalar_values.at(slot.slot.value());
-                       return SlotStep::Next;
-                   },
-                   [] noexcept { return SlotStep::Stop; })
-               == SlotStep::Next) {
+        uint32_t tail_binds = 0;
+        for (;;) {
+            const SlotStep step = bound.slots.with_element(
+                bound.next,
+                [matched, &op, &tail](BoundScalar& slot) noexcept {
+                    if (slot.op.raw() > matched) return SlotStep::Stop;
+                    if (slot.op.raw() != matched) return SlotStep::Next;
+                    slot.value = slot.place.match(
+                        [&op](ScalarSlot inline_slot) noexcept {
+                            return op.entry().scalar_values.at(inline_slot.value());
+                        },
+                        [&tail, position = slot.position](TailIndex tail_index) noexcept {
+                            return bind_tail_scalar_(tail, tail_index, position);
+                        });
+                    return slot.place.is<TailIndex>() ? SlotStep::NextOfTail : SlotStep::Next;
+                },
+                [] noexcept { return SlotStep::Stop; });
+            if (step == SlotStep::Stop) break;
+            if (step == SlotStep::NextOfTail) [[unlikely]]
+                ++tail_binds;
             ++bound.next;
         }
+        if (!tail.empty()) [[unlikely]]
+            refuse_unbound_tail_(tail, tail_binds);
         if (matched_step.completes_region()) {
             scope.rewind_external_reads();
             bound.next = 0;
         }
+    }
+
+    // The value of the scalar at tail_index of the live tail, for a bound
+    // scalar of the region at position.  A live op with no tail, or a tail
+    // whose scalar at that index has another position, ends the process: the
+    // first refusal of bind_matched_op_.  Cold, because only an op of a tail
+    // reaches it.
+    [[gnu::cold]] CRUCIBLE_NOINLINE static int64_t bind_tail_scalar_(ScalarTail const& tail, TailIndex tail_index,
+                                                                     uint8_t position) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(tail_index.raw() < tail.size());
+        const ScalarTailSlot live = tail.slot(tail_index);
+        CRUCIBLE_FATAL_INVARIANT(live.position == position);
+        return live.value;
+    }
+
+    // The second refusal of bind_matched_op_: a live op with a tail whose
+    // region op bound fewer scalars of the tail than the tail holds ends the
+    // process.
+    [[gnu::cold]] CRUCIBLE_NOINLINE static void refuse_unbound_tail_(ScalarTail const& tail,
+                                                                     uint32_t tail_binds) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(tail_binds == tail.size());
     }
 
     // The cold dispatch paths below are noinline so the hot path needs no
@@ -1240,7 +1390,10 @@ private:
     // inputs of the op to the new region, as a match of dispatch_op does.  The
     // op comes by value, as in dispatch_transition_, so the op of dispatch_op
     // has no address outside its frame.
-    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult handle_divergence_(VigilFgCtx const& fg, ValidatedOp op) {
+    //
+    // tail is the tail of the op (dispatch_tailed_), which a switch binds.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult handle_divergence_(VigilFgCtx const& fg, ValidatedOp op,
+                                                                                 ScalarTail const& tail = kNoTail) {
         const SchemaHash schema_hash = op.entry().schema_hash;
         const ShapeHash shape_hash = op.entry().shape_hash;
         const uint32_t div_pos = replay_.context().engine().ops_matched();
@@ -1296,8 +1449,8 @@ private:
             // divergent op.
             const ReplayStep step = replay_
                                         .with_compiled([schema_hash, shape_hash, &live = ::fixy::as_const(op),
-                                                        &bound = bound_scalars_](CompiledScope& scope) noexcept {
-                                            return replay_op_(scope, schema_hash, shape_hash, live, bound);
+                                                        &bound = bound_scalars_, &tail](CompiledScope& scope) noexcept {
+                                            return replay_op_(scope, schema_hash, shape_hash, live, bound, tail);
                                         })
                                         .expect("a switch of region leaves the context compiled");
             for (const MatchedStep matched : step.matched())
@@ -1332,10 +1485,13 @@ private:
     // The op comes by value.  A reference to the op of dispatch_op gives
     // that op an address outside the frame, and then the stack protector
     // puts a canary on each path of dispatch_op.
+    //
+    // tail is the tail of the op (dispatch_tailed_), which the record takes.
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_transition_(VigilFgCtx const& fg, ValidatedOp op,
                                                                                    ScopeHash scope_hash,
                                                                                    CallsiteHash callsite_hash,
-                                                                                   OpDepth depth) {
+                                                                                   OpDepth depth,
+                                                                                   ScalarTail const& tail = kNoTail) {
         const TraceRing::Entry& entry = op.entry();
         // A newer region arriving mid-alignment replaces the pending one.  A
         // region with other ops restarts the alignment from zero, because
@@ -1353,7 +1509,7 @@ private:
             if (replay_.context().is_compiled()) return DispatchResult::record_into_region();
             return DispatchResult::record();
         }
-        (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
+        (void)record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
         return DispatchResult::record();
     }
 
@@ -1644,22 +1800,38 @@ private:
         }
     }
 
-    // Writes bound_scalars_: each data slot of an op of the region, in the
-    // order of the ops and of the slots, with the value of the recording.  Two
-    // passes, one to count and one to fill, so the list takes one allocation.
-    // O(the ops of the region).
+    // Writes bound_scalars_: each data slot of an op of the region, and then
+    // each scalar of the tail of the op, in the order of the ops and of the
+    // arguments, with the value of the recording.  Two passes, one to count
+    // and one to fill, so the list takes one allocation.  O(the ops of the
+    // region and the scalars of their tails).
     [[gnu::cold]] void list_bound_scalars_(const RegionNode& region, uint32_t resume_op) {
         const auto each_slot = [&region](auto&& on_slot) {
             for (uint32_t i = 0; i < region.num_ops(); i++) {
                 const TraceEntry& te = region.op_at(i);
                 const DataSlots data = te.scalar_kinds.data_slots();
-                if (!data.has_data()) continue;
-                uint32_t position = 0;
-                for (const int64_t value : te.scalar_args()) {
-                    for (const ScalarSlot slot : scalar_slot_at(position)) {
-                        if (data.role(slot) == ScalarRole::DATA) on_slot(BoundScalar{OpIndex{i}, slot, value});
+                if (data.has_data()) {
+                    uint32_t position = 0;
+                    for (const int64_t value : te.scalar_args()) {
+                        for (const ScalarSlot slot : scalar_slot_at(position)) {
+                            if (data.role(slot) == ScalarRole::DATA)
+                                on_slot(BoundScalar{.op = OpIndex{i},
+                                                    .place = ScalarPlace{slot},
+                                                    .position = ::fixy::narrow<uint8_t>(position).expect(
+                                                        "an inline slot is at a position below kScalarSlots"),
+                                                    .value = value});
+                        }
+                        ++position;
                     }
-                    ++position;
+                }
+                uint32_t tail_position = 0;
+                for (const ScalarTailSlot& tail_slot : te.scalar_tail()) {
+                    on_slot(BoundScalar{.op = OpIndex{i},
+                                        .place = ScalarPlace{TailIndex::check(tail_position)
+                                                                 .expect("a tail holds at most kScalarTailCapacity")},
+                                        .position = tail_slot.position,
+                                        .value = tail_slot.value});
+                    ++tail_position;
                 }
             }
         };

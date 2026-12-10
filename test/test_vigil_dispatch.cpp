@@ -158,6 +158,9 @@ int main() {
     test_second_thread_cannot_claim_the_brand(test);
     test_released_claim_lets_another_thread_claim(test);
     test_try_claim_refuses_a_wrong_thread(test);
+    test_an_op_of_a_tail_with_no_live_tail_is_refused(test);
+    test_a_live_tail_that_the_region_does_not_bind_is_refused(test);
+    test_a_second_live_tail_is_refused(test);
     test_dispatch_basic();
     test_dispatch_divergence();
     test_dispatch_recovery();
@@ -171,6 +174,8 @@ int main() {
     test_dispatch_built_matches_dispatch_op();
     test_dispatch_pure_divergence_and_recovery();
     test_dispatch_binds_each_data_scalar();
+    test_dispatch_binds_each_scalar_of_a_tail();
+    test_a_data_scalar_past_the_tail_is_counted();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");
     return 0;
 }

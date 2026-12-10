@@ -76,25 +76,6 @@
 
 namespace crucible {
 
-// How to read back an inline scalar slot. Every scalar is stored as an int64
-// bit pattern, and a double bit-cast to int64 is indistinguishable from the
-// integer holding the same bits, so the tag is the only thing that recovers
-// the original type.  The content hash of a region folds the tag of each
-// slot beside its bits.
-//
-// The tag is the tag of the value as PyTorch boxes it, because the boxed
-// fallback reads a boxed value and the unboxed kernels must write the same
-// entry.  An enumerator, such as a ScalarType or a MemoryFormat, boxes into an
-// integer, so it takes INT.  An argument that boxes into None, such as an
-// absent optional, takes one slot with the value zero and the tag NONE.  So
-// clamp with only min and clamp with only max give two entries.
-enum class ScalarType2 : uint8_t {
-    INT = 0,  // int64_t, sign-extended from any narrower integer, or an enumerator
-    FLOAT = 1,  // double, recovered with std::bit_cast
-    BOOL = 2,  // canonicalised to 0 or 1 when recorded
-    NONE = 3,  // an argument that boxes into None; the value is zero
-};
-
 namespace side {
 
 // The six fields of the flags of an op (OpFlags).
@@ -574,6 +555,8 @@ public:
     // ValidatedOp.
     friend bool try_record(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
                            CallsiteHash callsite_hash, OpDepth depth) noexcept;
+    friend bool try_record_tailed(Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
+                                  CallsiteHash callsite_hash, OpDepth depth, ScalarTail tail) noexcept;
 
     // The append of a pure caller.  The gate reads the row of the context of
     // the caller and its source.  A context that allocates, blocks, performs
@@ -771,6 +754,13 @@ private:
     // A reservation only moves, and its moves are those of its bytes.  An
     // Option of a reservation moves it through the owning slot.
     static_assert(__is_trivially_copyable(Reservation) && !__is_constructible(Reservation, Reservation const&));
+
+    // The position of the reserved slot in the ring: the count of the entries
+    // that the ring took before it.  The tail of the op holds it
+    // (try_record_tailed of crucible/ValidatedOp.h).
+    [[nodiscard]] static constexpr uint64_t reserved_position_(Reservation const& reserved) noexcept {
+        return reserved.head_;
+    }
 
     // Reserves the slot at the head, or gives no token when the ring is full.
     // The ring does not change: the head moves in commit_.

@@ -342,6 +342,9 @@ set_tests_properties(test_background_thread_flush PROPERTIES TIMEOUT 120)
 # preset, a release before the copy races the write of the producer into a
 # copied slot and stops the test.
 crucible_test(test_background_thread_copy_before_release)
+# The detect stage pairs each tail of the log with its op, and a tail out of
+# order ends the process.
+crucible_test(test_background_thread_scalar_tails)
 crucible_test(test_vigil_record_count)
 # The start of a Vigil loads the host facts that its pipeline reads.
 crucible_test(test_vigil_loads_host_facts)
@@ -478,7 +481,7 @@ crucible_test(test_contract_message)
 crucible_test(test_vigil_dispatch test_vigil_dispatch.cpp test_vigil_dispatch_threads.cpp
   test_vigil_dispatch_replay.cpp test_vigil_dispatch_alignment.cpp test_vigil_dispatch_pool.cpp
   test_vigil_dispatch_pure.cpp test_vigil_dispatch_pure_recovery.cpp test_vigil_dispatch_scalars.cpp
-  test_vigil_dispatch_built.cpp)
+  test_vigil_dispatch_built.cpp test_vigil_dispatch_tails.cpp)
 # The run of each model test is in several source files: the op packets,
 # the compiled replay, and the run up to the memory plan with main.
 crucible_test(test_mlp_trace test_mlp_trace.cpp test_mlp_trace_ops.cpp test_mlp_trace_replay.cpp)

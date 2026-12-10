@@ -88,7 +88,7 @@ constexpr crucible::StorageGeneration kUnknownInSecondPeriod =
 struct Work {
     static constexpr uint32_t CAPACITY = 8;
     ::fixy::FixedColumns<CAPACITY, TraceRing::Entry, MetaIndex, crucible::ScopeHash, crucible::CallsiteHash,
-                         crucible::OpDepth>
+                         crucible::OpDepth, crucible::OpTail>
         ops{};
 
     // An op of the depth that reads the inputs and writes the outputs.  Its
@@ -114,8 +114,9 @@ struct Work {
         entry.num_inputs = static_cast<uint16_t>(inputs.size());
         entry.num_outputs = static_cast<uint16_t>(outputs.size());
         // A work of the test holds at most CAPACITY ops.
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth, crucible::OpTail{})
+                       .is_ok());
     }
 
     // An op of the schema with no tensor, at the depth.  The opaque op of an
@@ -125,9 +126,9 @@ struct Work {
         TraceRing::Entry entry{};
         entry.schema_hash = schema;
         entry.shape_hash = crucible::ShapeHash{0x8100ULL};
-        CRUCIBLE_TEST_ASSERT(
-            kTest,
-            ops.append(entry, MetaIndex::none(), crucible::ScopeHash{}, crucible::CallsiteHash{}, depth).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, ops.append(entry, MetaIndex::none(), crucible::ScopeHash{},
+                                               crucible::CallsiteHash{}, depth, crucible::OpTail{})
+                                        .is_ok());
     }
 
     // An op that writes the tensor output and reads no tensor.
@@ -153,13 +154,13 @@ struct Work {
             [this, meta_log, numerics](BackgroundThread::TraceBuildState& state) noexcept {
                 crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
                 ::fixy::Option<BuiltRegion> region{};
-                scratch.arena.with_epoch(
-                    [this, &state, meta_log, numerics, &region](crucible::TraceScratch::Epoch& epoch) noexcept {
-                        auto built = BackgroundThread::build_trace_from(
-                            state, meta_log, ::foundation::effects::testing::test().alloc, epoch, ops.view(), numerics);
-                        region = ::fixy::Option<BuiltRegion>::some(
-                            BuiltRegion{std::move(built).expect("a work with the metadata of each op builds").region});
-                    });
+                scratch.arena.with_epoch([this, &state, meta_log, numerics,
+                                          &region](crucible::TraceScratch::Epoch& epoch) noexcept {
+                    auto built = BackgroundThread::build_trace_from(
+                        state, meta_log, ::foundation::effects::testing::test().alloc, epoch, ops.view(), {}, numerics);
+                    region = ::fixy::Option<BuiltRegion>::some(
+                        BuiltRegion{std::move(built).expect("a work with the metadata of each op builds").region});
+                });
                 return std::move(region).expect("the epoch built the region");
             });
     }

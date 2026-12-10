@@ -42,6 +42,9 @@ using TraceImage = ::fixy::FixedList<std::byte, crucible::SCHEMA_NAME_MAX + 8192
 // The size of an empty name table: its count of zero names.
 constexpr std::size_t kEmptyNameTable = sizeof(uint32_t);
 
+// The size of the tails of a file with no tail: its count of zero tails.
+constexpr std::size_t kNoTails = sizeof(uint32_t);
+
 // The roles of the two tensor counts of an op record.
 struct InputCountRole final {};
 struct OutputCountRole final {};
@@ -206,13 +209,18 @@ static void test_truncated_op_records() {
 }
 
 static void test_happy_path_zero_ops() {
-    // The smallest valid file is the header with both counts at zero, and a
-    // name table of no name.  The header alone ends before the count of the
-    // table, so it is a cut file.
+    // The smallest valid file is the header with both counts at zero, no
+    // tail and a name table of no name.  The header alone ends before the
+    // count of the tails, so it is a cut file, and the header with no name
+    // table is a cut file too.
     const HeaderImage hdr{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = 0, .n_metas = 0};
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_image(::fixy::bytes(hdr), "crtrace-header-alone.bin"),
+                                              TraceLoadError::CountPastFile));
+    const ::fixy::FixedArray<std::byte, 16 + kNoTails> no_table = make_image<16 + kNoTails>(hdr);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(load_image(no_table.view(), "crtrace-no-name-table.bin"),
                                               TraceLoadError::NameTableTruncated));
-    const ::fixy::FixedArray<std::byte, 16 + kEmptyNameTable> image = make_image<16 + kEmptyNameTable>(hdr);
+    const ::fixy::FixedArray<std::byte, 16 + kNoTails + kEmptyNameTable> image =
+        make_image<16 + kNoTails + kEmptyNameTable>(hdr);
     const LoadedTrace t =
         load_image(image.view(), "crtrace-zero-ops.bin").expect("a header with zero counts and no name loads");
     CRUCIBLE_TEST_ASSERT(kTest, t.ops.size() == 0);
@@ -238,8 +246,8 @@ static void put_field(::fixy::FixedArray<std::byte, Count>& bytes, Field value) 
 }
 
 static void test_round_trip_single_op() {
-    // Header, one op record, no metas, and a name table of no name.
-    constexpr std::size_t kBytes = 16 + sizeof(TraceOpRecord) + kEmptyNameTable;
+    // Header, one op record, no metas, no tail, and a name table of no name.
+    constexpr std::size_t kBytes = 16 + sizeof(TraceOpRecord) + kNoTails + kEmptyNameTable;
     ::fixy::FixedArray<std::byte, kBytes> buf = make_image<kBytes>(
         HeaderImage{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = 1, .n_metas = 0});
 
@@ -305,10 +313,10 @@ static void test_encoders_round_trip_through_the_loader() {
         CRUCIBLE_TEST_ASSERT(kTest, byte == std::byte{0});
     }
 
-    // The header, one op, one meta, and a name table of no name.
+    // The header, one op, one meta, no tail, and a name table of no name.
     constexpr size_t kOpAt = TRACE_HEADER_BYTES;
     constexpr size_t kMetaAt = kOpAt + sizeof(TraceOpRecord);
-    constexpr size_t kBytes = kMetaAt + TRACE_META_BYTES + sizeof(uint32_t);
+    constexpr size_t kBytes = kMetaAt + TRACE_META_BYTES + kNoTails + sizeof(uint32_t);
     const ::fixy::FixedArray<std::byte, TRACE_HEADER_BYTES> header_bytes = encode_trace_header(1, 1);
     const ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> op_bytes = encode_trace_op(record);
     const ::fixy::FixedArray<std::byte, kBytes> image =
@@ -470,11 +478,11 @@ static void test_recorded_first_format_trace_loads() {
     ::fixy::check::pass(kTest, "  test_recorded_first_format:     PASSED\n");
 }
 
-// The load of a trace of one op record with no tensor and an empty name
-// table, through the encoders.
+// The load of a trace of one op record with no tensor, no tail and an empty
+// name table, through the encoders.
 static ::fixy::Result<LoadedTrace, TraceLoadError> load_one_op(TraceOpRecord const& record) {
     constexpr size_t kOpAt = TRACE_HEADER_BYTES;
-    constexpr size_t kBytes = kOpAt + sizeof(TraceOpRecord) + sizeof(uint32_t);
+    constexpr size_t kBytes = kOpAt + sizeof(TraceOpRecord) + kNoTails + sizeof(uint32_t);
     const ::fixy::FixedArray<std::byte, TRACE_HEADER_BYTES> header_bytes = encode_trace_header(1, 0);
     const ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> op_bytes = encode_trace_op(record);
     const ::fixy::FixedArray<std::byte, kBytes> image =
@@ -584,8 +592,8 @@ static void append_text(TraceImage& buf, ::fixy::TextView text) {
     }
 }
 
-// A sixteen-byte header with both counts at zero, ready for a name-table
-// append.
+// A sixteen-byte header with both counts at zero and a count of zero tails,
+// ready for a name-table append.
 static TraceImage make_zero_op_header() {
     TraceImage buf{};
     for (const std::byte byte : kMagic) {
@@ -594,6 +602,7 @@ static TraceImage make_zero_op_header() {
     append_le<uint32_t>(buf, crucible::TRACE_FORMAT_VERSION);  // version
     append_le<uint32_t>(buf, 0);  // n_ops
     append_le<uint32_t>(buf, 0);  // n_metas
+    append_le<uint32_t>(buf, 0);  // n_tails
     return buf;
 }
 
@@ -920,7 +929,7 @@ template <class HashAt>
 static ::fixy::HeapArray<std::byte> make_widest_name_table(HashAt hash_at) {
     constexpr std::size_t kNameBytes = sizeof(uint64_t) + sizeof(uint16_t) + 1;
     constexpr std::size_t kImageBytes =
-        TRACE_HEADER_BYTES + sizeof(uint32_t) + std::size_t{TRACE_NAMES_MAX} * kNameBytes;
+        TRACE_HEADER_BYTES + kNoTails + sizeof(uint32_t) + std::size_t{TRACE_NAMES_MAX} * kNameBytes;
     return ::fixy::mint_heap_array_written<std::byte>(
         kTest.cap().alloc, ::fixy::ElementCount{kImageBytes},
         [&hash_at](::fixy::WriteLease<std::byte>& lease) noexcept {
@@ -931,6 +940,7 @@ static ::fixy::HeapArray<std::byte> make_widest_name_table(HashAt hash_at) {
             const auto header = encode_trace_header(0, 0);
             for (const std::byte header_byte : header.view())
                 lease.put(header_byte);
+            put_le(uint32_t{0});
             put_le(uint32_t{TRACE_NAMES_MAX});
             for (uint32_t index = 0; index < TRACE_NAMES_MAX; ++index) {
                 put_le(hash_at(index));
@@ -969,8 +979,8 @@ static void test_first_refusal_of_the_table_decides() {
 }
 
 // An image as the writer of the export writes it: two ops, with one input
-// and one output each, four metadata records, and a name table of two
-// names.  The sections end at the offsets of CutSections.
+// and one output each, four metadata records, no tail, and a name table of
+// two names.  The sections end at the offsets of CutSections.
 static TraceImage make_written_image() {
     TraceImage image{};
     const auto append_bytes = [&image](::fixy::View<std::byte const> bytes) {
@@ -996,6 +1006,7 @@ static TraceImage make_written_image() {
     for (int record_index = 0; record_index < 4; ++record_index) {
         append_bytes(meta_bytes.view());
     }
+    append_le<uint32_t>(image, 0);
     append_le<uint32_t>(image, 2);
     append_le<uint64_t>(image, 0xAAAA111122223333ULL);
     append_le<uint16_t>(image, 9);
@@ -1007,14 +1018,17 @@ static TraceImage make_written_image() {
 }
 
 // The offsets where the sections of make_written_image end: the header, the
-// op records, the metadata records, the name count and the first name.
+// op records, the metadata records, the tail count, the name count and the
+// first name.
 struct CutSections {
     std::size_t header = TRACE_HEADER_BYTES;
     std::size_t ops = TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord);
     std::size_t metas = TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord) + 4 * TRACE_META_BYTES;
-    std::size_t count = TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord) + 4 * TRACE_META_BYTES + sizeof(uint32_t);
-    std::size_t first_name = TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord) + 4 * TRACE_META_BYTES + sizeof(uint32_t)
-                           + sizeof(uint64_t) + sizeof(uint16_t) + 9;
+    std::size_t tails = TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord) + 4 * TRACE_META_BYTES + kNoTails;
+    std::size_t count =
+        TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord) + 4 * TRACE_META_BYTES + kNoTails + sizeof(uint32_t);
+    std::size_t first_name = TRACE_HEADER_BYTES + 2 * sizeof(TraceOpRecord) + 4 * TRACE_META_BYTES + kNoTails
+                           + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(uint16_t) + 9;
 };
 
 // The error of the check of the image cut to its first length bytes, or no
@@ -1038,7 +1052,7 @@ static void test_each_cut_of_a_written_file_is_refused() {
         TraceLoadError expected = TraceLoadError::NameTableTruncated;
         if (length < sections.header) {
             expected = TraceLoadError::HeaderTruncated;
-        } else if (length < sections.metas) {
+        } else if (length < sections.tails) {
             expected = TraceLoadError::CountPastFile;
         }
         CRUCIBLE_TEST_ASSERT(kTest, cut_error(image, length) == ::fixy::some(expected));
@@ -1052,8 +1066,8 @@ static void test_each_cut_of_a_written_file_is_refused() {
 static void test_cut_files_at_the_section_boundaries_are_refused() {
     const TraceImage image = make_written_image();
     const CutSections sections{};
-    const ::fixy::FixedArray<std::size_t, 5> boundaries{sections.header, sections.ops, sections.metas, sections.count,
-                                                        sections.first_name};
+    const ::fixy::FixedArray<std::size_t, 6> boundaries{sections.header, sections.ops,   sections.metas,
+                                                        sections.tails,  sections.count, sections.first_name};
     constexpr ::fixy::CText kFileName{"crtrace-cut.bin"};
     for (const std::size_t length : boundaries) {
         global_schema_table().clear(TableReopen<SchemaTable>{::foundation::effects::testing::test()});
@@ -1148,13 +1162,13 @@ static void test_the_writer_maxima_pass_the_check() {
 constexpr uint64_t kCaseSchemaHash = 0xC0DE0001ULL;
 
 // The load of a 1-op .crtrace with MetaCount metas, the given op tensor
-// counts and a name table of no name.  The metas region is zero-filled
-// (ndim=0, valid).  The file goes after the load.
+// counts, no tail and a name table of no name.  The metas region is
+// zero-filled (ndim=0, valid).  The file goes after the load.
 template <uint32_t MetaCount>
 static ::fixy::Result<LoadedTrace, TraceLoadError> load_one_op_with_metas(InputCount const& num_inputs,
                                                                           OutputCount const& num_outputs) {
     constexpr std::size_t kBytes =
-        16 + sizeof(TraceOpRecord) + std::size_t{MetaCount} * TRACE_META_BYTES + kEmptyNameTable;
+        16 + sizeof(TraceOpRecord) + std::size_t{MetaCount} * TRACE_META_BYTES + kNoTails + kEmptyNameTable;
     ::fixy::FixedArray<std::byte, kBytes> buf = make_image<kBytes>(
         HeaderImage{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = 1, .n_metas = MetaCount});
     // The op record begins at offset 16.  The schema hash is its first
@@ -1229,7 +1243,7 @@ static void test_op_that_the_ladder_refuses_is_refused() {
 // runs under the leak check).
 static void test_refused_decode_leaves_no_row_in_the_trace() {
     constexpr std::size_t kOps = 3;
-    constexpr std::size_t kBytes = 16 + kOps * sizeof(TraceOpRecord) + kEmptyNameTable;
+    constexpr std::size_t kBytes = 16 + kOps * sizeof(TraceOpRecord) + kNoTails + kEmptyNameTable;
     ::fixy::FixedArray<std::byte, kBytes> image = make_image<kBytes>(
         HeaderImage{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = kOps, .n_metas = 0});
     put_field<16>(image, kCaseSchemaHash);
@@ -1299,11 +1313,11 @@ static void test_counts_past_the_file_allocate_nothing() {
 // valid descriptor of rank zero.
 using MetaRecord = ::fixy::FixedArray<std::byte, sizeof(TensorMeta)>;
 
-// Loads a trace of one op with one tensor, whose metadata is the record, and a
-// name table of no name.
+// Loads a trace of one op with one tensor, whose metadata is the record, no
+// tail and a name table of no name.
 static bool loads_with_meta(const MetaRecord& record) {
     constexpr std::size_t kMetaAt = 16 + sizeof(TraceOpRecord);
-    constexpr std::size_t kBytes = kMetaAt + sizeof(TensorMeta) + kEmptyNameTable;
+    constexpr std::size_t kBytes = kMetaAt + sizeof(TensorMeta) + kNoTails + kEmptyNameTable;
     ::fixy::FixedArray<std::byte, kBytes> buf = make_image<kBytes>(
         HeaderImage{.magic = kMagic, .version = crucible::TRACE_FORMAT_VERSION, .n_ops = 1, .n_metas = 1});
     put_field<16>(buf, kCaseSchemaHash);
@@ -1356,6 +1370,87 @@ static void test_meta_bytes_break_no_claim_of_the_type() {
     // A rank past the bound is refused before a lane is read.
     CRUCIBLE_TEST_ASSERT(kTest, !loads_with_meta_field<offsetof(TensorMeta, ndim)>(uint8_t{9}));
     ::fixy::check::pass(kTest, "  test_meta_bytes_checked:        PASSED\n");
+}
+
+// An image of two ops with no tensor and no name: the first op has no
+// scalar, and the second holds the five slots of an entry that overflows.
+// The tails follow the op records: their count, and the records of tails.
+static TraceImage make_tailed_image(uint32_t version, uint32_t tail_count, ::fixy::View<ScalarTail const> tails) {
+    TraceImage image{};
+    const auto append_bytes = [&image](::fixy::View<std::byte const> bytes) {
+        for (const std::byte byte : bytes) {
+            CRUCIBLE_TEST_ASSERT(kTest, image.append(byte).is_ok());
+        }
+    };
+    const HeaderImage header{.magic = kMagic, .version = version, .n_ops = 2, .n_metas = 0};
+    append_bytes(::fixy::bytes(header));
+    for (uint16_t op = 0; op < 2; ++op) {
+        TraceOpRecord record{};
+        record.schema_hash = SchemaHash{kCaseSchemaHash + op};
+        record.num_scalars = op == 0 ? 0 : uint16_t{kScalarSlots};
+        const ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> op_bytes = encode_trace_op(record);
+        append_bytes(op_bytes.view());
+    }
+    append_le<uint32_t>(image, tail_count);
+    for (const ScalarTail& tail : tails) {
+        const ::fixy::FixedArray<std::byte, TRACE_TAIL_BYTES> tail_bytes = encode_trace_tail(
+            tail, ::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.trace_position())).expect("an op index"));
+        append_bytes(tail_bytes.view());
+    }
+    append_le<uint32_t>(image, 0);
+    return image;
+}
+
+// A tail of two data scalars of the op at op_index.
+static ScalarTail tail_at(uint32_t op_index) {
+    ScalarTail tail{};
+    CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(-3, 5, ScalarType2::FLOAT));
+    CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(1 << 30, 7, ScalarType2::INT));
+    tail.set_trace_position(TracePosition{op_index});
+    return tail;
+}
+
+// The tails of a trace file: the second op loads with its tail, and the column
+// of the tails names it.  A tail of an op with no overflow digest, a tail past
+// the ops, two tails of one op, a count of more tails than ops, and a file of
+// the version 8, which has no tails, are each refused.
+static void test_tails_load_with_their_ops() {
+    const ::fixy::FixedArray<ScalarTail, 1> one{tail_at(1)};
+    const TraceImage image = make_tailed_image(TRACE_FORMAT_VERSION, 1, one.view());
+    const LoadedTrace trace = load_image(image.view(), "crtrace-tails.bin").expect("a trace with a tail loads");
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 2 && trace.tails.size() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, *trace.tails.view().get(0).expect("the trace holds its tail") == tail_at(1));
+    const bool are_tails_named = ::fixy::with_rows(trace.ops.view(), [](auto rows) noexcept {
+        bool is_named = true;
+        uint32_t position = 0;
+        for (const auto row : rows.rows()) {
+            const crucible::OpTail tail = rows.at(::fixy::index<5>(), row);
+            is_named = is_named && (position == 1 ? tail == crucible::OpTail::at(0) : !tail.has_tail());
+            ++position;
+        }
+        return is_named;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, are_tails_named);
+
+    const ::fixy::FixedArray<ScalarTail, 1> on_plain_op{tail_at(0)};
+    const TraceImage plain_image = make_tailed_image(TRACE_FORMAT_VERSION, 1, on_plain_op.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_as(load_image(plain_image.view(), "crtrace-tail-plain.bin"), TraceLoadError::TailCorrupt));
+    const ::fixy::FixedArray<ScalarTail, 1> past{tail_at(2)};
+    const TraceImage past_image = make_tailed_image(TRACE_FORMAT_VERSION, 1, past.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_as(load_image(past_image.view(), "crtrace-tail-past.bin"), TraceLoadError::TailCorrupt));
+    const ::fixy::FixedArray<ScalarTail, 2> twice{tail_at(1), tail_at(1)};
+    const TraceImage twice_image = make_tailed_image(TRACE_FORMAT_VERSION, 2, twice.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_as(load_image(twice_image.view(), "crtrace-tail-twice.bin"), TraceLoadError::TailCorrupt));
+    const TraceImage counted_image = make_tailed_image(TRACE_FORMAT_VERSION, 3, one.view());
+    CRUCIBLE_TEST_ASSERT(kTest, CheckedTraceImage::check(counted_image.view(), kTest.cap().alloc).err()
+                                    == ::fixy::some(TraceLoadError::CountPastLimit));
+    const TraceImage old_image = make_tailed_image(8, 1, one.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_as(load_image(old_image.view(), "crtrace-version-8.bin"), TraceLoadError::WrongVersion));
+    ::fixy::check::pass(kTest, "  test_tails_load_with_their_ops: PASSED\n");
 }
 
 // A sealed table takes no name, so a load that registers the names refuses a
@@ -1430,6 +1525,7 @@ int main() {
     test_refused_decode_leaves_no_row_in_the_trace();
     test_meta_bytes_break_no_claim_of_the_type();
     test_names_on_a_sealed_table_refuse_the_load();
-    ::fixy::check::pass(kTest, "test_trace_loader: 31 groups, all passed\n");
+    test_tails_load_with_their_ops();
+    ::fixy::check::pass(kTest, "test_trace_loader: 32 groups, all passed\n");
     return 0;
 }

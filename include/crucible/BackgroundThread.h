@@ -181,9 +181,21 @@ private:
 // position of the op in the stream of records, which is always a position of
 // the log.  The two are one type with two meanings, so a push takes them as
 // one value with named fields, and each call names each field.
+//
+// tail is the place of the op in the stream of tails of the log
+// (crucible/ScalarTail.h): the index of its tail, or the index of the next
+// tail for an op with no tail.  So the start of the tail of the oldest held op
+// is the release floor of the tails, as record_start is for the records.
+struct HeldTail {
+    TailRecord start{};
+    bool has_tail = false;
+    ::fixy::FixedArray<uint8_t, 7> pad{};
+};
+
 struct HeldRecordPositions {
     MetaIndex meta_start = MetaIndex::none();
     MetaIndex record_start = MetaIndex{0};
+    HeldTail tail{};
 };
 
 // A part of the state of a pipeline that one stage owns, such as the state of
@@ -204,15 +216,15 @@ private:
 };
 
 // The ops that the detect stage holds, from the oldest op that a future
-// iteration can hold to the newest op.  It is a ring of six parallel arrays
+// iteration can hold to the newest op.  It is a ring of seven parallel arrays
 // that grows by doubling.  The detect stage drops each op that
 // IterationDetector::oldest_claimable() passes, so the ring holds at most half
 // of the history of the detector and K ops more, and it never grows past
 // IterationDetector::HISTORY_MAX_CAPACITY ops.  At that capacity it takes
-// 49 MiB.
+// 57 MiB.
 class PendingOps {
 public:
-    // Adds the newest op with the two positions of its records.  The ring
+    // Adds the newest op with the positions of its records and its tail.  The ring
     // grows with the allocation capability of the detect stage.  Complexity:
     // O(1), and O(n) when the ring grows.
     void push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecordPositions positions,
@@ -245,6 +257,7 @@ public:
         return callsite_hashes_.at_masked(head_ + index);
     }
     [[nodiscard]] OpDepth depth(uint64_t index) const noexcept { return depths_.at_masked(head_ + index); }
+    [[nodiscard]] HeldTail tail(uint64_t index) const noexcept { return tails_.at_masked(head_ + index); }
 
 private:
     static constexpr uint64_t MIN_CAPACITY = uint64_t{1} << 12;
@@ -254,6 +267,7 @@ private:
     ::fixy::MaskedArray<TraceRing::Entry> entries_;
     ::fixy::MaskedArray<MetaIndex> meta_starts_;
     ::fixy::MaskedArray<MetaIndex> record_starts_;
+    ::fixy::MaskedArray<HeldTail> tails_;
     ::fixy::MaskedArray<ScopeHash> scope_hashes_;
     ::fixy::MaskedArray<CallsiteHash> callsite_hashes_;
     ::fixy::MaskedArray<OpDepth> depths_;
@@ -296,12 +310,12 @@ class[[= ::foundation::transfer::sendable{}]] BuiltRegion {
 public:
     // The arena of the region and its runs: the ops, the tensor metadata, the
     // scalars, the producers, the slot ids and the slots, in this order.
-    using Parcel =
-        ::foundation::core::ArenaParcel<DagArena, TraceEntry, TensorMeta, int64_t, OpIndex, SlotId, TensorSlot>;
+    using Parcel = ::foundation::core::ArenaParcel<DagArena, TraceEntry, TensorMeta, int64_t, OpIndex, SlotId,
+                                                   TensorSlot, ScalarTailSlot>;
     // The seal of the runs of a parcel, which a frame of the brand Fresh gives.
     template <class Fresh>
-    using Seal =
-        ::foundation::core::ArenaSeal<DagArena, Fresh, TraceEntry, TensorMeta, int64_t, OpIndex, SlotId, TensorSlot>;
+    using Seal = ::foundation::core::ArenaSeal<DagArena, Fresh, TraceEntry, TensorMeta, int64_t, OpIndex, SlotId,
+                                               TensorSlot, ScalarTailSlot>;
 
     BuiltRegion() noexcept = default;
 
@@ -595,10 +609,11 @@ private:
 };
 
 // The columns of a run of ops, one row for each op: the ring entry, the
-// metadata start, the scope hash, the callsite hash and the depth.  The trace
-// build reads their view.
-using TraceOpColumns = ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
-using TraceOpView = ::fixy::ColumnsView<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+// metadata start, the scope hash, the callsite hash, the depth and the tail
+// (OpTail of crucible/ScalarTail.h).  The trace build reads their view, with
+// the view of the tails that the column names.
+using TraceOpColumns = ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>;
+using TraceOpView = ::fixy::ColumnsView<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>;
 
 // The work of one iteration, from the detect stage to the build stage.
 struct BgBuildWork {
@@ -614,12 +629,20 @@ struct BgBuildWork {
     // On a commit-only marker, the oldest record that a later work can hold
     // (DetectState::meta_floor when the detect stage made the marker).
     MetaIndex meta_floor = MetaIndex{0};
+    // On a commit-only marker, the oldest tail that a later work can hold
+    // (DetectState::tail_floor).
+    TailRecord tail_floor{};
     // The ops of the iteration, one row for each op, built from the held op:
-    // the ring entry, the metadata start, the scope hash, the callsite hash
-    // and the depth.  An iteration has at most IterationDetector::MAX_PERIOD
-    // ops, so the five columns take at most 90 bytes for each op, 22.5 MiB
-    // together.  A commit-only marker holds no row.
+    // the ring entry, the metadata start, the scope hash, the callsite hash,
+    // the depth and the tail.  An iteration has at most
+    // IterationDetector::MAX_PERIOD ops, so the six columns take at most 94
+    // bytes for each op, 23.5 MiB together.  A commit-only marker holds no
+    // row.
     TraceOpColumns ops{};
+    // The tail of each op of the iteration that has one, in the order of the
+    // ops.  The detect stage copies each from the log, and the column of the
+    // tails names each.
+    ::fixy::HeapArray<ScalarTail> tails{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -646,8 +669,9 @@ struct BgBuildWork {
 // channel is FIFO.
 struct BgGraphCommit {
     uint32_t commit_count = 0;
-    // The release floor of the metadata log.
+    // The release floor of the metadata log, and of its tails.
     MetaIndex meta_floor = MetaIndex{0};
+    TailRecord tail_floor{};
 };
 
 // A message to the publish stage: the parts of a region, or a commit marker.
@@ -1231,6 +1255,29 @@ private:
             return pending_ops.size() == 0 ? meta_cursor : pending_ops.record_start(0);
         }
 
+        // The position in the trace ring of the next op that the detect stage
+        // reads, and the index of the next tail of the log that no op took.
+        // The first start sets the two from the ring and the log, as it sets
+        // meta_cursor.
+        TracePosition trace_cursor{};
+        TailRecord tail_cursor{};
+
+        // The tail of the op at trace_cursor, and the move of the two cursors
+        // past it.  The record path publishes the tail of an op before its
+        // entry (try_record_tailed of crucible/ValidatedOp.h), so the tail of
+        // each op that the stage reads is in the log.  The next tail belongs
+        // to this op when its position is the position of the op, and to a
+        // later op when its position is past it.  A tail of an earlier
+        // position names an op that the stage read with no tail, so the
+        // pairing of each later op slips: the process ends in each build.
+        // Complexity: O(1), one load of the head of the tails.
+        [[nodiscard]] HeldTail take_tail(DetectStage const& stage, MetaLogConsumerView log) noexcept;
+
+        // The oldest tail that a later work can hold, as meta_floor.
+        [[nodiscard]] TailRecord tail_floor(DetectStage const& /*stage*/) const noexcept {
+            return pending_ops.size() == 0 ? tail_cursor : pending_ops.tail(0).start;
+        }
+
         // Makes a commit marker: a work item that carries only the count of
         // entries that one batch consumed and the release floor after them.
         // The Box takes the allocation capability of the detect stage.
@@ -1243,10 +1290,11 @@ private:
         // the last applied reset, and keeps the last K ops, which begin the
         // next iteration.  The work item and its buffers take the allocation
         // capability of the detect stage.  It gives no work item when the
-        // iteration is empty.
+        // iteration is empty.  The work copies the tail of each op that has
+        // one from the log, which holds each tail of a held op.
         [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
         prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
-                                     StreamPoint reset_point);
+                                     MetaLogConsumerView log, StreamPoint reset_point);
 
         // The detect stage calls this after each op.  It drops the held ops
         // before IterationDetector::oldest_claimable(), because no future
@@ -1795,6 +1843,11 @@ public:
     // changes nothing, and a floor past the head ends the process.  The proof
     // shows that the caller is the publish stage, the one writer of the tail.
     void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY;
+
+    // The one release of the tails of the log (crucible/ScalarTail.h), with
+    // the rule of release_meta_log.  The publish stage calls it at each commit
+    // marker after the release of the records.
+    void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
     // Makes the RegionNode and the memory plan of the region, publishes the
     // region and gives its memory to the region store.  The background
@@ -2363,7 +2416,8 @@ public:
     // of the trace build.  A test or a bench takes the state in
     // with_trace_build_state, and the build stage gives its own state on each
     // work item.  The owner of the columns of ops holds one row for each op,
-    // so the five columns have one count.  The metadata start of an op is
+    // so the six columns have one count.  The column of the tails names the
+    // tail of an op in tails (BgBuildWork::tails).  The metadata start of an op is
     // MetaIndex::none() for an op with no tensor arguments.  The build reads
     // the log through the view of its consumer side, and never writes its
     // tail.  It mints the run of the records of the ops from that view
@@ -2375,9 +2429,9 @@ public:
     // stream at the cut of the ops (BgBuildWork::numerics).
     [[nodiscard]] static TraceBuild build_trace_from(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                      ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                                     TraceOpView ops, FoldableNumericsHash numerics) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY {
-        return build_trace_(state, meta_log, a, scratch, ops, numerics);
+                                                     TraceOpView ops, ::fixy::View<const ScalarTail> tails,
+                                                     FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return build_trace_(state, meta_log, a, scratch, ops, tails, numerics);
     }
 
 private:
@@ -2385,8 +2439,8 @@ private:
     // thread, in src/BackgroundThreadTraceBuild.cpp.
     [[nodiscard]] static TraceBuild build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                  ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                                 TraceOpView ops, FoldableNumericsHash numerics) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY;
+                                                 TraceOpView ops, ::fixy::View<const ScalarTail> tails,
+                                                 FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The body of build_trace_.  Each column is a fixy::BrandedView of
     // one branded scope over the rows of the ops (fixy::with_rows), so one
@@ -2395,11 +2449,13 @@ private:
     // body of that scope.  The body is noexcept too, so a Release inline of
     // it in the body of the scope needs no terminate pad for its contract
     // checks and its arrays.
-    template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
+    template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
+              class TailColumn>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static TraceBuild
     build_trace_columns_(TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
                          TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data,
                          ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
+                         TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
                          FoldableNumericsHash numerics) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // The totals of the scan of one build, which give the count of each run
@@ -2413,6 +2469,8 @@ private:
         uint32_t total_inputs = 0;
         uint32_t total_outputs = 0;
         uint32_t slot_cap = 0;
+        // The data scalars of the tails of the ops.
+        uint32_t total_tail_scalars = 0;
         FoldableNumericsHash numerics = kDefaultNumerics;
     };
 
@@ -2431,15 +2489,16 @@ private:
     // region.  It makes each run of the region in the frame, cuts the runs by
     // the plan that the scan made, fills the runs from the columns of the
     // ops, writes the edges of the build into local_edges, and gives the seal
-    // of the six runs.
+    // of the seven runs.
     template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn,
-              class DepthColumn, class Plan>
+              class DepthColumn, class TailColumn, class Plan>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static BuiltRegion::Seal<Fresh>
     fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log,
                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
                       MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-                      DepthColumn depth_data, RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges,
-                      RegionFill& fill) noexcept CRUCIBLE_NO_THREAD_SAFETY;
+                      DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
+                      RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY;
 
 public:
     // Why a memory plan refuses the slots of a region.  The region then has

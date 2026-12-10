@@ -30,9 +30,9 @@ For each of the two and each session, the loop records until it replays, and:
                mul at depth 0
     overflow   aten::_fused_adam_ has more than five scalars, so its entry
                overflows, and four stay inline.  A changed lr (an inline data slot)
-               replays with no divergence.  A changed eps (the fifth scalar, in
-               the digest) diverges, because the entry has no slot that the
-               replay can bind for it
+               replays with no divergence.  A changed eps (the fifth scalar) goes
+               into the tail of the op, so it replays with no divergence too, and
+               the replay binds the last eps
 
 Usage:
     python test_wrapped_number_slot.py
@@ -83,6 +83,9 @@ DTYPE_DOUBLE, DTYPE_LONG = 7, 4
 WRAPPED_BYTES = 8
 # The field of the data slots in an op record (OP_RECORD of test_record_coverage).
 DATA_SLOTS_FIELD = 16
+# The position of eps among the scalar arguments of _fused_adam_: lr, beta1,
+# beta2, weight_decay, then eps.
+EPS_POSITION = 4
 
 # One iteration of a loop, by its index.
 Step = Callable[[int], None]
@@ -294,11 +297,17 @@ def make_adam(changed: str, changes_from: list[int]) -> Step:
     return step
 
 
+def eps_bits(changes_from: int, iteration: int) -> int:
+    """Give the bits of the eps of make_adam at the iteration, as a scalar slot holds them."""
+    scale = 1 + max(0, iteration - changes_from)
+    return struct.unpack("<q", struct.pack("<d", 1e-8 * scale))[0]
+
+
 def check_overflow() -> list[str]:
-    """Check the limit of the overflow digest: a changed inline data slot replays, a changed digest value diverges."""
+    """Check the tail of an op that overflows: a changed lr and a changed eps replay, and the replay binds eps."""
     problems: list[str] = []
     for kind in ("native", "mode"):
-        for changed, should_diverge in (("lr", False), ("eps", True)):
+        for changed in ("lr", "eps"):
             where = f"overflow under {kind} with a new {changed}"
             with Session(kind) as session:
                 # The value stays until the loop replays, then changes at each
@@ -316,12 +325,22 @@ def check_overflow() -> list[str]:
                     continue
                 before = session.diverged_count()
                 changes_from[0] = start
-                for later in range(start + 1, start + 1 + REPLAY_ITERATIONS):
+                last = start + REPLAY_ITERATIONS
+                for later in range(start + 1, last + 1):
                     step(later)
                 session.flush()
-                if (session.diverged_count() != before) != should_diverge:
-                    problems.append(f"{where}: {session.diverged_count() - before} divergences after the change, "
-                                    f"and the rule gives {'some' if should_diverge else 'none'}")
+                if session.diverged_count() != before:
+                    problems.append(f"{where}: {session.diverged_count() - before} divergences after the change")
+                if changed != "eps":
+                    continue
+                # eps is the fifth scalar, at the position 4, in the tail of
+                # the op.  The replay binds the eps of the last iteration.
+                # Another op of the region can hold a data scalar at the
+                # position 4 too, so the check looks for the bits among them.
+                bound = [item.bits for item in session.bound_scalars() if item.slot == EPS_POSITION]
+                if eps_bits(start, last) not in bound:
+                    problems.append(f"{where}: the replay bound {bound} at the position of eps, and the last eps "
+                                    f"has the bits {eps_bits(start, last)}")
     return problems
 
 

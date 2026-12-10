@@ -413,10 +413,13 @@ template <class Body>
 // frame body of each instance has one caller, and the compiler inlines the
 // ladder, the frame door and the body into each entry.  The record of one op
 // then makes no call that the inline code of one entry did not make.
-template <class Fill>
+//
+// give_tail gives the tail of the op to the record stack just before the
+// dispatch (give_scalar_tail of entry_slots.h), so a refused op gives no tail.
+template <class Fill, class GiveTail>
 [[nodiscard]] CRUCIBLE_INLINE static CrucibleDispatchResult
-dispatch_records(crucible::Vigil& vigil, Fill const& fill, crucible::vessel::TypedMeta metas_typed,
-                 ::foundation::core::WindowCount count) noexcept {
+dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_tail,
+                 crucible::vessel::TypedMeta metas_typed, ::foundation::core::WindowCount count) noexcept {
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
     const crucible::OpDepth depth = record_stack.depth();
@@ -439,6 +442,7 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, crucible::vessel::Typ
                         return crucible::vessel::validate_ffi_op(crucible::mint_ffi_entry(sealed), std::move(records))
                             .match(
                                 [&] [[gnu::always_inline]] (crucible::ValidatedOp op) noexcept {
+                                    give_tail(record_stack);
                                     return encode_dispatch_result(vigil.dispatch_op_pure(
                                         fg, op, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth));
                                 },
@@ -453,7 +457,8 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, crucible::vessel::Typ
 // The scalars of a caller of crucible_dispatch_op_ex, folded as the native
 // recording paths fold them (ScalarArgs<true> of entry_slots.h).  So the
 // three paths write one entry for one op: the first five scalars stay inline,
-// and the scalars past them fold into the overflow digest.  The door of the
+// the scalars past them fold into the overflow digest, and the data scalars
+// past them go into the tail of the op.  The door of the
 // arrays checked each pointer, so each array holds count elements.  A tag
 // that names no ScalarType2, or a role that names no ScalarRole, gives no
 // value.  O(count).
@@ -528,7 +533,7 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
                 entry.num_inputs = num_inputs;
                 entry.num_outputs = num_outputs;
             },
-            checked_metas, ::foundation::core::WindowCount{n_metas});
+            [](crucible::OpRecordStack&) noexcept {}, checked_metas, ::foundation::core::WindowCount{n_metas});
     });
 }
 
@@ -592,6 +597,10 @@ CrucibleDispatchResult crucible_dispatch_op_ex(CrucibleHandle handle, uint64_t s
                 // slot 4 is in op_flags.
                 entry.op_flags = flags;
                 crucible::vessel::write_scalar_slots(entry, scalars, overflow);
+            },
+            [&scalars, &overflow](crucible::OpRecordStack& stack) noexcept {
+                if (crucible::vessel::overflows_slots(scalars, overflow)) [[unlikely]]
+                    crucible::vessel::give_scalar_tail(stack, scalars, overflow);
             },
             metas_typed, ::foundation::core::WindowCount{uint32_t{kept_inputs} + uint32_t{kept_outputs}});
     });
@@ -846,8 +855,14 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
         num_names++;
         name_bytes += kNameHead + crucible::SchemaTable::name_of(entry).value().size();
     }
+    // The tails of the ops, one record for each op with a tail.
+    uint32_t num_tails = 0;
+    for (const crucible::TraceEntry& te : region.ops.view()) {
+        if (te.num_tail_scalars() != 0) ++num_tails;
+    }
     const size_t file_bytes = crucible::TRACE_HEADER_BYTES + size_t{num_ops} * sizeof(crucible::TraceOpRecord)
-                            + size_t{total_metas} * crucible::TRACE_META_BYTES + sizeof(uint32_t) + name_bytes;
+                            + size_t{total_metas} * crucible::TRACE_META_BYTES + crucible::TRACE_TAIL_COUNT_BYTES
+                            + size_t{num_tails} * crucible::TRACE_TAIL_BYTES + sizeof(uint32_t) + name_bytes;
 
     // The cursor writes each byte of the image one time, in order, through the
     // write lease of a new buffer.  The mint ends the process when the writer
@@ -897,6 +912,14 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
                 cursor.put(crucible::encode_trace_meta(m));
             for (const auto& m : te.output_metas())
                 cursor.put(crucible::encode_trace_meta(m));
+        }
+
+        // Tail records: TRACE_TAIL_BYTES each, in the order of the ops.
+        cursor.put_field(num_tails);
+        uint32_t op_index = 0;
+        for (const crucible::TraceEntry& te : region.ops.view()) {
+            if (te.num_tail_scalars() != 0) cursor.put(crucible::encode_trace_tail(crucible::tail_of_op(te), op_index));
+            ++op_index;
         }
 
         cursor.put_field(num_names);
@@ -979,9 +1002,8 @@ uint32_t crucible_bound_scalars(CrucibleHandle h, CrucibleBoundScalar* out, uint
                 uint32_t written = 0;
                 for (const crucible::Vigil::BoundScalar& source : bound) {
                     if (written == capacity) break;
-                    first[written] = CrucibleBoundScalar{.op_index = source.op.raw(),
-                                                         .slot = static_cast<uint32_t>(source.slot.value().raw()),
-                                                         .value = source.value};
+                    first[written] = CrucibleBoundScalar{
+                        .op_index = source.op.raw(), .slot = uint32_t{source.position}, .value = source.value};
                     ++written;
                 }
                 return ::fixy::narrow<uint32_t>(bound.size()).expect("a region holds fewer data slots than 2^32");

@@ -63,22 +63,27 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
                                                             ::foundation::effects::Alloc a,
                                                             TraceScratch::Epoch& scratch, TraceOpView ops,
+                                                            ::fixy::View<const ScalarTail> tails,
                                                             FoldableNumericsHash numerics) noexcept {
-    // The five columns take the brand of one scope over the rows of the ops.
+    // The six columns take the brand of one scope over the rows of the ops.
     // The owner of the view gave each column the count of the ops, so a row
     // of the scope reads each column with no check.
-    return ::fixy::with_rows(ops, [&state, meta_log, a, &scratch, numerics](auto rows) noexcept -> TraceBuild {
+    return ::fixy::with_rows(ops, [&state, meta_log, a, &scratch, tails, numerics](auto rows) noexcept -> TraceBuild {
         return build_trace_columns_(state, meta_log, a, scratch, rows.column(::fixy::index<0>()),
                                     rows.column(::fixy::index<1>()), rows.column(::fixy::index<2>()),
-                                    rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()), numerics);
+                                    rows.column(::fixy::index<3>()), rows.column(::fixy::index<4>()),
+                                    rows.column(::fixy::index<5>()), tails, numerics);
     });
 }
 
-template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn>
-BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
-    TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-    TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-    DepthColumn depth_data, FoldableNumericsHash numerics) noexcept {
+template <class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
+          class TailColumn>
+BackgroundThread::TraceBuild
+BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerView meta_log,
+                                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
+                                       TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
+                                       CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data,
+                                       ::fixy::View<const ScalarTail> tails, FoldableNumericsHash numerics) noexcept {
     // An op index has 32 bits, so a trace of more than 0xFFFFFFFF ops ends
     // the process here.  The count is a fact of the trace, not of the scope.
     const uint32_t count = ::fixy::narrow<uint32_t>(trace_data.size()).expect("the ops of a trace fit an op index");
@@ -153,6 +158,16 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
         return ::fixy::err(BuildRefusal::EntryPastTheLadder);
     }
 
+    // The data scalars of the tails of the ops.  The detect stage and the
+    // loader of a trace name each tail of tails at most one time, and only a
+    // tail that tails holds, so each index reads a tail.  O(count).
+    uint32_t total_tail_scalars = 0;
+    for (const auto index : trace_data.indices()) {
+        for (const uint32_t tail : tail_data.at(index).index()) {
+            total_tail_scalars += tails.get(tail).expect("the column names a tail of the ops")->size();
+        }
+    }
+
     state.ensure_scratch_buffers(a, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
 
     // The ops keep their tensor metadata in a run of the region, beside
@@ -188,11 +203,13 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // too.  A larger run takes a block of its own.
     constexpr ::fixy::ArenaBlockSize kRegionFixedBytes{::fixy::Quantity<::fixy::unit::Byte, size_t>{
         alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(OpIndex) + alignof(SlotId)
-        + alignof(TensorSlot) + sizeof(RegionNode) + alignof(RegionNode) + sizeof(MemoryPlan) + alignof(MemoryPlan)}};
+        + alignof(TensorSlot) + alignof(ScalarTailSlot) + sizeof(RegionNode) + alignof(RegionNode) + sizeof(MemoryPlan)
+        + alignof(MemoryPlan)}};
     const size_t run_bytes = size_t{count} * sizeof(TraceEntry) + size_t{total_metas} * sizeof(TensorMeta)
                            + size_t{total_scalars} * sizeof(int64_t) + size_t{total_inputs} * sizeof(OpIndex)
                            + (size_t{total_inputs} + total_outputs) * sizeof(SlotId)
-                           + size_t{slot_cap} * sizeof(TensorSlot);
+                           + size_t{slot_cap} * sizeof(TensorSlot)
+                           + size_t{total_tail_scalars} * sizeof(ScalarTailSlot);
     ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena = ::fixy::mint_box<::fixy::BumpArena<DagArena>>(
         a, kRegionFixedBytes.plus(::fixy::Quantity<::fixy::unit::Byte, size_t>{run_bytes}));
 
@@ -212,13 +229,15 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
                               .total_inputs = total_inputs,
                               .total_outputs = total_outputs,
                               .slot_cap = slot_cap,
+                              .total_tail_scalars = total_tail_scalars,
                               .numerics = numerics};
     RegionFill fill{};
     BuiltRegion::Parcel parcel = ::foundation::core::mint_arena_parcel(
-        std::move(region_arena), [&state, &log = *meta_log, a, &scratch, trace_data, meta_data, scope_data,
-                                  callsite_data, depth_data, totals, &plan, local_edges, &fill](auto& frame) noexcept {
+        std::move(region_arena),
+        [&state, &log = *meta_log, a, &scratch, trace_data, meta_data, scope_data, callsite_data, depth_data, tail_data,
+         tails, totals, &plan, local_edges, &fill](auto& frame) noexcept {
             return fill_region_runs_(frame, state, log, a, scratch, trace_data, meta_data, scope_data, callsite_data,
-                                     depth_data, totals, plan, local_edges, fill);
+                                     depth_data, tail_data, tails, totals, plan, local_edges, fill);
         });
 
     // A refused fill sealed the runs that it made, and the parcel ends here
@@ -241,13 +260,12 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
 }
 
 template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
-          class Plan>
-BuiltRegion::Seal<Fresh>
-BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log,
-                                    ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch,
-                                    TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
-                                    CallsiteColumn callsite_data, DepthColumn depth_data, RegionTotals totals,
-                                    Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
+          class TailColumn, class Plan>
+BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
+    DagFrame<Fresh>& frame, TraceBuildState& state, MetaLog const& meta_log, ::foundation::effects::Alloc a,
+    TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
+    CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
+    RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
     const uint32_t count = totals.count;
     const uint32_t total_metas = totals.meta_records.count();
     const uint32_t total_scalars = totals.total_scalars;
@@ -275,6 +293,10 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     auto scalar_frame_run = frame.array(a, total_scalars, int64_t{0});
     auto producer_frame_run = frame.array(a, total_inputs, OpIndex{});
     auto slot_frame_run = frame.array(a, total_inputs + total_outputs, SlotId{});
+    // The tails of the ops, each op with a tail in its window of the run, in
+    // the order of the ops.  The fill cuts the windows with one cursor.
+    auto tail_frame_run = frame.array(a, totals.total_tail_scalars, ScalarTailSlot{});
+    uint32_t tail_cursor = 0;
 
     // Each op takes its windows of each run in the order of the ops: its
     // scalars, its metadata and its slots of the inputs and then of the
@@ -287,10 +309,10 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     // hold the total of its shape.  The fill then seals the runs at once and
     // refuses the region.
     const auto refuse_counts = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run,
-                                &producer_frame_run, &slot_frame_run]() noexcept {
+                                &producer_frame_run, &slot_frame_run, &tail_frame_run]() noexcept {
         fill.refusal = ::fixy::Option<BuildRefusal>::some(BuildRefusal::RunCountMismatch);
         return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, producer_frame_run, slot_frame_run,
-                          frame.array(a, size_t{0}, TensorSlot{}));
+                          frame.array(a, size_t{0}, TensorSlot{}), tail_frame_run);
     };
     CRUCIBLE_LET_ELSE(partition,
                       ::foundation::core::mint_frame_partition<RegionRunShapes>(plan, scalar_frame_run, meta_frame_run,
@@ -387,6 +409,22 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
         TraceEntry::set_scalar_args(frame, op, scalars);
         // The tags and the data slots of the copied slots.
         te.scalar_kinds = re.scalar_kinds();
+        // The tail of the op, in its window of the run of the tails.  The
+        // scan counted each slot of each tail, so each window fits.
+        for (const uint32_t tail_index : tail_data.at(index).index()) {
+            const ScalarTail& tail = *tails.get(tail_index).expect("the column names a tail of the ops");
+            auto tail_run =
+                tail_frame_run
+                    .window(::fixy::RunStart{::fixy::ElementCount{tail_cursor}}, ::fixy::ElementCount{tail.size()})
+                    .expect("the scan counted each slot of each tail");
+            uint32_t position = 0;
+            for (ScalarTailSlot& slot : tail_run.view()) {
+                slot = tail.slot(TailIndex::check(position).expect("the window holds the slots of the tail"));
+                ++position;
+            }
+            tail_cursor += tail.size();
+            TraceEntry::set_scalar_tail(frame, op, tail_run);
+        }
 
         // An op with no metadata has no tensors, because the scan refused an
         // op with tensors and no metadata index.  Its windows are empty, it
@@ -699,7 +737,7 @@ BackgroundThread::fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& sta
     fill.num_slots = num_slots;
     fill.content_hash = content_fold.finish();
     return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, producer_frame_run, slot_frame_run,
-                      tensor_slots_frame_run);
+                      tensor_slots_frame_run, tail_frame_run);
 }
 
 }  // namespace crucible

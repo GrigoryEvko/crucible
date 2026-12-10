@@ -65,6 +65,8 @@ HEADER = struct.Struct("<4sIII")
 # depth, the tags of the scalar values, the data slots, and three bytes of pad.
 OP_RECORD = struct.Struct("<QQQQ5qHHHBBHHB3x")
 NAME_HEAD = struct.Struct("<QH")
+# The bytes of one tail record (ScalarTail of crucible/ScalarTail.h).
+TAIL_SIZE = 176
 META_SIZE = ctypes.sizeof(CrucibleMeta)
 META_NDIM_OFFSET = CrucibleMeta.ndim.offset
 META_DTYPE_OFFSET = CrucibleMeta.dtype.offset
@@ -137,12 +139,16 @@ def read_trace(path: Path) -> list[TraceOp]:
 def read_schema_names(path: Path) -> dict[int, str]:
     """Return the name table of a .crtrace file, from each schema hash to its name.
 
-    The table follows the metadata records.  A file with no table gives an
-    empty dict.  O(n) in the size of the table.
+    The table follows the metadata records and the tails.  A file with no
+    table gives an empty dict.  O(n) in the size of the table.
     """
     data = path.read_bytes()
     _magic, _version, num_ops, num_metas = HEADER.unpack_from(data, 0)
     offset = HEADER.size + num_ops * OP_RECORD.size + num_metas * META_SIZE
+    if offset + 4 > len(data):
+        return {}
+    (num_tails,) = struct.unpack_from("<I", data, offset)
+    offset += 4 + num_tails * TAIL_SIZE
     if offset + 4 > len(data):
         return {}
     (num_names,) = struct.unpack_from("<I", data, offset)

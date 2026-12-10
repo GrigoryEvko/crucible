@@ -938,6 +938,11 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
                                       ::foundation::core::take_prefix_up_to(std::move(metas), counts.total()))
         .match(
             [&] [[gnu::always_inline]] (crucible::ValidatedOp certified) {
+                // The tail of the op goes to the Vigil just before its
+                // dispatch, as in append_built_entry_ of record_kernel.h.
+                if (crucible::vessel::overflows_slots(extracted.scalars, extracted.overflow)) [[unlikely]]
+                    crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), extracted.scalars,
+                                                       extracted.overflow);
                 const crucible::DispatchResult result =
                     vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
                 // The read of the eager word at a region entry, as in

@@ -20,6 +20,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <crucible/ScalarTail.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
 #include <crucible/warden/Registry.h>
@@ -217,14 +218,26 @@ struct CRUCIBLE_OWNER MetaLog {
     static constexpr uint32_t CAPACITY = kMetaLogCapacity;
     static constexpr uint32_t MASK = CAPACITY - 1;
 
-    // The writers of the two counters (the writer of a counter of
-    // fixy/Mutation.h): the producer end writes head, and the consumer end
-    // writes tail.  The log is the owner of each proof, so only the side
-    // doors of the log publish a counter.
+    // The count of the records of the tail ring (crucible/ScalarTail.h): the
+    // data scalars of an op past its inline slots.  Only an op of more than
+    // five scalars with a data scalar past them takes a record, such as a
+    // fused optimizer step, so the ring is small.
+    static constexpr uint32_t TAIL_CAPACITY = 1u << 14;
+    static constexpr uint32_t TAIL_MASK = TAIL_CAPACITY - 1;
+
+    // The writers of the four counters (the writer of a counter of
+    // fixy/Mutation.h): the producer end writes head and the head of the
+    // tails, and the consumer end writes tail and the release of the tails.
+    // The log is the owner of each proof, so only the side doors of the log
+    // publish a counter.
     struct HeadWriter final {};
     struct TailWriter final {};
+    struct TailHeadWriter final {};
+    struct TailReleaseWriter final {};
     using head_writer = ::fixy::SoleWriterProof<MetaLog, HeadWriter>;
     using tail_writer = ::fixy::SoleWriterProof<MetaLog, TailWriter>;
+    using tail_head_writer = ::fixy::SoleWriterProof<MetaLog, TailHeadWriter>;
+    using tail_release_writer = ::fixy::SoleWriterProof<MetaLog, TailReleaseWriter>;
 
     // The state of the producer lives in its end (fixy/concurrent/SpscEnds.h),
     // on a cache line of its own.  So the line of the producer is never the
@@ -239,9 +252,14 @@ struct CRUCIBLE_OWNER MetaLog {
     // stale view can only under-report free space, so acting on it is safe.
     // Monotonic holds the direction, because a view that moved backwards is a
     // lost acquire.
+    //
+    // own_tail_head and cached_tails_released are the same pair for the tail
+    // ring.  The head of the tails steps by one tail.
     struct alignas(64) producer_state {
         ::fixy::WideMonotonic<CAPACITY> own_head = ::fixy::mint_wide_monotonic<CAPACITY>();
         ::fixy::Monotonic<uint64_t> cached_tail = ::fixy::mint_monotonic<uint64_t>(0);
+        ::fixy::WideMonotonic<1> own_tail_head = ::fixy::mint_wide_monotonic<1>();
+        ::fixy::Monotonic<uint64_t> cached_tails_released = ::fixy::mint_monotonic<uint64_t>(0);
     };
     // own_tail is the copy of the tail of the consumer: the value of tail_
     // after each release.  It is a wide counter that starts at the start of
@@ -249,8 +267,10 @@ struct CRUCIBLE_OWNER MetaLog {
     // release moves it forward with no compare.  Only the two writes of
     // TailCell write tail_, each takes the consumer end, and each writes the
     // copy too.  So the copy holds the value of tail_.
+    // own_tails_released is the same copy for the release of the tail ring.
     struct alignas(64) consumer_state {
         ::fixy::WideMonotonic<CAPACITY> own_tail = ::fixy::mint_wide_monotonic<CAPACITY>();
+        ::fixy::WideMonotonic<TAIL_CAPACITY> own_tails_released = ::fixy::mint_wide_monotonic<TAIL_CAPACITY>();
     };
 
     // The two ends of a log.  The side doors below are the only doors that
@@ -345,6 +365,19 @@ private:
 
     alignas(64) TailCell tail_{::fixy::WideStart::zero()};
 
+    // The tail ring (crucible/ScalarTail.h): its head, which the producer
+    // publishes past each tail, its release, which the consumer publishes,
+    // and its records.  Each counter counts the tails from the first tail of
+    // the log, as head_ and tail_ count the records.  The head is released
+    // before the head of the trace ring in the program order of the record
+    // path, so a background stage that acquires the head of the trace ring
+    // sees each tail of the ops before it.
+    alignas(64)::fixy::AtomicMonotonic<uint64_t, tail_head_writer> tail_head_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, tail_head_writer>(0);
+    alignas(64)::fixy::AtomicMonotonic<uint64_t, tail_release_writer> tails_released_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, tail_release_writer>(0);
+    ::fixy::FixedHeapArray<ScalarTail, TAIL_CAPACITY> tails_;
+
 public:
     // The caller gives the allocation capability of its context for the
     // buffer of the records.  The log is empty, and its first record takes
@@ -360,7 +393,8 @@ public:
           start_{start},
           records_{::fixy::mint_fixed_heap_array<TensorMeta, CAPACITY, crucible::warden::kHugePageBytes>(allocation,
                                                                                                          TensorMeta{})},
-          tail_{start} {
+          tail_{start},
+          tails_{::fixy::mint_fixed_heap_array<ScalarTail, TAIL_CAPACITY>(allocation, ScalarTail{})} {
         // The allocation faults the whole buffer in here rather than one page
         // at a time under the recording thread.
         //
@@ -467,6 +501,90 @@ public:
         return try_append(producer, metas);
     }
 
+    // A free record of the tail ring, which try_reserve_tail found.  The token
+    // holds the head of the tails at the reservation.  Only commit_tail moves
+    // the head, so a token that the producer drops leaves the ring as it was.
+    class [[nodiscard]] TailReservation {
+    public:
+        TailReservation(TailReservation const&) = delete("one reservation fills one record of the tail ring");
+        TailReservation&
+        operator=(TailReservation const&) = delete("one reservation fills one record of the tail ring");
+        TailReservation(TailReservation&&) noexcept = default;
+        TailReservation& operator=(TailReservation&&) noexcept = default;
+        ~TailReservation() = default;
+
+    private:
+        explicit constexpr TailReservation(uint64_t head) noexcept : head_{head} {}
+        friend struct MetaLog;
+
+        uint64_t head_ = 0;
+    };
+
+    // Reserves the record at the head of the tail ring, or gives no token
+    // when the ring is full.  The ring does not change: the head moves in
+    // commit_tail.  A stale view of the release can only under-report free
+    // room, so only a full view reads the counter of the consumer.  O(1).
+    [[nodiscard]] static ::fixy::Option<TailReservation> try_reserve_tail(Producer& producer) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog& log = *producer.owner_;
+        producer_state& state = producer.state_;
+        const uint64_t head = state.own_tail_head.get();
+        if (head - state.cached_tails_released.get() >= TAIL_CAPACITY) [[unlikely]] {
+            state.cached_tails_released.advance(log.tails_released_.get());
+            if (head - state.cached_tails_released.get() >= TAIL_CAPACITY) [[unlikely]]
+                return ::fixy::none;
+        }
+        return ::fixy::Option<TailReservation>::some(TailReservation{head});
+    }
+
+    // Writes the tail into the reserved record, and publishes the head of the
+    // tails past it.  The release of the publish carries the record to the
+    // consumer.  O(1).
+    static void commit_tail(Producer& producer, TailReservation reserved, ScalarTail const& tail) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog& log = *producer.owner_;
+        log.tails_.set(tail_slot_(reserved.head_), tail);
+        log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), producer.state_.own_tail_head,
+                                                        ::fixy::WideStep<1>::one());
+    }
+
+    // The position past the last tail that the producer published, with the
+    // acquire that makes each tail before it visible, and the position past
+    // the last tail that the consumer released.
+    [[nodiscard]] TailRecord tails_produced() const noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return TailRecord{tail_head_.get()};
+    }
+    [[nodiscard]] TailRecord tails_released() const noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        return TailRecord{tails_released_.get()};
+    }
+
+    // Copies the published tail at index, which the consumer has not
+    // released.  A reader that keeps the tail after the release keeps this
+    // copy, and no reference into the ring.  The index comes from a stage
+    // that read the head of the tails, so the door checks it against the two
+    // counters in each build: a tail past the head is not written yet, and a
+    // released one can hold the tail of a later op.  O(1).
+    [[nodiscard]] ScalarTail copy_tail(TailRecord index) const noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        const uint64_t raw = ::fixy::bit_cast<uint64_t>(index);
+        CRUCIBLE_FATAL_INVARIANT(raw < tail_head_.get() && raw >= tails_released_.get());
+        return tails_.at(tail_slot_(raw));
+    }
+
+    // Releases each tail before floor, so the producer can write new tails
+    // over their records.  A floor at or before the release releases
+    // nothing, and a floor past the head ends the process, as release_to
+    // does for the records.  Complexity: O(1).
+    static void release_tails_to(Consumer& consumer, TailRecord floor) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        MetaLog& log = *consumer.owner_;
+        const uint64_t released = consumer.state_.own_tails_released.get();
+        const uint64_t target = ::fixy::bit_cast<uint64_t>(floor);
+        if (target <= released) return;
+        CRUCIBLE_FATAL_INVARIANT(target <= log.tail_head_.get());
+        log.tails_released_.advance_sole_writer_by_wide_step(
+            prove_tail_release_writer_(), consumer.state_.own_tails_released,
+            ::fixy::WideStep<TAIL_CAPACITY>::check_within_bound(target - released));
+    }
+
     // The tail as the consumer end last stored it: the copy of its end, with
     // no load.
     [[nodiscard]] static MetaIndex released(Consumer const& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
@@ -515,6 +633,11 @@ public:
         log.tail_.rewind(consumer);
         state.cached_tail.reset_under_quiescence();
         state.own_head.reset_under_quiescence(::fixy::WideStart::zero());
+        log.tail_head_.reset_under_quiescence(prove_tail_head_writer_());
+        log.tails_released_.reset_under_quiescence(prove_tail_release_writer_());
+        state.own_tail_head.reset_under_quiescence(::fixy::WideStart::zero());
+        state.cached_tails_released.reset_under_quiescence();
+        consumer.state_.own_tails_released.reset_under_quiescence(::fixy::WideStart::zero());
         // The resets above state each counter, so the check is an oracle of
         // the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
@@ -621,6 +744,17 @@ private:
     [[nodiscard]] static constexpr head_writer prove_head_writer_() noexcept { return {}; }
 
     [[nodiscard]] static constexpr tail_writer prove_tail_writer_() noexcept { return {}; }
+
+    [[nodiscard]] static constexpr tail_head_writer prove_tail_head_writer_() noexcept { return {}; }
+
+    [[nodiscard]] static constexpr tail_release_writer prove_tail_release_writer_() noexcept { return {}; }
+
+    // The record of the tail ring of a tail index: the index masked by
+    // TAIL_MASK.  The mask keeps the record below TAIL_CAPACITY, so the check
+    // folds away.
+    [[nodiscard]] static ::fixy::Index<TAIL_CAPACITY> tail_slot_(uint64_t index) noexcept {
+        return ::fixy::Index<TAIL_CAPACITY>::check(index & TAIL_MASK).expect("a masked tail is below the capacity");
+    }
 
     // The run from start up to end, for mint_published_run, which checked it
     // against the two counters.

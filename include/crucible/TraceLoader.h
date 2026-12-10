@@ -23,7 +23,19 @@
 //   struct.  Each record goes through decode_tensor_meta, the checked door of
 //   that struct.
 //
-//   A schema-name table follows the metadata records and ends the file:
+//   The tails of the ops (crucible/ScalarTail.h), after the metadata records:
+//     uint32   tail count, at most the op count
+//     Then, per tail, 176 bytes, the bytes of a ScalarTail:
+//       int64    the value of each data scalar past the inline slots, 16 lanes
+//       uint8    the position of each, 16 lanes
+//       uint8    the tag of each (ScalarType2), 16 lanes
+//       uint8    the count of the data scalars, 1 to 16
+//       7 zero bytes
+//       uint64   the index of the op of the tail in the op records
+//     The ops of the tails come in increasing order, and each lane past the
+//     count holds zero.  Each tail goes through ScalarTail::is_well_formed.
+//
+//   A schema-name table follows the tails and ends the file:
 //     uint32   name count
 //     Then, per name:
 //       uint64   schema hash
@@ -128,13 +140,17 @@ struct TraceOpRecord {
 
 struct LoadedTrace {
     // One row for each op, in the order of the ops: the ring entry, the
-    // metadata start, the scope hash, the callsite hash and the depth.  The
-    // columns have one count, the count of the ops.
-    ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth> ops;
+    // metadata start, the scope hash, the callsite hash, the depth and the
+    // tail.  The columns have one count, the count of the ops.
+    ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail> ops;
 
     // The metadata of each op, one run after the other.  The metadata start
     // of an op is the offset of its run in this array.
     ::fixy::HeapArray<TensorMeta> metas;
+
+    // The tails of the ops, in the order of the ops.  The column of the tails
+    // names each.
+    ::fixy::HeapArray<ScalarTail> tails;
 
     uint32_t num_metas = 0;
 };
@@ -168,6 +184,10 @@ enum class TraceLoadError : uint8_t {
     OpCorrupt,
     // The metadata of an op runs past the metadata count.
     MetaRunPastCount,
+    // A tail record breaks a claim of a tail (ScalarTail::is_well_formed),
+    // names an op past the op count or out of order, or names an op whose
+    // entry holds no overflow digest.
+    TailCorrupt,
     // The file ends inside the name table: before its count, or before a name
     // of its count.
     NameTableTruncated,
@@ -213,10 +233,16 @@ inline constexpr uint64_t TRACE_HEADER_BYTES = 16;
 // slot but not its value.  Version 8 has a guard word whose word of an input
 // takes the element type as one byte (pack_tensor_word), so an input of the
 // element type Undefined keeps its device, rank, layout and two bits.  A word
-// of an earlier version compares with no live op.  The writer writes this
+// of an earlier version compares with no live op.  Version 9 has the tails of
+// the ops after the metadata records, and the digest slot of an op with a
+// tail folds no value of the scalars of the tail.  The writer writes this
 // version.  The loader reads it and the first version (the first format), and
 // it refuses each other version.
-inline constexpr uint32_t TRACE_FORMAT_VERSION = 8;
+inline constexpr uint32_t TRACE_FORMAT_VERSION = 9;
+
+// The bytes of one tail record, and of the count of the tails.
+inline constexpr uint64_t TRACE_TAIL_BYTES = sizeof(ScalarTail);
+inline constexpr uint64_t TRACE_TAIL_COUNT_BYTES = sizeof(uint32_t);
 
 // The length of each metadata record.  A count whose records would not fit
 // in the bytes that remain is refused before any array is sized from it.
@@ -670,6 +696,7 @@ using TraceNameHashes = ::fixy::HeapArray<uint64_t>;
         case TraceLoadError::MetaCorrupt:
         case TraceLoadError::OpCorrupt:
         case TraceLoadError::MetaRunPastCount:
+        case TraceLoadError::TailCorrupt:
         case TraceLoadError::NameCollision:
         case TraceLoadError::NameTableFull:
         case TraceLoadError::NameTableSealed:
@@ -725,11 +752,18 @@ public:
         return format_ == TraceFormat::first ? TRACE_FIRST_META_BYTES : TRACE_META_BYTES;
     }
 
-    // The offset of the name table: the header, then the records of the
-    // counts.  The gates of the counts keep the sum below 2^33, so it does not
-    // wrap.
-    [[nodiscard]] uint64_t table_at() const noexcept {
+    // The offset past the records of the counts: the header, then the op
+    // records and the metadata records.  The tails start there in the format
+    // of today, and the name table starts there in the first format.  The
+    // gates of the counts keep the sum below 2^33, so it does not wrap.
+    [[nodiscard]] uint64_t records_end() const noexcept {
         return TRACE_HEADER_BYTES + uint64_t{num_ops_} * op_record_bytes() + uint64_t{num_metas_} * meta_record_bytes();
+    }
+
+    // The most bytes of the tails: the count, and one tail for each op.  The
+    // first format has no tails.
+    [[nodiscard]] uint64_t tail_bytes_max() const noexcept {
+        return format_ == TraceFormat::first ? 0 : TRACE_TAIL_COUNT_BYTES + uint64_t{num_ops_} * TRACE_TAIL_BYTES;
     }
 
 private:
@@ -805,6 +839,10 @@ public:
     [[nodiscard]] ::fixy::View<std::byte const> op_records() const noexcept { return op_records_; }
     [[nodiscard]] ::fixy::View<std::byte const> meta_records() const noexcept { return meta_records_; }
 
+    // The tail records, TRACE_TAIL_BYTES each.  An image of the first format
+    // has none.
+    [[nodiscard]] ::fixy::View<std::byte const> tail_records() const noexcept { return tail_records_; }
+
     // The names of the table, after its count, and the count.  The names end
     // at the end of the image.
     [[nodiscard]] ::fixy::View<std::byte const> names() const noexcept { return names_; }
@@ -816,6 +854,7 @@ private:
     CheckedTraceHeader header_ = CheckedTraceHeader{};
     ::fixy::View<std::byte const> op_records_{};
     ::fixy::View<std::byte const> meta_records_{};
+    ::fixy::View<std::byte const> tail_records_{};
     ::fixy::View<std::byte const> names_{};
     uint32_t num_names_ = 0;
 };
@@ -823,8 +862,8 @@ private:
 inline auto CheckedTraceImage::check(CheckedTraceHeader const& header, ::fixy::View<std::byte const> image,
                                      ::foundation::effects::Alloc allocation) noexcept {
     using Checked = ::fixy::Result<CheckedTraceImage, TraceLoadError>;
-    const uint64_t table_at = header.table_at();
-    if (table_at > image.size()) {
+    const uint64_t records_end = header.records_end();
+    if (records_end > image.size()) {
         ::fixy::report(::fixy::Sink::Err,
                        "load_trace: the header counts do not fit in the file "
                        "(num_ops={} num_metas={}, {} bytes in the file)\n",
@@ -834,19 +873,37 @@ inline auto CheckedTraceImage::check(CheckedTraceHeader const& header, ::fixy::V
     CheckedTraceImage checked{};
     checked.header_ = header;
     const std::size_t op_bytes = header.num_ops() * header.op_record_bytes();
-    // The header check holds the records of the counts before table_at, and
-    // the test above holds table_at inside the image, so each window fits.
-    // The windows of data from the file stay total: a window that does not fit
-    // gives the error of a count past the file.
+    // The header check holds the records of the counts before records_end,
+    // and the test above holds records_end inside the image, so each window
+    // fits.  The windows of data from the file stay total: a window that does
+    // not fit gives the error of a count past the file.
     CRUCIBLE_LET_ELSE(op_records, image.window(TRACE_HEADER_BYTES, op_bytes),
                       Checked{::fixy::err(TraceLoadError::CountPastFile)});
     CRUCIBLE_LET_ELSE(meta_records,
-                      image.window(TRACE_HEADER_BYTES + op_bytes, table_at - TRACE_HEADER_BYTES - op_bytes),
-                      Checked{::fixy::err(TraceLoadError::CountPastFile)});
-    CRUCIBLE_LET_ELSE(table, image.window(table_at, image.size() - table_at),
+                      image.window(TRACE_HEADER_BYTES + op_bytes, records_end - TRACE_HEADER_BYTES - op_bytes),
                       Checked{::fixy::err(TraceLoadError::CountPastFile)});
     checked.op_records_ = op_records;
     checked.meta_records_ = meta_records;
+    // The tails: a count of at most the op count, and the records of the
+    // count.  A file that ends before them gives CountPastFile.
+    uint64_t table_at = records_end;
+    if (header.format() == TraceFormat::current) {
+        CRUCIBLE_LET_ELSE(count_field, image.template window<TRACE_TAIL_COUNT_BYTES>(records_end),
+                          Checked{::fixy::err(TraceLoadError::CountPastFile)});
+        const uint32_t num_tails = detail::read_record_field_<uint32_t, 0>(count_field);
+        if (num_tails > header.num_ops()) {
+            ::fixy::report(::fixy::Sink::Err, "load_trace: the file counts {} tails for {} ops\n", num_tails,
+                           header.num_ops());
+            return Checked{::fixy::err(TraceLoadError::CountPastLimit)};
+        }
+        CRUCIBLE_LET_ELSE(tail_records,
+                          image.window(records_end + TRACE_TAIL_COUNT_BYTES, uint64_t{num_tails} * TRACE_TAIL_BYTES),
+                          Checked{::fixy::err(TraceLoadError::CountPastFile)});
+        checked.tail_records_ = tail_records;
+        table_at = records_end + TRACE_TAIL_COUNT_BYTES + uint64_t{num_tails} * TRACE_TAIL_BYTES;
+    }
+    CRUCIBLE_LET_ELSE(table, image.window(table_at, image.size() - table_at),
+                      Checked{::fixy::err(TraceLoadError::CountPastFile)});
     CRUCIBLE_LET_ELSE(count_field, table.template window<detail::kTraceNameCountBytes>(0),
                       Checked{::fixy::err(detail::refuse_name_table_(TraceLoadError::NameTableTruncated, table_at))});
     const auto raw_num_names = detail::read_record_field_<uint32_t, 0>(count_field);
@@ -923,15 +980,64 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
         [](std::size_t /*position*/) noexcept { return MetaIndex::none(); },
         [](std::size_t /*position*/) noexcept { return ScopeHash{}; },
         [](std::size_t /*position*/) noexcept { return CallsiteHash{}; },
-        [](std::size_t /*position*/) noexcept { return OpDepth{}; });
+        [](std::size_t /*position*/) noexcept { return OpDepth{}; },
+        [](std::size_t /*position*/) noexcept { return OpTail{}; });
+    // The tails first: each passes the test of a tail, and names an op of the
+    // file after the op of the tail before it.  The op of a tail holds its op
+    // index in the field of the position of the op.
+    const std::size_t num_tails = image.tail_records().size() / TRACE_TAIL_BYTES;
+    bool are_tails_well_formed = true;
+    uint64_t next_op = 0;
+    ::fixy::HeapArray<ScalarTail> tails = ::fixy::mint_heap_array_with<ScalarTail>(
+        allocation, ::fixy::ElementCount{num_tails},
+        [&image, &are_tails_well_formed, &next_op,
+         num_ops = image.header().num_ops()](std::size_t index) noexcept -> ScalarTail {
+            const auto raw = image.tail_records()
+                                 .template window<TRACE_TAIL_BYTES>(index * TRACE_TAIL_BYTES)
+                                 .expect("the check of the image holds each tail of its count");
+            ::fixy::FixedArray<std::byte, TRACE_TAIL_BYTES> bytes{};
+            bytes.copy_from(raw);
+            // The decode refuses a tag that names no ScalarType2.
+            ::fixy::Option<ScalarTail> decoded = ::fixy::decode<ScalarTail>(bytes);
+            const bool is_decoded = decoded.is_some();
+            const ScalarTail tail = std::move(decoded).value_or(ScalarTail{});
+            const uint64_t op = ::fixy::bit_cast<uint64_t>(tail.trace_position());
+            are_tails_well_formed = are_tails_well_formed && is_decoded && tail.is_well_formed() && !tail.empty()
+                                 && op >= next_op && op < num_ops;
+            next_op = op + 1;
+            return tail;
+        });
+    if (!are_tails_well_formed) [[unlikely]] {
+        ::fixy::report(::fixy::Sink::Err,
+                       "load_trace: a tail record breaks a claim of a tail, so the trace is corrupt\n");
+        return ::fixy::err(TraceLoadError::TailCorrupt);
+    }
     uint32_t meta_cursor = 0;
     std::size_t position = 0;
+    uint32_t tail_cursor = 0;
     for (const ::fixy::View<std::byte const, OpBytes> op_record : image.op_records().template chunks<OpBytes>()) {
         CRUCIBLE_TRY(row, decode_trace_op_<OpBytes>(op_record, position, trace.num_metas, meta_cursor));
+        // The op of the next tail, when the tail is of this op.  Only an
+        // entry that holds the overflow digest in its last slot has a tail.
+        OpTail op_tail{};
+        bool has_tail = false;
+        for (const auto next_tail : tails.view().get(tail_cursor))
+            has_tail = ::fixy::bit_cast<uint64_t>(next_tail->trace_position()) == position;
+        if (has_tail) {
+            if (row.at(::fixy::index<0>()).num_scalar_args != kScalarSlots) [[unlikely]] {
+                ::fixy::report(::fixy::Sink::Err,
+                               "load_trace: the op {} has a tail and no overflow digest, so the trace is corrupt\n",
+                               position);
+                return ::fixy::err(TraceLoadError::TailCorrupt);
+            }
+            op_tail = OpTail::at(tail_cursor);
+            ++tail_cursor;
+        }
         columns.set_row(position, row.at(::fixy::index<0>()), row.at(::fixy::index<1>()), row.at(::fixy::index<2>()),
-                        row.at(::fixy::index<3>()), row.at(::fixy::index<4>()));
+                        row.at(::fixy::index<3>()), row.at(::fixy::index<4>()), op_tail);
         ++position;
     }
+    trace.tails = std::move(tails);
     // Each record goes through the checked door of TensorMeta, so no byte of
     // the file reaches a TensorMeta unchecked.
     uint32_t index = 0;
@@ -996,6 +1102,7 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
         case TraceLoadError::MetaCorrupt:
         case TraceLoadError::OpCorrupt:
         case TraceLoadError::MetaRunPastCount:
+        case TraceLoadError::TailCorrupt:
         case TraceLoadError::NameTableTruncated:
         case TraceLoadError::NameLengthPastLimit:
         case TraceLoadError::TrailingBytes:
@@ -1097,6 +1204,25 @@ encode_trace_meta(TensorMeta const& meta) noexcept {
     });
 }
 
+// The bytes of the tail record of the op at op_index: the bytes of the tail,
+// with the op index in the field of the position of the op.
+[[nodiscard]] inline ::fixy::FixedArray<std::byte, TRACE_TAIL_BYTES> encode_trace_tail(ScalarTail tail,
+                                                                                       uint32_t op_index) noexcept {
+    tail.set_trace_position(TracePosition{op_index});
+    return ::fixy::bit_cast<::fixy::FixedArray<std::byte, TRACE_TAIL_BYTES>>(tail);
+}
+
+// The tail of the ops of a region from the tail slots of an op: the scalars
+// in their order.  An op with no tail gives an empty tail.
+[[nodiscard]] inline ScalarTail tail_of_op(TraceEntry const& op) noexcept {
+    ScalarTail tail{};
+    for (const ScalarTailSlot& slot : op.scalar_tail()) {
+        const bool is_appended = tail.try_append(slot.value, slot.position, slot.tag);
+        CRUCIBLE_FATAL_INVARIANT(is_appended);
+    }
+    return tail;
+}
+
 // The use of the names of a trace: a load that leaves the global schema table
 // alone, or a load that registers each name of the trace in it.
 enum class TraceNameUse : uint8_t {
@@ -1169,11 +1295,13 @@ load_trace_(Ctx const& io, ::fixy::AbsolutePath const& path,
     // the buffer of the file.  A file shorter than its records gives
     // CountPastFile in the check of the image, after a read of that short
     // file, so a small file that claims millions of records allocates nothing.
-    const uint64_t table_at = checked_header.table_at();
-    if (file_bytes > table_at && file_bytes - table_at > detail::kTraceNameTableMaxBytes) {
+    const uint64_t records_end = checked_header.records_end();
+    const uint64_t after_records_max = checked_header.tail_bytes_max() + detail::kTraceNameTableMaxBytes;
+    if (file_bytes > records_end && file_bytes - records_end > after_records_max) {
         ::fixy::report(::fixy::Sink::Err,
-                       "load_trace: the file holds {} bytes after its records, and a name table holds at most {}\n",
-                       file_bytes - table_at, detail::kTraceNameTableMaxBytes);
+                       "load_trace: the file holds {} bytes after its records, and the tails and a name table hold "
+                       "at most {}\n",
+                       file_bytes - records_end, after_records_max);
         return ::fixy::err(TraceLoadError::TrailingBytes);
     }
 

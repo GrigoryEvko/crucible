@@ -88,8 +88,13 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // tensor reach the content hash and the guard word.  A region of version 19
 // with such a tensor holds a content hash and guard words that the current
 // code no longer computes.
+// 21 (2026-12-08): each op has its tail on the wire after its scalars: a count
+// byte, then the value, the position and the tag of each data scalar past the
+// inline slots (crucible/ScalarTail.h).  The content hash folds the position
+// and the tag of each.  A region of version 20 has no tail, and its digest
+// slot folds the value of each such scalar, so the version refuses it.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{20});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{21});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {
@@ -418,6 +423,9 @@ inline TensorMeta read_meta(Reader& r) {
 // and a guard hold only values of their field types.  A guard kind outside
 // the enumeration would reach the replay switch on the kind.
 inline constexpr size_t kTensorSlotWireBytes = ::fixy::encoded_size_v<TensorSlot>;
+// The bytes of one scalar of the tail of an op on the wire: the value, the
+// position and the tag.
+inline constexpr size_t kScalarTailSlotWireBytes = sizeof(int64_t) + 2;
 
 // The zero bytes between the node kind and the merkle hash of a header.
 inline constexpr size_t kHeaderPadBytes = 7;
@@ -609,6 +617,14 @@ CRUCIBLE_COLD [[nodiscard]] inline size_t write_region_image(const RegionNode& r
         for (const int64_t value : te.scalar_args()) {
             w.w(value);
         }
+        // The tail: its count in one byte, then the value, the position and
+        // the tag of each scalar, 10 bytes each.
+        w.w(::fixy::narrow<uint8_t>(te.num_tail_scalars()).expect("a tail holds at most kScalarTailCapacity scalars"));
+        for (const ScalarTailSlot& slot : te.scalar_tail()) {
+            w.w(slot.value);
+            w.w(slot.position);
+            w.w(::fixy::bit_cast<uint8_t>(slot.tag));
+        }
         for (const OpIndex producer : te.input_trace_indices()) {
             w.w(producer.raw());
         }
@@ -774,7 +790,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     // An entry is variable-length, but its fixed part of hashes, counts and
     // flags gives a floor per entry, which is enough to reject a declared op
     // count that the remaining bytes cannot possibly hold.
-    constexpr size_t kTraceEntryMinWireBytes = 40;
+    constexpr size_t kTraceEntryMinWireBytes = 41;
     if (!r.has_remaining(num_ops, kTraceEntryMinWireBytes)) {
         return ::fixy::err(r.reason_or(LoadError::truncated));
     }
@@ -864,6 +880,31 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
             value = r.r<int64_t>();
         }
         TraceEntry::set_scalar_args(frame, op, scalar_args_run);
+
+        // The tail.  The writer writes at most kScalarTailCapacity scalars,
+        // a tag that names a ScalarType2, and positions in the order of the
+        // arguments, each past the four inline slots before the digest.  So
+        // the load refuses each other image.
+        const uint8_t num_tail_scalars = r.r<uint8_t>();
+        if (num_tail_scalars > kScalarTailCapacity) [[unlikely]] {
+            return ::fixy::err(r.reason_or(LoadError::count_above_limit));
+        }
+        if (!r.has_remaining(num_tail_scalars, kScalarTailSlotWireBytes)) {
+            return ::fixy::err(r.reason_or(LoadError::truncated));
+        }
+        DagFrameRun<ScalarTailSlot, Fresh> tail_run =
+            frame.template array<ScalarTailSlot>(a, num_tail_scalars, ScalarTailSlot{});
+        uint32_t next_position = kScalarSlots - 1;
+        for (ScalarTailSlot& slot : tail_run.view()) {
+            slot.value = r.r<int64_t>();
+            slot.position = r.r<uint8_t>();
+            slot.tag = r.read_enumerator(ScalarType2::INT);
+            if (slot.position < next_position) [[unlikely]] {
+                return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
+            }
+            next_position = uint32_t{slot.position} + 1;
+        }
+        TraceEntry::set_scalar_tail(frame, op, tail_run);
 
         // The producer of an input is an op of the region that runs before
         // this op, or no op: the build gives each input the op that wrote its
