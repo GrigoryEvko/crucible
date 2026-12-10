@@ -386,6 +386,22 @@ class SessionStep(enum.IntEnum):
     DESTROY = 6
 
 
+class CrucibleExportResult(ctypes.Structure):
+    """The result of an export of the trace, in the layout of CrucibleExportResult of vessel_api.h.
+
+    is_flushed tells if the flush of the export completed.  num_ops and
+    bg_iterations come after the flush.  is_written tells if the export wrote
+    the file.
+    """
+
+    _fields_ = [
+        ("is_written", ctypes.c_uint32),
+        ("is_flushed", ctypes.c_uint32),
+        ("num_ops", ctypes.c_uint32),
+        ("bg_iterations", ctypes.c_uint32),
+    ]
+
+
 class CrucibleSession(ctypes.Structure):
     """One session of a Vigil, in the layout of CrucibleSession of vessel_api.h.
 
@@ -1100,6 +1116,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleOpAddresses": CrucibleOpAddresses,
     "CrucibleSchemaPlan": CrucibleSchemaPlan,
     "CrucibleSession": CrucibleSession,
+    "CrucibleExportResult": CrucibleExportResult,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -1747,20 +1764,25 @@ class _VesselLib:
         """The number of entries waiting in the MetaLog."""
         return self.status(h).metalog_size
 
-    def export_crtrace(self, h: int, path: str) -> bool:
-        """Write the active region to one .crtrace file, and give True when the library wrote it.
+    def export_crtrace(self, h: int, path: str) -> CrucibleExportResult:
+        """Flush, then write the active region to one .crtrace file, in one call, and give the result.
 
-        The library takes only an absolute path, so a relative path of the
-        user becomes absolute here, from the current directory of the call.
-        The join keeps each part of the path as the user wrote it.  Thus the
-        library still sees and refuses a ".." part, and the join follows no
-        symbolic link.
+        The result tells if the flush completed and if the library wrote the
+        file, and it gives the ops of the active region and the iterations of
+        the background after the flush.  The library takes only an absolute
+        path, so a relative path of the user becomes absolute here, from the
+        current directory of the call.  The join keeps each part of the path
+        as the user wrote it.  Thus the library still sees and refuses a ".."
+        part, and the join follows no symbolic link.
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle
         """
-        written = ctypes.c_uint32(0)
+        result = CrucibleExportResult()
         absolute = os.path.join(os.getcwd(), os.fspath(path))
-        check_handle_status(self._lib.crucible_export_crtrace(h, absolute.encode(), ctypes.byref(written)),
+        check_handle_status(self._lib.crucible_export_crtrace(h, absolute.encode(), ctypes.byref(result)),
                             "crucible_export_crtrace")
-        return bool(written.value)
+        return result
 
     def active_num_ops(self, h: int) -> int:
         """The number of operations in the active region."""
@@ -2522,8 +2544,9 @@ class CrucibleNative:
     def export_trace(self, path: str) -> bool:
         """Export the active compiled region as .crtrace binary.
 
-        Flushes the ring buffer first, waits for the bg thread to process
-        all pending entries, then serializes the RegionNode to disk.
+        One C call flushes the ring buffer, waits for the bg thread to
+        process all pending entries, then serializes the RegionNode to disk
+        (crucible_export_crtrace).
 
         Requires at least 2 complete iterations for the IterationDetector
         to have built a region.  Returns True on success.
@@ -2532,27 +2555,21 @@ class CrucibleNative:
             CrucibleStaleHandleError: If the controller has no live Vigil
             RuntimeError: If the background thread stopped before the flush completed
         """
-        vessel = self._live_vessel()
-        vessel.flush(self._handle)
-
-        num_ops = vessel.active_num_ops(self._handle)
-        if num_ops == 0:
-            if self._verbose:
-                bg_iters = vessel.bg_iterations(self._handle)
-                log.info("[crucible] no active region (bg_iterations=%d)", bg_iters)
-                log.info("[crucible] need 2+ complete iterations for detection")
-            return False
-
         # The schema tables are one pair for the process, so the names that
         # the dispatch library registered while it recorded are already in
         # the tables that the export reads.
-        ok = vessel.export_crtrace(self._handle, path)
+        result = self._live_vessel().export_crtrace(self._handle, path)
+        if not result.is_flushed:
+            raise RuntimeError("the background thread of the Vigil stopped before the flush completed")
         if self._verbose:
-            if ok:
-                log.info("[crucible] exported %d ops to %s", num_ops, path)
+            if result.num_ops == 0:
+                log.info("[crucible] no active region (bg_iterations=%d)", result.bg_iterations)
+                log.info("[crucible] need 2+ complete iterations for detection")
+            elif result.is_written:
+                log.info("[crucible] exported %d ops to %s", result.num_ops, path)
             else:
                 log.error("[crucible] export failed: %s", path)
-        return ok
+        return bool(result.is_written)
 
     # ── Queries ──────────────────────────────────────────────────────
     #

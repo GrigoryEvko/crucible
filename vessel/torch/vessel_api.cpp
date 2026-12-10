@@ -822,8 +822,8 @@ const char* crucible_schema_name(uint64_t schema_hash) noexcept {
 trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc alloc) noexcept;
 
 // The export of crucible_export_crtrace on the Vigil that the calling thread
-// holds: 1 when it wrote the file, and 0 when it wrote nothing.  The C entry
-// gives the init context of the wait and of the file.
+// holds, after the flush of the entry: 1 when it wrote the file, and 0 when it
+// wrote nothing.  The C entry gives the init context of the file.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
 [[nodiscard]] static uint32_t export_trace_of(crucible::Vigil& held, const char* path,
                                               const ::fixy::InitLoadCtx& io) noexcept {
@@ -851,11 +851,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
             .and_then([](::fixy::AbsolutePath checked) noexcept { return ::fixy::fs::split_final_path(checked); })
             .ok();
     if (sanitized.is_none()) return 0;
-
-    // A background that stopped before the flush leaves the region unsure,
-    // so the export writes nothing.
     const auto vigil = ::fixy::to(held);
-    if (vigil->flush(io).is_err()) return 0;
 
     // The image of the trace of the active region, built in the body that
     // lends the region, so no link of the region outlives its lease.
@@ -1026,10 +1022,23 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
 // parks, and the open and the write wait on the disk.  The door of the init
 // context gives the Block and the Nondet of the wait, the allocation of the
 // buffer and the right to open and to write the file.
-uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, uint32_t* out) noexcept {
+// The export flushes first.  A background that stopped before the flush
+// leaves the region unsure, so the export then writes nothing.  The counts of
+// the result come after the flush, from the getters of crucible_read_status.
+uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, CrucibleExportResult* out) noexcept {
     return answer(h, out, [path](crucible::Vigil& vigil) noexcept {
         const ::fixy::InitLoadCtx io{::foundation::effects::host::InitOwner::mint_init_context()};
-        return export_trace_of(vigil, path, io);
+        CrucibleExportResult result{.is_written = 0, .is_flushed = 0, .num_ops = 0, .bg_iterations = 0};
+        result.is_flushed = vigil.flush(io).is_ok() ? 1U : 0U;
+        result.bg_iterations = vigil.bg_iterations_completed();
+        result.num_ops = vigil
+                             .with_active_region(vigil.mint_producer_context(),
+                                                 [](crucible::RegionNode const& region) noexcept -> uint32_t {
+                                                     return region.num_ops();
+                                                 })
+                             .value_or(uint32_t{0});
+        if (result.is_flushed == 1U) result.is_written = export_trace_of(vigil, path, io);
+        return result;
     });
 }
 

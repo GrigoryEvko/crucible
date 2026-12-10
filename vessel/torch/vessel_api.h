@@ -588,18 +588,33 @@ CRUCIBLE_VESSEL_API uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpA
 
 // ── Trace export ────────────────────────────────────────────────────
 
-// Export the active compiled region as .crtrace binary.
+// The result of crucible_export_crtrace in one block.  is_flushed: 1 when the
+// flush of the export completed, and 0 when the background thread stopped
+// first.  num_ops and bg_iterations: the ops of the active region, 0 for no
+// active region, and the iterations that the background completed, each read
+// after the flush.  is_written: 1 when the export wrote the file, and 0 when
+// it wrote nothing.
+typedef struct {
+    uint32_t is_written;
+    uint32_t is_flushed;
+    uint32_t num_ops;
+    uint32_t bg_iterations;
+} CrucibleExportResult;
+
+// Export the active compiled region as .crtrace binary, in one call.
 // Flushes the ring first, then serializes the RegionNode's TraceEntry
 // data to disk.  Format: 16B header + 88B/op + 176B/meta + schema table.
 // The file goes to a temporary file in the directory of path, and a rename
 // puts it at path, so a reader of path sees the whole old file or the whole
 // new file.
-// out: 1 on success, 0 on failure (no active region, file I/O error).  The
-// tables hold only names that the loader takes (sanitize_schema_name of
-// crucible/SchemaTable.h).  A test build checks each name again, and a name
-// that the loader refuses then gives 0, and the export writes nothing.
+// out: the result (CrucibleExportResult).  The export writes nothing after a
+// flush that did not complete, for no active region, for a path that is not
+// absolute, and on an error of the file.  The tables hold only names that the
+// loader takes (sanitize_schema_name of crucible/SchemaTable.h).  A test build
+// checks each name again, and a name that the loader refuses then gives
+// is_written 0, and the export writes nothing.
 CRUCIBLE_VESSEL_API uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path,
-                                                     uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
+                                                     CrucibleExportResult* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── The memory plan of the active region ─────────────────────────────
 

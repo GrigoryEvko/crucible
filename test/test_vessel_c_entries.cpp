@@ -183,17 +183,27 @@ constexpr uint32_t kRefused = UINT32_MAX;
     return crucible_register_schema_name(handle, hash, name, &code) == CRUCIBLE_HANDLE_LIVE ? code : kRefused;
 }
 
-// The written flag of crucible_export_crtrace to the file of the exports, or
-// kRefused.
-[[nodiscard]] uint32_t export_written(CrucibleHandle handle, const char* path) noexcept {
-    uint32_t written = 0;
-    return crucible_export_crtrace(handle, path, &written) == CRUCIBLE_HANDLE_LIVE ? written : kRefused;
+// The result of crucible_export_crtrace to path, or a result of kRefused in
+// each word.
+[[nodiscard]] CrucibleExportResult export_result(CrucibleHandle handle, const char* path) noexcept {
+    CrucibleExportResult result{.is_written = 0, .is_flushed = 0, .num_ops = 0, .bg_iterations = 0};
+    if (crucible_export_crtrace(handle, path, &result) == CRUCIBLE_HANDLE_LIVE) return result;
+    return CrucibleExportResult{
+        .is_written = kRefused, .is_flushed = kRefused, .num_ops = kRefused, .bg_iterations = kRefused};
+}
+
+// The status block of a live handle (crucible_read_status), or no value.
+[[nodiscard]] ::fixy::Option<CrucibleStatus> status_of(CrucibleHandle handle) noexcept {
+    CrucibleStatus status{};
+    if (crucible_read_status(handle, &status) != CRUCIBLE_HANDLE_LIVE) return ::fixy::none;
+    return ::fixy::Option<CrucibleStatus>::some(status);
 }
 
 // The compiled flag of the status block (crucible_read_status), or kRefused.
 [[nodiscard]] uint32_t compiled_of(CrucibleHandle handle) noexcept {
-    CrucibleStatus status{};
-    return crucible_read_status(handle, &status) == CRUCIBLE_HANDLE_LIVE ? status.is_compiled : kRefused;
+    for (const CrucibleStatus& status : status_of(handle))
+        return status.is_compiled;
+    return kRefused;
 }
 
 // True when each byte of bytes is zero, so no entry wrote into them.
@@ -474,9 +484,9 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
 
     // A relative path reads the current directory of the process, so the C
     // entry refuses it and writes no file.
-    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportName)) == 0,
+    EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportName)).is_written == 0,
            "the export refuses a relative path");
-    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())) == 1,
+    EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())).is_written == 1,
            "the export writes the longest name");
     EXPECT(export_file_holds(long_name_record()), "the file holds the hash, the length and the longest name");
     EXPECT(crucible::load_trace(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok(),
@@ -505,7 +515,7 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
             [] noexcept { return false; });
         EXPECT(is_stored_empty, "the table keeps the Sanitized name as an empty name");
 
-        EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())) == 0,
+        EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())).is_written == 0,
                "the export of a test build refuses an empty name");
         EXPECT(!export_file_exists(), "a refused export writes no file");
     }
@@ -530,13 +540,31 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
                    .is_ok(),
                "the late table takes each name");
     }
-    EXPECT(export_written(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())) == 1,
+    EXPECT(export_result(handle, ::foundation::core::foreign_c_str(kExportFile.c_text())).is_written == 1,
            "the export writes a table of valid names");
     EXPECT(crucible::load_trace(kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok(),
            "the loader reads a table of more than 1024 names");
     remove_export_file();
     crucible::late_schema_table().clear(
         crucible::TableReopen<crucible::LateSchemaTable>{::foundation::effects::testing::test()});
+}
+
+// The export folds the flush and the counts of the status into its result.
+// A relative path writes no file, and the flush and the counts still come
+// back.  The counts are those of crucible_read_status after the flush: the
+// ops of the active region, 0 with no region, and the iterations of the
+// background.
+void test_export_folds_the_status(CrucibleHandle handle, RegionPhase phase) {
+    const CrucibleExportResult result = export_result(handle, ::foundation::core::foreign_c_str(kExportName));
+    EXPECT(result.is_flushed == 1 && result.is_written == 0, "the export flushes, and writes no relative path");
+    EXPECT((result.num_ops == 0) == (phase == RegionPhase::NoRegion), "the export counts the ops of the region");
+    bool is_read = false;
+    for (const CrucibleStatus& status : status_of(handle)) {
+        is_read = true;
+        EXPECT(result.num_ops == status.active_num_ops && result.bg_iterations == status.bg_iterations,
+               "the counts of the export are the counts of the status after the flush");
+    }
+    EXPECT(is_read, "the status of the live handle reads");
 }
 
 // The plan of a schema holds what the three single entries give: the hash of
@@ -586,6 +614,7 @@ void test_pairs_with_no_region() {
     test_dispatch_pairs(handle);
     test_schema_plans(handle);
     test_out_pairs(handle, RegionPhase::NoRegion);
+    test_export_folds_the_status(handle, RegionPhase::NoRegion);
     EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
 }
 
@@ -655,6 +684,7 @@ void test_pairs_with_a_region() {
     }
     EXPECT(is_compiled, "the loop of the C entries replays a region");
     if (is_compiled) test_out_pairs(handle, RegionPhase::Active);
+    if (is_compiled) test_export_folds_the_status(handle, RegionPhase::Active);
     if (is_compiled) test_export_writes_only_names_that_the_loader_takes(handle);
     EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the holder destroys its Vigil");
 }

@@ -610,7 +610,7 @@ class CrucibleMode(TorchDispatchMode):
             True when the Vigil has an active region and the encoder wrote the
             file, False otherwise
         """
-        return self._vessel.export_crtrace(self._handle, str(path))
+        return bool(self._vessel.export_crtrace(self._handle, str(path)).is_written)
 
     # ── Dispatch interception ───────────────────────────────────────
 

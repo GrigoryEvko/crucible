@@ -2,12 +2,13 @@
 """Raise an error from the flush of crucible_native when the background thread stopped.
 
 crucible_flush writes 1 when the background thread processed each recorded
-op, and 0 when the thread stopped first.  The flush of the vessel wrapper, the
-flush of CrucibleNative and export_trace read that result, and each one raises
-the error of crucible_mode on 0.  No C entry stops the background thread, so
-the test gives the wrapper a stand-in library whose crucible_flush writes the
-result of the case and gives the handle status LIVE.  The stand-in loads no
-library.
+op, and 0 when the thread stopped first.  crucible_export_crtrace flushes
+first, and its result holds the same word as is_flushed.  The flush of the
+vessel wrapper, the flush of CrucibleNative and export_trace read that word,
+and each one raises the error of crucible_mode on 0.  No C entry stops the
+background thread, so the test gives the wrapper a stand-in library whose
+crucible_flush and crucible_export_crtrace write the result of the case and
+give the handle status LIVE.  The stand-in loads no library.
 
 Usage:
     python test_native_flush.py
@@ -47,6 +48,12 @@ class FlushLibrary:
         """Count the call, write the result of the case through OUT, and give the handle status LIVE."""
         self.calls += 1
         out._obj.value = self.result
+        return int(HandleStatus.LIVE)
+
+    def crucible_export_crtrace(self, handle: int, path: bytes, out: Any) -> int:
+        """Count the flush of the export, write the result of the case as is_flushed, and give the status LIVE."""
+        self.calls += 1
+        out._obj.is_flushed = self.result
         return int(HandleStatus.LIVE)
 
 
