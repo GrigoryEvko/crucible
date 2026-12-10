@@ -672,6 +672,7 @@ witness <foundation/effects/Effect.h> private | foundation::effects::Test | foun
 witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx_mint::bg_key | foundation::effects::detail::ctx_mint::bg_key{}
 witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx_mint::init_key | foundation::effects::detail::ctx_mint::init_key{}
 witness <foundation/effects/Effect.h> private | foundation::effects::detail::ctx_mint::test_key | foundation::effects::detail::ctx_mint::test_key{}
+witness <foundation/effects/Effect.h> private | foundation::effects::MainThreadKey | foundation::effects::MainThreadKey{}
 witness <foundation/effects/Ctx.h> private | foundation::effects::detail::ctx_mint::fg_key | foundation::effects::detail::ctx_mint::fg_key{}
 # An open number is a descriptor that is not negative.  Its constructor is
 # private, and admit, which refuses a negative int, is the one door.

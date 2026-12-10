@@ -1282,6 +1282,11 @@
       "constructor": "(?<!~)\\bKernelCall\\("
     },
     {
+      "name": "neg_witness_effects_mainthreadkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bMainThreadKey\\("
+    },
+    {
       "name": "neg_witness_effects_test_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bTest\\("
@@ -2115,6 +2120,10 @@
     },
     {
       "type": "foundation::effects::detail::ctx_mint::test_key",
+      "header": "foundation/effects/Effect.h"
+    },
+    {
+      "type": "foundation::effects::MainThreadKey",
       "header": "foundation/effects/Effect.h"
     },
     {
