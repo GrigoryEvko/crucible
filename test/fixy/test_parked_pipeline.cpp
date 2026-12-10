@@ -9,6 +9,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/ParkedChannel.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
@@ -49,7 +50,7 @@ template <class Tag>
 using StageCtx = cc::stage_context_t<::fixy::BgLoadCtx, Tag>;
 
 // The test drives the pipeline with the context of its own thread.
-using MainLoadCtx = eff::child_context_t<::fixy::BgLoadCtx, eff::testing::MainThread>;
+using MainLoadCtx = eff::child_context_t<::fixy::BgLoadCtx, eff::main_thread>;
 
 constexpr std::uint64_t kParcels = 2000;
 // The bound of one timed wait of the last stage.
@@ -253,9 +254,10 @@ void run_parked_pipeline(MainLoadCtx const& ctx, fixy::Atomic<std::uint64_t>& it
 }  // namespace
 
 int main() {
+    ::fixy::TestRunnerCtx const test{eff::testing::test()};
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     fixy::Atomic<std::uint64_t> items{0};
-    run_parked_pipeline(eff::testing::on_main_thread(ctx), items);
+    run_parked_pipeline(::fixy::check::on_main_thread(test, ctx), items);
     CRUCIBLE_FATAL_INVARIANT(items.load_acquire() == kParcels);
     CRUCIBLE_FATAL_INVARIANT(live_parcels.load_acquire() == 0);
     return 0;

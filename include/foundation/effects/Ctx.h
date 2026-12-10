@@ -159,8 +159,9 @@ concept GateLevelBelow =
 
 // The brand of a thread (the thread source below).  A brand is a type with
 // no value.  Each door that starts a thread gives each body the context of a
-// brand of its own (child_thread), and a test driver thread has the brand
-// testing::MainThread.
+// brand of its own (child_thread), and the thread of the entry of the
+// process, a test driver too, has the brand main_thread of
+// foundation/effects/Effect.h.
 //
 // A context of a bare rostered source names no thread, and its brand reads
 // as unnamed_thread.
@@ -458,8 +459,15 @@ private:
     constexpr OnThread(HeldBuild /*tag*/, Fields const& fields) noexcept
         : HeldAtoms<typename Source::template permitted_as<Row>>(fields) {}
 
+    // The build of an owner door of foundation/effects/Effect.h, from the
+    // rostered source that the door mints for the entry of a thread.
+    constexpr explicit OnThread(Source const& source) noexcept
+        : HeldAtoms<typename Source::template permitted_as<Row>>(source) {}
+
     template <class, class>
     friend class ::foundation::effects::ExecCtx;
+    friend struct ::foundation::effects::host::InitOwner;
+    friend struct ::foundation::effects::host::BackgroundOwner;
 };
 
 // These name the same three types the enclosing namespace declares.
@@ -1476,14 +1484,14 @@ template <class Brand = void>
     }
 }
 
-// The brand of the thread that drives a test.
-struct MainThread final {};
-
-// The context ctx on the thread that drives the test: the same source and row,
-// with the brand MainThread.
-template <CtxGivesThreadContexts Ctx>
-[[nodiscard]] constexpr auto on_main_thread(Ctx const& ctx) noexcept -> child_context_t<Ctx, MainThread> {
-    return detail::mint_thread_context_<MainThread>(ctx);
+// The context ctx with the brand Brand, for a test that drives a door whose
+// parameter names the context of a thread of the product, such as the
+// context of a stage.  The rule owners refuses a use in code that ships.  The
+// brand main_thread needs the proof of the thread, so a test takes it from
+// check::on_main_thread of fixy/check/Check.h.
+template <OtherThanMainThread Brand, CtxGivesThreadContexts Ctx>
+[[nodiscard]] constexpr auto on_thread(Ctx const& ctx) noexcept -> child_context_t<Ctx, Brand> {
+    return detail::mint_thread_context_<Brand>(ctx);
 }
 
 }  // namespace testing

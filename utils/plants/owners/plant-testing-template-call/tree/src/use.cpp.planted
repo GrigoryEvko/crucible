@@ -1,0 +1,11 @@
+// A quarantined unit of production code that gives a context a brand of its
+// choice through the testing door, with an explicit template argument.
+#include <foundation/effects/Ctx.h>
+
+namespace planted {
+
+struct ProductBrand {};
+
+int branded(int context) { return ::foundation::effects::testing::on_thread<ProductBrand>(context); }
+
+}  // namespace planted

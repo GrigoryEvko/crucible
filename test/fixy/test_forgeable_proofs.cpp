@@ -184,6 +184,7 @@ inline constexpr std::meta::info template_witnesses[] = {
     ^^fe::ctx_cap::Held<fe::Bg, ::foundation::GateLevel{1}>,
     ^^fe::ExecCtx<fe::ctx_cap::OnThread<fe::Bg, Region>, fe::Row<fe::Effect::Bg>>,
     ^^fe::ctx_cap::OnThread<fe::Bg, Region>,
+    ^^fe::MainThreadKeyGrant<::fixy::process::detail::MainThreadGrant>,
     ^^fe::ctx_cap::HeldAtoms<fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO, fe::Effect::Block,
                                      fe::Effect::Nondet, fe::Effect::Div>>,
     ^^fe::KernelCall<Region, ::foundation::core::kFpModeIeee>,

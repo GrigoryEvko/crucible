@@ -14,3 +14,6 @@ compile macro_text src/macro_text.cpp mode=error
 exit macro_text pass
 finding macro_text home at-home include/foundation/effects/Effect.h:19:14 | foundation::effects::host::BackgroundOwner
 finding macro_text home at-home include/foundation/effects/Effect.h:7:8 | foundation::effects::host::InitOwner
+compile grant_uses src/grant_uses.cpp mode=error
+exit grant_uses pass
+finding grant_uses home at-home include/fixy/os/Process.h:13:29 | foundation::effects::MainThreadKeyGrant

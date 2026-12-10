@@ -1711,6 +1711,13 @@ inline constexpr StatedZero kZeros[] = {
     {^^fe::is_cap_type, kMetafunction},
     {^^fe::cap_permitted_row, kMetafunction},
     {^^fe::cap_mint_key, kPasskey},
+    {^^fe::main_thread,
+     "the brand of the main thread of the process: a thread source names it, it holds no value, and it is never a "
+     "value"},
+    {^^fe::MainThreadKey, kPasskey},
+    {^^fe::MainThreadKeyGrant,
+     "the grant of the key of the main thread: it has static members only, no object of it exists, and it is never "
+     "a value"},
     {^^fe::unnamed_thread,
      "the brand of a context of a bare source: a thread source names it, it holds no value, and it is never a value"},
     {^^fe::child_thread,

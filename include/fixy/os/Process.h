@@ -180,6 +180,8 @@
 #include <fixy/os/Path.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
@@ -193,6 +195,7 @@
 #include <foundation/effects/Row.h>
 #include <foundation/os/ChildProcess.h>
 #include <foundation/os/Errno.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -286,6 +289,43 @@ template <eff::IsExecCtx Ctx>
 [[nodiscard]] inline ProcessState probe_process(Ctx const& ctx, ProcessId process) noexcept {
     return detail::probe_process_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::pidfd_open>(ctx), process);
 }
+
+namespace detail {
+
+// The calls of the test of the main thread, which runs before any context
+// exists, so its keys come from this grant set.
+using main_thread_syscall_atoms =
+    ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::getpid>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::gettid>>;
+
+// The grant of the key of the main thread (MainThreadKeyGrant of
+// foundation/effects/Effect.h).
+struct MainThreadGrant final {};
+
+// The door of a test to the key of the main thread (the definition below the
+// grant).
+struct TestMainThreadDoor;
+
+}  // namespace detail
+
+// True when the calling thread is the main thread of its process: the id of
+// the thread is the id of the process.  After a fork, the thread that called
+// fork is the main thread of the child.  Two system calls, which cannot fail.
+[[nodiscard]] inline bool is_process_main_thread() noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    return std::to_underlying(detail::current_thread_(
+               ::fixy::mint_grant_key<sc::SyscallId::gettid, detail::main_thread_syscall_atoms>()))
+        == std::to_underlying(detail::current_process_(
+            ::fixy::mint_grant_key<sc::SyscallId::getpid, detail::main_thread_syscall_atoms>()));
+}
+
+// The source of the init context of the main thread of the process, for the
+// entry of the process.  The call ends the process when the calling thread is
+// not the main thread, so no second thread holds a context of the brand
+// main_thread.  The door is the one holder of the key of that brand in code
+// that ships.  The test of the thread costs two system calls, one time at
+// the start.  The definition is below the grant.
+[[nodiscard]] auto claim_main_init_context() noexcept -> eff::ctx_cap::OnThread<eff::Init, eff::main_thread>;
 
 // A context that can start, wait for and end a child process: one that owns
 // the Test capability.  A unit that ships has no such context, because only
@@ -1349,3 +1389,44 @@ stop_program(ProgramChild&& child) noexcept {
 }
 
 }  // namespace fixy::process
+
+// The one specialization of the grant of the key of the main thread
+// (MainThreadKeyGrant of foundation/effects/Effect.h).  The home row of
+// utils/rule-table.txt names this header as its one home.  Its member is
+// private, and its two friends test the calling thread before they take a
+// key: claim_main_init_context above, and the door of a test below, which
+// check::on_main_thread of fixy/check/Check.h calls.  No object of the class
+// exists.
+template <>
+struct foundation::effects::MainThreadKeyGrant<::fixy::process::detail::MainThreadGrant> final
+    : ::foundation::NoObject<MainThreadKeyGrant<::fixy::process::detail::MainThreadGrant>> {
+private:
+    friend auto ::fixy::process::claim_main_init_context() noexcept
+        -> ::foundation::effects::ctx_cap::OnThread<::foundation::effects::Init, ::foundation::effects::main_thread>;
+    friend struct ::fixy::process::detail::TestMainThreadDoor;
+
+    [[nodiscard]] static constexpr MainThreadKey make_() noexcept { return MainThreadKey{}; }
+};
+
+namespace fixy::process {
+
+inline auto claim_main_init_context() noexcept -> eff::ctx_cap::OnThread<eff::Init, eff::main_thread> {
+    CRUCIBLE_FATAL_INVARIANT(is_process_main_thread());
+    return eff::host::InitOwner::mint_init_context<eff::main_thread>(
+        eff::MainThreadKeyGrant<detail::MainThreadGrant>::make_());
+}
+
+}  // namespace fixy::process
+
+// The door of a test to the key of the main thread.  The door takes a context
+// that owns the Test capability, which only the testing door of
+// foundation/effects/Effect.h mints, so a unit that ships takes no key here.
+// The call ends the process when the calling thread is not the main thread.
+struct fixy::process::detail::TestMainThreadDoor final
+    : ::foundation::NoObject<::fixy::process::detail::TestMainThreadDoor> {
+    template <::fixy::process::CtxFitsChildProcess Test>
+    [[nodiscard]] static ::foundation::effects::MainThreadKey key(Test const& /*test*/) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(::fixy::process::is_process_main_thread());
+        return ::foundation::effects::MainThreadKeyGrant<::fixy::process::detail::MainThreadGrant>::make_();
+    }
+};

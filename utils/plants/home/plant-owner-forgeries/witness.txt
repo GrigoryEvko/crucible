@@ -111,3 +111,7 @@ compile specialized src/specialized.cpp mode=error
 exit specialized fail
 finding specialized home owner-outside-home src/specialized.cpp:9:35 | foundation::effects::host::KeyGrant
 error specialized src/specialized.cpp:9 | quarantine: owner-outside-home foundation::effects::host::KeyGrant;
+compile main_thread_grant src/main_thread_grant.cpp mode=error
+exit main_thread_grant fail
+finding main_thread_grant home owner-outside-home src/main_thread_grant.cpp:9:29 | foundation::effects::MainThreadKeyGrant
+error main_thread_grant src/main_thread_grant.cpp:9 | quarantine: owner-outside-home foundation::effects::MainThreadKeyGrant;

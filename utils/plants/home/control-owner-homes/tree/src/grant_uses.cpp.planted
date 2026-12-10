@@ -1,0 +1,3 @@
+#include <fixy/os/Process.h>
+
+int const grant_key = foundation::effects::MainThreadKeyGrant<fixy::detail::MainThreadGrant>::key();

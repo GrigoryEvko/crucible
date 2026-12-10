@@ -1,0 +1,15 @@
+#pragma once
+
+namespace foundation::effects {
+template <class Grant>
+struct MainThreadKeyGrant;
+}  // namespace foundation::effects
+
+namespace fixy::detail {
+struct MainThreadGrant {};
+}  // namespace fixy::detail
+
+template <>
+struct foundation::effects::MainThreadKeyGrant<fixy::detail::MainThreadGrant> {
+    static int key() noexcept;
+};

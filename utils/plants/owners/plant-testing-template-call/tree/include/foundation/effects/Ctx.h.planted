@@ -1,0 +1,12 @@
+// A base header with the door of the testing namespace that gives a context
+// a brand.
+#pragma once
+
+namespace foundation::effects::testing {
+
+template <class Brand>
+inline constexpr int on_thread(int context) noexcept {
+    return context;
+}
+
+}  // namespace foundation::effects::testing

@@ -1,0 +1,11 @@
+namespace foundation::effects {
+template <class Grant>
+struct MainThreadKeyGrant;
+}  // namespace foundation::effects
+
+struct Forger {};
+
+template <>
+struct foundation::effects::MainThreadKeyGrant<Forger> {
+    static int key() noexcept;
+};

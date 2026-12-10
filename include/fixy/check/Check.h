@@ -76,6 +76,8 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/Signal.h>
 #include <foundation/Linear.h>
+#include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Algorithms.h>
@@ -359,6 +361,19 @@ void run_counted_checks(Ctx const& /*test*/, ::foundation::core::TextView name, 
     if (tally.failures_ != 0) [[unlikely]] {
         detail::report_failed_tally_(tally);
     }
+}
+
+// The context ctx on the thread that drives the test, the main thread of its
+// process: the same source and row, with the brand main_thread
+// (foundation/effects/Effect.h).  The call takes the key of the main thread
+// from the door of a test of fixy/os/Process.h, which ends the process when
+// the calling thread is not the main thread.  Only a context that owns the
+// Test capability calls it, so a unit that ships gives no context this brand.
+template <TestContext Test, ::foundation::effects::CtxGivesThreadContexts Ctx>
+[[nodiscard]] auto on_main_thread(Test const& test, Ctx const& ctx) noexcept
+    -> ::foundation::effects::child_context_t<Ctx, ::foundation::effects::main_thread> {
+    static_cast<void>(::fixy::process::detail::TestMainThreadDoor::key(test));
+    return ::foundation::effects::detail::mint_thread_context_<::foundation::effects::main_thread>(ctx);
 }
 
 }  // namespace fixy::check

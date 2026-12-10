@@ -578,8 +578,17 @@ foundation_neg_compile_test(neg_held_context_level_of_no_layer
 
 # A held context of one thread keeps its brand: no route gives the bare source.
 foundation_neg_compile_test(neg_held_thread_ctx_loses_its_brand
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, [^>]*> >::ExecCtx\\(const foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::testing::MainThread>, \\(foundation::GateLevel\\)1>&\\)."
-  "neg_held_thread_ctx_loses_its_brand.cpp:23:[0-9]+: error")
+  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, [^>]*> >::ExecCtx\\(const foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>, \\(foundation::GateLevel\\)1>&\\)."
+  "neg_held_thread_ctx_loses_its_brand.cpp:26:[0-9]+: error")
+
+# The init door mints the brand of the main thread only with the key of the
+# main thread, and only the grant of fixy/os/Process.h builds that key.
+foundation_neg_compile_test(neg_main_thread_init_without_key
+  "no matching function for call to .foundation::effects::host::InitOwner::mint_init_context<foundation::effects::main_thread>\\(\\)."
+  "required for the satisfaction of .OtherThanMainThread<Brand>. \\[with Brand = foundation::effects::main_thread\\]")
+foundation_neg_compile_test(neg_main_thread_key_built_outside_its_grant
+  "constexpr foundation::effects::MainThreadKey::MainThreadKey\\(\\). is private within this context"
+  "neg_main_thread_key_built_outside_its_grant.cpp:12:[0-9]+: error")
 
 # A context lends its source only when its row covers the source, and it
 # narrows its row but never widens it.  The second regex of each names the

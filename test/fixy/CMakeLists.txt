@@ -7475,8 +7475,8 @@ fixy_neg_compile_test(neg_os_thread_named_start_as_array
 # context, and one for a value that is not a context.
 # The context of one thread gives no bare source to a body of a thread door.
 fixy_neg_compile_test(neg_thread_ctx_unwrapped_to_a_thread
-  "invalid .static_cast. from type .const foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::testing::MainThread>. to type .const foundation::effects::Bg&."
-  "neg_thread_ctx_unwrapped_to_a_thread.cpp:19:[0-9]+: error")
+  "invalid .static_cast. from type .const foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, foundation::effects::main_thread>. to type .const foundation::effects::Bg&."
+  "neg_thread_ctx_unwrapped_to_a_thread.cpp:21:[0-9]+: error")
 fixy_neg_compile_test(neg_os_thread_name_bg_ctx
   "no matching function for call to .mint_thread_name<\"crux-bg\">\\(const \\{anonymous\\}::BgDrainCtx&\\)."
   "required for the satisfaction of .CtxIsInitPhase<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg,")
@@ -9232,6 +9232,9 @@ fixy_test(test_unique_view_moves)
 # that starts one thread per child.  test_core_atomic runs the Atomic family
 # of foundation alone and on four threads, which the fork starts.
 fixy_test(test_os_thread_tasks)
+# test_main_thread_brand mints the brand of the main thread on the main thread,
+# and on a thread of run_joined in a child, where the door ends the process.
+fixy_test(test_main_thread_brand)
 # test_thread_door_holders runs bodies of run_joined and run_beside that build
 # their holders in place or own a Box of one, and bodies that borrow a holder
 # of the caller while the caller waits.

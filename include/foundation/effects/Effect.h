@@ -63,6 +63,7 @@
 //     error types apart, and never through a row.  fixy/Collision.h
 //     reads each spelling.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Text.h>
@@ -76,6 +77,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
+#include <type_traits>
 #include <utility>
 
 namespace foundation::effects {
@@ -430,6 +432,49 @@ concept IsContext = is_rostered_context(^^T);
 template <class Ctx, class Key>
 concept CanMintContext = IsContext<Ctx> && std::same_as<Key, typename Ctx::key_type>;
 
+// The source of a context of one thread (foundation/effects/Ctx.h holds the
+// definition).  The owner doors below give one.
+namespace ctx_cap {
+template <class Source, class Brand>
+    requires IsContext<Source>
+class OnThread;
+}  // namespace ctx_cap
+
+// The brand of the main thread of the process: the thread of the entry of
+// the process, whose id is the id of the process.  A test driver is the main
+// thread of its process too.  A door mints a context of this brand only with
+// a MainThreadKey below, and only a door that tested the calling thread holds
+// one, so no second thread holds a context of this brand.
+struct main_thread final {};
+
+// The grant of the key of the main thread.  This layer cannot test the thread,
+// so the template has no definition here.  Its one specialization is in
+// fixy/os/Process.h, and the home row of utils/rule-table.txt names that
+// header as its one home.  The doors of that specialization test that the
+// calling thread is the main thread of its process, and then make the key.
+template <class Grant>
+struct MainThreadKeyGrant;
+
+// The proof that the calling thread is the main thread of its process.  The
+// constructor is private, and its one friend is the grant above.  The key is
+// a value of one call: a door that takes it mints a context of the brand
+// main_thread.
+class MainThreadKey final {
+private:
+    constexpr MainThreadKey() noexcept = default;
+
+    template <class Grant>
+    friend struct MainThreadKeyGrant;
+
+    // A copy of bytes builds no key (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// A brand of a thread that a door mints with no key: each brand but
+// main_thread.
+template <class Brand>
+concept OtherThanMainThread = !std::is_same_v<Brand, main_thread>;
+
 // The one door of every context.  It is declared before them so that
 // the friend declaration in each names this template and not a fresh
 // one in the enclosing namespace.
@@ -608,12 +653,38 @@ namespace host {
 // is a write to standard error, an effect of IO, which the init context
 // holds.  A later call of the door, in any library of the process, writes
 // nothing, and a constant evaluation of the door writes nothing.
+//
+// The door gives the source of the context of the thread of the brand Brand
+// (ctx_cap::OnThread of foundation/effects/Ctx.h): the entry names the brand
+// of its own thread, and the context goes to no other thread.  The brand
+// main_thread takes a MainThreadKey, the proof of the thread, which
+// claim_main_init_context of fixy/os/Process.h gives.  The unit of the call
+// includes foundation/effects/Ctx.h, which defines the source.
 struct InitOwner final {
     [[nodiscard]] static constexpr Init mint_init_context() noexcept {
+        report_fallbacks_();
+        return mint_context<Init>(detail::ctx_mint::init_key{});
+    }
+
+    template <OtherThanMainThread Brand>
+    [[nodiscard]] static constexpr auto mint_init_context() noexcept -> ctx_cap::OnThread<Init, Brand> {
+        report_fallbacks_();
+        return ctx_cap::OnThread<Init, Brand>{mint_context<Init>(detail::ctx_mint::init_key{})};
+    }
+
+    template <class Brand>
+        requires std::is_same_v<Brand, main_thread>
+    [[nodiscard]] static constexpr auto mint_init_context(MainThreadKey /*key*/) noexcept
+        -> ctx_cap::OnThread<Init, Brand> {
+        report_fallbacks_();
+        return ctx_cap::OnThread<Init, Brand>{mint_context<Init>(detail::ctx_mint::init_key{})};
+    }
+
+private:
+    static constexpr void report_fallbacks_() noexcept {
         if !consteval {
             ::foundation::os::report_kernel_fallbacks_once(::foundation::os::running_kernel());
         }
-        return mint_context<Init>(detail::ctx_mint::init_key{});
     }
 };
 
@@ -629,9 +700,18 @@ struct InitOwner final {
 // member, so the name of the owner is in each call, and the rule
 // owners of the quarantine plugin rejects a call outside the thread
 // entry points that utils/ledgers/owners.txt admits.
+//
+// As for the init door, the door gives the source of the context of the
+// thread of the brand Brand, which the entry names.  The main thread of the
+// process holds no background context, so the brand main_thread has no form.
 struct BackgroundOwner final {
     [[nodiscard]] static constexpr Bg mint_background_context() noexcept {
         return mint_context<Bg>(detail::ctx_mint::bg_key{});
+    }
+
+    template <OtherThanMainThread Brand>
+    [[nodiscard]] static constexpr auto mint_background_context() noexcept -> ctx_cap::OnThread<Bg, Brand> {
+        return ctx_cap::OnThread<Bg, Brand>{mint_context<Bg>(detail::ctx_mint::bg_key{})};
     }
 };
 

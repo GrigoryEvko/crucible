@@ -61,7 +61,7 @@ constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 // The thread of each child mints the context of its own thread from the
 // context of the fork, so the context of the fork stays on its thread.  A
 // context of one thread fits the fork too.
-using MainBgCtx = eff::child_context_t<BgCtx, eff::testing::MainThread>;
+using MainBgCtx = eff::child_context_t<BgCtx, eff::main_thread>;
 static_assert(::fixy::concurrent::CtxFitsPermissionFork<BgCtx, fork_tags::Whole, fork_tags::Left, fork_tags::Right>);
 static_assert(
     ::fixy::concurrent::CtxFitsPermissionFork<MainBgCtx, fork_tags::Whole, fork_tags::Left, fork_tags::Right>);
