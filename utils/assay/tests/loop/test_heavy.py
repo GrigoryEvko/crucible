@@ -23,6 +23,7 @@ must start and grow only into the room below the runnable limit of its pool.
 
 import contextlib
 import fcntl
+import math
 import os
 import platform
 import signal
@@ -89,6 +90,15 @@ def reader(values: list[float | None]) -> heavy.Reader:
     return read
 
 
+def jobs_in(free_gb: float, requested: int, gb_per_job: float = heavy.GB_PER_JOB) -> int:
+    """Return the jobs of `gb_per_job` GB that `free_gb` GB less RESERVE_GB holds, from 1 to `requested`.
+
+    The expectation of a case comes from the constants of heavy.py, so a new measure of the memory of a job changes
+    no case.
+    """
+    return max(1, min(requested, math.floor((free_gb - heavy.RESERVE_GB) / gb_per_job)))
+
+
 def memory_cases(expect: testing.Expect) -> None:
     """Hold the read of the available memory and the job count that the memory gives."""
     with tempfile.TemporaryDirectory(prefix="heavy-memory-") as scratch_text:
@@ -107,27 +117,29 @@ def memory_cases(expect: testing.Expect) -> None:
         )
     counts = [
         heavy.jobs_for_memory(224, reader([14.0])),
-        heavy.jobs_for_memory(224, reader([191.0])),
-        heavy.jobs_for_memory(8, reader([24.0])),
+        heavy.jobs_for_memory(224, reader([MUCH_MEMORY_GB])),
+        heavy.jobs_for_memory(8, reader([MUCH_MEMORY_GB])),
         heavy.jobs_for_memory(224, reader([None])),
         heavy.jobs_for_memory(224, reader([1.0])),
     ]
     expect(
         f"the memory less RESERVE_GB gives one job for each GB_PER_JOB, with the count of the caller as the maximum, "
         f"no value gives the count of the caller, and memory below the reserve gives one job: {counts}",
-        counts == [10, 224, 8, 224, 1],
+        counts == [jobs_in(14.0, 224), 224, 8, 224, 1] and 1 < counts[0] < 224,
     )
     plain = heavy.Pool(Path("/nonexistent"), 64)
+    larger_gb = 1.5 * heavy.GB_PER_JOB
     large = [
-        heavy.jobs_for_memory(224, reader([14.0]), 1.7),
-        heavy.budget_jobs(plain, 0.0, 14.0, 1.7, 224),
+        heavy.jobs_for_memory(224, reader([14.0]), larger_gb),
+        heavy.budget_jobs(plain, 0.0, 14.0, larger_gb, 224),
         heavy.budget_jobs(plain, 0.0, 14.0, heavy.GB_PER_JOB, 224),
-        heavy.budget_jobs(plain, 0.0, None, 1.7, 224),
+        heavy.budget_jobs(plain, 0.0, None, larger_gb, 224),
     ]
     expect(
         f"a larger memory of each job gives fewer jobs and less room for a growth, and no free memory and no ceiling "
         f"give no limit: {large}",
-        large == [3, 3, 10, 224],
+        large == [jobs_in(14.0, 224, larger_gb), jobs_in(14.0, 224, larger_gb), jobs_in(14.0, 224), 224]
+        and large[1] < large[2],
     )
 
 
@@ -144,13 +156,18 @@ def large_job_cases(expect: testing.Expect) -> None:
                 if share is not None:
                     shares.append((share.lease.cap, share.jobs))
 
+        larger_gb = 1.5 * heavy.GB_PER_JOB
+        plain_jobs = jobs_in(20.0, 32)
+        large_jobs = jobs_in(20.0, 32, larger_gb)
+        large_line = f"memory: available 20.0 GB, {large_jobs} of 32 jobs, {large_jobs} at most, {larger_gb:.2f} GB"
         _, plain = testing.captured(lambda: run(heavy.GB_PER_JOB))
-        _, large = testing.captured(lambda: run(1.7))
+        _, large = testing.captured(lambda: run(larger_gb))
         expect(
-            f"a lease with jobs of 1.7 GB in 20 GB of memory has the cap and the most jobs of that memory, and its line "
-            f"gives the memory of one job, but a plain lease keeps its line: {shares}, {large.strip()!r}",
-            shares == [(20, 20), (7, 7)]
-            and "memory: available 20.0 GB, 7 of 32 jobs, 7 at most, 1.70 GB for each job" in large
+            f"a lease with jobs of {larger_gb:.2f} GB in 20 GB of memory has the cap and the most jobs of that memory, "
+            f"and its line gives the memory of one job, but a plain lease keeps its line: {shares}, {large.strip()!r}",
+            shares == [(plain_jobs, plain_jobs), (large_jobs, large_jobs)]
+            and large_jobs < plain_jobs
+            and f"{large_line} for each job" in large
             and "for each job" not in plain,
         )
 
@@ -195,9 +212,10 @@ def step_cases(expect: testing.Expect) -> None:
     """Hold the job count of a heavy step: one read of the memory, no wait, and one line of the memory."""
     with tempfile.TemporaryDirectory(prefix="heavy-step-") as root_text:
         root = Path(root_text)
+        few = jobs_in(14.0, 224)
         cases = (
-            (14.0, 10, "memory: available 14.0 GB, 10 of 224 jobs"),
-            (191.0, 224, "memory: available 191.0 GB, 224 of 224 jobs"),
+            (14.0, few, f"memory: available 14.0 GB, {few} of 224 jobs"),
+            (MUCH_MEMORY_GB, 224, f"memory: available {MUCH_MEMORY_GB:.1f} GB, 224 of 224 jobs"),
             (None, 224, "so the step keeps 224 jobs"),
         )
         for value, expected, line in cases:
@@ -806,7 +824,9 @@ def budget_cases(expect: testing.Expect) -> None:
         expect(
             f"a marker with no lock is the marker of a dead lease, so its reservation goes with it, and a live marker "
             f"of older code with no memory field counts each slot at UNKNOWN_GB_PER_JOB: {with_dead} and {with_old}",
-            with_dead == 32 and not dead.exists() and with_old == 15,
+            with_dead == 32
+            and not dead.exists()
+            and with_old == math.floor(40.0 - heavy.RESERVE_GB - 10 * heavy.UNKNOWN_GB_PER_JOB),
         )
         phases = heavy.Pool(work / "phases", 64, ceiling_gb=40.0)
         phases.directory.mkdir()

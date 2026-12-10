@@ -475,11 +475,12 @@ PLANTED = {
     BUILD_RULE_MODULE: "VALUE = 1\n",
 }
 # The available memory of the heavy step of a run.  With much memory, the step gets the jobs of the gate.  With a small
-# memory, the step of default gets (9.5 - RESERVE_GB) / 0.6 = 2 jobs (the memory of assay.loop.heavy, and
-# KIND_GB_PER_JOB of assay.loop.heavy).
+# memory, the step of default gets SMALL_MEMORY_JOBS jobs: the memory is RESERVE_GB and two and a half jobs of default
+# (the memory of assay.loop.heavy, and KIND_GB_PER_JOB of assay.loop.heavy).  It comes from the constants, so a new
+# measure of the memory of a job changes no case.
 MUCH_MEMORY_GB = 1e6
-SMALL_MEMORY_GB = 9.5
 SMALL_MEMORY_JOBS = 2
+SMALL_MEMORY_GB = heavy.RESERVE_GB + (SMALL_MEMORY_JOBS + 0.5) * heavy.gb_per_job_of("default")
 # The slots of the planted pool of a case, and the jobs of a planted gate, which are the slice of each lease (the
 # jobserver of assay.loop.gate).
 POOL_SLOTS = 64
@@ -2266,7 +2267,8 @@ def oom_cases(expect: testing.Expect) -> None:
             verdict.is_accepted
             and calls.count("test") == 2
             and "for lack of memory during the run" in printed
-            and [(kill["configuration"], kill["gb_per_job"]) for kill in logged] == [(gate.ALWAYS, 0.6)]
+            and [(kill["configuration"], kill["gb_per_job"]) for kill in logged]
+            == [(gate.ALWAYS, heavy.gb_per_job_of(gate.ALWAYS))]
             and logged[0]["problem"].startswith(f"{gate.ALWAYS}: ")
         )
         label = (
@@ -2318,21 +2320,24 @@ def kind_cases(expect: testing.Expect) -> None:
         "vessel tests": heavy.gb_per_job_of(gate.VESSEL, heavy.TEST_KINDS),
         "parse": heavy.gb_per_job_of("syntax-x86-64"),
     }
+    largest = {
+        "vessel build": max(heavy.KIND_GB_PER_JOB[gate.VESSEL][kind] for kind in heavy.BUILD_KINDS),
+        "vessel tests": max(heavy.KIND_GB_PER_JOB[gate.VESSEL][kind] for kind in heavy.TEST_KINDS),
+    }
+    for name in ("default", "release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz"):
+        largest[name] = max(heavy.KIND_GB_PER_JOB[name][kind] for kind in heavy.EACH_KIND)
+
+    def rounds_up(value: float, kind_gb: float) -> bool:
+        """Say whether `value` is the multiple of GB_STEP at or above `kind_gb`, and below one step above it."""
+        steps = value / heavy.GB_STEP
+        return abs(steps - round(steps)) < 1e-6 and kind_gb <= value + 1e-9 and value < kind_gb + heavy.GB_STEP - 1e-9
+
     expect(
         f"a lease of `loop test` reserves the largest kind of its configuration, the vessel reserves a shard to build "
         f"and a vessel test to test, and a configuration with no row reserves GB_PER_JOB: {values}",
-        values
-        == {
-            "default": 0.6,
-            "release": 0.6,
-            "release-v3": 0.6,
-            "tsan": 0.5,
-            "ubsan-strict": 0.6,
-            "bench-fuzz": 0.9,
-            "vessel build": 1.7,
-            "vessel tests": 1.2,
-            "parse": heavy.GB_PER_JOB,
-        },
+        all(rounds_up(values[name], kind_gb) for name, kind_gb in largest.items())
+        and values["vessel build"] > values["vessel tests"]
+        and values["parse"] == heavy.GB_PER_JOB,
     )
 
 
