@@ -657,16 +657,46 @@ uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) noexcept {
     });
 }
 
-uint32_t crucible_is_compiled(CrucibleHandle h, uint32_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t { return vigil.is_compiled() ? 1U : 0U; });
-}
+// The three figures of the active region in the status of a Vigil, each 0
+// when the Vigil has no active region.  The pool is 0 for a region with no
+// plan.
+struct ActiveRegionFigures {
+    uint32_t num_ops = 0;
+    uint32_t pad = 0;
+    uint64_t content_hash = 0;
+    uint64_t pool_bytes = 0;
+};
 
-uint32_t crucible_compiled_iterations(CrucibleHandle h, uint64_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t { return vigil.compiled_iterations(); });
-}
-
-uint32_t crucible_diverged_count(CrucibleHandle h, uint64_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t { return vigil.diverged_count(); });
+// Each field comes from the getter of the Vigil that its owner states, with
+// the acquire load of that getter (CrucibleStatus of vessel_api.h).  The
+// active region is read once, under the producer context of the claim of the
+// calling thread.  .peek() unwraps each Stale bound of a ring to its word.
+uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
+    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> CrucibleStatus {
+        CrucibleStatus status{};
+        status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
+        status.compiled_iterations = vigil.compiled_iterations();
+        status.diverged_count = vigil.diverged_count();
+        status.bg_iterations = vigil.bg_iterations_completed();
+        status.ring_size = vigil.ring_size().peek();
+        status.metalog_size = vigil.meta_log_size().peek();
+        const ActiveRegionFigures region_figures =
+            vigil
+                .with_active_region(vigil.mint_producer_context(),
+                                    [](crucible::RegionNode const& region) noexcept {
+                                        ActiveRegionFigures figures{.num_ops = region.num_ops(),
+                                                                    .content_hash = region.content_hash.raw()};
+                                        for (const crucible::DagRef<crucible::MemoryPlan const> plan : region.plan) {
+                                            figures.pool_bytes = plan->pool_bytes;
+                                        }
+                                        return figures;
+                                    })
+                .value_or(ActiveRegionFigures{});
+        status.active_num_ops = region_figures.num_ops;
+        status.active_content_hash = region_figures.content_hash;
+        status.active_pool_bytes = region_figures.pool_bytes;
+        return status;
+    });
 }
 
 // The context of the producer claim gates the change of the word, as it gates
@@ -678,28 +708,6 @@ uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numeri
         vigil.observe_eager_numerics(vigil.mint_producer_context(), eager);
         return CRUCIBLE_HANDLE_LIVE;
     });
-}
-
-uint32_t crucible_active_content_hash(CrucibleHandle h, uint64_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t {
-        return vigil
-            .with_active_region(vigil.mint_producer_context(),
-                                [](crucible::RegionNode const& region) noexcept { return region.content_hash.raw(); })
-            .value_or(uint64_t{0});
-    });
-}
-
-uint32_t crucible_bg_iterations(CrucibleHandle h, uint32_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t { return vigil.bg_iterations_completed(); });
-}
-
-// .peek() unwraps the Stale<uint32_t> racy snapshot to the C-ABI scalar.
-uint32_t crucible_ring_size(CrucibleHandle h, uint32_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t { return vigil.ring_size().peek(); });
-}
-
-uint32_t crucible_metalog_size(CrucibleHandle h, uint32_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t { return vigil.meta_log_size().peek(); });
 }
 
 // A call while the Vigil records gives NOT_REPLAYING, and a position past the
@@ -980,15 +988,6 @@ uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path, uint32_t* o
     });
 }
 
-uint32_t crucible_active_num_ops(CrucibleHandle h, uint32_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint32_t {
-        return vigil
-            .with_active_region(vigil.mint_producer_context(),
-                                [](crucible::RegionNode const& region) noexcept { return region.num_ops(); })
-            .value_or(uint32_t{0});
-    });
-}
-
 // The plan is in the memory of the active region, which lives while the
 // Vigil keeps it active.  O(n) in the slots that the call writes.  A
 // capacity above 0 with a null out, or with an out that does not have the
@@ -1037,20 +1036,6 @@ uint32_t crucible_bound_scalars(CrucibleHandle h, CrucibleBoundScalar* out, uint
                 }
                 return ::fixy::narrow<uint32_t>(bound.size()).expect("a region holds fewer data slots than 2^32");
             });
-    });
-}
-
-uint32_t crucible_active_pool_bytes(CrucibleHandle h, uint64_t* out) noexcept {
-    return answer(h, out, [](crucible::Vigil& vigil) noexcept -> uint64_t {
-        return vigil
-            .with_active_region(vigil.mint_producer_context(),
-                                [](crucible::RegionNode const& region) noexcept -> uint64_t {
-                                    for (const crucible::DagRef<crucible::MemoryPlan const> plan : region.plan) {
-                                        return plan->pool_bytes;
-                                    }
-                                    return 0;
-                                })
-            .value_or(uint64_t{0});
     });
 }
 

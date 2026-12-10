@@ -212,6 +212,29 @@ class CrucibleDispatchResult(ctypes.Structure):
     ]
 
 
+class CrucibleStatus(ctypes.Structure):
+    """The status of a Vigil in one block, in the layout of CrucibleStatus of vessel_api.h.
+
+    vessel_api.h names the owner thread of each field and the load that reads
+    it.  The pad words are zero.
+    """
+
+    _fields_ = [
+        ("compiled_iterations", ctypes.c_uint64),
+        ("diverged_count", ctypes.c_uint64),
+        ("active_content_hash", ctypes.c_uint64),
+        ("active_pool_bytes", ctypes.c_uint64),
+        ("bg_iterations", ctypes.c_uint32),
+        ("ring_size", ctypes.c_uint32),
+        ("metalog_size", ctypes.c_uint32),
+        ("active_num_ops", ctypes.c_uint32),
+        ("is_compiled", ctypes.c_uint8),
+        ("pad0", ctypes.c_uint8),
+        ("pad1", ctypes.c_uint16),
+        ("pad2", ctypes.c_uint32),
+    ]
+
+
 class CrucibleModeOpResult(ctypes.Structure):
     """The answer of crucible_dispatch_mode_op, in the layout of CrucibleModeOpResult of vessel_api.h.
 
@@ -982,6 +1005,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleDispatchArgs": CrucibleDispatchArgs,
     "CrucibleModeOpArgs": CrucibleModeOpArgs,
     "CrucibleModeOpResult": CrucibleModeOpResult,
+    "CrucibleStatus": CrucibleStatus,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -1534,7 +1558,7 @@ class _VesselLib:
 
     def active_content_hash(self, h: int) -> int:
         """The content hash of the active region, or 0 when the Vigil has no region."""
-        return self._read("crucible_active_content_hash", h, ctypes.c_uint64)
+        return self.status(h).active_content_hash
 
     def destroy(self, h: int) -> None:
         """Destroy the Vigil behind one handle.  The handle is then stale.
@@ -1568,29 +1592,42 @@ class _VesselLib:
         if self._read("crucible_flush", h, ctypes.c_uint32) == 0:
             raise RuntimeError("the background thread of the Vigil stopped before the flush completed")
 
+    def status(self, h: int) -> CrucibleStatus:
+        """The status of the Vigil behind the handle H in one block (crucible_read_status).
+
+        One call reads each field, so a caller that needs two or more fields
+        reads this block once.  Each method below reads one field of it.
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle (check_handle_status)
+        """
+        block = CrucibleStatus()
+        check_handle_status(self._lib.crucible_read_status(h, ctypes.byref(block)), "crucible_read_status")
+        return block
+
     def is_compiled(self, h: int) -> bool:
         """True once the Vigil replays a region instead of recording one."""
-        return bool(self._read("crucible_is_compiled", h, ctypes.c_uint32))
+        return bool(self.status(h).is_compiled)
 
     def compiled_iterations(self, h: int) -> int:
         """The number of iterations the Vigil has replayed."""
-        return self._read("crucible_compiled_iterations", h, ctypes.c_uint64)
+        return self.status(h).compiled_iterations
 
     def diverged_count(self, h: int) -> int:
         """The number of times a replayed operation failed its guard."""
-        return self._read("crucible_diverged_count", h, ctypes.c_uint64)
+        return self.status(h).diverged_count
 
     def bg_iterations(self, h: int) -> int:
         """The number of iteration boundaries the background thread found."""
-        return self._read("crucible_bg_iterations", h, ctypes.c_uint32)
+        return self.status(h).bg_iterations
 
     def ring_size(self, h: int) -> int:
         """The number of entries waiting in the TraceRing."""
-        return self._read("crucible_ring_size", h, ctypes.c_uint32)
+        return self.status(h).ring_size
 
     def metalog_size(self, h: int) -> int:
         """The number of entries waiting in the MetaLog."""
-        return self._read("crucible_metalog_size", h, ctypes.c_uint32)
+        return self.status(h).metalog_size
 
     def export_crtrace(self, h: int, path: str) -> bool:
         """Write the active region to one .crtrace file, and give True when the library wrote it.
@@ -1609,7 +1646,7 @@ class _VesselLib:
 
     def active_num_ops(self, h: int) -> int:
         """The number of operations in the active region."""
-        return self._read("crucible_active_num_ops", h, ctypes.c_uint32)
+        return self.status(h).active_num_ops
 
     def output_ptr(self, h: int, position: int) -> int:
         """The address of the slot of the output POSITION of the current op of the replay, or 0 for no slot.
@@ -1658,7 +1695,7 @@ class _VesselLib:
 
     def active_pool_bytes(self, h: int) -> int:
         """The bytes of the pool of the plan of the active region, or 0 when the Vigil has no region or no plan."""
-        return self._read("crucible_active_pool_bytes", h, ctypes.c_uint64)
+        return self.status(h).active_pool_bytes
 
     def bound_scalars(self, h: int) -> list[BoundScalar]:
         """The data slots of the region of the last activation or switch, in the order of the ops.  O(n) in the slots.
@@ -2393,6 +2430,10 @@ class CrucibleNative:
             CrucibleHandleError: If the controller has no live Vigil that this thread holds
         """
         self._live_vessel().flush(self._handle)
+
+    def status(self) -> CrucibleStatus:
+        """The status of the Vigil in one block: one call for each field that a caller reads together."""
+        return self._live_vessel().status(self._handle)
 
     def is_compiled(self) -> bool:
         """True once the Vigil replays a region instead of recording one."""

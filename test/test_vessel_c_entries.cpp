@@ -203,10 +203,10 @@ constexpr uint32_t kRefused = UINT32_MAX;
     return crucible_export_crtrace(handle, path, &written) == CRUCIBLE_HANDLE_LIVE ? written : kRefused;
 }
 
-// The compiled flag of crucible_is_compiled, or kRefused.
+// The compiled flag of the status block (crucible_read_status), or kRefused.
 [[nodiscard]] uint32_t compiled_of(CrucibleHandle handle) noexcept {
-    uint32_t compiled = 0;
-    return crucible_is_compiled(handle, &compiled) == CRUCIBLE_HANDLE_LIVE ? compiled : kRefused;
+    CrucibleStatus status{};
+    return crucible_read_status(handle, &status) == CRUCIBLE_HANDLE_LIVE ? status.is_compiled : kRefused;
 }
 
 // True when each byte of bytes is zero, so no entry wrote into them.
@@ -576,22 +576,26 @@ void test_stale_handles() {
            "a create of an eager word that EagerNumerics does not name is refused, and writes no handle");
     const CrucibleHandle handle = create_vigil();
     EXPECT(handle != 0, "crucible_create gives a handle for the eager word 0");
-    uint32_t compiled = 0;
-    EXPECT(crucible_is_compiled(handle, nullptr) == CRUCIBLE_HANDLE_REFUSED, "a query with no out pointer is refused");
-    EXPECT(crucible_is_compiled(handle, &compiled) == CRUCIBLE_HANDLE_LIVE && compiled == 0,
-           "a query of the live handle writes its value");
+    CrucibleStatus status{};
+    status.pad2 = 7;
+    EXPECT(crucible_read_status(handle, nullptr) == CRUCIBLE_HANDLE_REFUSED, "a query with no out pointer is refused");
+    EXPECT(crucible_read_status(handle, &status) == CRUCIBLE_HANDLE_LIVE && status.is_compiled == 0
+               && status.compiled_iterations == 0 && status.diverged_count == 0 && status.active_num_ops == 0
+               && status.pad2 == 0,
+           "a query of the live handle writes each field of the block, its pad words too");
     EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the first destroy ends the Vigil");
 
     const CrucibleHandle forged = handle + (uint64_t{1} << 32);
     for (const CrucibleHandle stale : ::fixy::FixedArray<CrucibleHandle, 3>{handle, CrucibleHandle{0}, forged}) {
         uint32_t flag = 7;
-        uint64_t count = 7;
+        CrucibleStatus stale_status{};
+        stale_status.diverged_count = 7;
+        stale_status.is_compiled = 7;
         EXPECT(crucible_destroy(stale) == CRUCIBLE_HANDLE_STALE, "a destroy of a stale handle frees nothing");
         EXPECT(crucible_release_claim(stale) == CRUCIBLE_HANDLE_STALE, "a release of a stale handle is stale");
-        EXPECT(crucible_is_compiled(stale, &flag) == CRUCIBLE_HANDLE_STALE && flag == 7,
-               "a query of a stale handle writes no out value");
-        EXPECT(crucible_diverged_count(stale, &count) == CRUCIBLE_HANDLE_STALE && count == 7,
-               "a count of a stale handle writes no out value");
+        EXPECT(crucible_read_status(stale, &stale_status) == CRUCIBLE_HANDLE_STALE && stale_status.is_compiled == 7
+                   && stale_status.diverged_count == 7,
+               "a status of a stale handle writes no out value");
         EXPECT(crucible_flush(stale, &flag) == CRUCIBLE_HANDLE_STALE, "a flush of a stale handle is stale");
         EXPECT(crucible_observe_eager_numerics(stale, 0) == CRUCIBLE_HANDLE_STALE, "an eager word of a stale handle");
         EXPECT(slots_of(stale, nullptr, 0) == kRefused, "the slots of a stale handle are refused");

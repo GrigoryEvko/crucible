@@ -220,7 +220,7 @@ typedef struct {
 typedef struct {
     CrucibleDispatchResult dispatch;
     // 1 when the Vigil replays a compiled region after the op, as
-    // crucible_is_compiled gives it.  Zero with each handle status of the
+    // crucible_read_status gives it.  Zero with each handle status of the
     // dispatch other than LIVE.
     uint8_t is_compiled;
     uint8_t pad0;  // zero
@@ -413,16 +413,44 @@ CRUCIBLE_VESSEL_API int crucible_is_structural_scalar(uint64_t schema_hash, uint
 // completed the work.  The call does not wait for a stopped background.
 CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
-// out: 1 while the Vigil replays a region, 0 while it records.  A region that
-// the background thread published and the foreground has not aligned to yet
-// reads 0.
-CRUCIBLE_VESSEL_API uint32_t crucible_is_compiled(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
+// The status of a Vigil in one block, which crucible_read_status writes.  The
+// owner of each field, and the load that reads it:
+//   - is_compiled: 1 while the Vigil replays a region, 0 while it records.
+//     The foreground publishes the mode with a release store, and the read is
+//     an acquire load (ModeCell).  A region that the background published and
+//     the foreground has not aligned to yet reads 0
+//   - compiled_iterations and diverged_count: the foreground counts the
+//     complete iterations in COMPILED mode and the divergences.  Each read is
+//     an acquire load of its monotonic counter
+//   - bg_iterations: the background thread counts the iteration boundaries
+//     that it found, and the read is an acquire load (iterations_completed)
+//   - ring_size and metalog_size: the foreground moves the head of the ring
+//     and of the metadata log, and the background moves the tail.  Each read
+//     loads both with acquire order, so the count is a bound that the other
+//     thread can move at once (Stale)
+//   - active_num_ops, active_content_hash and active_pool_bytes: the active
+//     region, which the foreground owns.  The read runs under the claim of the
+//     calling thread.  Each is 0 when the Vigil has no active region, and the
+//     pool is 0 when the region has no plan.
+// The pad words are zero.
+typedef struct {
+    uint64_t compiled_iterations;
+    uint64_t diverged_count;
+    uint64_t active_content_hash;
+    uint64_t active_pool_bytes;
+    uint32_t bg_iterations;
+    uint32_t ring_size;
+    uint32_t metalog_size;
+    uint32_t active_num_ops;
+    uint8_t is_compiled;
+    uint8_t pad0;
+    uint16_t pad1;
+    uint32_t pad2;
+} CrucibleStatus;
 
-// out: the count of the complete iterations in COMPILED mode.
-CRUCIBLE_VESSEL_API uint32_t crucible_compiled_iterations(CrucibleHandle h, uint64_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
-
-// out: the count of the divergences.
-CRUCIBLE_VESSEL_API uint32_t crucible_diverged_count(CrucibleHandle h, uint64_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
+// out: the status of the Vigil (CrucibleStatus).  One call reads each field,
+// so a caller that needs two or more of them makes one call.
+CRUCIBLE_VESSEL_API uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // Give the eager word of the front end, in the layout of crucible_create.  The
 // caller reads the word when a dispatch result has enters_region, and gives it
@@ -432,10 +460,6 @@ CRUCIBLE_VESSEL_API uint32_t crucible_diverged_count(CrucibleHandle h, uint64_t*
 // nothing.
 CRUCIBLE_VESSEL_API uint32_t crucible_observe_eager_numerics(CrucibleHandle h,
                                                              uint32_t eager_numerics) CRUCIBLE_VESSEL_NOEXCEPT;
-
-// out: the content hash of the active region, or 0 when the Vigil has no
-// region.
-CRUCIBLE_VESSEL_API uint32_t crucible_active_content_hash(CrucibleHandle h, uint64_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── Schema name registration ─────────────────────────────────────────
 
@@ -466,17 +490,6 @@ CRUCIBLE_VESSEL_API uint32_t crucible_register_schema_name(CrucibleHandle h, uin
 // Lookup the registered name for a schema hash. Returns NULL if unknown.
 CRUCIBLE_VESSEL_API const char* crucible_schema_name(uint64_t schema_hash) CRUCIBLE_VESSEL_NOEXCEPT;
 
-// ── Diagnostics ──────────────────────────────────────────────────────
-
-// out: the count of the iteration boundaries that the background thread found.
-CRUCIBLE_VESSEL_API uint32_t crucible_bg_iterations(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
-
-// out: the count of the entries in the ring buffer (approximate).
-CRUCIBLE_VESSEL_API uint32_t crucible_ring_size(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
-
-// out: the count of the entries in the MetaLog (approximate).
-CRUCIBLE_VESSEL_API uint32_t crucible_metalog_size(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
-
 // ── Compiled mode accessors ──────────────────────────────────────────
 
 // out: the pre-allocated output pointer for output j of the current op: the
@@ -505,9 +518,6 @@ CRUCIBLE_VESSEL_API uint32_t crucible_input_ptr(CrucibleHandle h, uint16_t j, vo
 // that the loader refuses then gives 0, and the export writes nothing.
 CRUCIBLE_VESSEL_API uint32_t crucible_export_crtrace(CrucibleHandle h, const char* path,
                                                      uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
-
-// out: the count of the ops of the active compiled region, 0 with no region.
-CRUCIBLE_VESSEL_API uint32_t crucible_active_num_ops(CrucibleHandle h, uint32_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── The memory plan of the active region ─────────────────────────────
 
@@ -540,10 +550,6 @@ typedef struct {
 // nothing.
 CRUCIBLE_VESSEL_API uint32_t crucible_active_region_slots(CrucibleHandle h, CrucibleSlot* out, uint32_t capacity,
                                                           uint32_t* out_count) CRUCIBLE_VESSEL_NOEXCEPT;
-
-// out: the bytes of the pool of the memory plan of the active region, or 0
-// when the Vigil has no active region or the region has no plan.
-CRUCIBLE_VESSEL_API uint32_t crucible_active_pool_bytes(CrucibleHandle h, uint64_t* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── The data scalars of the replayed region ──────────────────────────
 

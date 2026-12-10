@@ -1453,7 +1453,7 @@ CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexce
 // the record of the caller, and it reads the op flags from the thread as
 // entry_op_flags of record_kernel.h reads them.  Then it gives the op to
 // crucible_dispatch_op_ex, the one body of the dispatch of records, reads the
-// compiled state through crucible_is_compiled, and on region entry gives the
+// compiled state through crucible_read_status, and on region entry gives the
 // Vigil the eager word of the thread.  The calls to the vessel library are C
 // calls, with no ctypes between them.  An error of PyTorch gives the handle
 // status FOREIGN_ERROR, and an eager word that the vessel does not name gives
@@ -1498,10 +1498,10 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
                                                     .pad1 = 0};
                 result.dispatch = crucible_dispatch_op_ex(&dispatch);
                 if (result.dispatch.handle_status != CRUCIBLE_HANDLE_LIVE) return uint32_t{CRUCIBLE_HANDLE_LIVE};
-                uint32_t is_compiled = 0;
-                const uint32_t read = crucible_is_compiled(block.handle, &is_compiled);
+                CrucibleStatus vigil_status{};
+                const uint32_t read = crucible_read_status(block.handle, &vigil_status);
                 if (read != CRUCIBLE_HANDLE_LIVE) return read;
-                result.is_compiled = is_compiled != 0 ? uint8_t{1} : uint8_t{0};
+                result.is_compiled = vigil_status.is_compiled;
                 if (result.dispatch.enters_region == 0) return uint32_t{CRUCIBLE_HANDLE_LIVE};
                 return crucible::vessel::read_eager_numerics().match(
                     [&block](crucible::EagerNumerics eager) noexcept {

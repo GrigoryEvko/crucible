@@ -193,6 +193,7 @@ int main() {
     write_struct<CrucibleDispatchArgs>("CrucibleDispatchArgs");
     write_struct<CrucibleModeOpArgs>("CrucibleModeOpArgs");
     write_struct<CrucibleModeOpResult>("CrucibleModeOpResult");
+    write_struct<CrucibleStatus>("CrucibleStatus");
     write_struct<CrucibleSlot>("CrucibleSlot");
     write_struct<CrucibleBoundScalar>("CrucibleBoundScalar");
     write_constants<CRUCIBLE_ACTION_REFUSED>();

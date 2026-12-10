@@ -650,13 +650,13 @@ def arm_compiled(kind: str, runs: int, count: int) -> dict:
             # A divergence inside the window means some of these iterations
             # recorded rather than replayed. The run is reported as interrupted
             # rather than silently mixed into the steady-state row.
-            if ctx.is_compiled():
+            last_state = vigil_state(ctx)
+            if last_state["compiled"]:
                 per_run.append(samples)
             else:
                 interrupted += 1
 
-            diverged_total += ctx.diverged_count()
-            last_state = vigil_state(ctx)
+            diverged_total += last_state["diverged"]
 
     if not per_run:
         return {"arm": "COMPILED", "workload": kind, "attached": True,
@@ -695,12 +695,13 @@ def pump_until_replaying(ctx, step, seconds: float) -> bool:
 
 
 def vigil_state(ctx) -> dict:
-    """What the Vigil reports about itself."""
-    return {"compiled": ctx.is_compiled(),
-            "compiled_iterations": ctx.compiled_iterations(),
-            "diverged": ctx.diverged_count(),
-            "active_num_ops": ctx.active_num_ops(),
-            "bg_iterations": ctx.bg_iterations()}
+    """What the Vigil reports about itself, from one read of its status block."""
+    status = ctx.status()
+    return {"compiled": bool(status.is_compiled),
+            "compiled_iterations": status.compiled_iterations,
+            "diverged": status.diverged_count,
+            "active_num_ops": status.active_num_ops,
+            "bg_iterations": status.bg_iterations}
 
 
 ARMS = {"inactive": arm_inactive, "record": arm_record, "compiled": arm_compiled}
