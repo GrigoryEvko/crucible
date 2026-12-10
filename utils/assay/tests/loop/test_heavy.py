@@ -63,6 +63,10 @@ while os.getppid() == int(sys.argv[4]):
 """
 # The available memory of a lease of a case, which holds each job.
 MUCH_MEMORY_GB = 1e6
+# The workers of a lease of cap_cases(), each of which takes one slot, and the most ticks of the pump that the case
+# waits for a lease to grow past its cap.  A lease of the gate grows in about two ticks.
+CAP_WORKERS = 8
+CAP_TICKS = 16
 # The most time that a step of the case of the fair share waits for a state of the pool.  It is only the guard against
 # a hang, and the verdict does not read a time.
 STATE_LIMIT_S = 60.0
@@ -1096,6 +1100,74 @@ def load_cases(expect: testing.Expect) -> None:
         )
 
 
+def most_held(opened: Callable[[], contextlib.AbstractContextManager[heavy.Share | None]], wanted: int) -> int:
+    """Return the most slots that 8 workers of a lease hold at one time, after a wait for more than `wanted` of them.
+
+    Each worker takes one slot of the jobserver of the lease and holds it until the end.  The wait ends when more than
+    `wanted` workers hold a slot, or after CAP_TICKS ticks of the pump, which give a lease that grows the time to grow.
+    """
+    lock = threading.Lock()
+    holding = [0]
+    most = [0]
+    stop = threading.Event()
+
+    def work(client: jobserver.Client) -> None:
+        """Take one slot, count it while it is held, and hold it until the stop event."""
+        with client.held(stop) as is_held:
+            if not is_held:
+                return
+            with lock:
+                holding[0] += 1
+                most[0] = max(most[0], holding[0])
+            stop.wait()
+            with lock:
+                holding[0] -= 1
+
+    def run() -> None:
+        """Hold the lease, start the workers, wait, and stop them."""
+        with opened() as share:
+            if share is None:
+                return
+            workers = [threading.Thread(target=work, args=(share.client,)) for _ in range(CAP_WORKERS)]
+            for worker in workers:
+                worker.start()
+            testing.wait_until(lambda: most[0] > wanted, limit_s=CAP_TICKS * heavy.TICK_S)
+            stop.set()
+            for worker in workers:
+                worker.join()
+
+    testing.captured(run)
+    return most[0]
+
+
+def cap_cases(expect: testing.Expect) -> None:
+    """Hold the cap of the lease of a command, and the burst of a lease of the gate."""
+    with tempfile.TemporaryDirectory(prefix="heavy-cap-") as work_text:
+        work = Path(work_text)
+        command_pool = heavy.Pool(work / "command", 16)
+        gate_pool = heavy.Pool(work / "gate", 16)
+
+        def quiet() -> float:
+            """Give no runnable task: the host is quiet, so the load does not hold a growth."""
+            return 0.0
+
+        command = most_held(
+            lambda: heavy.step_leased(work, 2, command_pool, reader([MUCH_MEMORY_GB]), runnable=quiet), 2
+        )
+        gate = most_held(
+            lambda: heavy.leased(work, 2, gate_pool, reader([MUCH_MEMORY_GB]), is_gate=True, runnable=quiet), 2
+        )
+    expect(
+        f"the lease of a command with 2 jobs on a quiet pool of 16 slots with much memory never lets more than 2 of "
+        f"{CAP_WORKERS} workers hold a slot at one time: {command} at most",
+        command == 2,
+    )
+    expect(
+        f"a lease of the gate with the cap 2 on the same pool still grows past its cap: {gate} workers at one time",
+        gate > 2,
+    )
+
+
 def held_until(client: jobserver.Client, stop: threading.Event) -> None:
     """Take one slot of a jobserver, and hold it until the stop event."""
     with client.held(stop) as is_held:
@@ -1126,6 +1198,7 @@ def main(argv: list[str]) -> int:
             priority_cases,
             start_cases,
             load_cases,
+            cap_cases,
         ),
         is_lock_test=True,
     )

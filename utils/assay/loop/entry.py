@@ -627,7 +627,7 @@ class Runner:
     def leased_build_step(self, job: Job, prefix: Path, deadline: float) -> Outcome:
         """Run a step of cmake in a lease of the slot pool, with the slice of the run as its cap (the build steps)."""
         try:
-            with heavy.leased(self.root, min(self.jobs, heavy.SLICE)) as share:
+            with heavy.step_leased(self.root, min(self.jobs, heavy.SLICE)) as share:
                 if share is None:
                     return Outcome(job, State.FAILED, "the lease of the slot pool holds no slot")
                 return self.build_step(job, prefix, deadline, share.environment)

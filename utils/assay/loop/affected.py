@@ -3028,7 +3028,7 @@ def main(argv: list[str]) -> int:
     with contextlib.ExitStack() as stack:
         if not options.plan and jobserver.client_path(os.environ) is None:
             try:
-                share = stack.enter_context(heavy.leased(build_dir, min(options.jobs, heavy.SLICE)))
+                share = stack.enter_context(heavy.step_leased(build_dir, min(options.jobs, heavy.SLICE)))
             except (jobserver.JobserverError, OSError) as error:
                 print(f"loop test: the lease of the slot pool of the host fails: {error}")
                 return 2

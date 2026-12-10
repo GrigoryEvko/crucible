@@ -18,11 +18,17 @@ Pool
 
     A lease is the slots of one job (leased()).  Its cap is the slice of
     the caller, with SLICE as the usual value, the size of the pool, and the
-    jobs that the memory holds (the memory).  Its most slots (the burst) are
-    the size of the pool, or the jobs of the memory.  A capped lease has its
-    cap as its burst, so it never grows past its cap.  An example is the
-    vessel of the gate, whose large compiles must not take the memory of a
-    quiet host (the vessel of assay.loop.gate).  The lease waits until
+    jobs that the memory holds (the memory).  A capped lease has its cap as
+    its most slots (the burst), so it never grows past its cap.  The lease of
+    a command is capped (step_leased()): `loop heavy -j N`, `loop test -j N`
+    and the nightly and release entries take at most N slots, because the
+    owner gives each job at most its -j slots.  The vessel of the gate is
+    capped too, because its large compiles must not take the memory of a
+    quiet host (the vessel of assay.loop.gate).  Each other lease of the
+    gate bursts: its most slots are the size of the pool, or the jobs of
+    the memory.  One run of the gate holds main, and each other heavy job
+    waits for it, so it may take the slots that no different lease wants.
+    The lease waits until
     one slot is free, and it takes at most START_SLOTS free slots.  It makes
     a jobserver of its burst with one token for each slot less one
     (assay.core.jobserver, the server).  Its job gives MAKEFLAGS of that
@@ -170,7 +176,7 @@ Turnstile
     steps and the leases then take turns, and neither one waits for ever.
 
 Command of a step
-    `loop heavy` holds a lease of -j slots in its own process, on
+    `loop heavy` holds a lease of at most -j slots (step_leased()) in its own process, on
     descriptors that the command does not get (the pool).  A process that
     the command starts and that continues after it then does not keep the
     slots.  The command gets MAKEFLAGS of the jobserver of the lease, and
@@ -1253,8 +1259,13 @@ def leased(
 
     The block gets None when the stop event is set before the lease holds a slot.  The lease also holds LOCK_FILE of
     the repository of root in the shared mode (the lock, the turnstile).  A lease of the gate goes before each other
-    lease (the priority of the gate).  The jobs of the share are the most slots of the lease: the size of the pool, or
-    the jobs of the memory.  A lease with `is_capped` never grows past its cap, and its most slots are its cap.
+    lease (the priority of the gate).  The jobs of the share are the most slots of the lease.  A lease with
+    `is_capped` never grows past its cap, and its most slots are its cap.  Each other lease bursts: its most slots
+    are the size of the pool, or the jobs of the memory.  Only the gate takes a lease that bursts, because one run of
+    the gate holds main and each other heavy job waits for it, so the gate may take the slots that no different
+    lease wants.  The lease of a command takes step_leased(), which caps it at its jobs: the owner gives each job at
+    most its -j slots, and a command that bursts past its -j can take the memory of the host.  The vessel of the gate
+    is capped too (the vessel of assay.loop.gate).
     `gb_per_job` is the memory of one job of the lease, for its cap and for each growth (the memory).  `weight`
     multiplies the fair share of the lease in its class (the weight).  `runnable` reads the runnable tasks of the host,
     which limit the start and each growth of the lease (the load).
@@ -1311,6 +1322,23 @@ def leased(
             lease.close()
 
 
+def step_leased(
+    root: Path,
+    jobs: int,
+    pool: Pool | None = None,
+    read: Reader = available_gb,
+    gb_per_job: float = GB_PER_JOB,
+    runnable: Reader = runnable_tasks,
+) -> contextlib.AbstractContextManager[Share | None]:
+    """Hold the lease of a command with the cap `jobs` for the block, and give its share (the pool).
+
+    The lease never grows past `jobs`, and its jobserver never holds more tokens than `jobs` less one: the owner gives
+    each job at most its -j slots.  `loop heavy`, `loop test` and the nightly and release entries take their leases
+    here.  The gate takes leased() with is_gate, which bursts (leased()).
+    """
+    return leased(root, jobs, pool, read, gb_per_job=gb_per_job, is_capped=True, runnable=runnable)
+
+
 def exit_of(completed: proc.Completed) -> int:
     """Return the exit of a command as a shell gives it: the status, or SIGNAL_EXIT_BASE plus the number of a signal."""
     return completed.exit if completed.exit >= 0 else SIGNAL_EXIT_BASE - completed.exit
@@ -1342,7 +1370,7 @@ def main(argv: list[str]) -> int:
         return ExitCode.USAGE
     directory = options.directory.resolve()
     try:
-        with leased(directory, options.jobs, gb_per_job=command_gb_per_job(directory, command)) as share:
+        with step_leased(directory, options.jobs, gb_per_job=command_gb_per_job(directory, command)) as share:
             if share is None:
                 return ExitCode.TOOL_FAILED
             environment = proc.environment({STEP_VARIABLE: STEP_VALUE, **share.environment})
