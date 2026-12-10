@@ -9,8 +9,10 @@ front of each link of an executable or a shared library:
 
 What the subcommand does
     It runs the command through utils/assay/core/meter.py, with the same
-    standard streams, so the output of the step is the output of the
-    command.  It writes the record OUTPUT.cost with assay.core.record, and it
+    standard input and output.  The standard error of the command goes
+    into a memory file, and the subcommand writes it to its own standard
+    error when the command ends (the death of a child).  So the output of
+    the step is the output of the command.  It writes the record OUTPUT.cost with assay.core.record, and it
     exits with the status of the command.  The record of a compile
     also holds the user instructions of the compiler run when the host gives
     an exact count (meter.py, the instruction count), which costs
@@ -31,11 +33,18 @@ Measured rules
         a step, because it changes with the load of the host.  The kind
         compile of the rule step-cost judges the cost of a compile after the
         build.
-        A process that reaches the limit ends on SIGKILL.  A step that fails
-        after at least LIMIT_CLOCK_PART of the limit, as the exact CPU time
-        of the step gives it, gets an error line that says that the limit
-        probably stopped it (utils/assay/core/meter.py, the CPU limit).  The
-        line names the check loop-step, because no rule holds the limit.  The limit counts the
+        A process that reaches the limit ends on SIGKILL.  A failed step
+        gets an error line that says only what its status, its text and
+        its CPU time prove (failure_line()).  The CPU time is the sum of
+        each process of the step, and the limit L is of each process.
+        SIGKILL of the limit leaves that sum between L less LIMIT_SKEW_PART
+        of L and L plus LIMIT_OVERRUN_S (utils/assay/core/meter.py, the
+        CPU limit).  A SIGKILL in those bounds was the limit.  A SIGKILL out
+        of them was a different killer or a stay in the kernel, and the
+        line says so.  The line names any other signal.  A failed step with
+        no signal and a sum of at least the lower bound gets a line with
+        its status and its sum.  The line names the check loop-step,
+        because no rule holds the limit.  The limit counts the
         user time and the system time.  When the host is short of memory, a
         process can stay in the kernel for a long time, and that time is
         system time.  On 2026-10-12, a compile of 6.6 s of CPU time used
@@ -56,6 +65,16 @@ Measured rules
         Off a CI runner, a step past that limit with no limit on it (the
         operating system refused the limit) fails after the step, as the
         limit would stop it.
+      * The death of a child.  A signal that ends the command shows in its
+        status.  The command of a real step is a GCC driver, and the program
+        that a signal ends is its child: ld.mold under collect2, or cc1plus.
+        Then collect2 and the driver end with status 1, and their text
+        names the signal.  The subcommand reads the end of the standard
+        error of the step for the two messages of GCC 16 (child_death()):
+        "collect2: fatal error: ld terminated with signal 9 [Killed]" and
+        "DRIVER: fatal error: Killed signal terminated program cc1plus".
+        collect2 calls the linker ld, so the line names ld.mold for a
+        command with -fuse-ld=mold.
       * The peak memory, which is almost the same on each run of one step.
         Above the limit, the subcommand removes the output, prints an error
         line and exits with status 1, unless a row of the ledger
@@ -146,6 +165,7 @@ planted ledger.  utils/assay/tests/loop/test_step.py uses them.
 """
 
 import os
+import signal
 import sys
 
 from assay.core import budget as cost_budget
@@ -164,6 +184,16 @@ LINK_CPU_LIMIT_S = 150
 CPU_LIMITS_S = {"compile": COMPILE_CPU_LIMIT_S, "link": LINK_CPU_LIMIT_S}
 # The check that the line of a step at its CPU limit names.  The step meter gives the line, and no rule holds it.
 LIMIT_CHECK = "loop-step"
+# The two messages of GCC 16 that name the signal that ended a child of the driver (the death of a child).  collect2
+# writes "collect2: fatal error: ld terminated with signal 9 [Killed]".  The driver writes
+# "g++: fatal error: Killed signal terminated program cc1plus", or "internal compiler error:" in place of "fatal error:"
+# for a signal other than SIGKILL.
+COLLECT2_HEAD = "collect2: fatal error: "
+COLLECT2_WORDS = " terminated with signal "
+DRIVER_LEVELS = (": fatal error: ", ": internal compiler error: ")
+DRIVER_WORDS = " signal terminated program "
+# The bytes of the end of the standard error of a step that the judge reads for those messages.
+STDERR_TAIL_BYTES = 65536
 # The memory pressure of the host (the pressure stall information of Linux), which the line of a step at its CPU limit
 # gives (the measured rules).
 MEMORY_PRESSURE_FILE = "/proc/pressure/memory"
@@ -334,8 +364,124 @@ def host_words(run: cost_meter.Measurement, load_at_end: float | None, pressure:
     return ".  ".join(sentences)
 
 
+def linker_name(program: str, arguments: list[str]) -> str:
+    """Return the name of the linker that collect2 calls `program`: ld.NAME for a command with -fuse-ld=NAME.
+
+    Args:
+        program: The program that the message of collect2 names, such as ld
+        arguments: The command of the step
+    """
+    for word in arguments:
+        if word.startswith("-fuse-ld="):
+            return f"{program}.{word.removeprefix('-fuse-ld=')}"
+    return program
+
+
+def child_death(text: str, arguments: list[str]) -> tuple[int, str] | None:
+    """Return the signal and the program of the last child of a GCC driver that a signal ended, or None.
+
+    The text is the standard error of the step.  The function matches only the two messages of GCC (the death of a
+    child): the line of collect2 for the linker, and the line of the driver for a program such as cc1plus.
+
+    Args:
+        text: The end of the standard error of the step
+        arguments: The command of the step
+    """
+    names = {signal.strsignal(number): int(number) for number in signal.valid_signals() if signal.strsignal(number)}
+    for line in reversed(text.splitlines()):
+        if line.startswith(COLLECT2_HEAD) and COLLECT2_WORDS in line and line.endswith("]"):
+            program, _, rest = line.removeprefix(COLLECT2_HEAD).partition(COLLECT2_WORDS)
+            number = rest.split(" ", 1)[0]
+            if program and " " not in program and number.isdigit():
+                return int(number), linker_name(program, arguments)
+        for level in DRIVER_LEVELS:
+            _, found, rest = line.partition(level)
+            if not found or DRIVER_WORDS not in rest:
+                continue
+            name, _, program = rest.partition(DRIVER_WORDS)
+            if name in names and program and " " not in program:
+                return names[name], os.path.basename(program)
+    return None
+
+
+def death_of(run: cost_meter.Measurement, arguments: list[str], text: str) -> tuple[int, str] | None:
+    """Return the signal that ended the command or a child of its driver, with the name of that program, or None.
+
+    The status of the command names a signal that ended the command itself.  A GCC driver ends with a status when a
+    signal ends its child, and its text names the signal (child_death()).
+
+    Args:
+        run: The measurement of the command
+        arguments: The command of the step
+        text: The end of the standard error of the step
+    """
+    if run.exit_code < 0:
+        return -run.exit_code, os.path.basename(arguments[0])
+    if run.exit_code == 0:
+        return None
+    return child_death(text, arguments)
+
+
+def signal_name(number: int) -> str:
+    """Return the name of a signal, such as SIGKILL, or "signal N" for a number that Python does not name."""
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return f"signal {number}"
+
+
+def failure_line(shown: str, run: cost_meter.Measurement, death: tuple[int, str] | None,
+                 limit_words: str) -> tuple[str, str, str] | None:
+    """Return the line of a failed step, which says only what its status, its text and its CPU time prove, or None.
+
+    The CPU time is the sum of each process of the step, and the hard limit L is of each process.  SIGKILL of the
+    limit leaves the sum between L less LIMIT_SKEW_PART of L and L plus LIMIT_OVERRUN_S (the CPU limit of
+    assay.core.meter).  So:
+      * SIGKILL with a sum in those bounds: the CPU limit stopped the program
+      * SIGKILL with a sum out of those bounds: the limit cannot explain the sum, and a different killer or a stay in
+        the kernel ended the program
+      * another signal: the line names the signal
+      * no signal in the status or in the text, and a sum of at least the lower bound: the line gives the status and
+        the sum, and says when the sum passes the upper bound
+    A failed step with no limit, or with no signal and a lower sum, gets no line.
+
+    Args:
+        shown: The words that name the step
+        run: The measurement of the step
+        death: The signal and the program from death_of(), or None
+        limit_words: The words that tell the limit of the step
+    """
+    limit = run.cpu_limit_s
+    if limit is None:
+        return None
+    cpu = run.cpu_s
+    lowest = limit * (1 - cost_meter.LIMIT_SKEW_PART)
+    highest = limit + cost_meter.LIMIT_OVERRUN_S
+    bounds = (f"The hard limit of {limit} s of each of its processes, {limit_words}, stops a step between "
+              f"{lowest:.1f} s and {highest:.1f} s of CPU time")
+    if death is not None:
+        number, program = death
+        if number == signal.SIGKILL and lowest <= cpu <= highest:
+            message = f"{program} of {shown} died by SIGKILL at {cpu:.1f} s CPU.  {bounds}, so the CPU limit stopped it"
+        elif number == signal.SIGKILL:
+            message = (f"{program} of {shown} died by SIGKILL at {cpu:.1f} s CPU.  {bounds}, so the limit cannot "
+                       f"explain {cpu:.1f} s: a different killer, such as the OOM killer, or a stay in the kernel "
+                       f"ended it")
+        else:
+            message = f"{program} of {shown} died by {signal_name(number)} after {cpu:.1f} s CPU"
+        return "error", LIMIT_CHECK, f"{message}.  {host_words(run, *read_host())}"
+    if cpu < lowest:
+        return None
+    message = (f"{shown} failed with status {run.exit_code} after {cpu:.1f} s CPU, and neither its status nor the "
+               f"text of its driver names a signal")
+    if cpu > highest:
+        message += (f".  {bounds}, so no single process at the limit gives {cpu:.1f} s: several processes used it "
+                    f"together, or a process ran past the limit")
+    return "error", LIMIT_CHECK, f"{message}.  {host_words(run, *read_host())}"
+
+
 def judge(step: str, output: str, run: cost_meter.Measurement, budget: dict[str, float],
-          subject: str = "") -> tuple[str, tuple[str, str, str] | None]:
+          subject: str = "", death: tuple[int, str] | None = None) -> tuple[str, tuple[str, str, str] | None]:
     """Decide the result of one step and the one line to print.
 
     Args:
@@ -344,6 +490,7 @@ def judge(step: str, output: str, run: cost_meter.Measurement, budget: dict[str,
         run: The measurement of the command
         budget: The limit of each kind of the rule step-memory that the registry gives
         subject: The words that name the measured run in the line, or "" for "the STEP job"
+        death: The signal that ended the command or a child of its driver, and that program, from death_of(), or None
 
     Returns:
         The result ("built", "failed" or "rejected"), and the level, the check and the message of the line, or None
@@ -351,14 +498,7 @@ def judge(step: str, output: str, run: cost_meter.Measurement, budget: dict[str,
     shown = subject or f"the {step} job"
     limit, limit_words = cpu_limit(step)
     if run.exit_code != 0:
-        if run.reached_cpu_limit:
-            return "failed", ("error", LIMIT_CHECK,
-                              f"{shown} failed after {run.cpu_s:.1f} s CPU, at least "
-                              f"{cost_meter.LIMIT_CLOCK_PART:.0%} of the hard limit of {run.cpu_limit_s} s of each "
-                              f"of its processes, {limit_words}.  The operating system stops a process at that limit "
-                              f"on a clock that can run ahead of the measured CPU time, so the limit probably stopped "
-                              f"it.  {host_words(run, *read_host())}")
-        return "failed", None
+        return "failed", failure_line(shown, run, death, limit_words)
     is_over = step in budget and cost_budget.verdict(run.peak_gb, budget[step], None) == cost_budget.ERROR
     if is_over and cost_budget.is_judged(build_item(output)):
         is_admitted, words = admission(step, output, run.peak_gb)
@@ -539,18 +679,21 @@ class Call:
     """One run of the command of a step and its verdict (a hit with no cost).
 
     `stats_path`, `outer_log` and `count_path` are the stats log of the call, the stats log of the build and the file
-    of the counts of the meter, or None.  judged() gives the result, the line, the counts, the hit and the last cost.
+    of the counts of the meter, or None.  `death` is the signal that ended the command or a child of its driver, and
+    that program, or None (death_of()).  judged() gives the result, the line, the counts, the hit and the last cost.
     """
 
-    __slots__ = ("count_path", "counts", "is_hit", "last_cost", "line", "outer_log", "result", "run", "stats_path")
+    __slots__ = ("count_path", "counts", "death", "is_hit", "last_cost", "line", "outer_log", "result", "run",
+                 "stats_path")
 
     def __init__(self, run: cost_meter.Measurement, stats_path: str | None, outer_log: str | None,
-                 count_path: str | None) -> None:
+                 count_path: str | None, death: tuple[int, str] | None = None) -> None:
         """Hold the measurement and its files, with the result of its status and no line, count, hit or last cost."""
         self.run = run
         self.stats_path = stats_path
         self.outer_log = outer_log
         self.count_path = count_path
+        self.death = death
         self.result = "built" if run.exit_code == 0 else "failed"
         self.line: tuple[str, str, str] | None = None
         self.counts: tuple[tuple[str, int], ...] = ()
@@ -593,8 +736,46 @@ def called(step: cost_record.Step, arguments: list[str], output: str, is_ccache:
             count_path = None
         else:
             environment = {**metered, **cost_variables(output, arguments)}
-    run = cost_meter.measure(arguments, environment, CPU_LIMITS_S[step], count_instructions=step == "compile")
-    return Call(run, stats_path, outer_log, count_path)
+    try:
+        held = os.memfd_create("loop-step-stderr", os.MFD_CLOEXEC)
+    except OSError:
+        held = None
+    try:
+        run = cost_meter.measure(arguments, environment, CPU_LIMITS_S[step], count_instructions=step == "compile",
+                                 stderr_fd=held)
+        text = forward_stderr(held) if held is not None else ""
+    finally:
+        if held is not None:
+            os.close(held)
+    return Call(run, stats_path, outer_log, count_path, death_of(run, arguments, text))
+
+
+def forward_stderr(held: int) -> str:
+    """Write the standard error that a step wrote into `held` to the standard error of this process, and return its end.
+
+    The step writes its standard error into a memory file (the death of a child), so the launcher can read the
+    messages of GCC that name a signal.  The launcher writes the bytes after the step ends.  The build tool prints
+    the output of a step after the step ends, so a reader sees the same text, with the standard error after the
+    standard output.  A failure to write loses no status.  Complexity: linear in the bytes of the standard error.
+
+    Args:
+        held: The descriptor of the memory file
+
+    Returns:
+        The last STDERR_TAIL_BYTES bytes, decoded with replacement
+    """
+    os.lseek(held, 0, os.SEEK_SET)
+    tail = b""
+    while chunk := os.read(held, 1 << 20):
+        tail = (tail + chunk)[-STDERR_TAIL_BYTES:]
+        view = memoryview(chunk)
+        while view:
+            try:
+                written = os.write(2, view)
+            except OSError:
+                break
+            view = view[written:]
+    return tail.decode("utf-8", "replace")
 
 
 def judged(call: Call, step: cost_record.Step, arguments: list[str], output: str, budget: dict[str, float],
@@ -614,7 +795,7 @@ def judged(call: Call, step: cost_record.Step, arguments: list[str], output: str
         call.last_cost = stored_cost(output, arguments, call.run.end) if is_ccache else None
         call.result, call.line = judge_hit(step, output, call.last_cost, budget)
         return
-    call.result, call.line = judge(step, output, call.run, budget)
+    call.result, call.line = judge(step, output, call.run, budget, death=call.death)
     if is_ccache and call.result in ("built", "rejected"):
         store_cost(output, arguments, call.run, call.counts)
 

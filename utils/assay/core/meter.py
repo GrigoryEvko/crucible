@@ -251,6 +251,16 @@ GITHUB_ACTIONS_ENV = "GITHUB_ACTIONS"
 # The part of its CPU limit that a failed run uses at least when the limit stopped it, as the exact CPU time of wait4
 # gives it (the CPU limit).  The lowest part that the build host gave was 0.844 at a load of 210.
 LIMIT_CLOCK_PART = 0.5
+# The bounds of the exact CPU time of a process that SIGKILL of its CPU limit L stopped (the CPU limit).  The clock of
+# the limit counts each tick to the task that runs at the tick.  On a loaded host a task tends to run up to the tick, so
+# that clock runs ahead of the exact clock by a part of the time.  The measured kills by a limit of 1 s gave 0.844 s
+# and 0.874 s of exact time, at most 15.6 % below the limit.  So such a process used at least L less
+# LIMIT_SKEW_PART of L.  The kill comes at the first tick past the limit, and the process ends when each thread leaves
+# the kernel and the exit frees its memory.  A large process takes a few hundred milliseconds to exit.  The other
+# processes of a step, such as the GCC driver and collect2, take less than 0.2 s.  So the sum of a step whose process
+# the limit stopped is at most L plus LIMIT_OVERRUN_S.
+LIMIT_SKEW_PART = 0.2
+LIMIT_OVERRUN_S = 1.0
 CI_DEMOTION =("The step demoted this time error to a warning on a CI runner (GITHUB_ACTIONS is true): the hard "
                "stops apply to the build host, and a CI runner is slower")
 # The CPU time and the run-queue wait of this task since its fork, in nanoseconds (the own run).
@@ -486,7 +496,8 @@ def read_instruction_counter(descriptor: int) -> int | None:
 
 
 def measure(command: list[str], environment: dict[str, str] | None = None, cpu_limit_s: float | None = None,
-            count_instructions: bool = False, supervisor: Supervisor | None = None) -> Measurement:
+            count_instructions: bool = False, supervisor: Supervisor | None = None,
+            stderr_fd: int | None = None) -> Measurement:
     """Run one command, wait for it, and return its status and its resource use.
 
     From the call on, this process ignores SIGINT (the module docstring tells why).
@@ -497,6 +508,8 @@ def measure(command: list[str], environment: dict[str, str] | None = None, cpu_l
         cpu_limit_s: The CPU limit of each process of the command, or None for no limit
         count_instructions: Whether to count the user instructions of the command
         supervisor: The start of a traced run, or None for a spawn (a traced run)
+        stderr_fd: A descriptor that a spawned command gets as its standard error, or None for the standard error of
+            this process
 
     Returns:
         The measurement.  An exit code of 127 means that the command did not start
@@ -517,7 +530,8 @@ def measure(command: list[str], environment: dict[str, str] | None = None, cpu_l
     started = time.perf_counter()
     try:
         if supervisor is None:
-            child = os.posix_spawnp(command[0], command, chosen, setsigdef=(signal.SIGINT,))
+            actions = [] if stderr_fd is None else [(os.POSIX_SPAWN_DUP2, stderr_fd, 2)]
+            child = os.posix_spawnp(command[0], command, chosen, setsigdef=(signal.SIGINT,), file_actions=actions)
         else:
             child = supervisor.start(command, chosen)
     except OSError:

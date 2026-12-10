@@ -53,7 +53,7 @@ utils/assay/loop/history.py | I001 | 1 | <module> | An issue of ruff of today.  
 utils/assay/loop/history.py | PYI034 | 1 | StepTimer.__enter__ | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
 utils/assay/loop/history.py | format | 1 | sample_host | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
 utils/assay/loop/stamps.py | format | 1 | <module> | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
-utils/assay/loop/step.py | ISC004 | 2 | judge | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
+utils/assay/loop/step.py | ISC004 | 1 | judge | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
 utils/assay/loop/step.py | S110 | 3 | main | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
 utils/assay/loop/step.py | format | 1 | admission | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count
 utils/assay/mutation/gates.py | format | 1 | Gate | An issue of ruff of today.  The change that corrects the code or formats the file lowers the count

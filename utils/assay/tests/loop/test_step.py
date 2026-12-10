@@ -17,9 +17,13 @@ RLIMIT_CPU of PLANTED_HARD_LIMIT_S, below each limit of a step.  The planted
 tool reports the limit that it got, and a measurement under that limit holds
 it.  No process comes near that limit.  A case of a step that a CPU limit
 stops gives a limit of STOPPED_LIMIT_S only to the process that runs away,
-so the launcher and the planted tool never share it.  The cases of a
+so the launcher and the planted tool never share it.  The launcher reads
+the signal of that process from the message of the tool, and its line
+says that its own limit cannot explain the time.  The cases of a
 step over its limit call judge() of the launcher with a planted
-measurement.  The cases that read the instruction
+measurement, and so do the cases of each arm of the line of a failed
+step.  Planted text holds the two messages of GCC that name the signal of
+a child of the driver.  The cases that read the instruction
 counts of a compile record expect them when this host gives an exact counter
 (utils/assay/core/meter.py, the instruction count), and no count with
 CRUCIBLE_COUNT_INSTRUCTIONS=0.  The planted ccache is a file named ccache.
@@ -40,13 +44,12 @@ The other compiles a constant evaluation that runs away.  The option
 -wrapper of GCC gives the compiler proper a RLIMIT_CPU of STOPPED_LIMIT_S,
 and the driver and the launcher run with no such limit.  The compile must
 end at the CPU limit with status 1, as the GCC driver reports a compiler
-that SIGKILL stopped.  A case at a CPU
-limit judges the signal of the limit, and it reads the judge of the
-launcher on the CPU time of the record for the line of the limit.  It
-judges no wall time, because the wall time increases with the load of the
-host.  The exact CPU time of the record can be lower than the limit at a
-high load (the CPU limit of assay.core.meter), so the cases of the judge
-also take two planted CPU times of such compiles.
+that SIGKILL stopped, and the launcher must read that signal from the
+message of the driver.  A case at a CPU limit judges no wall time,
+because the wall time increases with the load of the host.  The exact CPU
+time of the record can be lower than the limit at a high load (the CPU
+limit of assay.core.meter), so the cases of the judge also take two
+planted CPU times of such compiles.
 The time limit of each launch is the guard against a step that does not
 end.  When ccache is on
 PATH, a case compiles a source that
@@ -127,7 +130,7 @@ if mode == "spin":
     def limit_spinner():
         resource.setrlimit(resource.RLIMIT_CPU, (@STOPPED@, @STOPPED@))
     if subprocess.call([sys.executable, "-c", spin], preexec_fn=limit_spinner) < 0:
-        sys.stderr.write("tool: fatal error: Killed signal terminated program\\n")
+        sys.stderr.write("tool: fatal error: Killed signal terminated program spinner\\n")
         sys.exit(1)
 sys.stdout.write("tool stdout\\n")
 sys.stderr.write("tool stderr\\n")
@@ -872,26 +875,28 @@ def run_memory_ledger(bench: Bench, verdicts: Verdicts) -> None:
     )
 
 
-def is_stopped_at_limit(result: proc.Completed, record: dict[str, object], limit_s: int) -> bool:
-    """Tell if a step whose process a CPU limit stopped ended with status 1, and the line of the limit follows the judge.
+def is_stopped_at_limit(result: proc.Completed, record: dict[str, object], program: str) -> bool:
+    """Tell if a step whose child a CPU limit of its own stopped ended with status 1, and the launcher named the death.
 
-    The kernel sends SIGKILL when a process reaches RLIMIT_CPU.  The planted tool and the GCC driver each write
-    KILLED_TEXT for a child that a signal ended.  The exact CPU time of the record can be lower than the limit at a
-    high load (the CPU limit of assay.core.meter).  So the line of the check loop-step must come exactly when the judge
-    of the launcher holds on the CPU time of the record and on `limit_s`, the CPU limit that the launcher gave the
-    step, and the verdict does not change with the load of the host.
+    The kernel sends SIGKILL when a process reaches RLIMIT_CPU.  The planted tool and the GCC driver each write the
+    message of GCC for a child that a signal ended, with KILLED_TEXT, and end with status 1.  The launcher forwards
+    that text, and it reads the signal from it.  The child has a limit of STOPPED_LIMIT_S, far below the limit of the
+    launcher.  So the line of the check loop-step names the program and SIGKILL, and it says that the limit of the
+    launcher cannot explain the time, whatever the load of the host.
     """
     cpu_s = cost_of(record).get("cpu_s")
     if KILLED_TEXT not in result.stderr or record.get("result") != "failed" or not isinstance(cpu_s, int | float):
         return False
     found = last_finding(result.stderr)
-    has_line = (
-        found is not None
+    return (
+        result.exit == 1
+        and found is not None
         and found.level == "error"
         and found.check == step_meter.LIMIT_CHECK
-        and f"hard limit of {limit_s} s" in found.message
+        and f"{program} of the " in found.message
+        and "died by SIGKILL at " in found.message
+        and "the limit cannot explain " in found.message
     )
-    return result.exit == 1 and has_line == cost_meter.is_at_cpu_limit(result.exit, float(cpu_s), limit_s)
 
 
 def run_cpu_limit(bench: Bench, verdicts: Verdicts) -> None:
@@ -929,17 +934,17 @@ def run_cpu_limit(bench: Bench, verdicts: Verdicts) -> None:
         )
     result = bench.launch(bench.tool, link=True, output=linked, PLANTED_MODE="spin")
     expect(
-        f"a link whose process a CPU limit stops ends on the signal of the limit with status 1, and gets an error "
-        f"line of the check {step_meter.LIMIT_CHECK} exactly when the judge of the launcher holds on the CPU time of "
-        f"the record and the limit of the launcher",
-        is_stopped_at_limit(result, bench.record(linked), step_meter.LINK_CPU_LIMIT_S),
+        f"a link whose child a CPU limit of its own stops ends with status 1, keeps the message of the tool, and gets "
+        f"an error line of the check {step_meter.LIMIT_CHECK} that names the child, SIGKILL, and a time that the "
+        f"limit of the launcher cannot explain",
+        is_stopped_at_limit(result, bench.record(linked), "spinner"),
     )
     result = bench.launch(bench.tool, PLANTED_MODE="spin")
     expect(
-        f"a compile whose process a CPU limit stops ends on the signal of the limit with status 1, and gets an error "
-        f"line of the check {step_meter.LIMIT_CHECK} exactly when the judge of the launcher holds on the CPU time of "
-        f"the record and the limit of the launcher",
-        is_stopped_at_limit(result, bench.record(), step_meter.COMPILE_CPU_LIMIT_S),
+        f"a compile whose child a CPU limit of its own stops ends with status 1, keeps the message of the tool, and "
+        f"gets an error line of the check {step_meter.LIMIT_CHECK} that names the child, SIGKILL, and a time that "
+        f"the limit of the launcher cannot explain",
+        is_stopped_at_limit(result, bench.record(), "spinner"),
     )
 
 
@@ -987,28 +992,142 @@ def run_step_limit(verdicts: Verdicts) -> None:
                 and line[1] == step_meter.LIMIT_CHECK
                 and "demoted" in line[2],
             )
-    budget = {"compile": 2000.0}
-    with check_report.github_actions(False):
-        for cpu_s in STOPPED_CPU_S:
-            stopped = cost_meter.Measurement(1, cpu_s, 0.0, 2 * cpu_s, 1024, 210.0, 1.0, 1)
-            result, line = step_meter.judge("compile", "out", stopped, budget)
-            expect(
-                f"a compile that failed after {cpu_s} s of exact CPU time under a limit of 1 s gets the error line of "
-                f"the limit, because the clock of the limit can run ahead of the exact CPU time",
-                result == "failed"
-                and line is not None
-                and line[:2] == ("error", step_meter.LIMIT_CHECK)
-                and "hard limit of 1 s" in line[2]
-                and f"It used {cpu_s:.1f} s of user CPU and 0.0 s of system CPU" in line[2]
-                and "The load average of one minute was 210.0 at its start and " in line[2],
-            )
-        early = cost_meter.Measurement(1, 0.3, 0.0, 0.3, 1024, 1.0, 1.0, 1)
-        expect(
-            "a compile that failed after less than half of its limit of 1 s gets no line of the limit",
-            step_meter.judge("compile", "out", early, budget) == ("failed", None),
-        )
+    run_failure_lines(expect)
+    run_child_deaths(expect)
     run_host_words(expect)
     run_hit_judge(expect)
+
+
+def failed_run(cpu_s: float, limit_s: int, exit_code: int = 1) -> cost_meter.Measurement:
+    """Return a planted measurement of a failed step: all of its CPU time is user time, at a load of 210."""
+    return cost_meter.Measurement(exit_code, cpu_s, 0.0, 2 * cpu_s, 1024, 210.0, 1.0, limit_s)
+
+
+def is_limit_line(line: tuple[str, str, str] | None, *words: str) -> bool:
+    """Tell if a line is an error of the check loop-step that holds each of the words and the words of the host."""
+    return (
+        line is not None
+        and line[:2] == ("error", step_meter.LIMIT_CHECK)
+        and all(word in line[2] for word in words)
+        and "s of user CPU and 0.0 s of system CPU" in line[2]
+        and "The load average of one minute was 210.0 at its start and " in line[2]
+    )
+
+
+def run_failure_lines(expect: Callable[[str, bool], None]) -> None:
+    """The line of a failed step for each arm of failure_line(), with planted measurements."""
+    budget = {"compile": 2000.0, "link": 2000.0}
+    kill = (int(signal.SIGKILL), "cc1plus")
+    with check_report.github_actions(False):
+        for cpu_s in STOPPED_CPU_S:
+            result, line = step_meter.judge("compile", "out", failed_run(cpu_s, 1), budget, death=kill)
+            expect(
+                f"a program that died by SIGKILL at {cpu_s} s of exact CPU time under a limit of 1 s gets the line "
+                f"that the CPU limit stopped it, because the clock of the limit runs ahead of the exact CPU time",
+                result == "failed"
+                and is_limit_line(
+                    line,
+                    f"cc1plus of the compile job died by SIGKILL at {cpu_s:.1f} s CPU",
+                    "hard limit of 1 s",
+                    "so the CPU limit stopped it",
+                ),
+            )
+        result, line = step_meter.judge("link", "out", failed_run(150.9, 150), budget, death=(9, "ld.mold"))
+        expect(
+            "a SIGKILL at the upper bound of the limit, the limit plus the overrun, is the limit",
+            is_limit_line(
+                line, "ld.mold of the link job died by SIGKILL at 150.9 s CPU", "so the CPU limit stopped it"
+            ),
+        )
+        for cpu_s in (539.7, 2.0):
+            result, line = step_meter.judge("link", "out", failed_run(cpu_s, 150), budget, death=(9, "ld.mold"))
+            expect(
+                f"a SIGKILL at {cpu_s} s, out of the bounds of the limit of 150 s, gets the line that the limit cannot "
+                f"explain the time and that a different killer or a stay in the kernel ended the program",
+                result == "failed"
+                and is_limit_line(
+                    line,
+                    f"ld.mold of the link job died by SIGKILL at {cpu_s:.1f} s CPU",
+                    f"the limit cannot explain {cpu_s:.1f} s",
+                    "a stay in the kernel",
+                ),
+            )
+        result, line = step_meter.judge("compile", "out", failed_run(0.3, 600), budget, death=(11, "cc1plus"))
+        expect(
+            "a program that another signal ended gets a line that names the signal, also after a short time",
+            is_limit_line(line, "cc1plus of the compile job died by SIGSEGV after 0.3 s CPU"),
+        )
+        result, line = step_meter.judge("compile", "out", failed_run(0.9, 1), budget)
+        expect(
+            "a step with no signal in its status or its text and at least the lower bound of its limit gets its "
+            "status and its time, and no word of the limit",
+            is_limit_line(line, "failed with status 1 after 0.9 s CPU", "nor the text of its driver names a signal")
+            and line is not None
+            and "no single process" not in line[2],
+        )
+        result, line = step_meter.judge("link", "out", failed_run(400.0, 150), budget)
+        expect(
+            "a step with no signal and a time past the upper bound of its limit gets the line that no single "
+            "process at the limit gives that time",
+            is_limit_line(
+                line, "failed with status 1 after 400.0 s CPU", "no single process at the limit gives 400.0 s"
+            ),
+        )
+        expect(
+            "a step with no signal under the lower bound of its limit gets no line",
+            step_meter.judge("compile", "out", failed_run(0.3, 1), budget) == ("failed", None),
+        )
+        run = failed_run(0.9, 1, exit_code=-9)
+        result, line = step_meter.judge(
+            "compile", "out", run, budget, death=step_meter.death_of(run, ["/usr/bin/tool", "-o", "out"], "")
+        )
+        expect(
+            "a command that SIGKILL ended itself gets the signal from its status, with the name of its program",
+            is_limit_line(line, "tool of the compile job died by SIGKILL at 0.9 s CPU", "so the CPU limit stopped it"),
+        )
+
+
+def run_child_deaths(expect: Callable[[str, bool], None]) -> None:
+    """The two messages of GCC that name the signal of a child of the driver, with planted text."""
+    mold = ["g++", "-fuse-ld=mold", "-o", "out"]
+    linked = "noise\ncollect2: fatal error: ld terminated with signal 9 [Killed]\ncompilation terminated.\n"
+    expect(
+        "the line of collect2 gives SIGKILL and names the linker ld.mold of a command with -fuse-ld=mold",
+        step_meter.child_death(linked, mold) == (9, "ld.mold"),
+    )
+    expect(
+        "the line of collect2 names the linker ld of a command with no -fuse-ld",
+        step_meter.child_death(linked, ["g++", "-o", "out"]) == (9, "ld"),
+    )
+    compiled = "g++-16p: fatal error: Killed signal terminated program cc1plus\ncompilation terminated.\n"
+    expect(
+        "the line of the driver gives SIGKILL from the name of the signal, and names the program",
+        step_meter.child_death(compiled, mold) == (9, "cc1plus"),
+    )
+    crashed = "g++: internal compiler error: Segmentation fault signal terminated program cc1plus\n"
+    expect(
+        "the line of the driver for a signal other than SIGKILL gives that signal",
+        step_meter.child_death(crashed, mold) == (11, "cc1plus"),
+    )
+    wrapped = "g++: fatal error: Killed signal terminated program /usr/bin/python3\n"
+    expect(
+        "the line of the driver names a program of a path by its base name, as the program of a -wrapper",
+        step_meter.child_death(wrapped, mold) == (9, "python3"),
+    )
+    near = (
+        "collect2: error: ld returned 1 exit status\n"
+        "note: collect2: fatal error: ld terminated with signal 9 [Killed] in a quote\n"
+        "g++: fatal error: Killed signal terminated program cc1plus and more\n"
+        "g++: fatal error: Unknown name signal terminated program cc1plus\n"
+    )
+    expect(
+        "a text with no exact message of GCC gives no signal",
+        step_meter.child_death(near, mold) is None,
+    )
+    expect(
+        "a step that ended with status 0 has no death, whatever its text says",
+        step_meter.death_of(failed_run(1.0, 1, exit_code=0), mold, linked) is None,
+    )
 
 
 def run_host_words(expect: Callable[[str, bool], None]) -> None:
@@ -1179,10 +1298,11 @@ def run_real_tools(bench: Bench, verdicts: Verdicts, cxx: str | None) -> None:
         bench.source.write_text(SPIN_SOURCE, encoding="utf-8")
         stopped_run = bench.launch([cxx, *SPIN_FLAGS, "-wrapper", f"{sys.executable},{bench.limit_wrapper}"])
         expect(
-            "the real compiler: a compile whose compiler proper a CPU limit stops ends on the signal of the limit with "
-            "status 1, with the error line of the limit exactly when the judge of the launcher holds on the CPU time "
-            "of the record and the limit of the launcher, and the driver reports no internal compiler error",
-            is_stopped_at_limit(stopped_run, bench.record(), step_meter.COMPILE_CPU_LIMIT_S)
+            "the real compiler: a compile whose compiler proper a CPU limit of its own stops ends with status 1, the "
+            "launcher reads SIGKILL from the message of the driver, which names the program of the wrapper that it "
+            "started, the line says that the limit of the launcher cannot explain the time, and the driver reports "
+            "no internal compiler error",
+            is_stopped_at_limit(stopped_run, bench.record(), os.path.basename(sys.executable))
             and b"internal compiler error" not in stopped_run.stderr,
         )
         bench.source.write_text("int main() { return 0; }\n", encoding="utf-8")
