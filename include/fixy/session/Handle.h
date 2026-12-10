@@ -3484,14 +3484,19 @@ concept CtxFitsForkedEnds =
     && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer>;
 
 // The whole gate of a fork-shaped channel: the gate of its ends, and a
-// body for each side that returns its endpoint at End.
+// body for each side that returns its endpoint at End.  Each side runs on a
+// thread of the fork, so its body takes the context of that thread
+// (fork_child_context_t of fixy/concurrent/PermissionFork.h): the self side
+// is the child 0, and the peer side the child 1.
 template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename Brand, typename SelfTag,
           typename PeerTag, typename Policy, typename ResourceSelf, typename ResourcePeer, typename SelfBody,
           typename PeerBody>
 concept CtxFitsForkedSides =
     CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
-    && detail::ForkedEndpointBody<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
-    && detail::ForkedEndpointBody<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>;
+    && detail::ForkedEndpointBody<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand,
+                                  ::fixy::concurrent::fork_child_context_t<Ctx, 0>>
+    && detail::ForkedEndpointBody<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand,
+                                  ::fixy::concurrent::fork_child_context_t<Ctx, 1>>;
 
 // The whole gate of a test channel: the context gate (CtxFitsTestChannel
 // of fixy/session/Admission.h), and two admitted Resources of one priority.

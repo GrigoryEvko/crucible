@@ -69,7 +69,7 @@ using RightProto = ::fixy::session::Recv<Ping, ::fixy::session::Send<Pong, ::fix
 
 struct AnyBody {
     template <typename Head, typename View>
-    auto operator()(Head head, View const&, BgCtx const&) noexcept {
+    auto operator()(Head head, View const&, auto const&) noexcept {
         return head;
     }
 };

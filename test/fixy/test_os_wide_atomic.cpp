@@ -103,10 +103,10 @@ void run_on_four_threads(Body const& body) {
     auto started = ::fixy::concurrent::mint_permission_fork<worker_tags::First, worker_tags::Second, worker_tags::Third,
                                                             worker_tags::Fourth>(
         WorkerCtx{eff::testing::bg()}, std::move(whole),
-        [&body](WriteView<worker_tags::First, WholeBrand> const&, WorkerCtx const&) noexcept { body(); },
-        [&body](WriteView<worker_tags::Second, WholeBrand> const&, WorkerCtx const&) noexcept { body(); },
-        [&body](WriteView<worker_tags::Third, WholeBrand> const&, WorkerCtx const&) noexcept { body(); },
-        [&body](WriteView<worker_tags::Fourth, WholeBrand> const&, WorkerCtx const&) noexcept { body(); });
+        [&body](WriteView<worker_tags::First, WholeBrand> const&, auto const&) noexcept { body(); },
+        [&body](WriteView<worker_tags::Second, WholeBrand> const&, auto const&) noexcept { body(); },
+        [&body](WriteView<worker_tags::Third, WholeBrand> const&, auto const&) noexcept { body(); },
+        [&body](WriteView<worker_tags::Fourth, WholeBrand> const&, auto const&) noexcept { body(); });
     auto rebuilt = std::move(started).expect("the fork starts a thread for each child");
     ::foundation::linear::drop(std::move(rebuilt));
 }

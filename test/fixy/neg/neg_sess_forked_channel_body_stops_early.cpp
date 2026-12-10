@@ -43,10 +43,10 @@ int main() {
     auto whole = perm::mint_permission_root<Whole>();
     auto back = s::mint_forked_channel<Proto, Left, Right>(
         ctx, std::move(whole), Wire{}, Wire{},
-        [](auto head, auto const& /*left_view*/, DrainCtx const&) noexcept {
+        [](auto head, auto const& /*left_view*/, auto const&) noexcept {
             return std::move(head).send(Msg{}, [](Wire&, Msg&) noexcept { return true; });
         },
-        [](auto head, auto const& /*right_view*/, DrainCtx const&) noexcept { return head; });
+        [](auto head, auto const& /*right_view*/, auto const&) noexcept { return head; });
     ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

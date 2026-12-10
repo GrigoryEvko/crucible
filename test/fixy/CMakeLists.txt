@@ -9595,7 +9595,7 @@ fixy_neg_compile_test(neg_permission_fork_threads_body_holds_a_linear_value
 # The value of a body of the fork on threads is Sendable.
 fixy_neg_compile_test(neg_permission_fork_body_gives_an_owner_thread_value
   "no matching function for call to .mint_permission_fork<"
-  "the expression .\\(ThreadForkValue<typename std::invoke_result<")
+  "required for the satisfaction of .ForkBodyValuesCross<Ctx, Site, Brand, ")
 
 # The body of the fork is a private member of PermissionForkThreads, and
 # the mint is its only friend: no other scope calls it, derives from the

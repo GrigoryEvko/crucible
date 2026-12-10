@@ -45,7 +45,7 @@ using NeverStops = s::Loop<s::Select<s::Send<Job, s::Continue>>>;
 
 struct AnyBody {
     template <typename Head, typename View>
-    auto operator()(Head head, View const&, BgCtx const&) noexcept {
+    auto operator()(Head head, View const&, auto const&) noexcept {
         return head;
     }
 };

@@ -999,7 +999,7 @@ static_assert(s::CtxFitsTestChannel<ChannelTestCtx, SendsIo>);
 
     auto back = s::mint_forked_channel<Once, channel_tags::Self, channel_tags::Peer>(
         ctx, std::move(whole), SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)},
-        [&seen_pong](auto head, auto const& /*self_view*/, BgCtx const&) noexcept {
+        [&seen_pong](auto head, auto const& /*self_view*/, auto const&) noexcept {
             auto waits = std::move(head).send(
                 Ping{20}, [](SelfEnd& e, Ping& p) noexcept { return put(e.pipe->to_peer, p.value); });
             auto [pong, done] =
@@ -1007,7 +1007,7 @@ static_assert(s::CtxFitsTestChannel<ChannelTestCtx, SendsIo>);
             seen_pong.store_release(pong.value);
             return std::move(done);
         },
-        [](auto head, auto const& /*peer_view*/, BgCtx const&) noexcept {
+        [](auto head, auto const& /*peer_view*/, auto const&) noexcept {
             auto [ping, sends] =
                 std::move(head).recv([](PeerEnd& e) noexcept { return try_take_as<Ping>(e.pipe->to_peer); });
             return std::move(sends).send(Pong{ping.value + 1},
@@ -1049,7 +1049,7 @@ void refuse_a_forked_channel_that_starts_no_side(::fixy::TestRunnerCtx const& te
             const std::uint32_t live_before = s::watch::live_count();
             auto forked = s::mint_forked_channel<Once, channel_tags::Self, channel_tags::Peer>(
                 ctx, std::move(whole), SelfEnd{::fixy::to(pipe)}, PeerEnd{::fixy::to(pipe)},
-                [&runs](auto head, auto const& /*self_view*/, BgCtx const&) noexcept {
+                [&runs](auto head, auto const& /*self_view*/, auto const&) noexcept {
                     static_cast<void>(runs.fetch_add_acq_rel(1));
                     auto waits = std::move(head).send(
                         Ping{20}, [](SelfEnd& e, Ping& p) noexcept { return put(e.pipe->to_peer, p.value); });
@@ -1058,7 +1058,7 @@ void refuse_a_forked_channel_that_starts_no_side(::fixy::TestRunnerCtx const& te
                     static_cast<void>(pong);
                     return std::move(done);
                 },
-                [&runs](auto head, auto const& /*peer_view*/, BgCtx const&) noexcept {
+                [&runs](auto head, auto const& /*peer_view*/, auto const&) noexcept {
                     static_cast<void>(runs.fetch_add_acq_rel(1));
                     auto [ping, sends] =
                         std::move(head).recv([](PeerEnd& e) noexcept { return try_take_as<Ping>(e.pipe->to_peer); });
@@ -1337,7 +1337,7 @@ struct PollBox {
     auto back = s::mint_forked_channel<Twice, channel_tags::Self, channel_tags::Peer>(
         ctx, ::foundation::permissions::mint_permission_root<channel_tags::Whole>(), SelfEnd{::fixy::to(pipe)},
         PeerEnd{::fixy::to(pipe)},
-        [&](auto head, auto const& /*self_view*/, BgCtx const&) noexcept {
+        [&](auto head, auto const& /*self_view*/, auto const&) noexcept {
             auto first_wait = std::move(head).send(1, send_to_peer);
             auto [first_reply, second_send] = std::move(first_wait).recv(to_self);
             auto second_wait = std::move(second_send).send(first_reply + 1, send_to_peer);
@@ -1345,7 +1345,7 @@ struct PollBox {
             total.store_release(second_reply);
             return std::move(done);
         },
-        [&](auto head, auto const& /*peer_view*/, BgCtx const&) noexcept {
+        [&](auto head, auto const& /*peer_view*/, auto const&) noexcept {
             auto [first, first_answer] = std::move(head).recv(to_peer);
             std::this_thread::sleep_for(late);
             auto second_wait = std::move(first_answer).send(first + 1, send_to_self);

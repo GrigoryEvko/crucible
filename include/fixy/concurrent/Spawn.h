@@ -357,8 +357,18 @@ namespace detail {
     const std::vector<std::meta::info> child_tags = std::meta::template_arguments_of(children);
     std::vector<std::meta::info> fork_arguments{ctx, parent};
     fork_arguments.insert(fork_arguments.end(), child_tags.begin(), child_tags.end());
-    return std::meta::extract<bool>(std::meta::substitute(^^::fixy::concurrent::CtxFitsPermissionFork, fork_arguments))
-        && perm::detail::each_body_takes_its_child(ctx, brand, tuple_of_pack(children), tuple_of_pack(callables));
+    if (!std::meta::extract<bool>(std::meta::substitute(^^::fixy::concurrent::CtxFitsPermissionFork, fork_arguments))
+        || !perm::detail::each_body_takes_its_child(ctx, brand, tuple_of_pack(children), tuple_of_pack(callables))) {
+        return false;
+    }
+    // The arm on threads gives each body the context of its own thread, so
+    // each body takes that context too (the context of a child of
+    // fixy/concurrent/PermissionFork.h).
+    return std::meta::extract<bool>(std::meta::substitute(
+        ^^::fixy::concurrent::ForkBodiesTakeTheirChildren,
+        {ctx, ^^::fixy::concurrent::detail::reference_site_, brand,
+         std::meta::substitute(^^perm::detail::fork_pack_, child_tags),
+         std::meta::substitute(^^perm::detail::fork_pack_, std::meta::template_arguments_of(callables))}));
 }
 
 // True when no callable's type carries the throws atom anywhere in its

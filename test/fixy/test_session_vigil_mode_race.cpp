@@ -154,7 +154,7 @@ template <typename AtChoice>
 
 // Lends the writer to kSessions sessions, one after the other, and gives it
 // back.  The recursion is kSessions deep.
-[[nodiscard]] vm::ModeWriter lend_to_sessions(BgCtx const& ctx, vm::ModeCell& cell, vm::ModeWriter writer,
+[[nodiscard]] vm::ModeWriter lend_to_sessions(auto const& ctx, vm::ModeCell& cell, vm::ModeWriter writer,
                                               Shared& shared, Shared::WriterKey& key, std::uint64_t session) noexcept {
     if (session == kSessions) return writer;
     const std::uint64_t first = kDirectRounds + (session * kRoundsInASession) + 1;
@@ -165,7 +165,7 @@ template <typename AtChoice>
 
 // The writer thread claims the key of the plain value one time, and each
 // round takes it.
-void write_each_round(BgCtx const& ctx, vm::ModeCell& cell, vm::ModeWriter writer, Shared& shared) noexcept {
+void write_each_round(auto const& ctx, vm::ModeCell& cell, vm::ModeWriter writer, Shared& shared) noexcept {
     Shared::WriterKey key = shared.claim_writer();
     for (std::uint64_t round = 1; round <= kDirectRounds; ++round)
         publish_one_round(cell, writer, shared, key, round);
@@ -206,10 +206,10 @@ void read_each_round(vm::ModeCell const& cell, Shared& shared) noexcept {
     auto started = ::fixy::concurrent::mint_permission_fork<mode_race_tags::Writer, mode_race_tags::Reader>(
         BgCtx{eff::testing::bg()}, std::move(whole),
         [&cell, writer = std::move(writer), &shared](WriteView<mode_race_tags::Writer, WholeBrand> const&,
-                                                     BgCtx const& ctx) mutable noexcept {
+                                                     auto const& ctx) mutable noexcept {
             write_each_round(ctx, cell, std::move(writer), shared);
         },
-        [&cell, &shared](WriteView<mode_race_tags::Reader, WholeBrand> const&, BgCtx const&) noexcept {
+        [&cell, &shared](WriteView<mode_race_tags::Reader, WholeBrand> const&, auto const&) noexcept {
             read_each_round(cell, shared);
         });
     auto rebuilt = std::move(started).expect("the fork starts a thread for each child");

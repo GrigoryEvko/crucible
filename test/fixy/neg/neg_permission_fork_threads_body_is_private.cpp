@@ -37,13 +37,16 @@ struct Right {
 };
 
 using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
+
+// The call site of the fork, which the body takes first.
+struct Site {};
 }  // namespace
 
 int main() {
     auto whole = ::foundation::permissions::mint_permission_root<Whole>();
-    [[maybe_unused]] auto rebuilt = ::fixy::concurrent::PermissionForkThreads::run_<Left, Right>(
+    [[maybe_unused]] auto rebuilt = ::fixy::concurrent::PermissionForkThreads::run_<Site, Left, Right>(
         BgCtx{::foundation::effects::testing::bg()}, std::move(whole),
-        [](auto const& /*left_view*/, BgCtx const&) noexcept {},
-        [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+        [](auto const& /*left_view*/, auto const&) noexcept {},
+        [](auto const& /*right_view*/, auto const&) noexcept {});
     return 0;
 }

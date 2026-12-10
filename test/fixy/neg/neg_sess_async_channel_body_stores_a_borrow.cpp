@@ -48,11 +48,11 @@ int main() {
     ::foundation::core::View<int const> kept{};
     auto back = s::mint_forked_async_channel<Sends, Takes, tags::Left, tags::Right>(
         ctx, perm::mint_permission_root<tags::Whole>(), RingEnd{}, RingEnd{},
-        [&kept](auto head, auto const&, BgCtx const&) noexcept {
+        [&kept](auto head, auto const&, auto const&) noexcept {
             static_cast<void>(kept);
             return std::move(head).send(Job{}, [](RingEnd&, Job&) noexcept { return true; });
         },
-        [](auto head, auto const&, BgCtx const&) noexcept {
+        [](auto head, auto const&, auto const&) noexcept {
             auto [job, done] = std::move(head).recv([](RingEnd&) noexcept { return ::fixy::some(Job{}); });
             static_cast<void>(job);
             return std::move(done);

@@ -36,11 +36,14 @@ using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
 struct WholeBrand {};
 
 struct LeftBody {
-    void operator()(auto const& /*left_view*/, BgCtx const&) const noexcept {}
+    void operator()(auto const& /*left_view*/, auto const&) const noexcept {}
 };
 struct RightBody {
-    void operator()(auto const& /*right_view*/, BgCtx const&) const noexcept {}
+    void operator()(auto const& /*right_view*/, auto const&) const noexcept {}
 };
+
+// The call site of the fork, which the body takes first.
+struct Site {};
 }  // namespace
 
 int main() {
@@ -48,6 +51,6 @@ int main() {
     using Door = ::foundation::core::Result<::foundation::permissions::Permission<Whole, WholeBrand>,
                                             ::fixy::concurrent::RefusedFork<Whole, WholeBrand>> (*)(
         BgCtx const&, ::foundation::permissions::Permission<Whole, WholeBrand>&&, LeftBody&&, RightBody&&) noexcept;
-    [[maybe_unused]] Door door = &::fixy::concurrent::PermissionForkThreads::run_<Left, Right>;
+    [[maybe_unused]] Door door = &::fixy::concurrent::PermissionForkThreads::run_<Site, Left, Right>;
     return 0;
 }

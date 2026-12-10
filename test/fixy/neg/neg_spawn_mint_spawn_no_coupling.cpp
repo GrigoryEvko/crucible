@@ -35,7 +35,7 @@ int main() {
     BgCtx ctx{eff::testing::bg()};
     auto whole = perm::mint_permission_root<Whole>();
     [[maybe_unused]] auto rebuilt = fixy::spawn::mint_spawn<Left, Right>(
-        ctx, fixy::concurrent::WorkBudget{}, std::move(whole), [](auto const& /*left_view*/, BgCtx const&) noexcept {},
-        [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+        ctx, fixy::concurrent::WorkBudget{}, std::move(whole), [](auto const& /*left_view*/, auto const&) noexcept {},
+        [](auto const& /*right_view*/, auto const&) noexcept {});
     return 0;
 }

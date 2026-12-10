@@ -31,7 +31,7 @@ int main() {
         // it claims; a fixture that failed to build its context
         // would never reach its own gate.
         BgCtx{::foundation::effects::testing::bg()}, std::move(whole),
-        [](auto const& /*left_view*/, BgCtx const&) noexcept {},
-        [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+        [](auto const& /*left_view*/, auto const&) noexcept {},
+        [](auto const& /*right_view*/, auto const&) noexcept {});
     return 0;
 }

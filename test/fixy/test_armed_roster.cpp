@@ -97,10 +97,10 @@ struct SpawnRight {
 };
 struct SpawnBrand {};
 struct LeftBody {
-    void operator()(fp::WriteView<SpawnLeft, SpawnBrand> const&, BgCtx const&) const noexcept {}
+    void operator()(fp::WriteView<SpawnLeft, SpawnBrand> const&, auto const&) const noexcept {}
 };
 struct RightBody {
-    void operator()(fp::WriteView<SpawnRight, SpawnBrand> const&, BgCtx const&) const noexcept {}
+    void operator()(fp::WriteView<SpawnRight, SpawnBrand> const&, auto const&) const noexcept {}
 };
 
 // Roles, labels and global types for the global-type walks.

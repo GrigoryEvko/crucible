@@ -43,7 +43,7 @@ int main() {
     auto whole = fp::mint_permission_root<Whole>();
     [[maybe_unused]] auto rebuilt = ::fixy::concurrent::mint_permission_fork<Left, Right>(
         BgCtx{::foundation::effects::testing::bg()}, std::move(whole),
-        [](auto const& /*left_view*/, BgCtx const&) noexcept { return OwnerThreadValue{}; },
-        [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+        [](auto const& /*left_view*/, auto const&) noexcept { return OwnerThreadValue{}; },
+        [](auto const& /*right_view*/, auto const&) noexcept {});
     return 0;
 }

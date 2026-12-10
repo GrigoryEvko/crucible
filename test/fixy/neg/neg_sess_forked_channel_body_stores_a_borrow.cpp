@@ -44,11 +44,11 @@ int main() {
     ::foundation::core::View<int const> kept{};
     auto back = s::mint_forked_channel<Proto, Left, Right>(
         ctx, std::move(whole), Wire{}, Wire{},
-        [&kept](auto head, auto const& /*left_view*/, DrainCtx const&) noexcept {
+        [&kept](auto head, auto const& /*left_view*/, auto const&) noexcept {
             static_cast<void>(kept);
             return std::move(head).send(Msg{}, [](Wire&, Msg&) noexcept { return true; });
         },
-        [](auto head, auto const& /*right_view*/, DrainCtx const&) noexcept {
+        [](auto head, auto const& /*right_view*/, auto const&) noexcept {
             auto [message, done] = std::move(head).recv([](Wire&) noexcept { return ::fixy::some(Msg{}); });
             static_cast<void>(message);
             return std::move(done);

@@ -108,10 +108,10 @@ namespace {
     // body may spell that brand.
     auto started = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
         ctx, dram_bound_budget(), std::move(whole),
-        [&ran](perm::WriteView<Left, WholeBrand> const&, BgCtx const&) noexcept {
+        [&ran](perm::WriteView<Left, WholeBrand> const&, auto const&) noexcept {
             static_cast<void>(ran.fetch_add_acq_rel(1));
         },
-        [&ran](perm::WriteView<Right, WholeBrand> const&, BgCtx const&) noexcept {
+        [&ran](perm::WriteView<Right, WholeBrand> const&, auto const&) noexcept {
             static_cast<void>(ran.fetch_add_acq_rel(2));
         });
     auto rebuilt = std::move(started).expect("the spawn starts its bodies");
@@ -142,7 +142,7 @@ namespace {
     ::fixy::process::ThreadId const caller = ::fixy::process::current_thread(::fixy::BgLoadCtx{eff::testing::bg()});
 
     // Each body gives back the thread that ran it, beside the parent.
-    auto const thread_of_body = [](auto const&, BgCtx const&) noexcept {
+    auto const thread_of_body = [](auto const&, auto const&) noexcept {
         return ::fixy::process::current_thread(::fixy::BgLoadCtx{eff::testing::bg()});
     };
     auto inline_spawn = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
@@ -185,7 +185,7 @@ template <class Spawn>
     ::fixy::Atomic<int> pong{0};
     ::fixy::Atomic<int> bodies_on_the_spawning_thread{0};
     spawn(
-        [&ping, &pong, &bodies_on_the_spawning_thread](auto const&, BgCtx const&) noexcept {
+        [&ping, &pong, &bodies_on_the_spawning_thread](auto const&, auto const&) noexcept {
             if (is_main_thread) {
                 static_cast<void>(bodies_on_the_spawning_thread.fetch_add_acq_rel(1));
                 return;
@@ -195,7 +195,7 @@ template <class Spawn>
                 CRUCIBLE_SPIN_PAUSE;
             }
         },
-        [&ping, &pong, &bodies_on_the_spawning_thread](auto const&, BgCtx const&) noexcept {
+        [&ping, &pong, &bodies_on_the_spawning_thread](auto const&, auto const&) noexcept {
             if (is_main_thread) {
                 static_cast<void>(bodies_on_the_spawning_thread.fetch_add_acq_rel(1));
                 return;
@@ -288,10 +288,10 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
         ::fixy::Atomic<int> bodies_on_main{0};
         auto started = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
             ctx, test_ctx, host, one_mib, perm::mint_permission_root<Whole>(),
-            [&bodies_on_main](auto const&, BgCtx const&) noexcept {
+            [&bodies_on_main](auto const&, auto const&) noexcept {
                 if (is_main_thread) static_cast<void>(bodies_on_main.fetch_add_acq_rel(1));
             },
-            [&bodies_on_main](auto const&, BgCtx const&) noexcept {
+            [&bodies_on_main](auto const&, auto const&) noexcept {
                 if (is_main_thread) static_cast<void>(bodies_on_main.fetch_add_acq_rel(1));
             });
         auto rebuilt = std::move(started).expect("the spawn starts its bodies");

@@ -41,7 +41,7 @@ using RightProto = s::Send<Pong, s::Recv<Ping, s::End>>;
 
 struct AnyBody {
     template <typename Head, typename View>
-    auto operator()(Head head, View const&, BgCtx const&) noexcept {
+    auto operator()(Head head, View const&, auto const&) noexcept {
         return head;
     }
 };

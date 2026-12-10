@@ -39,7 +39,7 @@ struct Marked {};
 
 struct HoldsMarkedMember {
     Marked<fixy::atom::ctrl::throws<SampleException>> marker{};
-    void operator()(auto const& /*left_view*/, BgCtx const&) const noexcept {}
+    void operator()(auto const& /*left_view*/, auto const&) const noexcept {}
 };
 }  // namespace
 
@@ -48,7 +48,7 @@ int main() {
     auto whole = perm::mint_permission_root<Whole>();
     auto started = fixy::spawn::mint_spawn<fixy::spawn::BodyCoupling::Independent, Left, Right>(
         ctx, fixy::concurrent::WorkBudget{}, std::move(whole), HoldsMarkedMember{},
-        [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+        [](auto const& /*right_view*/, auto const&) noexcept {});
     [[maybe_unused]] auto rebuilt = std::move(started).expect("the spawn starts its bodies");
     return 0;
 }

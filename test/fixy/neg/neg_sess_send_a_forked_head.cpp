@@ -55,7 +55,7 @@ int main() {
     auto back = s::mint_forked_channel<Proto, Left, Right>(
         ctx, std::move(whole), Wire{}, Wire{},
         [](auto head, auto const& /*left_view*/,
-           DrainCtx const&) noexcept -> decltype(std::move(head).send(Msg{}, write_msg)) {
+           auto const&) noexcept -> decltype(std::move(head).send(Msg{}, write_msg)) {
             ::fixy::BgLoadCtx const bg{eff::testing::bg()};
             auto body = [moved = std::move(head)]() mutable noexcept {
                 static_cast<void>(std::move(moved).send(Msg{}, write_msg).close());
@@ -64,7 +64,7 @@ int main() {
                 ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body));
             ::fixy::unreachable();
         },
-        [](auto head, auto const& /*right_view*/, DrainCtx const&) noexcept {
+        [](auto head, auto const& /*right_view*/, auto const&) noexcept {
             auto [msg, done] = std::move(head).recv(read_msg);
             static_cast<void>(msg);
             return std::move(done);

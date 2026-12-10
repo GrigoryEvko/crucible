@@ -46,7 +46,7 @@ using Proto = s::Send<Msg, s::End>;
 
 int main() {
     const BgCtx ctx{eff::testing::bg()};
-    const auto send_body = [](auto head, auto const& /*view*/, BgCtx const&) noexcept {
+    const auto send_body = [](auto head, auto const& /*view*/, auto const&) noexcept {
         return std::move(head).send(Msg{}, [](Wire&, Msg&) noexcept { return true; });
     };
     auto back = s::SessionMintDoor::fork_channel<Proto, Proto, Left, Right, s::DefaultAbandonmentPolicy>(

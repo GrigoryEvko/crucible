@@ -58,16 +58,34 @@ using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 // The context of the test, which the checks of the Check family take.
 constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 
-// The thread of each child copies the context of the fork, so the gate asks
-// that the context is Sendable.  Each context that owns Bg is.
-static_assert(::foundation::transfer::Sendable<BgCtx>);
+// The thread of each child mints the context of its own thread from the
+// context of the fork, so the context of the fork stays on its thread.  A
+// context of one thread fits the fork too.
+using MainBgCtx = eff::child_context_t<BgCtx, eff::testing::MainThread>;
 static_assert(::fixy::concurrent::CtxFitsPermissionFork<BgCtx, fork_tags::Whole, fork_tags::Left, fork_tags::Right>);
+static_assert(
+    ::fixy::concurrent::CtxFitsPermissionFork<MainBgCtx, fork_tags::Whole, fork_tags::Left, fork_tags::Right>);
+
+// The index of the child in the brand of the context of its thread: the third
+// argument of child_thread.
+template <typename Brand>
+struct child_index_;
+
+template <typename ParentBrand, typename Site, std::size_t Index>
+struct child_index_<eff::child_thread<ParentBrand, Site, Index>> {
+    static constexpr std::size_t value = Index;
+};
+
+template <typename ChildCtx>
+inline constexpr std::size_t child_index_v = child_index_<eff::brand_of_t<std::remove_cvref_t<ChildCtx>>>::value;
 
 constinit thread_local bool is_main_thread = false;
 
 // Two bodies that wait on each other end only if they run at the same
 // time, so the fork starts a thread for each child.  The parent comes back
-// with the brand that it had before the split.
+// with the brand that it had before the split.  The body of each child gets
+// the context of its own thread: the row of the fork, and the brand of the
+// index of the child.
 void test_bodies_run_at_the_same_time() {
     Atomic<bool> left_arrived{false};
     Atomic<bool> right_arrived{false};
@@ -78,13 +96,17 @@ void test_bodies_run_at_the_same_time() {
     using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
     auto started = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
         BgCtx{eff::testing::bg()}, std::move(whole),
-        [&](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {
+        [&](WriteView<fork_tags::Left, WholeBrand> const&, auto const& left_ctx) noexcept {
+            using LeftCtx = std::remove_cvref_t<decltype(left_ctx)>;
+            static_assert(child_index_v<LeftCtx> == 0 && std::is_same_v<eff::row_type_of_t<LeftCtx>, BgCtx::row_type>);
+            static_assert(!::foundation::transfer::Sendable<LeftCtx>);
             left_on_main.store_release(is_main_thread);
             left_arrived.store_release(true);
             while (!right_arrived.load_acquire())
                 CRUCIBLE_SPIN_PAUSE;
         },
-        [&](WriteView<fork_tags::Right, WholeBrand> const&, BgCtx const&) noexcept {
+        [&](WriteView<fork_tags::Right, WholeBrand> const&, auto const& right_ctx) noexcept {
+            static_assert(child_index_v<decltype(right_ctx)> == 1);
             right_on_main.store_release(is_main_thread);
             right_arrived.store_release(true);
             while (!left_arrived.load_acquire())
@@ -117,7 +139,7 @@ struct RecordedBody {
     ~RecordedBody() = default;
 
     template <typename View>
-    void operator()(View const&, BgCtx const&) noexcept {
+    void operator()(View const&, auto const&) noexcept {
         // Order 1 is the copy of the left body and order 2 is the copy of
         // the right body, and each copy took place on the main thread.
         int const expected = std::is_same_v<typename View::tag_type, fork_tags::Left> ? 1 : 2;
@@ -153,11 +175,11 @@ void test_fork_inside_the_door_of_a_read_view() {
             using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
             auto started = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
                 BgCtx{eff::testing::bg()}, std::move(whole),
-                [&config_view, &left_done](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {
+                [&config_view, &left_done](WriteView<fork_tags::Left, WholeBrand> const&, auto const&) noexcept {
                     static_cast<void>(config_view);
                     left_done.store_release(1);
                 },
-                [&config_view, &right_done](WriteView<fork_tags::Right, WholeBrand> const&, BgCtx const&) noexcept {
+                [&config_view, &right_done](WriteView<fork_tags::Right, WholeBrand> const&, auto const&) noexcept {
                     static_cast<void>(config_view);
                     right_done.store_release(1);
                 });
@@ -189,10 +211,10 @@ void test_a_refused_start_gives_the_parent_back() {
             using Refused = ::fixy::concurrent::RefusedFork<fork_tags::Whole, WholeBrand>;
             auto forked = ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
                 BgCtx{eff::testing::bg()}, std::move(whole),
-                [&runs](WriteView<fork_tags::Left, WholeBrand> const&, BgCtx const&) noexcept {
+                [&runs](WriteView<fork_tags::Left, WholeBrand> const&, auto const&) noexcept {
                     static_cast<void>(runs.fetch_add_acq_rel(1));
                 },
-                [&runs](WriteView<fork_tags::Right, WholeBrand> const&, BgCtx const&) noexcept {
+                [&runs](WriteView<fork_tags::Right, WholeBrand> const&, auto const&) noexcept {
                     static_cast<void>(runs.fetch_add_acq_rel(1));
                 });
             // The parent of the refusal names the brand of the root, so the

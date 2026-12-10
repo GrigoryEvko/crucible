@@ -51,10 +51,10 @@ int main() {
     auto spent = perm::mint_permission_root<tags::Spent>();
     auto back = s::mint_forked_async_channel<Sends, Takes, tags::Left, tags::Right>(
         ctx, perm::mint_permission_root<tags::Whole>(), RingEnd{}, RingEnd{},
-        [held = std::move(spent)](auto head, auto const&, BgCtx const&) noexcept {
+        [held = std::move(spent)](auto head, auto const&, auto const&) noexcept {
             return std::move(head).send(Job{}, [](RingEnd&, Job&) noexcept { return true; });
         },
-        [](auto head, auto const&, BgCtx const&) noexcept {
+        [](auto head, auto const&, auto const&) noexcept {
             auto [job, done] = std::move(head).recv([](RingEnd&) noexcept { return ::fixy::some(Job{}); });
             static_cast<void>(job);
             return std::move(done);

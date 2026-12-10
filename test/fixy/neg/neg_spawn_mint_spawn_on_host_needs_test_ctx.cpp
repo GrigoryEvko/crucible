@@ -36,7 +36,7 @@ int main() {
     [[maybe_unused]] auto rebuilt =
         fixy::spawn::mint_spawn_on_host<fixy::spawn::BodyCoupling::WaitOnEachOther, Left, Right>(
             ctx, not_a_test, fixy::concurrent::HostFacts{}, fixy::concurrent::WorkBudget{}, std::move(whole),
-            [](auto const& /*left_view*/, BgCtx const&) noexcept {},
-            [](auto const& /*right_view*/, BgCtx const&) noexcept {});
+            [](auto const& /*left_view*/, auto const&) noexcept {},
+            [](auto const& /*right_view*/, auto const&) noexcept {});
     return 0;
 }

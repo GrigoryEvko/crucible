@@ -105,8 +105,10 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
     requires CtxFitsAsyncForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && (::foundation::core::LinearBody<SelfBody> || ::foundation::core::LinearBody<PeerBody>)
-              && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
-              && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+              && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand,
+                                            ::fixy::concurrent::fork_child_context_t<Ctx, 0>>
+              && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand,
+                                            ::fixy::concurrent::fork_child_context_t<Ctx, 1>>
 void mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                                ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
                                PeerBody peer_body, MintSite site = {}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -121,8 +123,10 @@ template <typename SelfProto, typename PeerProto, typename SelfTag, typename Pee
               && CtxFitsForkedEnds<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag, ResourceSelf, ResourcePeer>
               && ::foundation::core::ArmsHoldNoLinearValue<SelfBody, PeerBody>
               && (::foundation::core::StoringBody<SelfBody> || ::foundation::core::StoringBody<PeerBody>)
-              && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand, Ctx>
-              && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand, Ctx>
+              && detail::ForkedEndpointCall<SelfBody, SelfProto, ResourceSelf, Policy, SelfTag, Brand,
+                                            ::fixy::concurrent::fork_child_context_t<Ctx, 0>>
+              && detail::ForkedEndpointCall<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand,
+                                            ::fixy::concurrent::fork_child_context_t<Ctx, 1>>
 void mint_forked_async_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                                ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body,
                                PeerBody peer_body, MintSite site = {}) = delete(CRUCIBLE_STORING_BODY_REFUSAL);

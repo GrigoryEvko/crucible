@@ -623,7 +623,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 struct GiveAwayBody {
     template <typename Brand>
-    RightDone operator()(RightHead head, perm::WriteView<attack_tags::Right, Brand> const&, BgCtx const&) noexcept {
+    RightDone operator()(RightHead head, perm::WriteView<attack_tags::Right, Brand> const&, auto const&) noexcept {
         g_right_endpoint.put(s::HandleFactory::release(std::move(head)));
         return g_right_done.take("the right body, for its End handle");
     }
@@ -654,7 +654,7 @@ template <Receive How, typename Head>
 template <Receive How>
 struct TakesBothBody {
     template <typename Head, typename Brand>
-    auto operator()(Head head, perm::WriteView<attack_tags::Left, Brand> const&, BgCtx const&) noexcept {
+    auto operator()(Head head, perm::WriteView<attack_tags::Left, Brand> const&, auto const&) noexcept {
         RightTracked other = g_right_endpoint.take("the left body, for the right endpoint");
         auto [ping, done] = receive_ping<How>(std::move(head), "left recv");
         g_right_done.put(std::move(other).send(Ping{ping.value}, [](RightEnd& e, Ping& p) noexcept {
@@ -731,14 +731,14 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 struct CycleRightA {
     template <typename Brand>
-    CycleDoneA operator()(CycleHeadA head, perm::WriteView<attack_tags::Right, Brand> const&, BgCtx const&) noexcept {
+    CycleDoneA operator()(CycleHeadA head, perm::WriteView<attack_tags::Right, Brand> const&, auto const&) noexcept {
         g_cycle_endpoint_a.put(s::HandleFactory::release(std::move(head)));
         return g_cycle_done_a.take("session A's right body, for its End handle");
     }
 };
 struct CycleRightB {
     template <typename Brand>
-    CycleDoneB operator()(CycleHeadB head, perm::WriteView<attack_tags::Right2, Brand> const&, BgCtx const&) noexcept {
+    CycleDoneB operator()(CycleHeadB head, perm::WriteView<attack_tags::Right2, Brand> const&, auto const&) noexcept {
         g_cycle_endpoint_b.put(s::HandleFactory::release(std::move(head)));
         return g_cycle_done_b.take("session B's right body, for its End handle");
     }
@@ -748,7 +748,7 @@ struct CycleRightB {
 // way round.  Each waits on its own receive first.
 struct CycleLeftA {
     template <typename Head, typename Brand>
-    auto operator()(Head head, perm::WriteView<attack_tags::Left, Brand> const&, BgCtx const&) noexcept {
+    auto operator()(Head head, perm::WriteView<attack_tags::Left, Brand> const&, auto const&) noexcept {
         CycleTrackedB other = g_cycle_endpoint_b.take("session A's left body, for session B's endpoint");
         auto [ping, done] = receive_ping<Receive::Polling>(std::move(head), "A recv");
         g_cycle_done_b.put(std::move(other).send(Ping{ping.value}, [](RightEnd& e, Ping& p) noexcept {
@@ -760,7 +760,7 @@ struct CycleLeftA {
 };
 struct CycleLeftB {
     template <typename Head, typename Brand>
-    auto operator()(Head head, perm::WriteView<attack_tags::Left2, Brand> const&, BgCtx const&) noexcept {
+    auto operator()(Head head, perm::WriteView<attack_tags::Left2, Brand> const&, auto const&) noexcept {
         CycleTrackedA other = g_cycle_endpoint_a.take("session B's left body, for session A's endpoint");
         auto [ping, done] = receive_ping<Receive::Polling>(std::move(head), "B recv");
         g_cycle_done_a.put(std::move(other).send(Ping{ping.value}, [](RightEnd& e, Ping& p) noexcept {

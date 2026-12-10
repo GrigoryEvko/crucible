@@ -49,7 +49,7 @@ static_assert(s::is_subtype_async_v<AwaitsStop, s::dual_of_t<NeverStops>, RingEn
 
 struct AnyBody {
     template <typename Head, typename View>
-    auto operator()(Head head, View const&, BgCtx const&) noexcept {
+    auto operator()(Head head, View const&, auto const&) noexcept {
         return head;
     }
 };
