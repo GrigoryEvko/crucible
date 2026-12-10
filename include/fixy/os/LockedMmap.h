@@ -104,6 +104,7 @@
 #include <foundation/permissions/SharedPermission.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -126,16 +127,29 @@ struct ReadersLive final {
 // the region, or the kernel refused the advice.
 using ReleaseRefusal = ::foundation::core::OneOf<ReadersLive, ::foundation::os::Errno>;
 
-// A map that failed: the error, and the exclusive that the mint took.  The
-// caller takes the exclusive back, so a failed map loses no token.
+// Why the mint of a file in a LockedMmap gave no object.
+enum class LockedMapFault : std::uint8_t {
+    // The kernel refused the map, or the read of the type of the file system.
+    map_refused,
+    // The file is on hugetlbfs, and the discard of a page of it can lose the
+    // page (the locked map of huge pages).  The error is einval.
+    huge_page_file,
+};
+
+// A map that failed: the cause, the error, and the exclusive that the mint
+// took.  The caller takes the exclusive back, so a failed map loses no token.
 template <typename Tag, typename Brand>
 class [[nodiscard]] MapRefusal final {
+    LockedMapFault cause_;
     ::foundation::os::Errno error_;
     [[no_unique_address]] ::foundation::permissions::Permission<Tag, Brand> exclusive_;
 
 public:
-    MapRefusal(::foundation::os::Errno error, ::foundation::permissions::Permission<Tag, Brand>&& exclusive) noexcept
-        : error_{error}, exclusive_{std::move(exclusive)} {}
+    MapRefusal(LockedMapFault cause, ::foundation::os::Errno error,
+               ::foundation::permissions::Permission<Tag, Brand>&& exclusive) noexcept
+        : cause_{cause}, error_{error}, exclusive_{std::move(exclusive)} {}
+
+    [[nodiscard]] LockedMapFault cause() const noexcept { return cause_; }
 
     [[nodiscard]] ::foundation::os::Errno error() const noexcept { return error_; }
 
@@ -385,22 +399,56 @@ using LockedForeignMint = ::foundation::core::Result<
     ::foundation::core::Box<locked_mmap_of_t<Tag, Brand, Atoms...>>,
     ForeignMapRefusal<Tag, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Brand>>;
 
-// The gates of the three mints: the gate of the map, and the allocation
-// capability of the Box.  The map of a descriptor of a C library has the gate
-// of the pack, and its region is not anonymous (CtxFitsForeignRegionMap of
-// fixy/os/OwnedMmap.h).
+// Locked map of huge pages
+//   A LockedMmap holds no page of hugetlb.  Each locked mint refuses the share
+//   HugeTLB in its pack (LockHoldsNoHugePages), and the file mint and the
+//   foreign mint refuse a descriptor of a file on hugetlbfs at run time.
+//
+//   The discard of a page of hugetlb can lose the page.  From Linux 5.18
+//   (commit 90e7e7f5ef3f, "mm: enable MADV_DONTNEED for hugetlb mappings") the
+//   kernel discards a page of hugetlb, also in a map with VM_LOCKED, because
+//   it checks VM_LOCKED only for a map that is not hugetlb.  The free page goes
+//   back to the pool without the reserve of its map.  Another map can take the
+//   page, and the next read of the first map then raises SIGBUS.  Linux 6.9
+//   (commit df7a6d1f6405, "mm/hugetlb: restore the reservation if needed")
+//   restores the reserve only when the pool has no surplus page, and only for
+//   a private anonymous page.  So on 7.2 the fault stays possible whenever the
+//   pool holds surplus pages, and no floor of the kernel closes it.
+//
+//   The lock adds little to a map of hugetlb.  The kernel never swaps or
+//   reclaims a page of hugetlb, so an OwnedMmap with HugeTLB and Populate keeps
+//   the same pages, and it has no door that discards them.
+//
+//   A file of hugetlbfs reaches a map of hugetlb with no HugeTLB in the pack:
+//   a memory file of MFD_HUGETLB as a ForeignDescriptor, or a Handle of a file
+//   on a mount of hugetlbfs.  A descriptor is data from outside, so the mint
+//   reads the type of its file system one time, with fstatfs, before the map.
+//   The read needs no page of the pool.  A file of hugetlbfs gives the cause
+//   huge_page_file with einval, and the mint gives the exclusive back.
+template <typename... Atoms>
+concept LockHoldsNoHugePages =
+    (!std::is_same_v<std::remove_cvref_t<Atoms>, ::fixy::atom::mmap::with_share<share::HugeTLB>> && ...);
+
+// The gates of the three mints: the gate of the map, no page of hugetlb, and
+// the allocation capability of the Box.  The file mint and the foreign mint
+// also read the type of the file system of the descriptor.  The map of a
+// descriptor of a C library has the gate of the pack, and its region is not
+// anonymous (CtxFitsForeignRegionMap of fixy/os/OwnedMmap.h).
 template <typename Ctx, typename Marker, typename Kind, ::fixy::os::RightSet Held, typename... Atoms>
-concept CtxFitsLockedFileMint =
-    CtxFitsFileMmapMint<Ctx, Kind, Held, Atoms...> && ::foundation::core::AllocationCapability<Marker>;
+concept CtxFitsLockedFileMint = CtxFitsFileMmapMint<Ctx, Kind, Held, Atoms...> && LockHoldsNoHugePages<Atoms...>
+                             && ::foundation::core::AllocationCapability<Marker>
+                             && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstatfs, Ctx>;
 
 template <typename Ctx, typename Marker, typename... Atoms>
-concept CtxFitsLockedAnonMint = CtxFitsAnonMmapMint<Ctx, Atoms...> && ::foundation::core::AllocationCapability<Marker>;
+concept CtxFitsLockedAnonMint = CtxFitsAnonMmapMint<Ctx, Atoms...> && LockHoldsNoHugePages<Atoms...>
+                             && ::foundation::core::AllocationCapability<Marker>;
 
 template <typename Ctx, typename Marker, typename... Atoms>
 concept CtxFitsLockedForeignMint = CtxFitsMmapMint<Ctx, Atoms...> && !detail::pack_has_anonymous_v<Atoms...>
-                                && ::foundation::core::AllocationCapability<Marker>
+                                && LockHoldsNoHugePages<Atoms...> && ::foundation::core::AllocationCapability<Marker>
                                 && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>
-                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
+                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>
+                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstatfs, Ctx>;
 
 template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand, class Kind, ::fixy::os::RightSet Rights>
@@ -437,7 +485,8 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
     lock_(Marker allocation, ::foundation::permissions::Permission<Tag, Brand>&& exclusive,
           ::foundation::core::Result<typename Locked::mapping_type, ::foundation::os::Errno> mapped) noexcept {
         for (::foundation::os::Errno const error : mapped.err())
-            return ::foundation::core::err(MapRefusal<Tag, Brand>{error, std::move(exclusive)});
+            return ::foundation::core::err(
+                MapRefusal<Tag, Brand>{LockedMapFault::map_refused, error, std::move(exclusive)});
         auto mapping = std::move(mapped).expect("a map with no error gives a mapping");
         return ::foundation::core::mint_box<Locked>(allocation, LockedMmapKey{}, std::move(exclusive),
                                                     std::move(mapping));
@@ -511,6 +560,15 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
                                     ::fixy::os::HandleRef<Kind, Rights> file, ::foundation::core::ByteCount length,
                                     ::fixy::fs::FileOffset offset) noexcept -> LockedMint<Tag, Brand, Atoms...> {
     using Locked = locked_mmap_of_t<Tag, Brand, Atoms...>;
+    auto const checked =
+        detail::is_huge_page_file_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstatfs>(ctx),
+                                   ::fixy::os::detail::HandleDoor::descriptor_of(file));
+    for (::foundation::os::Errno const error : checked.err())
+        return ::foundation::core::err(
+            MapRefusal<Tag, Brand>{LockedMapFault::map_refused, error, std::move(exclusive)});
+    if (checked.is_ok_and([](bool is_huge) noexcept { return is_huge; }))
+        return ::foundation::core::err(MapRefusal<Tag, Brand>{LockedMapFault::huge_page_file,
+                                                              ::foundation::os::Errno::einval, std::move(exclusive)});
     auto mapped = detail::mint_region_with_<typename Locked::mapping_type>(detail::region_modifiers_t<Atoms...>{}, ctx,
                                                                            exclusive, file, length.raw(), offset);
     return LockedMmapDoor::lock_<Locked>(allocation, std::move(exclusive), std::move(mapped));
@@ -544,6 +602,16 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
                                             ::fixy::fs::FileOffset offset) noexcept
     -> LockedForeignMint<Tag, Brand, Atoms...> {
     using Locked = locked_mmap_of_t<Tag, Brand, Atoms...>;
+    using Refusal = ForeignMapRefusal<Tag, typename Locked::prot_type, typename Locked::share_type, Brand>;
+    using Held = ::foundation::core::Option<Linear<typename Locked::mapping_type>>;
+    auto const checked = detail::is_huge_page_file_(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstatfs>(ctx), descriptor.abi_descriptor());
+    for (::foundation::os::Errno const error : checked.err())
+        return ::foundation::core::err(
+            Refusal{ForeignMapFault::file_system_unread, error, Held{::foundation::core::none}, std::move(exclusive)});
+    if (checked.is_ok_and([](bool is_huge) noexcept { return is_huge; }))
+        return ::foundation::core::err(Refusal{ForeignMapFault::huge_page_file, ::foundation::os::Errno::einval,
+                                               Held{::foundation::core::none}, std::move(exclusive)});
     auto mapped = detail::map_foreign_region_with_<typename Locked::mapping_type>(
         detail::region_modifiers_t<Atoms...>{}, ctx, exclusive, descriptor, length.raw(), offset);
     detail::ForeignTestKeys const keys{.map = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mmap>(ctx),

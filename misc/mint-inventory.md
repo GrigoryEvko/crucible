@@ -284,8 +284,8 @@ that the axis does not apply to the row.
 | `mint_grant_keys` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
 | `mint_immutable_memory` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_io_uring_ring` | `include/fixy/os/Io.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
-| `mint_locked_mmap` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
-| `mint_locked_mmap_anon` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
+| `mint_locked_mmap` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
+| `mint_locked_mmap_anon` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 11 |
 | `mint_locked_mmap_foreign` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_mmap` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
 | `mint_mmap_anon` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
@@ -448,7 +448,7 @@ that the axis does not apply to the row.
 | `mint_permission_combine` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_permission_combine_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_permission_fork_inline` | `include/foundation/permissions/PermissionFork.h` | Y | Y | Y | Y | ctx | Y | HS14: 11 |
-| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 401 |
+| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 403 |
 | `mint_permission_share` | `include/foundation/permissions/SharedPermission.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_permission_split` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 87 |
 | `mint_permission_split_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 16 |

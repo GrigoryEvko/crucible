@@ -61,6 +61,7 @@ using Anonymous = ::fixy::atom::mmap::with_share<mmap::share::Anonymous>;
 using ReadWrite = ::fixy::atom::mmap::with_prot<mmap::prot::ReadWrite>;
 using Shared = ::fixy::atom::mmap::with_share<mmap::share::Shared>;
 using DontNeed = mmap::advice::DontNeed;
+using Faults = ::fixy::atom::mmap::faults_on_truncate;
 
 constexpr std::size_t kPageBytes = 4096;
 constexpr ::fixy::ByteCount kPage{kPageBytes};
@@ -178,6 +179,7 @@ void a_failed_map_gives_the_exclusive_back() {
         kCtx, kAlloc, perm::mint_permission_root<PageRegion>(), ::fixy::ByteCount{0});
     CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
     auto refusal = std::move(refused).err().expect("a map of no byte fails");
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.cause() == mmap::LockedMapFault::map_refused);
     CRUCIBLE_TEST_ASSERT(kTest, refusal.error() == ::foundation::os::Errno::einval);
     auto locked =
         mmap::mint_locked_mmap_anon<WriteCopy, Anonymous>(kCtx, kAlloc, std::move(refusal).take_exclusive(), kPage)
@@ -456,6 +458,33 @@ void a_shared_mapping_keeps_its_bytes() {
     ::foundation::linear::drop(std::move(refusal).take_exclusive());
 }
 
+// A Handle of a file on hugetlbfs reaches a map of huge pages with no HugeTLB
+// in the pack.  The file mint reads the type of its file system before the map,
+// so it refuses the file with the cause huge_page_file and einval, and it gives
+// the exclusive back.  The case needs a temporary file on /dev/hugepages, and
+// a host whose mount refuses the user a file reports a skip.
+void a_file_of_hugetlbfs_is_refused() {
+    ::fixy::fs::TemporaryFile const file =
+        ::fixy::fs::open_root_directory(kCtx, ::fixy::absolute_path("/dev/hugepages"))
+            .and_then([](::fixy::fs::DirectoryHandle directory) noexcept {
+                return ::fixy::fs::mint_temporary_file_at(kCtx, directory.ref());
+            })
+            .match([](::fixy::Linear<::fixy::fs::TemporaryFile> made) { return std::move(made).consume(); },
+                   [](::foundation::os::Errno) { return ::fixy::fs::TemporaryFile{}; });
+    if (!file.is_open()) {
+        ::fixy::report(::fixy::Sink::Out, "a_file_of_hugetlbfs_is_refused: [skipped] the host gives the user no "
+                                          "file on the mount of hugetlbfs at /dev/hugepages\n");
+        return;
+    }
+    auto refused = mmap::mint_locked_mmap<ReadWrite, Shared, Faults>(
+        kCtx, kAlloc, perm::mint_permission_root<PageRegion>(), file.ref(), kPage);
+    CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
+    auto refusal = std::move(refused).err().expect("a file of hugetlbfs is refused");
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.cause() == mmap::LockedMapFault::huge_page_file);
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.error() == ::foundation::os::Errno::einval);
+    ::foundation::linear::drop(std::move(refusal).take_exclusive());
+}
+
 }  // namespace
 
 int main() {
@@ -468,6 +497,7 @@ int main() {
     a_write_body_sets_a_memory_policy();
     an_end_gives_the_mapping_and_the_exclusive();
     a_shared_mapping_keeps_its_bytes();
+    a_file_of_hugetlbfs_is_refused();
     ::fixy::check::pass(kTest, "test_os_locked_mmap: PASSED\n");
     return 0;
 }

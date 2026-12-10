@@ -9,6 +9,9 @@
 //   - A kernel that has no advice for the test refuses the object.
 //   - Each refusal gives the mapping, which still reads, and the exclusive,
 //     which maps the next object.
+//   - A memory file of hugetlbfs is refused before the map, shared and
+//     private, with no mapping.  The case needs no page of the pool, so it
+//     runs before the check of the advice.
 // The oracle runs in a child process.  It maps the object, discards the first
 // page with no test, and reads the page.  SIGBUS ends the child when the page
 // is lost.
@@ -57,6 +60,7 @@ struct PageRegion final {
 using ReadOnly = ::fixy::atom::mmap::with_prot<mmap::prot::ReadOnly>;
 using ReadWrite = ::fixy::atom::mmap::with_prot<mmap::prot::ReadWrite>;
 using Shared = ::fixy::atom::mmap::with_share<mmap::share::Shared>;
+using Private = ::fixy::atom::mmap::with_share<mmap::share::Private>;
 using DontNeed = mmap::advice::DontNeed;
 
 constexpr std::size_t kPageBytes = 4096;
@@ -113,6 +117,20 @@ namespace {
 // The descriptor of the perf ring of an event.
 [[nodiscard]] mmap::ForeignDescriptor foreign_of(::fixy::perf::PerfEventHandle const& event) noexcept {
     return mmap::ForeignDescriptor{event.ref().abi_descriptor()};
+}
+
+// A memory file of hugetlbfs, as a C library makes one, or no value when the
+// kernel refuses it.  The file holds no page, so an empty pool of huge pages
+// makes it too.  The caller closes it with close_foreign.
+[[nodiscard]] ::fixy::Option<mmap::ForeignDescriptor> make_huge_page_file() noexcept {
+    int const descriptor = ::memfd_create("crucible-huge", MFD_CLOEXEC | MFD_HUGETLB);
+    if (descriptor < 0) return ::fixy::none;
+    return ::fixy::some(mmap::ForeignDescriptor{descriptor});
+}
+
+// Closes a descriptor that make_huge_page_file gave.
+void close_foreign(mmap::ForeignDescriptor descriptor) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(::close(descriptor.abi_descriptor()) == 0);
 }
 
 // The map of a BPF array of one page that a program can map, or no value when
@@ -324,6 +342,53 @@ void a_negative_descriptor_gives_the_exclusive_back() {
     });
 }
 
+// The refusal of a memory file of hugetlbfs: the cause huge_page_file, einval,
+// no mapping, and the exclusive, which then maps sealed memory.
+template <class Share>
+void expect_huge_page_refusal(mmap::ForeignDescriptor huge) {
+    auto refused = mmap::mint_locked_mmap_foreign<ReadOnly, Share>(
+        kCtx, kAlloc, perm::mint_permission_root<PageRegion>(), huge, kPage);
+    CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
+    auto refusal = std::move(refused).err().expect("a file of hugetlbfs is refused");
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.cause() == mmap::ForeignMapFault::huge_page_file);
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.error() == Errno::einval);
+    auto [mapping, exclusive] = std::move(refusal).parts();
+    bool const has_mapping = std::move(mapping).match(
+        [](auto held) noexcept {
+            drop(std::move(held));
+            return true;
+        },
+        []() noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTest, !has_mapping);
+    auto memory = ::fixy::fs::mint_sealed_memory(kCtx, ::fixy::fs::FileOffset{std::int64_t{kPageBytes}})
+                      .expect("sealed memory of one page")
+                      .consume();
+    auto locked =
+        mmap::mint_locked_mmap_foreign<ReadWrite, Shared>(kCtx, kAlloc, std::move(exclusive), foreign_of(memory), kPage)
+            .expect("the exclusive of the refusal maps the memory");
+    locked = ::fixy::with_mut(std::move(locked), [](auto& object) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, object.template advise_release_aware<DontNeed>(kCtx).is_ok());
+    });
+}
+
+// A memory file of hugetlbfs reaches a map of huge pages with no HugeTLB in the
+// pack.  The mint reads the type of its file system before the map, so the
+// refusal needs no page, and the case runs with an empty pool of huge pages.
+// The shared map and the private map are both refused.
+void refuses_a_file_of_hugetlbfs() {
+    bool is_made = false;
+    for (mmap::ForeignDescriptor const huge : make_huge_page_file()) {
+        is_made = true;
+        expect_huge_page_refusal<Shared>(huge);
+        expect_huge_page_refusal<Private>(huge);
+        close_foreign(huge);
+    }
+    if (!is_made) {
+        ::fixy::report(::fixy::Sink::Out,
+                       "refuses_a_file_of_hugetlbfs: [skipped] the kernel makes no memory file of hugetlbfs\n");
+    }
+}
+
 // The mint of shared memory in a child process whose kernel gives the answer to
 // the advice.  The mint refuses the memory with the error, and it does not skip
 // the test.
@@ -414,6 +479,7 @@ void check_a_perf_ring() {
 }  // namespace
 
 int main() {
+    refuses_a_file_of_hugetlbfs();
     if (!has_kernel_the_advice()) {
         ::fixy::check::pass(kTest, "test_os_locked_mmap_foreign: [skipped] this kernel has no advice for the test\n");
         return 0;

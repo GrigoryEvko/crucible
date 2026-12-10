@@ -103,6 +103,15 @@ core::Result<void*, os::Errno> map_region_(MapKey key, std::size_t length, int p
     return __builtin_bit_cast(void*, address);
 }
 
+core::Result<bool, os::Errno> is_huge_page_file_(FileSystemKey key, int descriptor) noexcept {
+    if (descriptor < 0) {
+        return false;
+    }
+    std::uint64_t record[os::kFileSystemRecordWords]{};
+    CRUCIBLE_TRY(_, os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, record)));
+    return record[0] == os::kHugetlbfsMagic;
+}
+
 core::Result<void*, os::Errno> map_sealed_region_(SealedMapKeys keys, std::size_t length, int protection, int flags,
                                                   int descriptor, std::int64_t offset) noexcept {
     CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));

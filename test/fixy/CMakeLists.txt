@@ -7701,6 +7701,15 @@ fixy_neg_compile_test(neg_os_io_uring_ring_repeated_flag
 # of a foreign object refuses.
 fixy_test(test_os_locked_mmap_foreign)
 fixy_test(test_os_locked_mmap)
+# A LockedMmap holds no page of hugetlb: the discard of such a page can lose
+# it (the locked map of huge pages of fixy/os/LockedMmap.h).  The anonymous
+# mint and the file mint refuse the share HugeTLB in the pack.
+fixy_neg_compile_test(neg_os_locked_mmap_anon_of_huge_pages
+  "no matching function for call to .mint_locked_mmap_anon<\\{anonymous\\}::WriteCopy, \\{anonymous\\}::Anonymous, \\{anonymous\\}::HugePages>\\("
+  "required for the satisfaction of .LockHoldsNoHugePages<Atoms \\.\\.\\.>. .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::HugeTLB>")
+fixy_neg_compile_test(neg_os_locked_mmap_file_of_huge_pages
+  "no matching function for call to .mint_locked_mmap<\\{anonymous\\}::ReadWrite, \\{anonymous\\}::Shared, \\{anonymous\\}::HugePages>\\("
+  "required for the satisfaction of .LockHoldsNoHugePages<Atoms \\.\\.\\.>. .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::HugeTLB>")
 fixy_neg_compile_test(neg_os_locked_mmap_discard_of_a_plain_mapping
   "neg_os_locked_mmap_discard_of_a_plain_mapping\\.cpp:37:[0-9]+: error:"
   ".advise_release_aware. is not a member of .fixy::mmap.")

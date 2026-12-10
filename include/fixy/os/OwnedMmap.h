@@ -226,6 +226,13 @@ enum class ForeignMapFault : std::uint8_t {
     last_page_lost,
     // The kernel did not load a page for a reason other than a lost page.
     no_load,
+    // The object is a file of hugetlbfs, and the discard of a page of it can
+    // lose the page (the locked map of huge pages of fixy/os/LockedMmap.h).
+    // The error is einval, and there is no mapping.
+    huge_page_file,
+    // The kernel refused the read of the type of the file system of the
+    // object.  There is no mapping.
+    file_system_unread,
 };
 
 namespace detail {
@@ -258,6 +265,10 @@ struct SealedMapKeys final {
     [[no_unique_address]] MapKey map;
     [[no_unique_address]] ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstat> status;
 };
+
+// The key of the read of the type of the file system of a descriptor, which
+// the locked map door of fixy/os/LockedMmap.h makes before a map.
+using FileSystemKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstatfs>;
 
 // The keys of the test of a foreign object: the second map, the advice, and
 // the unmap of that map.
@@ -293,6 +304,13 @@ map_sealed_region_(SealedMapKeys keys, std::size_t length, int protection, int f
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
 map_file_copy_(FileCopyKeys keys, std::size_t length, int protection, int flags, int descriptor,
                std::int64_t offset) noexcept;
+
+// True when the file of descriptor is on hugetlbfs, from one fstatfs.  The
+// call reads the type of the file system and no page, so it needs no page of
+// the pool of huge pages.  A negative descriptor names no file, so it gives
+// false with no call, and the map that follows refuses it with ebadf.
+[[nodiscard]] ::foundation::core::Result<bool, ::foundation::os::Errno> is_huge_page_file_(FileSystemKey key,
+                                                                                           int descriptor) noexcept;
 
 // Unmaps the length bytes at address, which a call of map_region_ gave.  The
 // kernel refuses an unmap only for an address or a length that no map
