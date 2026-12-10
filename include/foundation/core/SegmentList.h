@@ -376,6 +376,14 @@ public:
         refuse_building_(state);
         std::size_t const count = count_of_(state);
         if (count == 0) {
+            // A list with no element holds a segment only when its first
+            // segment was reserved, and that segment holds no element.
+            T* const reserved = state.segments[0];
+            if (reserved != nullptr) {
+                std::size_t const slots = segment_slots_<T>(0);
+                unpoison_slots_(reserved, slots);
+                heap_release_(static_cast<void*>(reserved), slots_layout_<T>(slots));
+            }
             return;
         }
         SegmentPlace const last = segment_place_<T>(count - 1);
@@ -777,6 +785,25 @@ public:
     // The loop `for (T const& element : prefix)`.
     [[nodiscard]] constexpr SegmentCursor<T> begin() const noexcept { return stage_().begin_(); }
     [[nodiscard]] constexpr SegmentCursor<T> end() const noexcept { return stage_().end_(); }
+
+    // The count elements from position, as one View, when they lie below
+    // size() and in one segment, or no value.  A run of no element is the
+    // empty View.  A run that crosses a segment edge comes from the walk of
+    // segments().  Complexity: two places of a position.
+    [[nodiscard]] constexpr Option<View<Const>> window(std::size_t position, std::size_t count) const noexcept {
+        if (!holds_run_(position, count)) return none;
+        if (count == 0) return Option<View<Const>>::some(View<Const>{});
+        detail::SegmentPlace const first = detail::segment_place_<T>(position);
+        if (detail::segment_place_<T>(position + count - 1).segment != first.segment) return none;
+        return SegmentList<T>::run_view_(*state_, count_, first.segment).window(first.offset, count);
+    }
+
+private:
+    // True when the count elements from position lie below size().
+    [[nodiscard]] constexpr bool holds_run_(std::size_t position, std::size_t count) const noexcept {
+        std::size_t const held = size();
+        return position <= held && count <= held - position;
+    }
 };
 
 // An element that append moves into its slot: it moves with no throw, and its
@@ -840,6 +867,10 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 
     friend class detail::SegmentRunStage<T>;
     friend class SegmentRunCursor<T>;
+    // window of a prefix reads the run of a segment.
+    template <class Const>
+        requires PrefixElement<Const>
+    friend class SegmentPrefix;
     template <class U, class Writer>
     friend class detail::LiveSegments;
 
@@ -879,6 +910,13 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         state.segments[segment] = first;
         state.tail = first;
         state.tail_end = first + slots;
+    }
+
+    // Opens the first segment of a list that has none, so the first append
+    // finds a free slot.  A list with a segment keeps it.  Complexity: one
+    // allocation or none.
+    void reserve_first_segment_() noexcept {
+        if (this->state_.segments[0] == nullptr) open_segment_();
     }
 
     // The slot of the next element, unpoisoned.  One compare, and the next

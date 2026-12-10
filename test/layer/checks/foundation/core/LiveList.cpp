@@ -253,7 +253,8 @@ void change_out_of_line(Live& list) noexcept;
 
 // The surface of the list and of a prefix is closed over the shared verbs and
 // the names of the family.
-inline constexpr TextView live_list_names{"element_type writer_type append_with append_each prefix"};
+inline constexpr TextView live_list_names{
+    "element_type writer_type append_with append_each reserve_first_segment prefix"};
 CRUCIBLE_CLOSED_SURFACE(live_list_names, Numbers);
 CRUCIBLE_CLOSED_SURFACE(live_list_names, LiveList<Atomic<int>, Proof>);
 inline constexpr TextView segment_prefix_names{"element_type last segments"};

@@ -186,6 +186,9 @@ public:
         return list_.size();
     }
 
+    // Opens the first segment of a list that has none.  It publishes no element.
+    CRUCIBLE_INLINE void reserve_first_segment(WriteKey const& /*key*/) noexcept { list_.reserve_first_segment_(); }
+
     // Takes the slot after the last element, and leaves the list with no tail
     // until settle (the code of an element in an append of SegmentList.h).
     // settle counts the element that the caller built in the slot, and gives the
@@ -277,6 +280,16 @@ public:
         requires AllocationCapability<Marker> && std::is_nothrow_copy_constructible_v<T>
     void append_each(Writer const& proof, Marker /*allocation*/, View<T const> run) & noexcept {
         published_->store_release(proof, segments_.append_each(WriteKey{proof}, run));
+    }
+
+    // Opens the first segment of a list that has none, so its first append
+    // allocates nothing.  The owner of a list calls it where an allocation is
+    // cheap, such as at the open of a log, and the first append then finds a
+    // slot.  It publishes no element.  Complexity: one allocation or none.
+    template <class Marker>
+        requires AllocationCapability<Marker>
+    void reserve_first_segment(Writer const& proof, Marker /*allocation*/) & noexcept {
+        segments_.reserve_first_segment(WriteKey{proof});
     }
 
     // The published elements.  Each thread can call it at each time: one acquire

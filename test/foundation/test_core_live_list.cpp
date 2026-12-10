@@ -89,6 +89,11 @@ public:
     static void append_each(LiveList<T, Proof>& list, View<T const> run) noexcept {
         list.append_each(Proof{}, kAlloc, run);
     }
+
+    template <class T>
+    static void reserve_first_segment(LiveList<T, Proof>& list) noexcept {
+        list.reserve_first_segment(Proof{}, kAlloc);
+    }
 };
 
 template <class T>
@@ -477,7 +482,50 @@ static_assert(sizeof(Box<std::uint64_t>) == 8);
 
 }  // namespace
 
+namespace {
+
+// The reserve of the first segment publishes no element, and a list that holds
+// a segment keeps it.  A run of a prefix that lies in one segment is one View,
+// and a run that crosses a segment edge comes in its parts.  The first segment
+// of a list of bytes holds 256 slots.
+void test_reserve_and_runs() {
+    // A list that reserves its first segment and ends with no element gives
+    // the segment back.  The release that read only the count of the elements
+    // kept it, and the leak check of AddressSanitizer reports such a block at
+    // the end of the process.
+    {
+        Live<std::byte> reserved_alone;
+        ListWriter::reserve_first_segment(reserved_alone);
+        ListWriter::reserve_first_segment(reserved_alone);
+        CRUCIBLE_TEST_ASSERT(kTest, reserved_alone.prefix().size() == 0);
+    }
+    Live<std::byte> list;
+    ListWriter::reserve_first_segment(list);
+    CRUCIBLE_TEST_ASSERT(kTest, list.prefix().size() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, list.prefix().window(0, 0).is_some() && list.prefix().window(0, 1).is_none());
+    for (std::size_t position = 0; position != 300; ++position) {
+        ListWriter::append(list, static_cast<std::byte>(position & 0xFFU));
+        if (position == 10) ListWriter::reserve_first_segment(list);
+    }
+    SegmentPrefix<std::byte const> const prefix = list.prefix();
+    CRUCIBLE_TEST_ASSERT(kTest, prefix.size() == 300);
+
+    // A run in the first segment, a run in the second, and the empty run at
+    // the end are Views; a run across the edge and a run past the end are not.
+    View<std::byte const> const head = prefix.window(3, 10).expect("the run lies in the first segment");
+    CRUCIBLE_TEST_ASSERT(kTest, head.size() == 10 && *head.first().expect("a byte") == std::byte{3});
+    View<std::byte const> const tail = prefix.window(256, 40).expect("the run lies in the second segment");
+    CRUCIBLE_TEST_ASSERT(kTest, tail.size() == 40 && *tail.first().expect("a byte") == std::byte{0});
+    CRUCIBLE_TEST_ASSERT(kTest, prefix.window(300, 0).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, prefix.window(250, 10).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, prefix.window(295, 10).is_none() && prefix.window(301, 0).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, prefix.window(255, 1).is_some() && prefix.window(256, 1).is_some());
+}
+
+}  // namespace
+
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
+    test_reserve_and_runs();
     test_agrees_with_the_oracle<unsigned char>(plan, "the prefixes of a LiveList of bytes agree with the oracle");
     test_agrees_with_the_oracle<std::uint64_t>(plan, "the prefixes of a LiveList of words agree with the oracle");
     test_agrees_with_the_oracle<Event>(plan, "the prefixes of a LiveList of events agree with the oracle");
