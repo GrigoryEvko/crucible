@@ -67,12 +67,12 @@ using GenerationIndex = ::foundation::core::Index<descriptor_generation_slots>;
 // The type bits of the mode of the file of descriptor, from a status read of
 // the type alone (the opened descriptor of fixy/os/Fd.h).
 [[nodiscard]] ::foundation::core::Result<std::uint32_t, ::foundation::os::Errno>
-read_type_bits(int descriptor) noexcept {
+read_type_bits(TypeReadKey key, int descriptor) noexcept {
     namespace os = ::foundation::os;
     ::statx status{};
-    return os::result_of_restarted([descriptor, &status] {
-               return os::raw_syscall(FdDoorKey::make_<os::Syscall::statx>(), descriptor, "",
-                                      os::kAtEmptyPath | os::kAtStatusNoSync, STATX_TYPE,
+    auto const call = ::fixy::granted_call(key);
+    return os::result_of_restarted([call, descriptor, &status] {
+               return os::raw_syscall(call, descriptor, "", os::kAtEmptyPath | os::kAtStatusNoSync, STATX_TYPE,
                                       static_cast<void const*>(&status));
            })
         .map([&status](std::uint64_t) noexcept { return std::uint32_t{status.stx_mode} & os::kFileTypeMask; });
@@ -81,14 +81,15 @@ read_type_bits(int descriptor) noexcept {
 // The number of opened when its file has the type.  A file of another type is
 // closed, and so is a file whose type read failed.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
-admit_type(::foundation::core::Result<int, ::foundation::os::Errno> opened, ::foundation::os::FileType type) noexcept {
+admit_type(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened,
+           ::foundation::os::FileType type) noexcept {
     namespace core = ::foundation::core;
     namespace os = ::foundation::os;
     using Admitted = core::Result<int, os::Errno>;
     // The error number zero is no error, so it stands for a file that passes.
     constexpr os::Errno kPasses{};
-    return admit_opened_number_(std::move(opened)).and_then([type](int descriptor) noexcept -> Admitted {
-        os::Errno const refusal = read_type_bits(descriptor)
+    return admit_opened_number_(std::move(opened)).and_then([key, type](int descriptor) noexcept -> Admitted {
+        os::Errno const refusal = read_type_bits(key, descriptor)
                                       .match(
                                           [type](std::uint32_t bits) noexcept {
                                               return bits == std::to_underlying(type) ? kPasses : os::Errno::eftype;
@@ -123,13 +124,13 @@ admit_regular_by_open_(::foundation::core::Result<int, ::foundation::os::Errno> 
 }
 
 ::foundation::core::Result<int, ::foundation::os::Errno>
-admit_regular_file_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
-    return admit_type(std::move(opened), ::foundation::os::FileType::regular);
+admit_regular_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
+    return admit_type(key, std::move(opened), ::foundation::os::FileType::regular);
 }
 
 ::foundation::core::Result<int, ::foundation::os::Errno>
-admit_character_device_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
-    return admit_type(std::move(opened), ::foundation::os::FileType::character_device);
+admit_character_device_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
+    return admit_type(key, std::move(opened), ::foundation::os::FileType::character_device);
 }
 
 int current_descriptor_(int descriptor, std::uint32_t generation) noexcept {
@@ -146,13 +147,12 @@ void advance_descriptor_generation_(int descriptor) noexcept {
     }
 }
 
-::foundation::core::Result<int, ::foundation::os::Errno> open_descriptor_(char const* path, int flags,
+::foundation::core::Result<int, ::foundation::os::Errno> open_descriptor_(PathOpenKey key, char const* path, int flags,
                                                                           std::uint32_t mode) noexcept {
     namespace os = ::foundation::os;
-    return os::result_of_restarted([path, flags, mode] {
-               return os::raw_syscall(FdDoorKey::make_<os::Syscall::openat>(), os::kAtCurrentDirectory, path, flags,
-                                      mode);
-           })
+    auto const call = ::fixy::granted_call(key);
+    return os::result_of_restarted(
+               [call, path, flags, mode] { return os::raw_syscall(call, os::kAtCurrentDirectory, path, flags, mode); })
         .map([](std::uint64_t descriptor) noexcept { return static_cast<int>(descriptor); });
 }
 

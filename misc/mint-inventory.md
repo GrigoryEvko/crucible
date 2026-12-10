@@ -278,8 +278,9 @@ that the axis does not apply to the row.
 | `mint_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_file_copy` | `include/fixy/os/Mmap.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_framed_log_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 7 |
-| `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 7 |
+| `mint_grant_key()` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | token | · | HS14: 8 |
+| `mint_grant_key(const T0_1&)` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 8 |
+| `mint_grant_keys` | `include/fixy/os/GrantKey.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
 | `mint_io_uring_ring` | `include/fixy/os/Io.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_locked_mmap` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_locked_mmap_anon` | `include/fixy/os/LockedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
@@ -456,4 +457,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 84 | 47 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 208 | 73 | 131 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 209 | 74 | 131 | 4 | 0 | 0 |

@@ -14,6 +14,7 @@
 // of each number of a descriptor.  It issues the calls with the raw primitive
 // of foundation/os/Syscall.h, so this header includes no system header.
 
+#include <fixy/os/GrantKey.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
@@ -50,6 +51,32 @@ enum class FileMode : std::uint32_t {
     owner_all_others_read_execute = 0755,
 };
 
+// The keys of the file calls
+//   Each door of a file call takes the key of each system call that it
+//   issues (fixy/os/GrantKey.h).  A public door makes the keys from its
+//   context, and its gate CtxFitsFileCall names the calls.  The names below
+//   are the keys of the doors of this header and of fixy/os/Fs.h.
+
+// The key of the open of a path relative to the current directory (openat).
+using PathOpenKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::openat>;
+
+// The key of the read of the type of an opened file (statx).
+using TypeReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::statx>;
+
+// The key of an open beneath a directory (openat2).
+using BeneathOpenKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::openat2>;
+
+// The keys of an open beneath a directory and of the read of the type of the
+// opened file.
+using RegularOpenKeys =
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::statx>;
+
+// The gate of a file call: the context admits the row of each system call of
+// Calls (ContextAdmitsCallSet of fixy/os/GrantKey.h), so a door makes the key
+// of each of them from the context.
+template <typename Ctx, ::fixy::atom::syscall::SyscallId... Calls>
+concept CtxFitsFileCall = eff::IsExecCtx<Ctx> && ::fixy::ContextAdmitsCallSet<Ctx, Calls...>;
+
 namespace detail {
 
 // Opens path, which a zero ends, relative to the current directory with the
@@ -57,8 +84,8 @@ namespace detail {
 // permission bits of a file that the open makes, only when flags holds
 // kOpenCreate.  The result is the descriptor, or the error of the kernel.  A
 // door class of a Handle is the one caller that keeps the descriptor.
-[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno> open_descriptor_(char const* path, int flags,
-                                                                                        std::uint32_t mode) noexcept;
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+open_descriptor_(PathOpenKey key, char const* path, int flags, std::uint32_t mode) noexcept;
 
 // Closes descriptor.  The kernel releases the descriptor also when the close
 // reports an error, so the caller has no error that it can act on, and the
@@ -269,7 +296,7 @@ admit_opened_number_(::foundation::core::Result<int, ::foundation::os::Errno> op
 // of another type is closed, and the result is eftype (the opened
 // descriptor).  An error of the type read closes the file and is the result.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
-admit_regular_file_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
+admit_regular_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
 
 // The number of admit_opened_number_ of an open whose call held
 // OPENAT2_REGULAR.  The kernel opened a regular file or refused, so the door
@@ -280,7 +307,7 @@ admit_regular_by_open_(::foundation::core::Result<int, ::foundation::os::Errno> 
 // The number of admit_opened_number_ when its file is a character device, with
 // the refusals of admit_regular_file_.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
-admit_character_device_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
+admit_character_device_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
 
 }  // namespace detail
 
@@ -296,7 +323,7 @@ struct OpenedDescriptorDoor;
 // open, and an older kernel gets the read of the type after the open.  The
 // release comes from the start-up check of foundation/os/KernelFloor.h.  The
 // door is in fixy/os/Fs.cpp, beside the other opens beneath a directory.
-[[nodiscard]] CheckedRegularOpen open_regular_beneath_(int directory, char const* path, int flags,
+[[nodiscard]] CheckedRegularOpen open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags,
                                                        std::uint32_t mode) noexcept;
 
 }  // namespace detail
@@ -316,7 +343,8 @@ public:
     ~CheckedRegularOpen() {}
 
 private:
-    friend CheckedRegularOpen detail::open_regular_beneath_(int, char const*, int, std::uint32_t) noexcept;
+    friend CheckedRegularOpen detail::open_regular_beneath_(RegularOpenKeys, int, char const*, int,
+                                                            std::uint32_t) noexcept;
     friend struct detail::OpenedDescriptorDoor;
 
     explicit CheckedRegularOpen(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept
@@ -348,12 +376,25 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
     // descriptor).  A door of an open gives the opened descriptor to the
     // constructor of a Handle in make.  The checks and the close of a refused
     // number are one call in the door file, whose result is in registers, so
-    // each open holds that call and the body of make.
+    // each open holds that call and the body of make.  This form is for a
+    // number whose call gives no file of another kind, so it reads no type.
     template <OpenedType Type, class Make>
+        requires(Type == OpenedType::of_call)
     [[nodiscard]] static auto admit(::foundation::core::Result<int, ::foundation::os::Errno> opened,
                                     Make make) noexcept {
-        return checked_<Type>(opened).map(
+        return admit_opened_number_(opened).map(
             [&make](int descriptor) noexcept { return make(OpenedDescriptor<Type>{descriptor}); });
+    }
+
+    // The admit above for a regular file or a character device: the door reads
+    // the type of the opened file with the key of the type read.
+    template <OpenedType Type, class Make>
+        requires(Type != OpenedType::of_call)
+    [[nodiscard]] static auto admit(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened,
+                                    Make make) noexcept {
+        return checked_<Type>(key, opened).map([&make](int descriptor) noexcept {
+            return make(OpenedDescriptor<Type>{descriptor});
+        });
     }
 
     // Gives make(opened descriptor) for the result of an open with Flags,
@@ -391,15 +432,13 @@ private:
     // type with no arm does not compile.
     template <OpenedType Type>
     [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
-    checked_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
+    checked_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
         if constexpr (Type == OpenedType::regular_file) {
-            return admit_regular_file_(opened);
-        } else if constexpr (Type == OpenedType::character_device) {
-            return admit_character_device_(opened);
+            return admit_regular_file_(key, opened);
         } else {
-            static_assert(Type == OpenedType::of_call,
+            static_assert(Type == OpenedType::character_device,
                           "OpenedDescriptorDoor::admit: the type has no check.  Give it an arm that reads it.");
-            return admit_opened_number_(opened);
+            return admit_character_device_(key, opened);
         }
     }
 };

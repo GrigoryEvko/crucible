@@ -50,6 +50,7 @@ namespace {
 
 namespace core = ::foundation::core;
 namespace os = ::foundation::os;
+namespace sc = ::fixy::atom::syscall;
 
 using UnitResult = core::Result<core::Unit, os::Errno>;
 
@@ -94,34 +95,40 @@ UnitResult sync_all_(os::OpenNumber number) noexcept {
 
 namespace {
 
-// The rename of a commit: renameat, which replaces a file at the target, or
-// renameat2 with RENAME_NOREPLACE, which gives eexist for it.
-enum class RenameKind : std::uint8_t {
-    replacing,
-    no_replace,
-};
+// Renames FROM under FROM_DIRECTORY to TO under TO_DIRECTORY, and replaces a
+// file at the target (renameat).
+[[nodiscard]] UnitResult rename_replacing_entry(::fixy::GrantKey<sc::SyscallId::renameat> key, int from_directory,
+                                                char const* from, int to_directory, char const* to) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(os::result_of_restarted([call, from_directory, from, to_directory, to] {
+        return os::raw_syscall(call, from_directory, from, to_directory, to);
+    }));
+}
 
-// Renames FROM under FROM_DIRECTORY to TO under TO_DIRECTORY.
-[[nodiscard]] UnitResult rename_entry(int from_directory, char const* from, int to_directory, char const* to,
-                                      RenameKind kind) noexcept {
-    return os::unit_of(os::result_of_restarted([from_directory, from, to_directory, to, kind] {
-        return kind == RenameKind::replacing
-                 ? os::raw_syscall(key_of<os::Syscall::renameat>(), from_directory, from, to_directory, to)
-                 : os::raw_syscall(key_of<os::Syscall::renameat2>(), from_directory, from, to_directory, to,
-                                   RENAME_NOREPLACE);
+// The rename above, which gives eexist for a file at the target (renameat2
+// with RENAME_NOREPLACE).
+[[nodiscard]] UnitResult rename_no_replace_entry(::fixy::GrantKey<sc::SyscallId::renameat2> key, int from_directory,
+                                                 char const* from, int to_directory, char const* to) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(os::result_of_restarted([call, from_directory, from, to_directory, to] {
+        return os::raw_syscall(call, from_directory, from, to_directory, to, RENAME_NOREPLACE);
     }));
 }
 
 // Removes the entry NAME of DIRECTORY, which is no directory.
-[[nodiscard]] UnitResult unlink_entry(int directory, char const* name) noexcept {
-    return os::unit_of(os::result_of_restarted(
-        [directory, name] { return os::raw_syscall(key_of<os::Syscall::unlinkat>(), directory, name, 0); }));
+[[nodiscard]] UnitResult unlink_entry(::fixy::GrantKey<sc::SyscallId::unlinkat> key, int directory,
+                                      char const* name) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(
+        os::result_of_restarted([call, directory, name] { return os::raw_syscall(call, directory, name, 0); }));
 }
 
 // Makes the directory NAME of DIRECTORY with the permission bits MODE.
-[[nodiscard]] UnitResult make_directory_entry(int directory, char const* name, std::uint32_t mode) noexcept {
+[[nodiscard]] UnitResult make_directory_entry(::fixy::GrantKey<sc::SyscallId::mkdirat> key, int directory,
+                                              char const* name, std::uint32_t mode) noexcept {
+    auto const call = ::fixy::granted_call(key);
     return os::unit_of(os::result_of_restarted(
-        [directory, name, mode] { return os::raw_syscall(key_of<os::Syscall::mkdirat>(), directory, name, mode); }));
+        [call, directory, name, mode] { return os::raw_syscall(call, directory, name, mode); }));
 }
 
 // The open flags of a directory part (the final name of fixy/os/Fs.h).  The
@@ -132,9 +139,9 @@ constexpr os::OpenHowFlags kDirectoryPartFlags{os::kOpenPath | os::kOpenDirector
 // Gives ACT(PARENT, NAME), where PARENT is the descriptor of the directory
 // PART beneath DIRECTORY.  The door closes PARENT after ACT.
 template <class T, class Act>
-[[nodiscard]] core::Result<T, os::Errno> act_in_part(int directory, char const* part, char const* name,
-                                                     Act const& act) noexcept {
-    return open_beneath_(directory, part, kDirectoryPartFlags, 0).and_then([&](int parent) noexcept {
+[[nodiscard]] core::Result<T, os::Errno> act_in_part(BeneathOpenKey key, int directory, char const* part,
+                                                     char const* name, Act const& act) noexcept {
+    return open_beneath_(key, directory, part, kDirectoryPartFlags, 0).and_then([&](int parent) noexcept {
         ScopedNumber const held{CloseNumber{}, parent};
         return act(parent, name);
     });
@@ -147,47 +154,61 @@ template <class T, class Act>
 // the zero of PATH.  Complexity: linear in the size of the path, and one
 // open and one close for a path with a directory part.
 template <class T, class Act>
-[[nodiscard]] core::Result<T, os::Errno> act_on_final_name(int directory, core::CText path, Act const& act) noexcept {
+[[nodiscard]] core::Result<T, os::Errno> act_on_final_name(BeneathOpenKey key, int directory, core::CText path,
+                                                           Act const& act) noexcept {
     FinalSplit const split = split_final_name_(path.view());
     char const* const text = core::detail::c_text_first_(path);
-    if (split.is_whole) return act_in_part<T>(directory, text, ".", act);
+    if (split.is_whole) return act_in_part<T>(key, directory, text, ".", act);
     char const* const name = text + split.final_at;
     if (split.parent.size() == 0) return act(directory, name);
     os::PathText<::fixy::kPathBytes> part{};
     if (part.append(split.parent).is_err()) return core::err(os::Errno::enametoolong);
-    return act_in_part<T>(directory, core::detail::c_text_first_(part.c_text()), name, act);
+    return act_in_part<T>(key, directory, core::detail::c_text_first_(part.c_text()), name, act);
 }
 
-// Renames FROM to TO, the two beneath DIRECTORY.  Two paths whose directory
-// parts are the same text take one open of that directory, so the rename
-// stays in one directory.
-[[nodiscard]] UnitResult rename_beneath(int directory, core::CText from, core::CText to, RenameKind kind) noexcept {
+// Renames FROM to TO, the two beneath DIRECTORY, with
+// RENAME(FROM_PARENT, FROM_NAME, TO_PARENT, TO_NAME).  Two paths whose
+// directory parts are the same text take one open of that directory, so the
+// rename stays in one directory.
+template <class Rename>
+[[nodiscard]] UnitResult rename_beneath(BeneathOpenKey key, int directory, core::CText from, core::CText to,
+                                        Rename const& rename) noexcept {
     FinalSplit const from_split = split_final_name_(from.view());
     FinalSplit const to_split = split_final_name_(to.view());
     bool const is_one_part = !from_split.is_whole && !to_split.is_whole && from_split.parent == to_split.parent;
     if (is_one_part) {
         char const* const to_name = core::detail::c_text_first_(to) + to_split.final_at;
-        return act_on_final_name<core::Unit>(directory, from, [to_name, kind](int parent, char const* from_name) {
-            return rename_entry(parent, from_name, parent, to_name, kind);
-        });
+        return act_on_final_name<core::Unit>(key, directory, from,
+                                             [to_name, &rename](int parent, char const* from_name) {
+                                                 return rename(parent, from_name, parent, to_name);
+                                             });
     }
     return act_on_final_name<core::Unit>(
-        directory, from, [directory, to, kind](int from_parent, char const* from_name) {
-            return act_on_final_name<core::Unit>(
-                directory, to, [from_parent, from_name, kind](int to_parent, char const* to_name) {
-                    return rename_entry(from_parent, from_name, to_parent, to_name, kind);
-                });
+        key, directory, from, [key, directory, to, &rename](int from_parent, char const* from_name) {
+            return act_on_final_name<core::Unit>(key, directory, to,
+                                                 [from_parent, from_name, &rename](int to_parent, char const* to_name) {
+                                                     return rename(from_parent, from_name, to_parent, to_name);
+                                                 });
         });
 }
 
 }  // namespace
 
-UnitResult rename_replacing_beneath_(int directory, core::CText from, core::CText to) noexcept {
-    return rename_beneath(directory, from, to, RenameKind::replacing);
+UnitResult rename_replacing_beneath_(RenameKeys keys, int directory, core::CText from, core::CText to) noexcept {
+    auto const rename_key = keys.key<sc::SyscallId::renameat>();
+    return rename_beneath(keys.key<sc::SyscallId::openat2>(), directory, from, to,
+                          [rename_key](int from_parent, char const* from_name, int to_parent, char const* to_name) {
+                              return rename_replacing_entry(rename_key, from_parent, from_name, to_parent, to_name);
+                          });
 }
 
-UnitResult rename_no_replace_beneath_(int directory, core::CText from, core::CText to) noexcept {
-    return rename_beneath(directory, from, to, RenameKind::no_replace);
+UnitResult rename_no_replace_beneath_(RenameNoReplaceKeys keys, int directory, core::CText from,
+                                      core::CText to) noexcept {
+    auto const rename_key = keys.key<sc::SyscallId::renameat2>();
+    return rename_beneath(keys.key<sc::SyscallId::openat2>(), directory, from, to,
+                          [rename_key](int from_parent, char const* from_name, int to_parent, char const* to_name) {
+                              return rename_no_replace_entry(rename_key, from_parent, from_name, to_parent, to_name);
+                          });
 }
 
 UnitResult link_beneath_(os::OpenNumber number, int directory, core::CText name) noexcept {
@@ -216,7 +237,7 @@ UnitResult link_beneath_(os::OpenNumber number, int directory, core::CText name)
     }));
 }
 
-core::Result<int, os::Errno> open_beneath_(int directory, char const* path, os::OpenHowFlags flags,
+core::Result<int, os::Errno> open_beneath_(BeneathOpenKey key, int directory, char const* path, os::OpenHowFlags flags,
                                            std::uint32_t mode) noexcept {
     // The kernel reads the mode only for an open that makes a file.
     int const open_flags = flags.open_flags();
@@ -227,39 +248,47 @@ core::Result<int, os::Errno> open_beneath_(int directory, char const* path, os::
         .mode = makes_file ? mode : 0U,
         .resolve = os::kResolveBeneath | os::kResolveNoMagicLinks,
     };
-    return open_beneath_steps_([directory, path, &how] {
-        return os::result_of(os::raw_syscall(key_of<os::Syscall::openat2>(), directory, path,
-                                             static_cast<void const*>(&how), sizeof how));
+    auto const call = ::fixy::granted_call(key);
+    return open_beneath_steps_([call, directory, path, &how] {
+        return os::result_of(os::raw_syscall(call, directory, path, static_cast<void const*>(&how), sizeof how));
     });
 }
 
 // The release comes from the start-up check, which runs before each
 // constructor with no priority.  So each open of a file after the start of
 // the program reads the release of the running kernel.
-CheckedRegularOpen open_regular_beneath_(int directory, char const* path, int flags, std::uint32_t mode) noexcept {
+CheckedRegularOpen open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags,
+                                         std::uint32_t mode) noexcept {
     os::OpenHowFlags const word{flags};
+    BeneathOpenKey const open_key = keys.key<sc::SyscallId::openat2>();
     bool const is_regular_open =
         os::judge_flag(os::KernelFlag::open_regular_only, os::running_kernel()) == os::FlagVerdict::admitted;
     if (is_regular_open) {
         return CheckedRegularOpen{
-            admit_regular_by_open_(open_beneath_(directory, path, word.with_regular_only(), mode))};
+            admit_regular_by_open_(open_beneath_(open_key, directory, path, word.with_regular_only(), mode))};
     }
-    return CheckedRegularOpen{admit_regular_file_(open_beneath_(directory, path, word, mode))};
+    return CheckedRegularOpen{
+        admit_regular_file_(keys.key<sc::SyscallId::statx>(), open_beneath_(open_key, directory, path, word, mode))};
 }
 
-UnitResult unlink_beneath_(int directory, core::CText path) noexcept {
-    return act_on_final_name<core::Unit>(directory, path,
-                                         [](int parent, char const* name) { return unlink_entry(parent, name); });
-}
-
-UnitResult make_directory_beneath_(int directory, core::CText path, std::uint32_t mode) noexcept {
+UnitResult unlink_beneath_(UnlinkKeys keys, int directory, core::CText path) noexcept {
+    auto const unlink_key = keys.key<sc::SyscallId::unlinkat>();
     return act_on_final_name<core::Unit>(
-        directory, path, [mode](int parent, char const* name) { return make_directory_entry(parent, name, mode); });
+        keys.key<sc::SyscallId::openat2>(), directory, path,
+        [unlink_key](int parent, char const* name) { return unlink_entry(unlink_key, parent, name); });
 }
 
-core::Result<bool, os::Errno> has_entry_beneath_(int directory, core::CText path) noexcept {
+UnitResult make_directory_beneath_(MakeDirectoryKeys keys, int directory, core::CText path,
+                                   std::uint32_t mode) noexcept {
+    auto const make_key = keys.key<sc::SyscallId::mkdirat>();
+    return act_on_final_name<core::Unit>(
+        keys.key<sc::SyscallId::openat2>(), directory, path,
+        [make_key, mode](int parent, char const* name) { return make_directory_entry(make_key, parent, name, mode); });
+}
+
+core::Result<bool, os::Errno> has_entry_beneath_(BeneathOpenKey key, int directory, core::CText path) noexcept {
     constexpr os::OpenHowFlags kEntryFlags{os::kOpenPath | os::kOpenNoFollow | os::kOpenCloseOnExec};
-    return open_beneath_(directory, core::detail::c_text_first_(path), kEntryFlags, 0)
+    return open_beneath_(key, directory, core::detail::c_text_first_(path), kEntryFlags, 0)
         .match(
             [](int entry) -> core::Result<bool, os::Errno> {
                 ScopedNumber const held{CloseNumber{}, entry};
@@ -280,16 +309,17 @@ constexpr os::OpenHowFlags kTreeLevelFlags{os::kOpenReadOnly | os::kOpenDirector
                                            | os::kOpenCloseOnExec};
 
 // Removes the empty directory NAME of DIRECTORY.
-[[nodiscard]] UnitResult remove_directory_entry(int directory, char const* name) noexcept {
-    return os::unit_of(os::result_of_restarted([directory, name] {
-        return os::raw_syscall(key_of<os::Syscall::unlinkat>(), directory, name, os::kAtRemoveDirectory);
-    }));
+[[nodiscard]] UnitResult remove_directory_entry(::fixy::GrantKey<sc::SyscallId::unlinkat> key, int directory,
+                                                char const* name) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    return os::unit_of(os::result_of_restarted(
+        [call, directory, name] { return os::raw_syscall(call, directory, name, os::kAtRemoveDirectory); }));
 }
 
 // The descriptor of a new open of the directory LEVEL, which lists the
 // entries of LEVEL from the first one.
-[[nodiscard]] core::Result<int, os::Errno> open_again(int level) noexcept {
-    return open_beneath_(level, ".", kTreeLevelFlags, 0);
+[[nodiscard]] core::Result<int, os::Errno> open_again(BeneathOpenKey key, int level) noexcept {
+    return open_beneath_(key, level, ".", kTreeLevelFlags, 0);
 }
 
 // The end of a step or of a pass of the walk.
@@ -315,20 +345,21 @@ struct WalkStep {
 // listing gave.  The step removes a file or a link, or an empty directory.
 // For a directory that holds an entry, it opens that directory beneath LEVEL.
 // An entry that is gone at its removal counts as removed.
-[[nodiscard]] WalkStep remove_or_open(int level, char const* name) noexcept {
+[[nodiscard]] WalkStep remove_or_open(UnlinkKeys keys, int level, char const* name) noexcept {
     // The error number zero is no error, so it stands for a call that took the
     // entry.
     constexpr os::Errno kTaken{};
-    os::Errno const unlinked = unlink_entry(level, name).err().value_or(kTaken);
+    auto const unlink_key = keys.key<sc::SyscallId::unlinkat>();
+    os::Errno const unlinked = unlink_entry(unlink_key, level, name).err().value_or(kTaken);
     if (unlinked == kTaken || unlinked == os::Errno::enoent) return WalkStep{};
     if (unlinked != os::Errno::eisdir) return WalkStep{.end = WalkEnd::failed, .error = unlinked};
-    os::Errno const held = remove_directory_entry(level, name).err().value_or(kTaken);
+    os::Errno const held = remove_directory_entry(unlink_key, level, name).err().value_or(kTaken);
     if (held == kTaken || held == os::Errno::enoent) return WalkStep{};
     if (held != os::Errno::enotempty && held != os::Errno::eexist) {
         return WalkStep{.end = WalkEnd::failed, .error = held};
     }
     WalkStep step{.end = WalkEnd::failed};
-    open_beneath_(level, name, kTreeLevelFlags, 0)
+    open_beneath_(keys.key<sc::SyscallId::openat2>(), level, name, kTreeLevelFlags, 0)
         .match(
             [&step](int descriptor) noexcept {
                 step.end = WalkEnd::opened;
@@ -342,10 +373,10 @@ struct WalkStep {
 // descriptor.  The pass takes the step of remove_or_open at each entry, and it
 // stops at the first step that opens a directory or fails.  It gives that step,
 // or a removed step when it reads to the end.
-[[nodiscard]] WalkStep clear_pass(int level) noexcept {
+[[nodiscard]] WalkStep clear_pass(UnlinkKeys keys, int level) noexcept {
     WalkStep step{};
-    auto visit = [level, &step](core::CText name) noexcept -> os::Visit {
-        step = remove_or_open(level, core::detail::c_text_first_(name));
+    auto visit = [keys, level, &step](core::CText name) noexcept -> os::Visit {
+        step = remove_or_open(keys, level, core::detail::c_text_first_(name));
         return step.end == WalkEnd::removed ? os::Visit::proceed : os::Visit::stop;
     };
     os::Errno const listed = os::OpenNumber::admit(level)
@@ -362,11 +393,11 @@ struct WalkStep {
 // the first entry, and closes CURRENT.  DEPTH counts the directories of the
 // walk above CURRENT.  After the walk below one directory, a new open lists
 // the directory again, because the pass stopped in the middle of the listing.
-[[nodiscard]] UnitResult clear_and_close(ScopedNumber current, std::size_t depth) noexcept {
+[[nodiscard]] UnitResult clear_and_close(UnlinkKeys keys, ScopedNumber current, std::size_t depth) noexcept {
     UnitResult outcome = core::Unit{};
     bool is_done = false;
     while (!is_done) {
-        WalkStep pass = clear_pass(current.number());
+        WalkStep pass = clear_pass(keys, current.number());
         switch (pass.end) {
             case WalkEnd::removed:
                 is_done = true;
@@ -382,13 +413,13 @@ struct WalkStep {
                     is_done = true;
                     break;
                 }
-                UnitResult inner = clear_and_close(std::move(pass.below), depth + 1);
+                UnitResult inner = clear_and_close(keys, std::move(pass.below), depth + 1);
                 if (inner.is_err()) {
                     outcome = std::move(inner);
                     is_done = true;
                     break;
                 }
-                open_again(current.number())
+                open_again(keys.key<sc::SyscallId::openat2>(), current.number())
                     .match([&current](int again) noexcept { current = ScopedNumber{CloseNumber{}, again}; },
                            [&](os::Errno error) noexcept {
                                outcome = core::err(error);
@@ -403,47 +434,57 @@ struct WalkStep {
 
 }  // namespace
 
-UnitResult remove_entries_below_(os::OpenNumber directory) noexcept {
-    return open_again(directory.raw()).and_then([](int level) noexcept {
-        return clear_and_close(ScopedNumber{CloseNumber{}, level}, 0);
+UnitResult remove_entries_below_(UnlinkKeys keys, os::OpenNumber directory) noexcept {
+    return open_again(keys.key<sc::SyscallId::openat2>(), directory.raw()).and_then([keys](int level) noexcept {
+        return clear_and_close(keys, ScopedNumber{CloseNumber{}, level}, 0);
     });
 }
 
-UnitResult remove_tree_beneath_(int directory, core::CText path) noexcept {
+UnitResult remove_tree_beneath_(UnlinkKeys keys, int directory, core::CText path) noexcept {
     if (split_final_name_(path.view()).is_whole) {
         return core::err(os::Errno::einval);
     }
-    return act_on_final_name<core::Unit>(directory, path, [](int parent, char const* name) noexcept -> UnitResult {
-        return unlink_entry(parent, name)
-            .match(
-                [](core::Unit) noexcept -> UnitResult { return core::Unit{}; },
-                [parent, name](os::Errno unlinked) noexcept -> UnitResult {
-                    if (unlinked != os::Errno::eisdir) return core::err(unlinked);
-                    return open_beneath_(parent, name, kTreeLevelFlags, 0)
-                        .and_then(
-                            [](int level) noexcept { return clear_and_close(ScopedNumber{CloseNumber{}, level}, 0); })
-                        .and_then([parent, name](core::Unit) noexcept { return remove_directory_entry(parent, name); });
-                });
-    });
-}
-
-UnitResult remove_empty_directory_beneath_(int directory, core::CText path) noexcept {
-    if (split_final_name_(path.view()).is_whole) {
-        return core::err(os::Errno::einval);
-    }
+    auto const unlink_key = keys.key<sc::SyscallId::unlinkat>();
     return act_on_final_name<core::Unit>(
-        directory, path, [](int parent, char const* name) { return remove_directory_entry(parent, name); });
+        keys.key<sc::SyscallId::openat2>(), directory, path,
+        [keys, unlink_key](int parent, char const* name) noexcept -> UnitResult {
+            return unlink_entry(unlink_key, parent, name)
+                .match([](core::Unit) noexcept -> UnitResult { return core::Unit{}; },
+                       [keys, unlink_key, parent, name](os::Errno unlinked) noexcept -> UnitResult {
+                           if (unlinked != os::Errno::eisdir) return core::err(unlinked);
+                           return open_beneath_(keys.key<sc::SyscallId::openat2>(), parent, name, kTreeLevelFlags, 0)
+                               .and_then([keys](int level) noexcept {
+                                   return clear_and_close(keys, ScopedNumber{CloseNumber{}, level}, 0);
+                               })
+                               .and_then([unlink_key, parent, name](core::Unit) noexcept {
+                                   return remove_directory_entry(unlink_key, parent, name);
+                               });
+                       });
+        });
+}
+
+UnitResult remove_empty_directory_beneath_(UnlinkKeys keys, int directory, core::CText path) noexcept {
+    if (split_final_name_(path.view()).is_whole) {
+        return core::err(os::Errno::einval);
+    }
+    auto const unlink_key = keys.key<sc::SyscallId::unlinkat>();
+    return act_on_final_name<core::Unit>(
+        keys.key<sc::SyscallId::openat2>(), directory, path,
+        [unlink_key](int parent, char const* name) { return remove_directory_entry(unlink_key, parent, name); });
 }
 
 // An O_PATH descriptor reads no data, and fstat reads its inode.
-core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(int directory, core::CText name) noexcept {
+core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(OwnerReadKeys keys, int directory,
+                                                                          core::CText name) noexcept {
     constexpr os::OpenHowFlags kDirectoryOnlyFlags{os::kOpenPath | os::kOpenDirectory | os::kOpenNoFollow
                                                    | os::kOpenCloseOnExec};
-    return open_beneath_(directory, core::detail::c_text_first_(name), kDirectoryOnlyFlags, 0)
-        .and_then([](int entry) noexcept -> core::Result<::fixy::process::UserId, os::Errno> {
+    auto const status_call = ::fixy::granted_call(keys.key<sc::SyscallId::fstat>());
+    return open_beneath_(keys.key<sc::SyscallId::openat2>(), directory, core::detail::c_text_first_(name),
+                         kDirectoryOnlyFlags, 0)
+        .and_then([status_call](int entry) noexcept -> core::Result<::fixy::process::UserId, os::Errno> {
             ScopedNumber const held{CloseNumber{}, entry};
             ::stat status{};
-            long const word = os::raw_syscall(key_of<os::Syscall::fstat>(), entry, static_cast<void const*>(&status));
+            long const word = os::raw_syscall(status_call, entry, static_cast<void const*>(&status));
             return os::result_of(word).map(
                 [&status](std::uint64_t) noexcept { return static_cast<::fixy::process::UserId>(status.st_uid); });
         });
@@ -451,10 +492,11 @@ core::Result<::fixy::process::UserId, os::Errno> directory_owner_beneath_(int di
 
 // The flags word zero follows the link of the namespace file, so the status is
 // the status of the namespace, and its inode number is the id of the namespace.
-core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_() noexcept {
+core::Result<::fixy::process::PidNamespaceId, os::Errno> read_pid_namespace_(PidNamespaceKey key) noexcept {
     ::stat status{};
-    return os::result_of_restarted([&status] {
-               return os::raw_syscall(key_of<os::Syscall::newfstatat>(), os::kAtCurrentDirectory, "/proc/self/ns/pid",
+    auto const call = ::fixy::granted_call(key);
+    return os::result_of_restarted([call, &status] {
+               return os::raw_syscall(call, os::kAtCurrentDirectory, "/proc/self/ns/pid",
                                       static_cast<void const*>(&status), 0);
            })
         .map([&status](std::uint64_t) noexcept { return static_cast<::fixy::process::PidNamespaceId>(status.st_ino); });
@@ -799,19 +841,22 @@ constexpr unsigned int kMemoryFileFlags = os::kMemoryFileCloseOnExec | os::kMemo
 
 // A new memory file of no bytes.  A kernel before 6.3 refuses the flag
 // MFD_NOEXEC_SEAL with einval, and the file then comes with no such seal.
-[[nodiscard]] core::Result<int, os::Errno> open_memory_file() noexcept {
-    long word = os::raw_syscall(key_of<os::Syscall::memfd_create>(), kMemoryFileName,
-                                kMemoryFileFlags | os::kMemoryFileNoExecSeal);
+[[nodiscard]] core::Result<int, os::Errno>
+open_memory_file(::fixy::GrantKey<sc::SyscallId::memfd_create> key) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    long word = os::raw_syscall(call, kMemoryFileName, kMemoryFileFlags | os::kMemoryFileNoExecSeal);
     if (word == -static_cast<long>(std::to_underlying(os::Errno::einval))) {
-        word = os::raw_syscall(key_of<os::Syscall::memfd_create>(), kMemoryFileName, kMemoryFileFlags);
+        word = os::raw_syscall(call, kMemoryFileName, kMemoryFileFlags);
     }
     return os::result_of(word).map([](std::uint64_t opened) noexcept { return static_cast<int>(opened); });
 }
 
 // Gives the file length bytes, and takes the page of each of them.
-[[nodiscard]] UnitResult take_pages(int descriptor, std::int64_t length) noexcept {
+[[nodiscard]] UnitResult take_pages(::fixy::GrantKey<sc::SyscallId::fallocate> key, int descriptor,
+                                    std::int64_t length) noexcept {
+    auto const call = ::fixy::granted_call(key);
     return os::unit_of(os::result_of_restarted(
-        [descriptor, length] { return os::raw_syscall(key_of<os::Syscall::fallocate>(), descriptor, 0, 0, length); }));
+        [call, descriptor, length] { return os::raw_syscall(call, descriptor, 0, 0, length); }));
 }
 
 // Seals the size of the file against a decrease, and its seals against a
@@ -819,22 +864,26 @@ constexpr unsigned int kMemoryFileFlags = os::kMemoryFileCloseOnExec | os::kMemo
 // for a file that takes no seal, and for a seal against writes while a map
 // writes.  None of these is true of a file of open_memory_file, so no test
 // makes this call fail.  Its error closes the descriptor as each other one.
-[[nodiscard]] UnitResult seal_size(int descriptor) noexcept {
+[[nodiscard]] UnitResult seal_size(::fixy::GrantKey<sc::SyscallId::fcntl> key, int descriptor) noexcept {
     return os::unit_of(
-        os::raw_syscall(key_of<os::Syscall::fcntl>(), descriptor, os::kFcntlAddSeals, os::kSealShrink | os::kSealSeal));
+        os::raw_syscall(::fixy::granted_call(key), descriptor, os::kFcntlAddSeals, os::kSealShrink | os::kSealSeal));
 }
 
 }  // namespace
 
-core::Result<int, os::Errno> make_sealed_memory_(std::int64_t length) noexcept {
-    return open_memory_file().and_then([length](int descriptor) noexcept -> core::Result<int, os::Errno> {
-        // The number closes on a failure, and the caller owns it on a success.
-        ScopedNumber held{CloseNumber{}, descriptor};
-        CRUCIBLE_TRY(_, take_pages(descriptor, length).and_then([descriptor](core::Unit) noexcept {
-            return seal_size(descriptor);
-        }));
-        return held.release();
-    });
+core::Result<int, os::Errno> make_sealed_memory_(SealedMemoryKeys keys, std::int64_t length) noexcept {
+    auto const page_key = keys.key<sc::SyscallId::fallocate>();
+    auto const seal_key = keys.key<sc::SyscallId::fcntl>();
+    return open_memory_file(keys.key<sc::SyscallId::memfd_create>())
+        .and_then([page_key, seal_key, length](int descriptor) noexcept -> core::Result<int, os::Errno> {
+            // The number closes on a failure, and the caller owns it on a success.
+            ScopedNumber held{CloseNumber{}, descriptor};
+            CRUCIBLE_TRY(_,
+                         take_pages(page_key, descriptor, length).and_then([seal_key, descriptor](core::Unit) noexcept {
+                             return seal_size(seal_key, descriptor);
+                         }));
+            return held.release();
+        });
 }
 
 }  // namespace fixy::fs::detail

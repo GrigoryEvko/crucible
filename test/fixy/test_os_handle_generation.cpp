@@ -202,10 +202,13 @@ template <typename T>
 // test is at or past 3, the number after the three standard streams, so a
 // limit of 3 refuses it.  The next open takes the number again, which shows
 // the close.  An error of the open passes through the door.
-[[nodiscard]] int number_past_the_slots_refuses() {
+[[nodiscard]] int number_past_the_slots_refuses(IoBlockCtx const& ctx) {
     namespace detail = fixy::fs::detail;
+    namespace sc = fixy::atom::syscall;
     constexpr int flags = foundation::os::kOpenReadOnly | foundation::os::kOpenCloseOnExec;
-    int const number = detail::open_descriptor_("/proc/self/status", flags, 0).value_or(-1);
+    auto const keys = fixy::mint_grant_keys<sc::SyscallId::openat, sc::SyscallId::statx>(ctx);
+    int const number =
+        detail::open_descriptor_(keys.key<sc::SyscallId::openat>(), "/proc/self/status", flags, 0).value_or(-1);
     if (number < 3) {
         fixy::report(fixy::Sink::Err, "the open of /proc/self/status gave no number at or past 3\n");
         return 1;
@@ -214,7 +217,8 @@ template <typename T>
         fixy::report(fixy::Sink::Err, "the door of an open admitted a number past its limit\n");
         return 1;
     }
-    int const again = detail::open_descriptor_("/proc/self/status", flags, 0).value_or(-1);
+    int const again =
+        detail::open_descriptor_(keys.key<sc::SyscallId::openat>(), "/proc/self/status", flags, 0).value_or(-1);
     if (again >= 0) detail::close_descriptor_(again);
     if (again != number) {
         fixy::report(fixy::Sink::Err, "the door of an open kept a number past its limit open\n");
@@ -222,7 +226,8 @@ template <typename T>
     }
     fixy::Result<int, Errno> const refused{fixy::err(Errno::eacces)};
     auto const passed = detail::OpenedDescriptorDoor::admit<fs::OpenedType::regular_file>(
-        refused, [](fs::OpenedDescriptor<fs::OpenedType::regular_file> opened) noexcept { return opened.number(); });
+        keys.key<sc::SyscallId::statx>(), refused,
+        [](fs::OpenedDescriptor<fs::OpenedType::regular_file> opened) noexcept { return opened.number(); });
     if (!refuses_with(passed, Errno::eacces)) {
         fixy::report(fixy::Sink::Err, "the door of an open changed the error of the open\n");
         return 1;
@@ -245,6 +250,6 @@ int main() {
     if (int const rc = box_end_refuses(ctx, directory); rc != 0) return rc;
     if (int const rc = reused_number_refuses(ctx, directory); rc != 0) return rc;
     if (int const rc = borrow_before_move_stays_open(ctx, directory); rc != 0) return rc;
-    if (int const rc = number_past_the_slots_refuses(); rc != 0) return rc;
+    if (int const rc = number_past_the_slots_refuses(ctx); rc != 0) return rc;
     return 0;
 }

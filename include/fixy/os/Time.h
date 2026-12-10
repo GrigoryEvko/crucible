@@ -442,7 +442,9 @@ private:
 // which demands IO and Block.
 template <typename Ctx>
 concept CtxFitsPtpClockReaderMint =
-    CtxFitsMonotonicClock<Ctx> && CtxAdmitsClockRead<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx>;
+    CtxFitsMonotonicClock<Ctx> && CtxAdmitsClockRead<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx>
+    && ::fixy::fs::CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat,
+                                   ::fixy::atom::syscall::SyscallId::statx>;
 
 // The reader of no device is for a test of the code that holds a reader, on
 // a host with no /dev/ptpN.  So only a context that owns the Test capability
@@ -576,7 +578,9 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
     // descriptor, or the error of a failed open.  A node that is no character
     // device gives eftype.
     [[nodiscard]] static ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
-    open_(PtpDeviceIndex index, ClockReadKey key) noexcept {
+    open_(PtpDeviceIndex index, ClockReadKey key,
+          ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx>
+              open_keys) noexcept {
         // "/dev/ptp", a maximum of three digits for an index of 255 or
         // less, and the null at the end: 12 bytes, in a buffer of 16.
         std::array<char, 16> path{'/', 'd', 'e', 'v', '/', 'p', 't', 'p'};
@@ -599,8 +603,10 @@ class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
         path[length] = '\0';
 
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::character_device>(
-            ::fixy::fs::detail::open_descriptor_(
-                path.data(), ::foundation::os::kOpenReadOnly | ::foundation::os::kOpenCloseOnExec, 0),
+            open_keys.key<::fixy::atom::syscall::SyscallId::statx>(),
+            ::fixy::fs::detail::open_descriptor_(open_keys.key<::fixy::atom::syscall::SyscallId::openat>(), path.data(),
+                                                 ::foundation::os::kOpenReadOnly | ::foundation::os::kOpenCloseOnExec,
+                                                 0),
             [key](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::character_device> descriptor) noexcept {
                 return PtpClockReader{PtpClockHandle{std::move(descriptor)}, key};
             });
@@ -704,7 +710,10 @@ template <eff::IsExecCtx Ctx>
     requires CtxFitsPtpClockReaderMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
 mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
-    return PtpDeviceDoor::open_(index, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx));
+    return PtpDeviceDoor::open_(
+        index, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::statx>(
+            ctx));
 }
 
 // The reader of no device.  It is the state of a reader that a move emptied:

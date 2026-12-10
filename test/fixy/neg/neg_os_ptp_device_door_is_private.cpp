@@ -1,7 +1,7 @@
 // The one open of a /dev/ptpN node is a private member of PtpDeviceDoor,
 // and its one friend is fixy::time::mint_ptp_clock_reader.  A direct call
-// to the door is refused, also with a key of clock_gettime from a context
-// that admits the read.
+// to the door is refused, also with a key of clock_gettime and the keys of
+// the open from a context that admits them.
 
 #include <fixy/Ctx.h>
 #include <fixy/os/Time.h>
@@ -13,6 +13,7 @@ int main() {
     auto const index = fixy::mint_refined<fixy::bounded_above<std::uint16_t{255}>>(device);
     const fixy::TestRunnerCtx ctx{foundation::effects::testing::test()};
     [[maybe_unused]] auto opened = fixy::time::PtpDeviceDoor::open_(
-        index, fixy::mint_grant_key<fixy::atom::syscall::SyscallId::clock_gettime>(ctx));
+        index, fixy::mint_grant_key<fixy::atom::syscall::SyscallId::clock_gettime>(ctx),
+        fixy::mint_grant_keys<fixy::atom::syscall::SyscallId::openat, fixy::atom::syscall::SyscallId::statx>(ctx));
     return 0;
 }

@@ -8090,7 +8090,7 @@ fixy_neg_compile_test(neg_owned_mmap_foreign_prot_row
 # whose members are private, and only the gated mints are friends.
 fixy_neg_compile_test(neg_os_fs_file_door_is_private
   "is private within this context"
-  "fixy::fs::FileDoor::open_directory_\\(const char\\*\\)")
+  "fixy::fs::FileDoor::open_directory_\\(.*const char\\*\\)")
 
 fixy_neg_compile_test(neg_os_socket_door_is_private
   "is private within this context"
@@ -8098,7 +8098,7 @@ fixy_neg_compile_test(neg_os_socket_door_is_private
 
 fixy_neg_compile_test(neg_os_ptp_device_door_is_private
   "is private within this context"
-  "fixy::time::PtpDeviceDoor::open_\\(fixy::time::PtpDeviceIndex, fixy::time::ClockReadKey\\)")
+  "fixy::time::PtpDeviceDoor::open_\\(fixy::time::PtpDeviceIndex, fixy::time::ClockReadKey, .*GrantKeySet<")
 
 # ── The temporary file door ──────────────────────────────────────────
 #
@@ -8107,11 +8107,11 @@ fixy_neg_compile_test(neg_os_ptp_device_door_is_private
 # owns IO and Block.  One fixture for each missing atom.
 fixy_neg_compile_test(neg_temporary_file_without_block
   "no matching function for call to .mint_temporary_file_at\\(const .anonymous.::IoOnlyCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
+  "required for the satisfaction of .CtxFitsFileCallWith<Ctx, Held, fixy::os::RightSet::create, fixy::atom::syscall::SyscallId::openat2>.")
 
 fixy_neg_compile_test(neg_temporary_file_without_io
   "no matching function for call to .mint_temporary_file_at\\(const .anonymous.::ForegroundCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
+  "required for the satisfaction of .CtxFitsFileCallWith<Ctx, Held, fixy::os::RightSet::create, fixy::atom::syscall::SyscallId::openat2>.")
 
 # ── Sealed memory ────────────────────────────────────────────────────
 #
@@ -8122,11 +8122,11 @@ fixy_neg_compile_test(neg_temporary_file_without_io
 fixy_test(test_os_sealed_memory)
 fixy_neg_compile_test(neg_sealed_memory_without_block
   "no matching function for call to .mint_sealed_memory\\(const .anonymous.::IoOnlyCtx&, fixy::fs::FileOffset\\)"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
+  "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
 
 fixy_neg_compile_test(neg_sealed_memory_without_io
   "no matching function for call to .mint_sealed_memory\\(const .anonymous.::BlockOnlyCtx&, fixy::fs::FileOffset\\)"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >.")
+  "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >.")
 
 # ── The file surface ──────────────────────────────────────────────────
 #
@@ -8168,7 +8168,7 @@ fixy_neg_compile_test(neg_os_fs_file_size_of_a_character_device
 # is a path beneath a directory with the lookup right.
 fixy_neg_compile_test(neg_os_fs_character_device_at_ctx_lacks_block
   "no matching function for call to .mint_character_device_at<fixy::fs::DeviceAccess::read_only>\\(\\{anonymous\\}::IoOnlyCtx&"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
+  "required for the satisfaction of .ContextAdmitsCallSet<Ctx, Calls \\.\\.\\.>.")
 fixy_neg_compile_test(neg_os_fs_character_device_at_lacks_lookup
   "no matching function for call to .mint_character_device_at<fixy::fs::DeviceAccess::read_only>\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = .*Needed = fixy::os::RightSet::lookup\\]. evaluated to .false.")
@@ -8517,7 +8517,7 @@ fixy_test(test_os_framed_log)
 # a fault holds no file to sync again, and a synced file ends at a door.
 fixy_neg_compile_test(neg_os_durable_file_mint_ctx_lacks_block
   "no matching function for call to .mint_durable_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoOnlyCtx&"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
+  "required for the satisfaction of .CtxFitsFileCallWith<Ctx, Held, fixy::os::RightSet::create, fixy::atom::syscall::SyscallId::openat2>.")
 fixy_neg_compile_test(neg_os_durable_file_mint_lacks_create
   "no matching function for call to .mint_durable_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoBlockCtx&"
   "required for the satisfaction of .HoldsRights<Held, Needed>. \\[with Held = fixy::os::RightSet::sync; Needed = fixy::os::RightSet::create\\]")
@@ -8597,7 +8597,7 @@ set_tests_properties(test_os_temporary_sweep PROPERTIES FIXTURES_REQUIRED tempor
 # of the process, which is Nondet.  One fixture for each missing effect.
 fixy_neg_compile_test(neg_temporary_directory_without_io
   "no matching function for call to .mint_temporary_directory\\(const .anonymous.::ForegroundCtx&\\)"
-  "required for the satisfaction of .CtxAdmitsFs<Ctx>.")
+  "required for the satisfaction of .CtxFitsPidNamespaceRead<Ctx>.")
 
 fixy_neg_compile_test(neg_temporary_directory_without_nondet
   "no matching function for call to .mint_temporary_directory\\(const .anonymous.::IoBlockCtx&\\)"

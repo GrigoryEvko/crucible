@@ -1544,7 +1544,7 @@ witness <fixy/os/Fs.h> deleted | fixy::fs::TemporaryDirectoryDoor | fixy::fs::Te
 # A durable file holds the state of its steps in its type, so only the doors
 # of the durable file build one: a forger with a descriptor gets no file in
 # the state Synced, which a commit takes.
-witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename> | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DirectoryHandle>(), foundation::core::none}
+witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename> | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DirectoryHandle>(), foundation::core::none, forge::rvalue<fixy::fs::UnlinkKeys>()}
 # A durable log holds the identity that the poison set of the process keys
 # on, so only its mint builds one: a forger with a descriptor and an identity
 # of its own would append to a poisoned file.
