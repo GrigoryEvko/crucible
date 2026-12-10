@@ -1549,6 +1549,10 @@ witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::
 # on, so only its mint builds one: a forger with a descriptor and an identity
 # of its own would append to a poisoned file.
 witness <fixy/os/Fs.h> private | fixy::fs::DurableLog | fixy::fs::DurableLog{forge::rvalue<fixy::fs::FileOf<fixy::atom::fs::mode<fixy::fs::open_mode::WriteAppend>>>(), fixy::fs::FileIdentity{}}
+# A framed log holds the offset of its next frame, which the checksum of the
+# frame covers.  Only its mint, after the recovery of the tail, builds one: a
+# forger with an offset of its own would write frames that no read accepts.
+witness <fixy/os/Fs.h> private | fixy::fs::FramedLog | fixy::fs::FramedLog{forge::rvalue<fixy::fs::DurableLog>(), fixy::fs::FileOffset{0}}
 witness <fixy/os/Socket.h> deleted | fixy::net::SocketDoor | fixy::net::SocketDoor{}
 # The key of shutdown with no context comes only from the end of the write
 # half of a stream socket, whose end policy takes the number alone.  No

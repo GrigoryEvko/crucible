@@ -1322,6 +1322,11 @@
       "constructor": "(?<!~)\\bFileDoor\\("
     },
     {
+      "name": "neg_witness_fs_framedlog_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFramedLog\\("
+    },
+    {
       "name": "neg_witness_fs_openeddescriptor_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bOpenedDescriptor\\("
@@ -3559,6 +3564,10 @@
     },
     {
       "type": "fixy::fs::DurableLog",
+      "header": "fixy/os/Fs.h"
+    },
+    {
+      "type": "fixy::fs::FramedLog",
       "header": "fixy/os/Fs.h"
     },
     {

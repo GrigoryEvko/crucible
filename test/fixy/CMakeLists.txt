@@ -8496,6 +8496,9 @@ fixy_test(test_os_durable_file)
 # The durable log: appends, the cut of a torn record, the cut after a failed
 # write, and the poison of a file after a failed sync.
 fixy_test(test_os_durable_log)
+# The framed log: frames with a length on each side and a checksum, and the
+# recovery of each form of a torn tail.
+fixy_test(test_os_framed_log)
 # The mint of a durable file takes a context with IO and Block, and a
 # directory with the rights of each step.  A commit takes only a synced file,
 # a fault holds no file to sync again, and a synced file ends at a door.
@@ -8735,6 +8738,14 @@ fixy_neg_compile_test(neg_os_durable_log_mint_ctx_lacks_block
 
 fixy_neg_compile_test(neg_os_durable_log_mint_lacks_create
   "no matching function for call to .mint_durable_log_at\\(\\{anonymous\\}::IoBlockCtx&"
+  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
+
+fixy_neg_compile_test(neg_os_framed_log_mint_ctx_lacks_block
+  "no matching function for call"
+  "mint_framed_log_at\\(\\{anonymous\\}::IoOnlyCtx&")
+
+fixy_neg_compile_test(neg_os_framed_log_mint_lacks_create
+  "no matching function for call to .mint_framed_log_at\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
 
 # ── The witness rows: one fixture for each row ─────────────────────────
