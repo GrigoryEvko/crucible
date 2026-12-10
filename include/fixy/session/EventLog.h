@@ -43,6 +43,11 @@
 //   * The hand-off kinds EpochedDelegate and EpochedAccept carry an epoch
 //     threshold and a generation threshold.  They decode with the two
 //     thresholds, but no factory writes them.
+//   * A Send and a Recv hold the reference of the image of their payload in
+//     the same two lanes: the place of the image plus one, and its count of
+//     bytes, or zero in both for a step with no image.  image_ref reads them,
+//     and the decoder refuses a count with no place and a count above 32
+//     bits.  Each other kind holds zero there.
 //   * A send or a select to a crashed peer is recorded with the fate
 //     LostToCrashedPeer in the control byte, so replay can tell a
 //     message the peer got from one it never got.
@@ -108,6 +113,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/LiveList.h>
@@ -176,6 +182,20 @@ inline constexpr InnerPermSetHash no_inner_perm_set{std::uint64_t{0}};
 // branch lane.  An Id of a byte keeps 255 as the empty value of its niche,
 // so the count of the branches of a choice stays below 255.
 using BranchIndex = ::foundation::core::Id<struct BranchKind, std::uint8_t>;
+
+// The image of the payload of a send or a receive: its place in the image
+// stream of its log, from zero, and its count of bytes.  A send or a receive
+// holds the place plus one in its epoch lane and the count in its generation
+// lane, and zero in both when the step has no image (the image of a step).
+using ImageIndex = ::foundation::core::Id<struct ImageIndexKind, std::uint64_t>;
+using ImageLength = ::foundation::core::Id<struct ImageLengthKind, std::uint32_t>;
+
+struct ImageRef {
+    ImageIndex index{std::uint64_t{0}};
+    ImageLength length{std::uint32_t{0}};
+
+    [[nodiscard]] constexpr bool operator==(ImageRef const& other) const noexcept = default;
+};
 
 // The least epoch and the least generation that an epoched hand-off asks
 // for (foundation/algebra/lattices/StrongCounterLattice.h).
@@ -317,6 +337,8 @@ enum class EventDecodeError : std::uint8_t {
     CrashCauseOutOfRange,
     ThresholdOnPlainKind,
     NonZeroPadding,
+    ImageLengthWithNoImage,
+    ImageLengthOutOfRange,
 };
 
 inline constexpr std::size_t session_event_size = 72;
@@ -390,6 +412,19 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] SessionEvent {
           branch_lane_{branch},
           reason_kind_{reason} {}
 
+    // Writes the reference of an image to the two threshold lanes of a send
+    // or a receive: the place plus one, and the count of bytes.  The last
+    // place of a word has no place plus one, so it is no place of an image.
+    constexpr void hold_image_(::foundation::core::Option<ImageRef> image) noexcept {
+        image.match(
+            [this](ImageRef held) noexcept {
+                CRUCIBLE_FATAL_INVARIANT(held.index.raw() != ~std::uint64_t{0});
+                epoch_threshold_ = held.index.raw() + 1;
+                generation_threshold_ = held.length.raw();
+            },
+            [] noexcept {});
+    }
+
     friend class SessionEventLog;
     friend constexpr std::expected<SessionEvent, EventDecodeError>
     decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept;
@@ -407,17 +442,25 @@ public:
 
     // ── Factories ───────────────────────────────────────────────────
 
-    [[nodiscard]] static constexpr SessionEvent send(RoleTagId self, RoleTagId peer, SchemaHash schema,
-                                                     PayloadHash payload = no_payload_hash,
-                                                     DeliveryFate fate = DeliveryFate::Delivered) noexcept {
+    // A send and a receive hold the reference of the image of their payload
+    // in the two threshold lanes, or zero in both (the image of a step).
+    [[nodiscard]] static constexpr SessionEvent
+    send(RoleTagId self, RoleTagId peer, SchemaHash schema, PayloadHash payload = no_payload_hash,
+         DeliveryFate fate = DeliveryFate::Delivered,
+         ::foundation::core::Option<ImageRef> image = ::foundation::core::none) noexcept {
         CRUCIBLE_PRE(detail::event_log::names_enumerator<DeliveryFate>(static_cast<std::uint8_t>(fate)));
-        return SessionEvent{
+        SessionEvent event{
             SessionOp::Send, self, peer, schema.raw(), payload.raw(), 0, static_cast<std::uint8_t>(fate)};
+        event.hold_image_(image);
+        return event;
     }
 
-    [[nodiscard]] static constexpr SessionEvent recv(RoleTagId self, RoleTagId peer, SchemaHash schema,
-                                                     PayloadHash payload = no_payload_hash) noexcept {
-        return SessionEvent{SessionOp::Recv, peer, self, schema.raw(), payload.raw()};
+    [[nodiscard]] static constexpr SessionEvent
+    recv(RoleTagId self, RoleTagId peer, SchemaHash schema, PayloadHash payload = no_payload_hash,
+         ::foundation::core::Option<ImageRef> image = ::foundation::core::none) noexcept {
+        SessionEvent event{SessionOp::Recv, peer, self, schema.raw(), payload.raw()};
+        event.hold_image_(image);
+        return event;
     }
 
     // The label word goes to the schema lane.  It is zero in a positional
@@ -533,6 +576,21 @@ public:
     [[nodiscard]] constexpr PayloadHash payload_hash() const noexcept {
         CRUCIBLE_PRE(op_ == SessionOp::Send || op_ == SessionOp::Recv);
         return PayloadHash{hash_lane_};
+    }
+    // The reference of the image of the payload of a send and a receive, or
+    // none when the step has no image.  The two lanes of an image hold the
+    // thresholds of an epoched hand-off, so only this accessor reads them for
+    // a send and a receive, and only min_epoch and min_generation read them
+    // for an epoched hand-off.
+    [[nodiscard]] constexpr ::foundation::core::Option<ImageRef> image_ref() const noexcept {
+        CRUCIBLE_PRE(op_ == SessionOp::Send || op_ == SessionOp::Recv);
+        if (epoch_threshold_ == 0) return ::foundation::core::none;
+        // A factory writes a length of 32 bits, and the decoder refuses a
+        // longer one, so the narrow holds.
+        return ::foundation::core::some(
+            ImageRef{ImageIndex{epoch_threshold_ - 1},
+                     ImageLength{::foundation::core::narrow<std::uint32_t>(generation_threshold_)
+                                     .expect("the length of an image of an event fits 32 bits")}});
     }
     // The branch that a select or an offer took.
     [[nodiscard]] constexpr BranchIndex branch_index() const noexcept {
@@ -673,6 +731,24 @@ namespace detail::event_log {
     }
 }
 
+// The refusal of the two threshold lanes of a record, or none.  The lanes
+// hold the thresholds of an epoched hand-off, the reference of an image of a
+// send or a receive, and zero for each other kind.  An image of no place has
+// no count of bytes, and a count of bytes fits 32 bits.
+[[nodiscard]] constexpr ::foundation::core::Option<EventDecodeError>
+threshold_lane_refusal(SessionOp op, std::uint64_t epoch_lane, std::uint64_t generation_lane) noexcept {
+    if (op == SessionOp::Send || op == SessionOp::Recv) {
+        if (epoch_lane == 0 && generation_lane != 0)
+            return ::foundation::core::some(EventDecodeError::ImageLengthWithNoImage);
+        if (generation_lane > std::uint64_t{0xFFFFFFFFU})
+            return ::foundation::core::some(EventDecodeError::ImageLengthOutOfRange);
+        return ::foundation::core::none;
+    }
+    if (!session_op_is_epoched(op) && (epoch_lane != 0 || generation_lane != 0))
+        return ::foundation::core::some(EventDecodeError::ThresholdOnPlainKind);
+    return ::foundation::core::none;
+}
+
 [[nodiscard]] constexpr bool branch_byte_valid(SessionOp op, std::uint8_t byte) noexcept {
     if (op == SessionOp::Select || op == SessionOp::Offer) return true;
     if (session_op_is_cipher(op)) return names_enumerator<CipherTierTag>(byte);
@@ -709,8 +785,11 @@ decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept {
     for (std::size_t index = 1; index < std::size(raw.pad); ++index) {
         if (raw.pad[index] != 0) return std::unexpected(EventDecodeError::NonZeroPadding);
     }
-    if (!session_op_is_epoched(op) && (raw.epoch_threshold != 0 || raw.generation_threshold != 0)) {
-        return std::unexpected(EventDecodeError::ThresholdOnPlainKind);
+    if (::foundation::core::Option<EventDecodeError> refusal =
+            detail::event_log::threshold_lane_refusal(op, raw.epoch_threshold, raw.generation_threshold);
+        refusal.is_some()) {
+        return std::unexpected(static_cast<::foundation::core::Option<EventDecodeError>&&>(refusal).expect(
+            "the refusal of the threshold lanes holds an error"));
     }
 
     SessionEvent event{op,

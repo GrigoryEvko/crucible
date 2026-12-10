@@ -2068,6 +2068,11 @@ inline constexpr StatedZero kZeros[] = {
      "the one writer of one session event log: it holds a pointer to the log, a recorder mint consumes it, and it "
      "is never a template argument of a kernel signature"},
     {^^::fixy::session::EventLogDecodeFailure, kPayload},
+    {^^::fixy::session::ImageIndexKind,
+     "the kind of the place of a payload image: an incomplete class that an Id names, and never a value"},
+    {^^::fixy::session::ImageLengthKind,
+     "the kind of the count of bytes of a payload image: an incomplete class that an Id names, and never a value"},
+    {^^::fixy::session::ImageRef, kPayload},
     {^^::fixy::session::StepIdKeyFn,
      "the stateless key that orders an event log: it reads the step of an event and holds nothing"},
     {^^::fixy::session::StepIdLess,

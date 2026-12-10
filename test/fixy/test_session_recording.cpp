@@ -26,6 +26,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/channels/LocalLogSession.h>
+#include <fixy/check/Check.h>
 #include <fixy/session/Entry.h>
 #include <foundation/core/Array.h>
 #include <foundation/permissions/PermSet.h>
@@ -140,6 +141,7 @@ constexpr std::size_t kBranchOffset = 65;
 constexpr std::size_t kReasonOffset = 66;
 constexpr std::size_t kCrashOffset = 67;
 constexpr std::size_t kEpochOffset = 48;
+constexpr std::size_t kGenerationOffset = 56;
 
 using Record = ::foundation::core::FixedArray<std::byte, s::session_event_size>;
 
@@ -174,7 +176,36 @@ static_assert(error_of(with_byte(kCloseBytes, kBranchOffset, 1)) == s::EventDeco
 static_assert(error_of(with_byte(kStopBytes, kCrashOffset, 4)) == s::EventDecodeError::CrashCauseOutOfRange);
 static_assert(error_of(with_byte(kSendBytes, kCrashOffset, 1)) == s::EventDecodeError::NonZeroPadding);
 static_assert(error_of(with_byte(kSendBytes, kCrashOffset + 3, 1)) == s::EventDecodeError::NonZeroPadding);
-static_assert(error_of(with_byte(kSendBytes, kEpochOffset, 1)) == s::EventDecodeError::ThresholdOnPlainKind);
+static_assert(error_of(with_byte(kCloseBytes, kEpochOffset, 1)) == s::EventDecodeError::ThresholdOnPlainKind);
+static_assert(error_of(with_byte(kCloseBytes, kGenerationOffset, 1)) == s::EventDecodeError::ThresholdOnPlainKind);
+static_assert(error_of(with_byte(kStopBytes, kEpochOffset, 1)) == s::EventDecodeError::ThresholdOnPlainKind);
+
+// A send and a receive hold the reference of the image of their payload in
+// the two threshold lanes: the place plus one, and the count of bytes.  Zero
+// in both is a step with no image.
+constexpr s::ImageRef kImage{s::ImageIndex{std::uint64_t{4}}, s::ImageLength{std::uint32_t{24}}};
+constexpr auto kSendImageBytes = s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{9},
+                                                       s::DeliveryFate::Delivered, ::foundation::core::some(kImage))
+                                     .encode();
+constexpr auto kRecvBytes = s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>).encode();
+static_assert(round_trips(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{9},
+                                                s::DeliveryFate::Delivered, ::foundation::core::some(kImage))));
+static_assert(round_trips(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{9},
+                                                ::foundation::core::some(kImage))));
+static_assert(decoded_of(kSendImageBytes)->image_ref() == ::foundation::core::some(kImage));
+static_assert(decoded_of(kSendBytes)->image_ref().is_none());
+static_assert(decoded_of(kRecvBytes)->image_ref().is_none());
+
+// A place with no count of bytes is an image of no byte, and a count with no
+// place, or above 32 bits, is refused.
+static_assert(decoded_of(with_byte(kSendBytes, kEpochOffset, 1))->image_ref()
+              == ::foundation::core::some(s::ImageRef{s::ImageIndex{std::uint64_t{0}}, s::ImageLength{0U}}));
+static_assert(error_of(with_byte(kSendBytes, kGenerationOffset, 1)) == s::EventDecodeError::ImageLengthWithNoImage);
+static_assert(error_of(with_byte(kRecvBytes, kGenerationOffset, 1)) == s::EventDecodeError::ImageLengthWithNoImage);
+static_assert(error_of(with_byte(kSendImageBytes, kGenerationOffset + 4, 1))
+              == s::EventDecodeError::ImageLengthOutOfRange);
+static_assert(error_of(with_byte(with_byte(kRecvBytes, kEpochOffset, 1), kGenerationOffset + 7, 1))
+              == s::EventDecodeError::ImageLengthOutOfRange);
 
 // A legacy checkpoint kind decodes only with its own choice byte.
 constexpr auto kLegacyBase = with_byte(with_byte(kCloseBytes, kOpOffset, 8), kReasonOffset, 1);
@@ -661,6 +692,29 @@ int check_pole_select_recording() {
     return 0;
 }
 
+// The decoded send with an image and the decoded epoched hand-off, built in
+// a constant evaluation.
+constexpr s::SessionEvent kSendImageEvent = *decoded_of(kSendImageBytes);
+constexpr s::SessionEvent kEpochedEvent = *decoded_of(kEpochedBytes);
+
+// The two threshold lanes mean the image of a send and a receive, and the
+// thresholds of an epoched hand-off.  Each reading has its accessor, and a
+// read of the other reading ends the process.  Each read runs in a child
+// through expect_dies.
+int check_lane_readings() {
+    const ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
+    ::fixy::check::expect_dies(
+        test, [] noexcept { static_cast<void>(s::SessionEvent::close(kSelf, kPeer).image_ref()); },
+        ::fixy::TextView{"op_ == SessionOp::Send || op_ == SessionOp::Recv"});
+    ::fixy::check::expect_dies(
+        test, [] noexcept { static_cast<void>(kSendImageEvent.min_epoch()); },
+        ::fixy::TextView{"session_op_is_epoched(op_)"});
+    ::fixy::check::expect_dies(
+        test, [] noexcept { static_cast<void>(kEpochedEvent.image_ref()); },
+        ::fixy::TextView{"op_ == SessionOp::Send || op_ == SessionOp::Recv"});
+    return 0;
+}
+
 }  // namespace
 
 }  // namespace test_session_recording_types
@@ -668,6 +722,7 @@ int check_pole_select_recording() {
 using namespace test_session_recording_types;
 
 int main() {
+    if (const int rc = check_lane_readings(); rc != 0) return rc;
     if (const int rc = check_log_decode(); rc != 0) return rc;
     if (const int rc = check_log_steps(); rc != 0) return rc;
     if (const int rc = check_plain_recording(); rc != 0) return rc;
