@@ -1249,14 +1249,16 @@ constexpr uint8_t kRefusedRecordRank = 255;
 // contract semantic, so no build reads through a null address, and the
 // compiler sees no path with one.  Linear in kMaxTensorNDim.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fill takes the address of a TensorImpl that a C caller gives")
-void crucible::vessel::fill_ffi_meta_at(const GilHeld& /*gil*/, void* tensor, CrucibleMeta& record) {
+CrucibleMeta crucible::vessel::fill_ffi_meta_at(const GilHeld& /*gil*/, void* tensor) {
     CRUCIBLE_FATAL_INVARIANT(tensor != nullptr);
     const at::Tensor held{c10::intrusive_ptr<c10::TensorImpl, c10::UndefinedTensorImpl>::unsafe_reclaim_from_nonowning(
         static_cast<c10::TensorImpl*>(tensor))};
     crucible::TensorMeta meta{};
     const bool is_described = fill_meta(meta, held);
+    CrucibleMeta record{};
     encode_ffi_meta(meta, meta.data_ptr.is_some() ? held.data_ptr() : nullptr, record);
     if (!is_described) record.ndim = kRefusedRecordRank;
+    return record;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -1456,7 +1458,7 @@ CRUCIBLE_API uint32_t crucible_dispatch_fill_metas(void* const* tensors, uint32_
             return run_foreign_call([&gil, tensors, count, out] {
                 for (uint32_t position = 0; position < count; ++position) {
                     if (tensors[position] != nullptr)
-                        crucible::vessel::fill_ffi_meta_at(gil, tensors[position], out[position]);
+                        out[position] = crucible::vessel::fill_ffi_meta_at(gil, tensors[position]);
                 }
                 return uint32_t{CRUCIBLE_HANDLE_LIVE};
             });

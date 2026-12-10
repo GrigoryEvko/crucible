@@ -84,16 +84,20 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the read takes the address of a StorageImpl 
 [[nodiscard]] crucible::StorageGeneration storage_generation_at(const GilHeld& gil, void* storage) noexcept;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// Writes the record of the c10::TensorImpl at the address tensor, which a C
-// caller gives (Tensor._cdata of Python), as fill_meta writes its meta, with
-// the data pointer of the tensor when the meta keeps one
+// The record of the c10::TensorImpl at the address tensor, which a C caller
+// gives (Tensor._cdata of Python), as fill_meta writes its meta, with the
+// data pointer of the tensor when the meta keeps one
 // (crucible_dispatch_fill_metas).  The proof keeps each Python thread out of
 // the read, so the tensor stays alive during the read.  The address names a
 // live TensorImpl and is not null.  A tensor that a meta cannot describe gets
 // the rank 255, which the trust ladder refuses.  PyTorch can raise an error
 // in the read.  crucible_fallback.cpp holds the body, beside the C entry.
+//
+// The data_ptr of the record is an opaque key of the storage of the tensor.
+// No code reads through it, and the record does not keep the tensor alive,
+// so a reader must not take it for a live borrow.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fill takes the address of a TensorImpl that a C caller gives")
-void fill_ffi_meta_at(const GilHeld& gil, void* tensor, CrucibleMeta& record);
+[[nodiscard]] CrucibleMeta fill_ffi_meta_at(const GilHeld& gil, void* tensor);
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace crucible::vessel
