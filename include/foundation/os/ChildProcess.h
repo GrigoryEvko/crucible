@@ -6,8 +6,8 @@
 // limit the address space of a child.
 //
 // The door file src/foundation/os/ChildProcess.cpp issues pipe2, dup3, read,
-// write, openat, close, close_range, execve, getrlimit and setrlimit through
-// the raw primitive of foundation/os/Syscall.h, and it reads
+// write, openat, close, close_range, execve, getrlimit, setrlimit and prctl
+// through the raw primitive of foundation/os/Syscall.h, and it reads
 // /proc/self/status through the file
 // door of foundation/os/File.h.  It calls
 // fork, waitpid and _exit of the C library through the floor of
@@ -97,10 +97,14 @@ inline constexpr std::uint8_t kChildSetupFailed = 127;
 //   So a failed start leaves no child and no descriptor.
 //
 //   Fork hooks and signals between the fork and the exec.  The fork of the C
-//   library runs the fork hooks of the process in the child.  The tree
-//   registers none through the fork hook door of fixy/os/ThreadTasks.h.  The
-//   C library and the sanitizer runtime run their own, and the child makes
-//   raw calls only after them.  The child keeps the signal mask of the thread
+//   library runs the fork hooks of the process in the child, and the child
+//   makes raw calls only after them.  The tree registers one hook through
+//   the fork hook door of fixy/os/ThreadTasks.h: forget_records_in_child of
+//   src/fixy/session/Watch.cpp:106, which install_hooks_ registers at
+//   Watch.cpp:171.  It reads and stores atomic words of the table of the
+//   watch, with no lock, no allocation and no system call, so it is safe in
+//   the child.  The C library and the sanitizer
+//   runtime run their own.  The child keeps the signal mask of the thread
 //   that started it, because the base issues no rt_sigprocmask outside the
 //   block of SIGPIPE (foundation/os/PipeSignal.h), and that block ends with
 //   the write that holds it.  So a signal can run a handler of the parent in

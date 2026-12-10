@@ -51,7 +51,7 @@ namespace foundation::os {
 inline constexpr std::size_t kGuardBytes = std::size_t{64} * 1024;
 
 // The address of the first usable byte of a region, as a number (the fixed
-// MAP).  It names no object: a region that ended leaves its address, and a
+// map).  It names no object: a region that ended leaves its address, and a
 // later map can take the address again.
 enum class RegionAddress : std::uint64_t {
 };

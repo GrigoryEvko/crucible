@@ -29,10 +29,10 @@
 //   one fatal signal in a child of the child door of fixy/os/Process.h, so a
 //   death test sees the end by that signal.  Without it, the handler of
 //   AddressSanitizer turns a fault into the exit code 1, and the handler of
-//   The handlers write a report first.  The call takes a context that owns
-//   the Test capability, and the ForkedChild proof that only the child door
-//   gives its body.  So only a test calls it, and only in a child.  The child
-//   ends after its body, and no disposition of the parent changes.
+//   install_fatal_handlers writes a report first.  The call takes a context
+//   that owns the Test capability, and the ForkedChild proof that only the
+//   child door gives its body.  So only a test calls it, and only in a child.
+//   The child ends after its body, and no disposition of the parent changes.
 //
 // Alternate stack
 //   The kernel delivers a signal with SA_ONSTACK on the alternate stack of
@@ -180,7 +180,7 @@ private:
     // previous_ comes before region_, so the install that makes region_
     // writes into a constructed member.
     detail::PreviousStack previous_{};
-    ::foundation::core::Option<::foundation::os::GuardedRegion> region_;
+    ::foundation::core::Option<::foundation::os::GuardedRegion> region_{};
 };
 
 }  // namespace fixy::signal

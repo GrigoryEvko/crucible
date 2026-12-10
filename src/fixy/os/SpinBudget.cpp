@@ -8,8 +8,8 @@
 //
 // The calibration reads the clock with no tag of Nondet, because a start-up
 // hook has no context.  The reading leaves the hook only as the rate, and the
-// rate leaves the header only as the end of a spin, which takes the tag (THE
-// GATE of the header).  The file includes no system header.
+// rate leaves the header only as the end of a spin, which takes the tag (the
+// gate of the header).  The file includes no system header.
 
 #include <fixy/os/SpinBudget.h>
 

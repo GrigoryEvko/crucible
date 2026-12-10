@@ -6,10 +6,10 @@
 // A raw call has no fallback of the C library, so an older kernel gives
 // ENOSYS where the C library gave a result.  minimum_kernel() gives the
 // largest release that a call of the enumeration Syscall needs on the
-// architecture of the build, other than a feature call.  The door file
-// src/foundation/os/Syscall.cpp gives the release of each enumerator and
-// derives the minimum from them.  A new enumerator with a newer release
-// raises the minimum with no other edit.
+// architecture of the build, other than a feature call and a fallback call.
+// The door file src/foundation/os/Syscall.cpp gives the release of each
+// enumerator and derives the minimum from them.  A new enumerator with a
+// newer release raises the minimum with no other edit.
 //
 // Feature calls
 //   A feature call is a call that the caller of a door chooses, and that no

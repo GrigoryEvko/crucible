@@ -238,7 +238,7 @@ concept IsOwnedExplicitSingletonPin = IsSingletonCpuPin<PinT> && !std::is_refere
 // that a test can hand it a regressing value, which no real clock will.
 [[nodiscard]] inline std::uint64_t clamp_non_decreasing(sf::AtomicMonotonic<std::uint64_t>& last,
                                                         std::uint64_t raw) noexcept {
-    (void)last.try_advance(raw);
+    static_cast<void>(last.try_advance(raw));
     const std::uint64_t observed = last.get();
     return observed > raw ? observed : raw;
 }

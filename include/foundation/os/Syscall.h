@@ -206,8 +206,8 @@ enum class Syscall : std::uint8_t {
 // True when the call can wait for a long time: for another thread or process
 // with no bound, for example a read of an empty pipe, a write to a full one,
 // or a futex wait, or to a deadline, as clock_nanosleep does.  In a build
-// with ThreadSanitizer, the primitive tells the sanitizer of such a call (THE
-// SANITIZERS).  A clock_gettime does not wait.  An ioctl waits only for a
+// with ThreadSanitizer, the primitive tells the sanitizer of such a call (the
+// sanitizers).  A clock_gettime does not wait.  An ioctl waits only for a
 // request that waits, and the doors of fixy/os/Fd.h and fixy/os/Socket.h send
 // only a request that the kernel answers at once.  The socket door of
 // fixy/os/Socket.h passes MSG_DONTWAIT to each sendto, recvfrom and recvmsg,

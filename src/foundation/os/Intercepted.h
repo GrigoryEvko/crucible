@@ -4,10 +4,11 @@
 //
 // Routes
 //   The routes of the raw system call primitive in a build with
-//   ThreadSanitizer, for a call that can block, for a map and an unmap, and
-//   for a call that opens or closes a descriptor (the sanitizers of
+//   ThreadSanitizer, for a call that can block and for a call that opens or
+//   closes a descriptor, and in a build with ThreadSanitizer or
+//   AddressSanitizer, for a map and an unmap (the sanitizers of
 //   foundation/os/Syscall.h).  Only src/foundation/os/Syscall.cpp calls them,
-//   and only a build with ThreadSanitizer.
+//   and only a build with one of the two sanitizers.
 //
 // Process calls
 //   fork, waitpid and _exit of the C library, in each build.  The deny rows

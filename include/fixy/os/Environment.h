@@ -5,7 +5,8 @@
 //
 // A start-up hook of src/fixy/os/ExitHooks.cpp, the one includer of
 // <stdlib.h>, reads each switch through getenv of the C library one time.
-// The C library owns the environment (decision D12 of the plan).  The hook
+// The C library owns the environment (decision D12 of
+// misc/01_10_2026_quarantine.md).  The hook
 // runs before main, or in the dlopen of the shared library that holds the
 // door, and no code writes the record after it.  So no later code reads the
 // environment, a setenv after the start changes no switch, and each read of

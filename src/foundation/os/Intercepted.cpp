@@ -1,6 +1,7 @@
 // The calls of the floor that go to the C library
 // (src/foundation/os/Intercepted.h): the process calls in each build, and the
-// routes of the raw system call primitive in a build with ThreadSanitizer.
+// routes of the raw system call primitive in a build with ThreadSanitizer or
+// AddressSanitizer.
 // This file is the one door of <errno.h>, <unistd.h>, <sys/mman.h> and
 // <sys/wait.h>.
 //
@@ -30,7 +31,9 @@
 // The sanitizer keeps a shadow of each address that a thread reads or
 // writes, and only its interceptors of mmap(2) and munmap(2) reset the shadow
 // of a range.  So a map and an unmap go through the two functions of the C
-// library (the owner decision of 2026-11-14).
+// library (the owner decision of 2026-11-14).  AddressSanitizer has the same
+// need for its poison, so a build with it takes the same two routes (the
+// decision of 2026-11-20).
 //
 // The sanitizer also keeps a state for each descriptor number.  Its hook of
 // close checks the close against the uses of the descriptor in other threads,

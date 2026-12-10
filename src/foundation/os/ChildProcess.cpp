@@ -312,7 +312,11 @@ core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys co
         return ProgramStart{core::wrapping_narrow<std::int32_t>(child), pipes.output.read_end};
     }
     // The child wrote its record in one write of 8 bytes to an empty pipe,
-    // so the read gives the whole record, and no other result can come.
+    // so the read gives the whole record, and no other result can come.  The
+    // read end is a blocking pipe of this call, and the record is a local
+    // object, so the read gives no error other than eintr, which the loop
+    // above takes.  An error as a value would leave a child that can run its
+    // program with no wait, so the door ends the process.
     if (taken != static_cast<long>(sizeof(record))) {
         core::fatal("the read of the status pipe of the start of a program gave no whole record");
     }

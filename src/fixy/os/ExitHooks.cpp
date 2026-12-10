@@ -103,8 +103,9 @@ constexpr std::size_t kLongestValue = static_cast<std::size_t>(__PTRDIFF_MAX__);
 constinit Switches switches_at_start{};
 
 // The read of the switches.  The priority 103 comes after the start-up check
-// of the kernel floor (101) and the count of the CPUs of the process (102),
-// and before each constructor with no priority, so a static object of a
+// of the kernel floor (101) and the three hooks of 102: the count of the CPUs
+// of the process, the arguments of the process and the auxiliary vector.  It
+// comes before each constructor with no priority, so a static object of a
 // program reads the switches of the environment.
 [[gnu::constructor(103)]] void read_switches_at_start() noexcept {
     switches_at_start = Switches{

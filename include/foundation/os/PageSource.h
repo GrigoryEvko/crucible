@@ -147,8 +147,8 @@ enum class ReserveAlignment : std::uint8_t {
     huge_page,
 };
 
-// The largest count of bytes of a reserve that a caller permits (THE
-// RESERVATION).
+// The largest count of bytes of a reserve that a caller permits (the
+// reservation).
 struct ReserveCapTag final {};
 using ReserveCap = core::Id<ReserveCapTag, std::size_t>;
 
@@ -365,8 +365,8 @@ private:
     std::size_t bytes_ = 0;
 };
 
-// A part of one reservation that commit() gave read and write access (THE
-// RANGES).  Each copy is user-provided, as for a ReservedRange.
+// A part of one reservation that commit() gave read and write access (the
+// ranges).  Each copy is user-provided, as for a ReservedRange.
 class CommittedRange final {
 public:
     CommittedRange(CommittedRange const& other) noexcept : reserved_{other.reserved_} {}
