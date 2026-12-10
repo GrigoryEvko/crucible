@@ -12,6 +12,7 @@
 #include <crucible/TensorMeta.h>
 #include <fixy/Bands.h>
 #include <fixy/Tagged.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
 
@@ -37,6 +38,32 @@ using DimHashDet = ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, DimHash>;
 }
 
 }  // namespace crucible
+
+namespace crucible::detail {
+
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_simd_det(const TensorMeta& meta) noexcept;
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_scalar_det(const TensorMeta& meta) noexcept;
+
+// The grant tag of the DetSafe key of the two `_det` doors of the hash.
+struct DimHashDetGrant final {};
+
+}  // namespace crucible::detail
+
+// The grant of the DetSafe key of this header (the keys of fixy/Bands.h).  Its
+// member is private, and its friends are the two `_det` doors, whose hash is a
+// function of the bytes of the descriptor alone.  No object of the class
+// exists.
+template <>
+struct fixy::DetSafeKeyGrant<crucible::detail::DimHashDetGrant> final
+    : ::foundation::NoObject<DetSafeKeyGrant<crucible::detail::DimHashDetGrant>> {
+private:
+    friend auto ::crucible::detail::dim_hash_simd_det(const ::crucible::TensorMeta& meta) noexcept
+        -> ::crucible::DimHashDet;
+    friend auto ::crucible::detail::dim_hash_scalar_det(const ::crucible::TensorMeta& meta) noexcept
+        -> ::crucible::DimHashDet;
+
+    [[nodiscard]] static constexpr DetSafeKey make_() noexcept { return DetSafeKey{}; }
+};
 
 namespace crucible::detail {
 
@@ -103,7 +130,8 @@ inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_simd_det(const TensorMeta& meta) noexcept {
-    return ::fixy::mint_band<DimHashDet>(::fixy::mint_det_safe_key(), dim_hash(dim_hash_simd(meta)));
+    return ::fixy::mint_band<DimHashDet>(::fixy::DetSafeKeyGrant<DimHashDetGrant>::make_(),
+                                         dim_hash(dim_hash_simd(meta)));
 }
 
 // The reference. A change to the algorithm has to land here and in the
@@ -119,7 +147,8 @@ inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_scalar_det(const TensorMeta& meta) noexcept {
-    return ::fixy::mint_band<DimHashDet>(::fixy::mint_det_safe_key(), dim_hash(dim_hash_scalar(meta)));
+    return ::fixy::mint_band<DimHashDet>(::fixy::DetSafeKeyGrant<DimHashDetGrant>::make_(),
+                                         dim_hash(dim_hash_scalar(meta)));
 }
 
 }  // namespace crucible::detail

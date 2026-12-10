@@ -469,6 +469,8 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                                  "time, and none of them is a value"},
     {^^::foundation::core::side, "the roles of the arguments of a call: empty tags that a Side names at compile "
                                  "time, and none of them is a value"},
+    {^^::fixy::sat, "the grant tag of the key of the saturating doors: an empty tag that a grant names at compile "
+                    "time, and it is never a value"},
     {^^::fixy::concurrent::spsc_ends_witness,
      "the owner and the brand that the witness rows of the split of an SPSC owner name: no code builds one, and they "
      "are no carriers"},
@@ -2266,6 +2268,12 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::TrustedRefinementKey, kPasskey},
     {^^::fixy::DetSafeKey, kPasskey},
     {^^::fixy::AllocClassKey, kPasskey},
+    {^^::fixy::DetSafeKeyGrant,
+     "the grant of the key of a DetSafe band: each specialization has a static member only, no object of it "
+     "exists, and it is never a value"},
+    {^^::fixy::AllocClassKeyGrant,
+     "the grant of the key of an AllocClass band: each specialization has a static member only, no object of it "
+     "exists, and it is never a value"},
     {^^::fixy::WaitKey, kPasskey},
     {^^::fixy::OpaqueLifetimeKey, kPasskey},
     {^^::fixy::BandDoor, "the door of the bands and of RecipeSpec: it has a static member only, no object of it "

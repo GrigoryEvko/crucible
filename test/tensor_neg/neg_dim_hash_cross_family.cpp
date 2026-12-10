@@ -6,6 +6,7 @@
 // when both carry the same DetSafe<Pure> tier.
 
 #include <crucible/DimHash.h>
+#include <fixy/Ctx.h>
 
 #include <cstdint>
 
@@ -15,7 +16,8 @@ using FamilyADetHash = ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, FamilyAHash>
 static void consume_dim_hash(crucible::DimHashDet) {}
 
 int main() {
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     auto persistent = ::fixy::mint_band<FamilyADetHash>(
-        ::fixy::mint_det_safe_key(), ::fixy::mint_tagged<crucible::hash_family::FamilyA>(uint64_t{0x1234}));
+        ::fixy::mint_det_safe_key(test), ::fixy::mint_tagged<crucible::hash_family::FamilyA>(uint64_t{0x1234}));
     consume_dim_hash(persistent);
 }

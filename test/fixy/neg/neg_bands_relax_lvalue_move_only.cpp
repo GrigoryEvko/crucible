@@ -5,6 +5,7 @@
 // clause rather than a deleted copy deep inside the substrate.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
 
 struct MoveOnlyValue {
     int v{0};
@@ -16,7 +17,8 @@ struct MoveOnlyValue {
 };
 
 int main() {
-    auto pure = fixy::mint_band<fixy::det_safe::Pure<MoveOnlyValue>>(fixy::mint_det_safe_key(), MoveOnlyValue{42});
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto pure = fixy::mint_band<fixy::det_safe::Pure<MoveOnlyValue>>(fixy::mint_det_safe_key(test), MoveOnlyValue{42});
     auto philox = fixy::relax<fixy::DetSafeTier_v::PhiloxRng>(pure);
     return philox.peek().v;
 }

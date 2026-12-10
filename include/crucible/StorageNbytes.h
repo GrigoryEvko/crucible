@@ -26,11 +26,39 @@
 #include <fixy/Bands.h>
 #include <fixy/Core.h>
 #include <fixy/Saturated.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
 
 #include <cstddef>
 #include <cstdint>
+
+namespace crucible::detail {
+
+[[nodiscard, gnu::const]] CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
+compute_storage_nbytes_scalar_det(ExternalTensorMeta meta) noexcept;
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
+compute_storage_nbytes_simd_det(ExternalTensorMeta meta) noexcept;
+
+// The grant tag of the DetSafe key of the two `_det` doors of the span.
+struct StorageNbytesDetGrant final {};
+
+}  // namespace crucible::detail
+
+// The grant of the DetSafe key of this header (the keys of fixy/Bands.h).  Its
+// member is private, and its friends are the two `_det` doors, whose span is a
+// function of the descriptor alone.  No object of the class exists.
+template <>
+struct fixy::DetSafeKeyGrant<crucible::detail::StorageNbytesDetGrant> final
+    : ::foundation::NoObject<DetSafeKeyGrant<crucible::detail::StorageNbytesDetGrant>> {
+private:
+    friend auto ::crucible::detail::compute_storage_nbytes_scalar_det(::crucible::ExternalTensorMeta meta) noexcept
+        -> ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>;
+    friend auto ::crucible::detail::compute_storage_nbytes_simd_det(::crucible::ExternalTensorMeta meta) noexcept
+        -> ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>;
+
+    [[nodiscard]] static constexpr DetSafeKey make_() noexcept { return DetSafeKey{}; }
+};
 
 namespace crucible::detail {
 
@@ -261,7 +289,7 @@ compute_storage_nbytes_scalar(ExternalTensorMeta meta) noexcept {
 CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_scalar_det(ExternalTensorMeta meta) noexcept {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        ::fixy::mint_det_safe_key(), compute_storage_nbytes_scalar(std::move(meta)));
+        ::fixy::DetSafeKeyGrant<StorageNbytesDetGrant>::make_(), compute_storage_nbytes_scalar(std::move(meta)));
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE ::fixy::Saturated<uint64_t>
@@ -273,7 +301,7 @@ compute_storage_nbytes_simd(ExternalTensorMeta meta) noexcept {
 CRUCIBLE_INLINE ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_simd_det(ExternalTensorMeta meta) noexcept {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        ::fixy::mint_det_safe_key(), compute_storage_nbytes_simd(std::move(meta)));
+        ::fixy::DetSafeKeyGrant<StorageNbytesDetGrant>::make_(), compute_storage_nbytes_simd(std::move(meta)));
 }
 
 }  // namespace crucible::detail

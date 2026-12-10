@@ -23,6 +23,7 @@
 
 #include <fixy/Bands.h>
 #include <fixy/Saturated.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Number.h>
 
@@ -32,18 +33,50 @@ template <::foundation::core::Integer T>
 using DetSatPure = DetSafe<DetSafeTier_v::Pure, Saturated<T>>;
 
 template <::foundation::core::Integer T>
+CRUCIBLE_CONST constexpr DetSatPure<T> add_sat_det(T a, T b) noexcept;
+template <::foundation::core::Integer T>
+CRUCIBLE_CONST constexpr DetSatPure<T> sub_sat_det(T a, T b) noexcept;
+template <::foundation::core::Integer T>
+CRUCIBLE_CONST constexpr DetSatPure<T> mul_sat_det(T a, T b) noexcept;
+
+// The grant tag of the DetSafe key of the three *_sat_det doors.
+struct SaturateDetGrant final {};
+
+}  // namespace fixy::sat
+
+// The grant of the DetSafe key of this header (the keys of fixy/Bands.h).
+// Its member is private, and its friends are the three *_sat_det doors, whose
+// value is a function of their operands alone.  No object of the class
+// exists.
+template <>
+struct fixy::DetSafeKeyGrant<fixy::sat::SaturateDetGrant> final
+    : ::foundation::NoObject<DetSafeKeyGrant<fixy::sat::SaturateDetGrant>> {
+private:
+    template <::foundation::core::Integer T>
+    friend constexpr auto ::fixy::sat::add_sat_det(T a, T b) noexcept -> ::fixy::sat::DetSatPure<T>;
+    template <::foundation::core::Integer T>
+    friend constexpr auto ::fixy::sat::sub_sat_det(T a, T b) noexcept -> ::fixy::sat::DetSatPure<T>;
+    template <::foundation::core::Integer T>
+    friend constexpr auto ::fixy::sat::mul_sat_det(T a, T b) noexcept -> ::fixy::sat::DetSatPure<T>;
+
+    [[nodiscard]] static constexpr DetSafeKey make_() noexcept { return DetSafeKey{}; }
+};
+
+namespace fixy::sat {
+
+template <::foundation::core::Integer T>
 CRUCIBLE_CONST constexpr DetSatPure<T> add_sat_det(T a, T b) noexcept {
-    return mint_band<DetSatPure<T>>(mint_det_safe_key(), add_sat_checked(a, b));
+    return mint_band<DetSatPure<T>>(DetSafeKeyGrant<SaturateDetGrant>::make_(), add_sat_checked(a, b));
 }
 
 template <::foundation::core::Integer T>
 CRUCIBLE_CONST constexpr DetSatPure<T> sub_sat_det(T a, T b) noexcept {
-    return mint_band<DetSatPure<T>>(mint_det_safe_key(), sub_sat_checked(a, b));
+    return mint_band<DetSatPure<T>>(DetSafeKeyGrant<SaturateDetGrant>::make_(), sub_sat_checked(a, b));
 }
 
 template <::foundation::core::Integer T>
 CRUCIBLE_CONST constexpr DetSatPure<T> mul_sat_det(T a, T b) noexcept {
-    return mint_band<DetSatPure<T>>(mint_det_safe_key(), mul_sat_checked(a, b));
+    return mint_band<DetSatPure<T>>(DetSafeKeyGrant<SaturateDetGrant>::make_(), mul_sat_checked(a, b));
 }
 
 // Each *_sat_into steps a counter: the checked result of the counter and the

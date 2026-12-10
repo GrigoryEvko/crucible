@@ -91,7 +91,7 @@ template <Lifetime_v Scope>
     if constexpr (Scope == Lifetime_v::PER_REQUEST) {
         return ::fixy::mint_band<OpaqueLifetime<Scope, RegionRef>>(region);
     } else {
-        return ::fixy::mint_band<OpaqueLifetime<Scope, RegionRef>>(::fixy::mint_opaque_lifetime_key(), region);
+        return ::fixy::mint_band<OpaqueLifetime<Scope, RegionRef>>(::fixy::mint_opaque_lifetime_key(kTest), region);
     }
 }
 

@@ -16,6 +16,7 @@
 #include <fixy/Saturated.h>
 #include <fixy/handle/PublishOnce.h>
 #include <foundation/Brand.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/ArenaFrame.h>
@@ -34,6 +35,29 @@
 #include <span>
 #include <type_traits>
 #include <utility>
+
+namespace crucible {
+
+[[nodiscard]] constexpr ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
+compute_storage_nbytes_det(ExternalTensorMeta meta);
+
+// The grant tag of the DetSafe key of the `_det` door of the span.
+struct MerkleDagDetGrant final {};
+
+}  // namespace crucible
+
+// The grant of the DetSafe key of this header (the keys of fixy/Bands.h).  Its
+// member is private, and its friend is compute_storage_nbytes_det, whose span
+// is a function of the descriptor alone.  No object of the class exists.
+template <>
+struct fixy::DetSafeKeyGrant<crucible::MerkleDagDetGrant> final
+    : ::foundation::NoObject<DetSafeKeyGrant<crucible::MerkleDagDetGrant>> {
+private:
+    friend constexpr auto ::crucible::compute_storage_nbytes_det(::crucible::ExternalTensorMeta meta)
+        -> ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>;
+
+    [[nodiscard]] static constexpr DetSafeKey make_() noexcept { return DetSafeKey{}; }
+};
 
 namespace crucible {
 
@@ -165,7 +189,7 @@ template <std::size_t MaxLive>
 [[nodiscard]] constexpr ::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>
 compute_storage_nbytes_det(ExternalTensorMeta meta) {
     return ::fixy::mint_band<::fixy::DetSafe<::fixy::DetSafeTier_v::Pure, ::fixy::Saturated<uint64_t>>>(
-        ::fixy::mint_det_safe_key(), compute_storage_nbytes(std::move(meta)));
+        ::fixy::DetSafeKeyGrant<MerkleDagDetGrant>::make_(), compute_storage_nbytes(std::move(meta)));
 }
 
 // The frame of one DAG arena, and an object and a run that it makes, with the

@@ -11,10 +11,32 @@
 #include <fixy/Bands.h>
 #include <fixy/Core.h>
 #include <fixy/fp/Polynomial.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 
 #include <cstdint>
 #include <utility>
+
+namespace crucible {
+
+struct Philox;
+
+// The grant tag of the DetSafe key of the `_det` doors of Philox.
+struct PhiloxDetGrant final {};
+
+}  // namespace crucible
+
+// The grant of the DetSafe key of this header (the keys of fixy/Bands.h).  Its
+// member is private, and its friend is Philox, whose `_det` doors compute each
+// value from the counter and the key alone.  No object of the class exists.
+template <>
+struct fixy::DetSafeKeyGrant<crucible::PhiloxDetGrant> final
+    : ::foundation::NoObject<DetSafeKeyGrant<crucible::PhiloxDetGrant>> {
+private:
+    friend struct ::crucible::Philox;
+
+    [[nodiscard]] static constexpr DetSafeKey make_() noexcept { return DetSafeKey{}; }
+};
 
 namespace crucible {
 
@@ -37,12 +59,12 @@ struct Philox {
 
     [[nodiscard]] static constexpr DetSafePhiloxCounter generate_det(::fixy::Philox4x32::Counter counter,
                                                                      ::fixy::Philox4x32::Key key) {
-        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::mint_det_safe_key(),
+        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
                                                        ::fixy::Philox4x32::generate(counter, key));
     }
 
     [[nodiscard]] static constexpr DetSafePhiloxCounter generate_det(uint64_t offset, uint64_t key) {
-        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::mint_det_safe_key(),
+        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
                                                        ::fixy::Philox4x32::generate(offset, key));
     }
 
@@ -53,29 +75,30 @@ struct Philox {
         requires(::fixy::DetSafeLattice::leq(::fixy::DetSafeTier_v::PhiloxRng, KeyTier))
     [[nodiscard]] static constexpr DetSafePhiloxCounter generate_det(uint64_t offset,
                                                                      ::fixy::DetSafe<KeyTier, uint64_t> key) {
-        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::mint_det_safe_key(),
+        return ::fixy::mint_band<DetSafePhiloxCounter>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
                                                        ::fixy::Philox4x32::generate(offset, std::move(key).consume()));
     }
 
     [[nodiscard]] static constexpr DetSafePhiloxFloat to_uniform_det(uint32_t x) {
-        return ::fixy::mint_band<DetSafePhiloxFloat>(::fixy::mint_det_safe_key(), to_uniform(x));
+        return ::fixy::mint_band<DetSafePhiloxFloat>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(), to_uniform(x));
     }
 
     [[nodiscard]] static constexpr DetSafePhiloxDouble to_uniform_d_det(uint32_t x) {
-        return ::fixy::mint_band<DetSafePhiloxDouble>(::fixy::mint_det_safe_key(), to_uniform_d(x));
+        return ::fixy::mint_band<DetSafePhiloxDouble>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
+                                                      to_uniform_d(x));
     }
 
     // The Box-Muller transform with in-tree polynomial sin, cos and log and a
     // correctly rounded square root. It calls no platform math library, so
     // the result is the same on each platform, bit for bit.
     [[nodiscard]] static DetSafePhiloxFloatPair box_muller_polynomial_det(uint32_t u1_raw, uint32_t u2_raw) {
-        return ::fixy::mint_band<DetSafePhiloxFloatPair>(::fixy::mint_det_safe_key(),
+        return ::fixy::mint_band<DetSafePhiloxFloatPair>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
                                                          ::fixy::fp::box_muller_polynomial(u1_raw, u2_raw));
     }
 
     [[nodiscard]] static constexpr DetSafePureKey op_key_det(uint64_t master_counter, uint32_t op_index,
                                                              ContentHash content_hash) {
-        return ::fixy::mint_band<DetSafePureKey>(::fixy::mint_det_safe_key(),
+        return ::fixy::mint_band<DetSafePureKey>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
                                                  op_key_bytes_(master_counter, op_index, content_hash));
     }
 

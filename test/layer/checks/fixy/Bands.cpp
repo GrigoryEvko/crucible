@@ -1,6 +1,7 @@
 // The compile-time checks of fixy/Bands.h.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
 
 namespace fixy {
 
@@ -70,10 +71,26 @@ concept can_mint_band = requires(band_value_t<B> v) { mint_band<B>(KeyDoor()...,
 template <typename B>
 concept can_build_at_bottom = requires(band_value_t<B> v) { B::at_bottom(std::move(v)); };
 
+// The doors of the keys, through the test door with a context that owns Test.
+inline constexpr TestRunnerCtx check_ctx{::foundation::effects::testing::test()};
+inline constexpr auto det_safe_door = [] { return mint_det_safe_key(check_ctx); };
+inline constexpr auto alloc_class_door = [] { return mint_alloc_class_key(check_ctx); };
+inline constexpr auto wait_door = [] { return mint_wait_key(check_ctx); };
+inline constexpr auto opaque_lifetime_door = [] { return mint_opaque_lifetime_key(check_ctx); };
+
+// The test door of a key takes only a context that owns Test, and no door of
+// a key takes no argument.  The fixtures of the test doors show the refusals
+// of a call.
+static_assert(CtxMintsTestBandKey<TestRunnerCtx>);
+static_assert(!CtxMintsTestBandKey<
+              ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>>);
+static_assert(!CtxMintsTestBandKey<int>);
+static_assert(!std::is_default_constructible_v<DetSafeKey> && !std::is_default_constructible_v<AllocClassKey>);
+
 static_assert(!can_mint_band<PureInt>, "a gate reads a Pure tier, so its mint takes the key");
-static_assert(can_mint_band<PureInt, &mint_det_safe_key>);
-static_assert(!can_mint_band<PureInt const, &mint_det_safe_key>);
-static_assert(!can_mint_band<PureInt&, &mint_det_safe_key>);
+static_assert(can_mint_band<PureInt, det_safe_door>);
+static_assert(!can_mint_band<PureInt const, det_safe_door>);
+static_assert(!can_mint_band<PureInt&, det_safe_door>);
 static_assert(!std::is_constructible_v<PureInt, int, typename PureInt::grade_type>);
 static_assert(!std::is_default_constructible_v<PureInt>);
 static_assert(!can_build_at_bottom<PureInt>);
@@ -82,19 +99,19 @@ static_assert(!can_build_at_bottom<PureInt>);
 // that a gate reads, and the bottom tier and each other band take no key.
 // A key of one lattice opens no band of another lattice.
 static_assert(EvidenceBand<det_safe::PhiloxRng<int>> && !EvidenceBand<det_safe::NDS<int>>);
-static_assert(can_mint_band<det_safe::NDS<int>> && !can_mint_band<det_safe::NDS<int>, &mint_det_safe_key>);
-static_assert(!can_mint_band<alloc_class::Pool<int>> && can_mint_band<alloc_class::Pool<int>, &mint_alloc_class_key>);
+static_assert(can_mint_band<det_safe::NDS<int>> && !can_mint_band<det_safe::NDS<int>, det_safe_door>);
+static_assert(!can_mint_band<alloc_class::Pool<int>> && can_mint_band<alloc_class::Pool<int>, alloc_class_door>);
 static_assert(can_mint_band<alloc_class::HugePage<int>>);
-static_assert(!can_mint_band<wait::UmwaitC01<int>> && can_mint_band<wait::UmwaitC01<int>, &mint_wait_key>);
+static_assert(!can_mint_band<wait::UmwaitC01<int>> && can_mint_band<wait::UmwaitC01<int>, wait_door>);
 static_assert(can_mint_band<wait::Block<int>>);
 static_assert(!can_mint_band<opaque_lifetime::PerFleet<int>>
-              && can_mint_band<opaque_lifetime::PerFleet<int>, &mint_opaque_lifetime_key>);
+              && can_mint_band<opaque_lifetime::PerFleet<int>, opaque_lifetime_door>);
 static_assert(can_mint_band<opaque_lifetime::PerRequest<int>>);
-static_assert(!can_mint_band<alloc_class::Pool<int>, &mint_det_safe_key>);
-static_assert(!can_mint_band<det_safe::Pure<int>, &mint_wait_key>);
+static_assert(!can_mint_band<alloc_class::Pool<int>, det_safe_door>);
+static_assert(!can_mint_band<det_safe::Pure<int>, wait_door>);
 static_assert(can_mint_band<cipher_tier::Hot<int>> && !EvidenceBand<cipher_tier::Hot<int>>);
 
-constexpr PureInt pinned_pure = mint_band<PureInt>(mint_det_safe_key(), 42);
+constexpr PureInt pinned_pure = mint_band<PureInt>(mint_det_safe_key(check_ctx), 42);
 static_assert(pinned_pure.peek() == 42);
 static_assert(tier_of(pinned_pure) == DetSafeTier_v::Pure);
 static_assert(relax<DetSafeTier_v::PhiloxRng>(pinned_pure).peek() == 42);

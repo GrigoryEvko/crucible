@@ -3,8 +3,10 @@
 // the variable, also through std::move, does not compile.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
 
 int main() {
-    auto key = fixy::mint_alloc_class_key();
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto key = fixy::mint_alloc_class_key(test);
     return fixy::mint_band<fixy::alloc_class::Pool<int>>(std::move(key), 7).peek();
 }

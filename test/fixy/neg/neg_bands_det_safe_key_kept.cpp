@@ -3,8 +3,10 @@
 // the variable, also through std::move, does not compile.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
 
 int main() {
-    auto key = fixy::mint_det_safe_key();
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto key = fixy::mint_det_safe_key(test);
     return fixy::mint_band<fixy::det_safe::Pure<int>>(std::move(key), 7).peek();
 }

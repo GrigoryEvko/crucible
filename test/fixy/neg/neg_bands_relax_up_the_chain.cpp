@@ -4,9 +4,11 @@
 // the leq gate evaluates to false for the pair.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
 
 int main() {
-    auto philox = fixy::mint_band<fixy::det_safe::PhiloxRng<int>>(fixy::mint_det_safe_key(), 42);
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto philox = fixy::mint_band<fixy::det_safe::PhiloxRng<int>>(fixy::mint_det_safe_key(test), 42);
     auto pure = fixy::relax<fixy::DetSafeTier_v::Pure>(philox);
     return pure.peek();
 }

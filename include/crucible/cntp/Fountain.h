@@ -7,6 +7,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/Qtt.h>
 #include <fixy/Refined.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Concurrent.h>
 #include <foundation/effects/Ctx.h>
@@ -122,6 +123,28 @@ template <std::size_t SourceSymbols, std::size_t SymbolBytes,
 mint_fountain_decoder(Ctx const&) noexcept;
 
 }  // namespace CRUCIBLE_SIMD_TARGET
+
+// The grant tag of the DetSafe key of the seed of an encoder.
+struct FountainDetGrant final {};
+
+}  // namespace crucible::cntp
+
+// The grant of the DetSafe key of this header (the keys of fixy/Bands.h).  Its
+// member is private, and its friend is FountainEncoder, whose first seed is the
+// constant zero.  No object of the class exists.
+template <>
+struct fixy::DetSafeKeyGrant<crucible::cntp::FountainDetGrant> final
+    : ::foundation::NoObject<DetSafeKeyGrant<crucible::cntp::FountainDetGrant>> {
+private:
+    template <std::size_t SourceSymbols, std::size_t SymbolBytes, typename Algorithm>
+        requires ::crucible::cntp::FountainShape<SourceSymbols, SymbolBytes, SourceSymbols>
+              && ::crucible::cntp::FountainAlgorithm<Algorithm>
+    friend class ::crucible::cntp::FountainEncoder;
+
+    [[nodiscard]] static constexpr DetSafeKey make_() noexcept { return DetSafeKey{}; }
+};
+
+namespace crucible::cntp {
 
 namespace fountain_detail {
 
@@ -331,7 +354,7 @@ private:
     }
 
     ::fixy::View<std::byte const> input_{};
-    FountainSeed seed_ = ::fixy::mint_band<FountainSeed>(::fixy::mint_det_safe_key(), 0);
+    FountainSeed seed_ = ::fixy::mint_band<FountainSeed>(::fixy::DetSafeKeyGrant<FountainDetGrant>::make_(), 0);
     source_byte_count source_bytes_ = ::fixy::mint_refined_constant<packet_type::source_bytes_range, std::size_t{1}>();
     std::uint32_t next_id_ = 0;
     bool active_ = false;

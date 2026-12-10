@@ -175,7 +175,7 @@ that the axis does not apply to the row.
 | `FederationAdmission::mint_federation_admission` | `include/fixy/Federation.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `FederationAdmission::mint_federation_admittance` | `include/fixy/Federation.h` | Y | Y | Y | Y | member | · | HS14: 3 |
 | `mint_affine` | `include/fixy/Qtt.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_alloc_class_key` | `include/fixy/Bands.h` | Y | Y | Y | · | token | · | HS14: 2 |
+| `mint_alloc_class_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_append_only` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 13 |
 | `mint_atomic_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 12 |
 | `mint_band(fixy::band_key_t<T0_0>, fixy::band_value_t<T0_0>)` | `include/fixy/Bands.h` | Y | Y | Y | Y | token | · | HS14: 21 |
@@ -183,7 +183,7 @@ that the axis does not apply to the row.
 | `mint_borrowed` | `include/fixy/OwnedRegion.h` | Y | Y | Y | Y | token | · | HS14: 6 |
 | `mint_bounded_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_budget_authority` | `include/fixy/Budgeted.h` | Y | Y | Y | Y | ctx | Y | HS14: 5 |
-| `mint_det_safe_key` | `include/fixy/Bands.h` | Y | Y | Y | · | token | · | HS14: 6 |
+| `mint_det_safe_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 7 |
 | `mint_fn(T0_0)` | `include/fixy/Fn.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_fn(T0_2)` | `include/fixy/Fn.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_fn_for` | `include/fixy/Fn.h` | Y | Y | Y | Y | token | · | HS14: 3 |
@@ -192,7 +192,7 @@ that the axis does not apply to the row.
 | `mint_linear_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_machine` | `include/fixy/Machine.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 7 |
-| `mint_opaque_lifetime_key` | `include/fixy/Bands.h` | Y | Y | Y | · | token | · | HS14: 2 |
+| `mint_opaque_lifetime_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_ordered_append_only` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 6 |
 | `mint_owned_region` | `include/fixy/OwnedRegion.h` | Y | - | Y | Y | token | · | HS14: 29 |
 | `mint_recipe_spec` | `include/fixy/Bands.h` | Y | Y | Y | Y | token | · | HS14: 3 |
@@ -210,7 +210,7 @@ that the axis does not apply to the row.
 | `mint_trusted_refinement_key` | `include/fixy/Refined.h` | Y | Y | Y | · | token | · | HS14: 11 |
 | `mint_version_source` | `include/fixy/EpochVersioned.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 10 |
-| `mint_wait_key` | `include/fixy/Bands.h` | Y | Y | Y | · | token | · | HS14: 2 |
+| `mint_wait_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_wide_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_write_once` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_write_once_non_null` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 7 |
@@ -457,4 +457,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 84 | 47 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 209 | 74 | 131 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 209 | 78 | 127 | 4 | 0 | 0 |

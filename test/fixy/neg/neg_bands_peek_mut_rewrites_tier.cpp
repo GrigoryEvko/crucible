@@ -3,11 +3,13 @@
 // reference does not exist on a band.
 
 #include <fixy/Bands.h>
+#include <fixy/Ctx.h>
 
 #include <cstdlib>
 
 int main() {
-    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(), 7);
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(test), 7);
     pure.peek_mut() = std::rand();
     return pure.peek();
 }

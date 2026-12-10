@@ -11,6 +11,7 @@
 
 #include <fixy/Bands.h>
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/GradedTrait.h>
@@ -27,6 +28,10 @@
 namespace {
 
 namespace fa = ::foundation::algebra;
+
+// The context of the test, which makes the key of each band (the keys of
+// fixy/Bands.h).
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 struct TwoWords {
     std::uint64_t lo{0};
@@ -51,13 +56,13 @@ template <class B>
     if constexpr (!fixy::EvidenceBand<B>) {
         return fixy::mint_band<B>(std::move(value));
     } else if constexpr (fixy::IsBandOf<fixy::DetSafeLattice, B>) {
-        return fixy::mint_band<B>(fixy::mint_det_safe_key(), std::move(value));
+        return fixy::mint_band<B>(fixy::mint_det_safe_key(kTest), std::move(value));
     } else if constexpr (fixy::IsBandOf<fixy::AllocClassLattice, B>) {
-        return fixy::mint_band<B>(fixy::mint_alloc_class_key(), std::move(value));
+        return fixy::mint_band<B>(fixy::mint_alloc_class_key(kTest), std::move(value));
     } else if constexpr (fixy::IsBandOf<fixy::WaitLattice, B>) {
-        return fixy::mint_band<B>(fixy::mint_wait_key(), std::move(value));
+        return fixy::mint_band<B>(fixy::mint_wait_key(kTest), std::move(value));
     } else {
-        return fixy::mint_band<B>(fixy::mint_opaque_lifetime_key(), std::move(value));
+        return fixy::mint_band<B>(fixy::mint_opaque_lifetime_key(kTest), std::move(value));
     }
 }
 
@@ -171,7 +176,7 @@ static_assert(!fixy::is_band_v<fixy::RecipeSpec<int>>);
 
 // mint_band is the construction door: the value is held at the one tier
 // the type names.
-constexpr auto pure_from_bottom = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(), 42);
+constexpr auto pure_from_bottom = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(kTest), 42);
 static_assert(pure_from_bottom.peek() == 42);
 static_assert(fixy::tier_of(pure_from_bottom) == fixy::DetSafeTier_v::Pure);
 
@@ -313,7 +318,7 @@ int main() {
     volatile int raw = 7;
     const int seed = raw;
 
-    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(), seed);
+    auto pure = fixy::mint_band<fixy::det_safe::Pure<int>>(fixy::mint_det_safe_key(kTest), seed);
     if (pure.peek() != seed) {
         std::fprintf(stderr, "test_bands: mint_band<Pure<int>>(seed) lost its value\n");
         return 1;
@@ -341,7 +346,7 @@ int main() {
         return 1;
     }
 
-    auto fleet = fixy::mint_band<fixy::opaque_lifetime::PerFleet<MoveOnlyValue>>(fixy::mint_opaque_lifetime_key(),
+    auto fleet = fixy::mint_band<fixy::opaque_lifetime::PerFleet<MoveOnlyValue>>(fixy::mint_opaque_lifetime_key(kTest),
                                                                                  MoveOnlyValue{seed});
     auto request = fixy::relax<fixy::Lifetime_v::PER_REQUEST>(std::move(fleet));
     if (std::move(request).consume().v != seed) {
@@ -349,7 +354,7 @@ int main() {
         return 1;
     }
 
-    auto arena = fixy::mint_band<fixy::alloc_class::Arena<std::unique_ptr<int>>>(fixy::mint_alloc_class_key(),
+    auto arena = fixy::mint_band<fixy::alloc_class::Arena<std::unique_ptr<int>>>(fixy::mint_alloc_class_key(kTest),
                                                                                  std::make_unique<int>(seed));
     if (*arena.peek() != seed) {
         std::fprintf(stderr, "test_bands: Arena<unique_ptr<int>> lost its value\n");

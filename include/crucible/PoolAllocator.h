@@ -54,6 +54,7 @@
 #include <fixy/ScopedView.h>
 #include <fixy/os/Pages.h>
 #include <foundation/AlignedBytes.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
@@ -66,6 +67,27 @@
 #include <cstdint>
 #include <type_traits>
 #include <utility>
+
+namespace crucible {
+
+struct PoolAllocator;
+
+// The grant tag of the AllocClass key of the pinned addresses of a pool.
+struct PoolAllocClassGrant final {};
+
+}  // namespace crucible
+
+// The grant of the AllocClass key of this header (the keys of fixy/Bands.h).
+// Its member is private, and its friend is PoolAllocator, whose pinned
+// addresses point into the one map of the pool.  No object of the class exists.
+template <>
+struct fixy::AllocClassKeyGrant<crucible::PoolAllocClassGrant> final
+    : ::foundation::NoObject<AllocClassKeyGrant<crucible::PoolAllocClassGrant>> {
+private:
+    friend struct ::crucible::PoolAllocator;
+
+    [[nodiscard]] static constexpr AllocClassKey make_() noexcept { return AllocClassKey{}; }
+};
 
 namespace crucible {
 
@@ -429,7 +451,8 @@ public:
 
     [[nodiscard, gnu::pure, gnu::hot, gnu::always_inline]]
     inline PinnedAddress slot_ptr_pinned(SlotId sid, InitializedView const& view) const& noexcept {
-        return ::fixy::mint_band<PinnedAddress>(::fixy::mint_alloc_class_key(), slot_ptr(sid, view));
+        return ::fixy::mint_band<PinnedAddress>(::fixy::AllocClassKeyGrant<PoolAllocClassGrant>::make_(),
+                                                slot_ptr(sid, view));
     }
 
     PinnedAddress slot_ptr_pinned(SlotId, InitializedView const&) const&& =
@@ -439,7 +462,8 @@ public:
     // result.
     [[nodiscard, gnu::pure]]
     inline PinnedAddress pool_base_pinned() const& noexcept {
-        return ::fixy::mint_band<PinnedAddress>(::fixy::mint_alloc_class_key(), pool_address_());
+        return ::fixy::mint_band<PinnedAddress>(::fixy::AllocClassKeyGrant<PoolAllocClassGrant>::make_(),
+                                                pool_address_());
     }
 
     PinnedAddress pool_base_pinned() const&& =

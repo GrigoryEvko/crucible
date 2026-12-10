@@ -64,6 +64,7 @@
 #include <foundation/algebra/lattices/ToleranceLattice.h>
 #include <foundation/algebra/lattices/VendorLattice.h>
 #include <foundation/algebra/lattices/WaitLattice.h>
+#include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/reflect/ReflectionList.h>
@@ -197,10 +198,18 @@ concept ExactBand = IsBand<B> && std::same_as<B, std::remove_cvref_t<B>>;
 // crucible/Cipher.h reads OpaqueLifetime.  A tier above the bottom of such
 // a band is a claim that the gate trusts and no check proves.  So the mint
 // of such a band takes the key of its lattice first, as
-// mint_band<det_safe::Pure<T>>(mint_det_safe_key(), value).  The door of a
-// key takes no parameter, so argument-dependent lookup never finds it, and
-// each call spells its name.  The door-use row of each key door in
-// utils/rule-table.txt names each file that may call it.
+// mint_band<det_safe::Pure<T>>(key, value).
+//
+// A key comes from two doors.  A door that computes a value whose claim
+// holds takes its key from a grant: DetSafeKeyGrant<Grant> or
+// AllocClassKeyGrant<Grant>.  This header declares each grant template and
+// defines none.  Each header of such a door holds one specialization with its
+// own grant tag, whose private member make_ names the doors of that header as
+// its friends.  A home owner row of utils/rule-table.txt names the headers
+// that hold a specialization, so a specialization in another file is a
+// finding of the rule home.  A test takes its key from a context that owns
+// Test (mint_det_safe_key(ctx) and the three others), and only the testing
+// door of foundation/effects/Effect.h makes such a context.
 //
 // The bottom tier of the chain satisfies only the requirement that each
 // band of the lattice satisfies.  It claims nothing that a band with no key
@@ -218,64 +227,116 @@ class AllocClassKey;
 class WaitKey;
 class OpaqueLifetimeKey;
 
-[[nodiscard]] constexpr DetSafeKey mint_det_safe_key() noexcept;
-[[nodiscard]] constexpr AllocClassKey mint_alloc_class_key() noexcept;
-[[nodiscard]] constexpr WaitKey mint_wait_key() noexcept;
-[[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key() noexcept;
+// The grants of the keys of the doors that compute a value whose claim holds
+// (above).  No definition: each header of such a door holds one
+// specialization, which a home owner row names.
+template <class Grant>
+struct DetSafeKeyGrant;
+template <class Grant>
+struct AllocClassKeyGrant;
+
+// A context of a test: it owns Test, which only the testing door of
+// foundation/effects/Effect.h gives.
+template <class Ctx>
+concept CtxMintsTestBandKey = ::foundation::effects::IsExecCtx<Ctx>
+                           && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>;
+
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr DetSafeKey mint_det_safe_key(Ctx const& ctx) noexcept;
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr AllocClassKey mint_alloc_class_key(Ctx const& ctx) noexcept;
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr WaitKey mint_wait_key(Ctx const& ctx) noexcept;
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key(Ctx const& ctx) noexcept;
 
 // The key of a DetSafe band above NonDeterministicSyscall.
 class [[nodiscard]] DetSafeKey final {
-    friend constexpr DetSafeKey mint_det_safe_key() noexcept;
+    template <class Grant>
+    friend struct DetSafeKeyGrant;
+    template <class Ctx>
+        requires CtxMintsTestBandKey<Ctx>
+    friend constexpr DetSafeKey mint_det_safe_key(Ctx const& ctx) noexcept;
 
     constexpr DetSafeKey() noexcept {}
     constexpr DetSafeKey(DetSafeKey const&) noexcept {}
 
 public:
-    DetSafeKey& operator=(DetSafeKey const&) =
-        delete("a key of a band serves one call: pass mint_det_safe_key() in the call of mint_band");
+    DetSafeKey&
+    operator=(DetSafeKey const&) = delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
 // The key of an AllocClass band above HugePage.
 class [[nodiscard]] AllocClassKey final {
-    friend constexpr AllocClassKey mint_alloc_class_key() noexcept;
+    template <class Grant>
+    friend struct AllocClassKeyGrant;
+    template <class Ctx>
+        requires CtxMintsTestBandKey<Ctx>
+    friend constexpr AllocClassKey mint_alloc_class_key(Ctx const& ctx) noexcept;
 
     constexpr AllocClassKey() noexcept {}
     constexpr AllocClassKey(AllocClassKey const&) noexcept {}
 
 public:
-    AllocClassKey& operator=(AllocClassKey const&) =
-        delete("a key of a band serves one call: pass mint_alloc_class_key() in the call of mint_band");
+    AllocClassKey&
+    operator=(AllocClassKey const&) = delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
-// The key of a Wait band above Block.
+// The key of a Wait band above Block.  No door of the tree computes such a
+// value, so only a test makes the key.
 class [[nodiscard]] WaitKey final {
-    friend constexpr WaitKey mint_wait_key() noexcept;
+    template <class Ctx>
+        requires CtxMintsTestBandKey<Ctx>
+    friend constexpr WaitKey mint_wait_key(Ctx const& ctx) noexcept;
 
     constexpr WaitKey() noexcept {}
     constexpr WaitKey(WaitKey const&) noexcept {}
 
 public:
-    WaitKey& operator=(WaitKey const&) =
-        delete("a key of a band serves one call: pass mint_wait_key() in the call of mint_band");
+    WaitKey&
+    operator=(WaitKey const&) = delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
-// The key of an OpaqueLifetime band above PER_REQUEST.
+// The key of an OpaqueLifetime band above PER_REQUEST.  No door of the tree
+// computes such a value, so only a test makes the key.
 class [[nodiscard]] OpaqueLifetimeKey final {
-    friend constexpr OpaqueLifetimeKey mint_opaque_lifetime_key() noexcept;
+    template <class Ctx>
+        requires CtxMintsTestBandKey<Ctx>
+    friend constexpr OpaqueLifetimeKey mint_opaque_lifetime_key(Ctx const& ctx) noexcept;
 
     constexpr OpaqueLifetimeKey() noexcept {}
     constexpr OpaqueLifetimeKey(OpaqueLifetimeKey const&) noexcept {}
 
 public:
     OpaqueLifetimeKey& operator=(OpaqueLifetimeKey const&) =
-        delete("a key of a band serves one call: pass mint_opaque_lifetime_key() in the call of mint_band");
+        delete("a key of a band serves one call: make the key in the call of mint_band");
 };
 
-// The one door of each key.
-[[nodiscard]] constexpr DetSafeKey mint_det_safe_key() noexcept { return DetSafeKey{}; }
-[[nodiscard]] constexpr AllocClassKey mint_alloc_class_key() noexcept { return AllocClassKey{}; }
-[[nodiscard]] constexpr WaitKey mint_wait_key() noexcept { return WaitKey{}; }
-[[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key() noexcept { return OpaqueLifetimeKey{}; }
+// The test door of each key.
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr DetSafeKey mint_det_safe_key(Ctx const& /*ctx*/) noexcept {
+    return DetSafeKey{};
+}
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr AllocClassKey mint_alloc_class_key(Ctx const& /*ctx*/) noexcept {
+    return AllocClassKey{};
+}
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr WaitKey mint_wait_key(Ctx const& /*ctx*/) noexcept {
+    return WaitKey{};
+}
+template <class Ctx>
+    requires CtxMintsTestBandKey<Ctx>
+[[nodiscard]] constexpr OpaqueLifetimeKey mint_opaque_lifetime_key(Ctx const& /*ctx*/) noexcept {
+    return OpaqueLifetimeKey{};
+}
 
 // The key that the mint of a band takes, or void for a band of a lattice
 // that no gate reads.
@@ -386,10 +447,9 @@ mint_band(band_key_t<B>, band_value_t<B> value) noexcept(std::is_nothrow_move_co
 template <ExactBand B>
     requires EvidenceBand<B>
 B mint_band(band_value_t<B> value) =
-    delete("a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first: "
-           "mint_det_safe_key(), mint_alloc_class_key(), mint_wait_key() or mint_opaque_lifetime_key().  Only the "
-           "files of the door-use row of the key call its door: take the band from a door that computes the value, "
-           "relax a stronger band, or mint the bottom tier, which claims nothing");
+    delete("a gate reads the tier of this band as evidence, so its mint takes the key of its lattice first.  Only "
+           "the grant of a door that computes the value, or a test context, makes a key: take the band from such a "
+           "door, relax a stronger band, or mint the bottom tier, which claims nothing");
 
 // relax moves a value down the chain and never up.  The requires clause
 // is the whole gate: a target above the pinned tier is a substitution
