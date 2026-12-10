@@ -37,10 +37,6 @@ CRUCIBLE_API uint8_t crucible_dispatch_get_tls_mode() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_get_tls_context() noexcept;
 CRUCIBLE_API void crucible_dispatch_set_tls_scope(uint64_t scope_hash) noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_get_tls_scope() noexcept;
-// The training phase (TrainingPhase of crucible/Types.h) of an op on the
-// calling thread, from the rule of the native paths.  is_foreach and
-// grad_enabled are 0 or 1.
-CRUCIBLE_API uint8_t crucible_dispatch_training_phase(uint8_t is_foreach, uint8_t grad_enabled) noexcept;
 CRUCIBLE_API uint32_t crucible_dispatch_schema_count() noexcept;
 CRUCIBLE_API int crucible_dispatch_schema_entry(uint32_t i, uint64_t* out_hash, const char** out_name) noexcept;
 // The eager word of the calling thread, and a CRUCIBLE_HANDLE_* status:
@@ -59,15 +55,21 @@ CRUCIBLE_API uint64_t crucible_dispatch_cpu_allocator() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_generation_allocator() noexcept;
 CRUCIBLE_API uint64_t crucible_dispatch_inner_allocator() noexcept;
 CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexcept;
-// The records of count tensors in out, as the native paths fill them
-// (fill_meta of record_kernel.h).  tensors holds the address of the TensorImpl
-// of each tensor (Tensor._cdata of Python), or 0 for a position that the entry
-// does not write.  A record of a tensor that a meta cannot describe gets the
-// rank 255, past each rank of a meta, so the trust ladder refuses it.  The entry
-// reads the tensors only while the calling thread holds the GIL.  It gives
-// LIVE, REFUSED with no GIL or a null array, and FOREIGN_ERROR for an error of
-// PyTorch.
-CRUCIBLE_API uint32_t crucible_dispatch_fill_metas(void* const* tensors, uint32_t count, CrucibleMeta* out) noexcept;
+// One op of CrucibleMode in one call: the block of the op
+// (CrucibleModeOpArgs of vessel_api.h) gives the tensors, the records and the
+// scalars.  The entry fills the record of each tensor in metas, as the native
+// paths fill it (fill_meta of record_kernel.h).  A record of a tensor that a
+// meta cannot describe gets the rank 255, past each rank of a meta, so the
+// trust ladder refuses it.  The entry reads the op flags from the thread as
+// the native paths read them, and dispatches the op through
+// crucible_dispatch_op_ex.  On region entry it gives the Vigil the eager word
+// of the thread.  The result (CrucibleModeOpResult) holds the result of the
+// dispatch and the compiled state.  The entry reads the tensors only while
+// the calling thread holds the GIL.  A null block, a pad word that is not
+// zero, a null array with a count above 0, and a thread with no GIL give the
+// action REFUSED with the handle status REFUSED.  An error of PyTorch gives
+// the handle status FOREIGN_ERROR.
+CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOpArgs* args) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

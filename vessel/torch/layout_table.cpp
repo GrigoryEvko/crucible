@@ -191,6 +191,8 @@ int main() {
     write_struct<CrucibleMeta>("CrucibleMeta");
     write_struct<CrucibleDispatchResult>("CrucibleDispatchResult");
     write_struct<CrucibleDispatchArgs>("CrucibleDispatchArgs");
+    write_struct<CrucibleModeOpArgs>("CrucibleModeOpArgs");
+    write_struct<CrucibleModeOpResult>("CrucibleModeOpResult");
     write_struct<CrucibleSlot>("CrucibleSlot");
     write_struct<CrucibleBoundScalar>("CrucibleBoundScalar");
     write_constants<CRUCIBLE_ACTION_REFUSED>();
@@ -199,6 +201,7 @@ int main() {
     write_constants<CRUCIBLE_HANDLE_LIVE>();
     write_constants<CRUCIBLE_VIGIL_SLOTS>();
     write_constants<CRUCIBLE_MAX_FFI_SCALARS>();
+    write_constants<CRUCIBLE_OP_TRAIT_MUTABLE>();
     write_entries();
     return 0;
 }

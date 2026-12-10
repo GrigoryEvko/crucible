@@ -477,7 +477,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // ones_like of loss.backward(), is no node of the engine, so it reads false.
 //
 // The one source of the backward phase, for the native paths and for the
-// C entry of CrucibleMode (crucible_dispatch_training_phase).  The body is in
+// C entry of CrucibleMode (crucible_dispatch_mode_op).  The body is in
 // crucible_fallback.cpp, the one unit that includes the header of the graph
 // task of the engine, so each unit of the dispatch library parses no such
 // header.

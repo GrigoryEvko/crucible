@@ -4,10 +4,10 @@
 The native fallback reads the boxed stack of an op (extract_inputs and
 extract_outputs of crucible_fallback.cpp, and entry_op_flags of
 record_kernel.h).  CrucibleMode walks the schema of the op, and it states the
-same rules again (_extract_inputs, _extract_outputs and _op_flags of
-crucible_mode.py).  This test keeps the two statements equal.  Each check
-records a loop under a session until the region of the loop replays, and it
-exports the region:
+same rules again (_extract_inputs and _extract_outputs of crucible_mode.py,
+and the op flags of crucible_dispatch_mode_op).  This test keeps the two
+statements equal.  Each check records a loop under a session until the
+region of the loop replays, and it exports the region:
 
     rules       one loop for each rule (rule_steps), under the two sessions.
                 Each op at depth zero must have the same fields that the

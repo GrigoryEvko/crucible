@@ -3,8 +3,10 @@
 
 The C ABI takes a crucible::TensorMeta, so each element type, device and
 layout of a tensor becomes the byte of a crucible enumerator.  CrucibleMode
-fills the record of each tensor through crucible_dispatch_fill_metas, which
-runs fill_meta of record_kernel.h, the fill of the native vessel.  The checks:
+fills the record of each tensor in crucible_dispatch_mode_op, which runs
+fill_meta of record_kernel.h, the fill of the native vessel, before the
+dispatch of the op.  The test gives the entry the tensors as the inputs of
+one op and reads the records after the call.  The checks:
 
     named       a tensor of an element type and a layout that crucible names
                 gets its crucible ordinals and its rank
@@ -36,7 +38,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch  # noqa: E402
 
-from crucible_native import CrucibleMeta, _DispatchLib  # noqa: E402
+from crucible_native import (  # noqa: E402
+    CrucibleMeta,
+    CrucibleModeOpArgs,
+    _DispatchLib,
+    _VesselLib,
+    check_handle_status,
+)
+
+# The schema hash of the op that carries the tensors.  The Vigil reads it as
+# an opaque key.
+SCHEMA_HASH = 0x5EED_0E77
+
+
+class Session:
+    """The dispatch library and a live Vigil, whose op carries the tensors of a check."""
+
+    def __init__(self) -> None:
+        """Load the two libraries and create a Vigil under the eager word of this thread."""
+        self.dispatch = _DispatchLib()
+        self.vessel = _VesselLib()
+        self.handle = self.vessel.create(self.dispatch.eager_numerics())
+
+    def close(self) -> None:
+        """Destroy the Vigil of the session."""
+        self.vessel.destroy(self.handle)
+
 
 # The rank of the record of a tensor that a meta cannot describe.
 REFUSED_RANK = 255
@@ -56,22 +83,28 @@ STRIDED = 0
 SPARSE_CSC = 3
 
 
-def records_of(lib: _DispatchLib, tensors: list[torch.Tensor | None]) -> list[CrucibleMeta]:
-    """Fill the records of tensors in one call of the entry, and return them.
+def records_of(lib: Session, tensors: list[torch.Tensor | None]) -> list[CrucibleMeta]:
+    """Fill the records of tensors in one call of the entry, as the inputs of one op, and return them.
 
     A position of None keeps the record that this function wrote first, a
-    record whose output_nr is 77.
+    record whose output_nr is 77.  The entry fills the records before the
+    trust ladder, so a record that the ladder refuses still holds its fill.
     """
     count = len(tensors)
     metas = (CrucibleMeta * count)()
     for meta in metas:
         meta.output_nr = 77
     addresses = (ctypes.c_void_p * count)(*[None if tensor is None else tensor._cdata for tensor in tensors])
-    lib.fill_metas(addresses, count, metas)
+    block = CrucibleModeOpArgs(handle=lib.handle, schema_hash=SCHEMA_HASH,
+                               tensors=ctypes.cast(addresses, ctypes.POINTER(ctypes.c_void_p)),
+                               metas=ctypes.cast(metas, ctypes.POINTER(CrucibleMeta)), n_metas=count,
+                               num_inputs=count, num_outputs=0)
+    result = lib.dispatch.mode_op(ctypes.byref(block))
+    check_handle_status(result.dispatch.handle_status, "crucible_dispatch_mode_op")
     return list(metas)
 
 
-def check_named(lib: _DispatchLib) -> list[str]:
+def check_named(lib: Session) -> list[str]:
     """Return one line for each named tensor that does not get its crucible ordinals."""
     cases = [
         (torch.ones(2, 3), FLOAT32, STRIDED, 2),
@@ -89,7 +122,7 @@ def check_named(lib: _DispatchLib) -> list[str]:
     return problems
 
 
-def check_refused(lib: _DispatchLib) -> list[str]:
+def check_refused(lib: Session) -> list[str]:
     """Return one line for each tensor that a meta cannot describe and whose record the ladder takes."""
     quantized = torch.quantize_per_tensor(torch.arange(1, 9, dtype=torch.float32), 0.1, 0, torch.qint8)
     cases = {
@@ -105,7 +138,7 @@ def check_refused(lib: _DispatchLib) -> list[str]:
     return problems
 
 
-def check_fields(lib: _DispatchLib) -> list[str]:
+def check_fields(lib: Session) -> list[str]:
     """Return one line for each field of a view or a graph tensor that differs from PyTorch."""
     base = torch.arange(24, dtype=torch.float32).reshape(4, 6)
     view = base[1:, ::2]
@@ -134,7 +167,7 @@ def check_fields(lib: _DispatchLib) -> list[str]:
     return problems
 
 
-def check_numbers(lib: _DispatchLib) -> list[str]:
+def check_numbers(lib: Session) -> list[str]:
     """Return one line when the fill writes a record that has no address."""
     tensor_meta, number_meta = records_of(lib, [torch.ones(2), None])
     if number_meta.output_nr != 77 or number_meta.ndim != 0:
@@ -146,8 +179,11 @@ def check_numbers(lib: _DispatchLib) -> list[str]:
 
 def main() -> int:
     """Run each check and report."""
-    lib = _DispatchLib()
-    problems = check_named(lib) + check_refused(lib) + check_fields(lib) + check_numbers(lib)
+    lib = Session()
+    try:
+        problems = check_named(lib) + check_refused(lib) + check_fields(lib) + check_numbers(lib)
+    finally:
+        lib.close()
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

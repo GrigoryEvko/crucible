@@ -198,20 +198,34 @@ enum {
     CRUCIBLE_STATUS_COMPLETE = 2
 };
 
-// Result from crucible_dispatch_op (8 bytes).
+// Result of a dispatch entry of records (8 bytes, one register).
 typedef struct {
     uint8_t action;  // CRUCIBLE_ACTION_*
     uint8_t status;  // CRUCIBLE_STATUS_*, zero for an action other than COMPILED
     // 1 when the next op starts an iteration of a region: this op completed a
-    // region, or its dispatch activated one.  The caller then reads its eager
-    // word again and gives it to crucible_observe_eager_numerics.  Zero for
-    // each other op.
+    // region, or its dispatch activated one.  The caller of a records entry
+    // then reads its eager word again and gives it to
+    // crucible_observe_eager_numerics.  crucible_dispatch_mode_op does that
+    // itself.  Zero for each other op.
     uint8_t enters_region;
     // CRUCIBLE_HANDLE_*: LIVE when the handle names a live Vigil that this
     // thread holds.  Another status comes with the action REFUSED.
     uint8_t handle_status;
     uint32_t op_index;  // the position of the op in the region for COMPILED, zero for another action
 } CrucibleDispatchResult;
+
+// Result of crucible_dispatch_mode_op: the result of the dispatch and the
+// compiled state of the Vigil after the op.  The records entries keep their
+// result of one register, so this field is in its own struct.
+typedef struct {
+    CrucibleDispatchResult dispatch;
+    // 1 when the Vigil replays a compiled region after the op, as
+    // crucible_is_compiled gives it.  Zero with each handle status of the
+    // dispatch other than LIVE.
+    uint8_t is_compiled;
+    uint8_t pad0;  // zero
+    uint16_t pad1;  // zero
+} CrucibleModeOpResult;
 
 // ── Layout digest ────────────────────────────────────────────────────
 
@@ -306,6 +320,41 @@ typedef struct {
     uint8_t pad0;
     uint32_t pad1;
 } CrucibleDispatchArgs;
+
+// The bits of op_traits of CrucibleModeOpArgs.
+enum {
+    // The schema of the op is mutable (FunctionSchema::is_mutable).
+    CRUCIBLE_OP_TRAIT_MUTABLE = 1,
+    // The op is a fused multi-tensor op, whose name holds _foreach_.
+    CRUCIBLE_OP_TRAIT_FOREACH = 2,
+    // An argument of the op is a tensor subclass with __torch_dispatch__.
+    CRUCIBLE_OP_TRAIT_SUBCLASS = 4
+};
+
+// The arguments of one op of CrucibleMode for crucible_dispatch_mode_op, in
+// one block.  The caller keeps one block for each shape of an op, as for
+// CrucibleDispatchArgs.  tensors holds n_metas words: the address of the
+// TensorImpl of each tensor (Tensor._cdata of Python), or 0 for a record that
+// the caller wrote, such as the record of a Python number.  The entry fills
+// the record of each tensor into metas.  op_traits holds the
+// CRUCIBLE_OP_TRAIT_* bits.  The entry reads the other fields of the op flags
+// from the thread.  The pad words are zero.
+typedef struct {
+    CrucibleHandle handle;
+    uint64_t schema_hash;
+    void* const* tensors;
+    CrucibleMeta* metas;
+    const int64_t* scalar_values;
+    const uint8_t* scalar_tags;
+    const uint8_t* scalar_roles;
+    uint32_t n_metas;
+    uint16_t num_inputs;
+    uint16_t num_outputs;
+    uint16_t num_scalars;
+    uint8_t op_traits;
+    uint8_t pad0;
+    uint32_t pad1;
+} CrucibleModeOpArgs;
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in
 // one block (CrucibleDispatchArgs).  The entry writes the entry that the

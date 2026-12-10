@@ -237,7 +237,7 @@ template <class Element>
 // The record of a meta in the layout of CrucibleMeta, with data_ptr as its
 // data pointer: the inverse of decode_ffi_meta, field by field.  The fill of
 // the dispatch library writes the record of a tensor with it
-// (crucible_dispatch_fill_metas), so a record of the mode holds the meta that
+// (crucible_dispatch_mode_op), so a record of the mode holds the meta that
 // the native paths record.  The caller gives the data pointer, because the
 // meta keeps only a key of it.  The record holds no storage generation, and
 // decode_ffi_meta reads none.  Linear in kMaxTensorNDim.

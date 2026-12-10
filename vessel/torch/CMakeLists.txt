@@ -157,6 +157,11 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # recording step through a ::fixy role, and fixy is an INTERFACE target
     # over foundation, whose contract handler the binding's own checks reach.
     target_link_libraries(crucible_dispatch PRIVATE crucible fixy crucible_torch_headers)
+    # crucible_dispatch_mode_op gives each op of CrucibleMode to
+    # crucible_dispatch_op_ex of the vessel library, the one body of the
+    # dispatch of records.  So the dispatch library needs the vessel library,
+    # which stays beside it (the run path $ORIGIN below).
+    target_link_libraries(crucible_dispatch PRIVATE crucible_vessel)
 
     # register.cpp holds a kernel for each of the 3110 operators.  One compile
     # of all of them used more than the hard limit of 600 s CPU of a compile
@@ -218,15 +223,20 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
     )
 
-    # Rpath to find libtorch.so and libc10.so at runtime.
+    # Rpath to find libtorch.so and libc10.so at runtime.  CMake adds the
+    # directory of the vessel library to the run path of the build, because
+    # the target links it.  The installed library finds the vessel library
+    # beside it through $ORIGIN.
     set_target_properties(crucible_dispatch PROPERTIES
         BUILD_RPATH "${TORCH_DIR}/torch/lib"
+        INSTALL_RPATH "\$ORIGIN"
     )
 
     # The dispatch library of a level goes beside the vessel library of the
     # same level (see the level root above).  The loader imports torch._C before it
-    # loads the library, so libtorch and libc10 are in the process, and the
-    # installed library needs no rpath.
+    # loads the library, so libtorch and libc10 are in the process.  The
+    # installed library needs only the run path $ORIGIN, for the vessel library
+    # beside it.
     if(CRUCIBLE_X86_LEVEL)
         install(TARGETS crucible_dispatch LIBRARY
             DESTINATION lib/crucible/x86-64-${CRUCIBLE_X86_LEVEL} COMPONENT vessel)

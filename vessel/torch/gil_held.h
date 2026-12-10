@@ -87,7 +87,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The record of the c10::TensorImpl at the address tensor, which a C caller
 // gives (Tensor._cdata of Python), as fill_meta writes its meta, with the
 // data pointer of the tensor when the meta keeps one
-// (crucible_dispatch_fill_metas).  The proof keeps each Python thread out of
+// (crucible_dispatch_mode_op).  The proof keeps each Python thread out of
 // the read, so the tensor stays alive during the read.  The address names a
 // live TensorImpl and is not null.  A tensor that a meta cannot describe gets
 // the rank 255, which the trust ladder refuses.  PyTorch can raise an error

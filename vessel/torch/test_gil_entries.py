@@ -14,7 +14,10 @@ checks:
                 process of the test
     no GIL      a call of the same entry through the CDLL object, which
                 releases the GIL, gives 0 and reads nothing
-    table       load_gil_entries refuses a name of GIL_ENTRIES that the
+    mode op     crucible_dispatch_mode_op, which reads the tensors of an op,
+                refuses a call with no GIL, a null block and a block with a
+                pad word that is not zero, and it writes no record then
+    table      load_gil_entries refuses a name of GIL_ENTRIES that the
                 library does not export
     race        one thread reads the generation of a tensor while a second
                 thread gives the tensor a new storage in a loop.  The GIL
@@ -74,6 +77,38 @@ def check_reads(lib: _DispatchLib) -> list[str]:
     return problems
 
 
+def check_mode_op(lib: _DispatchLib) -> list[str]:
+    """Run the checks of crucible_dispatch_mode_op that the entry must refuse before it reads a tensor.
+
+    A call through the CDLL object, which releases the GIL, a null block and
+    a block with a pad word that is not zero each give the action REFUSED with
+    the handle status REFUSED.  The record of the tensor stays as the caller
+    wrote it, so the entry read no tensor.
+    """
+    problems = []
+    tensor = torch.empty(4)
+    metas = (crucible_native.CrucibleMeta * 1)()
+    metas[0].output_nr = 77
+    addresses = (ctypes.c_void_p * 1)(tensor._cdata)
+    block = crucible_native.CrucibleModeOpArgs(
+        handle=0, schema_hash=1, tensors=ctypes.cast(addresses, ctypes.POINTER(ctypes.c_void_p)),
+        metas=ctypes.cast(metas, ctypes.POINTER(crucible_native.CrucibleMeta)), n_metas=1, num_inputs=1)
+    padded = crucible_native.CrucibleModeOpArgs(handle=0, schema_hash=1, pad1=1)
+    released_entry = lib._lib.crucible_dispatch_mode_op
+    cases = (("a call with no GIL", released_entry(ctypes.byref(block))),
+             ("a null block", lib.mode_op(None)),
+             ("a block with a pad word of 1", lib.mode_op(ctypes.byref(padded))))
+    for case, answer in cases:
+        result = answer.dispatch
+        if (result.action != crucible_native.DispatchAction.REFUSED
+                or result.handle_status != crucible_native.HandleStatus.REFUSED):
+            problems.append(f"crucible_dispatch_mode_op: {case} gives the action {result.action} and the handle "
+                            f"status {result.handle_status}, not REFUSED and REFUSED")
+    if metas[0].output_nr != 77:
+        problems.append("crucible_dispatch_mode_op with no GIL wrote the record of a tensor")
+    return problems
+
+
 def check_table(lib: _DispatchLib) -> list[str]:
     """Run the check table: a name of GIL_ENTRIES that the library does not export."""
     kept = crucible_native.GIL_ENTRIES
@@ -120,7 +155,7 @@ def main() -> int:
         print("test_gil_entries: the interpreter runs with no GIL, so the dispatch library reads no object")
         return 0
     lib = _DispatchLib()
-    problems = check_reads(lib) + check_table(lib) + check_race(lib)
+    problems = check_reads(lib) + check_mode_op(lib) + check_table(lib) + check_race(lib)
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

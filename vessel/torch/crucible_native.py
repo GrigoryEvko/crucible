@@ -212,6 +212,21 @@ class CrucibleDispatchResult(ctypes.Structure):
     ]
 
 
+class CrucibleModeOpResult(ctypes.Structure):
+    """The answer of crucible_dispatch_mode_op, in the layout of CrucibleModeOpResult of vessel_api.h.
+
+    dispatch is the answer of the dispatch of the op, and is_compiled is 1
+    when the Vigil replays a compiled region after the op.
+    """
+
+    _fields_ = [
+        ("dispatch", CrucibleDispatchResult),
+        ("is_compiled", ctypes.c_uint8),
+        ("pad0", ctypes.c_uint8),
+        ("pad1", ctypes.c_uint16),
+    ]
+
+
 class CrucibleDispatchArgs(ctypes.Structure):
     """The arguments of one dispatch in one block, in the layout of CrucibleDispatchArgs of vessel_api.h.
 
@@ -235,6 +250,44 @@ class CrucibleDispatchArgs(ctypes.Structure):
         ("pad0", ctypes.c_uint8),
         ("pad1", ctypes.c_uint32),
     ]
+
+
+class CrucibleModeOpArgs(ctypes.Structure):
+    """The arguments of one op of CrucibleMode in one block, in the layout of CrucibleModeOpArgs of vessel_api.h.
+
+    tensors holds the TensorImpl address of each tensor of the op
+    (Tensor._cdata), or None for a record that the caller wrote.  op_traits
+    holds the OpTrait bits.  CrucibleMode keeps one block for each shape of an
+    op.  The pad words stay zero.
+    """
+
+    _fields_ = [
+        ("handle", ctypes.c_uint64),
+        ("schema_hash", ctypes.c_uint64),
+        ("tensors", ctypes.POINTER(ctypes.c_void_p)),
+        ("metas", ctypes.POINTER(CrucibleMeta)),
+        ("scalar_values", ctypes.POINTER(ctypes.c_int64)),
+        ("scalar_tags", ctypes.POINTER(ctypes.c_uint8)),
+        ("scalar_roles", ctypes.POINTER(ctypes.c_uint8)),
+        ("n_metas", ctypes.c_uint32),
+        ("num_inputs", ctypes.c_uint16),
+        ("num_outputs", ctypes.c_uint16),
+        ("num_scalars", ctypes.c_uint16),
+        ("op_traits", ctypes.c_uint8),
+        ("pad0", ctypes.c_uint8),
+        ("pad1", ctypes.c_uint32),
+    ]
+
+
+class OpTrait(enum.IntEnum):
+    """The bits of op_traits of CrucibleModeOpArgs (CRUCIBLE_OP_TRAIT_* of vessel_api.h)."""
+
+    # The schema of the op is mutable.
+    MUTABLE = 1
+    # The op is a fused multi-tensor op, whose name holds _foreach_.
+    FOREACH = 2
+    # An argument of the op is a tensor subclass with __torch_dispatch__.
+    SUBCLASS = 4
 
 
 # The library names of the two vessel libraries, and their build commands.
@@ -927,6 +980,8 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleMeta": CrucibleMeta,
     "CrucibleDispatchResult": CrucibleDispatchResult,
     "CrucibleDispatchArgs": CrucibleDispatchArgs,
+    "CrucibleModeOpArgs": CrucibleModeOpArgs,
+    "CrucibleModeOpResult": CrucibleModeOpResult,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -940,6 +995,7 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_SCHEMA_NAME_": SchemaNameResult,
     "CRUCIBLE_HANDLE_": HandleStatus,
     "CRUCIBLE_MAX_": DispatchLimit,
+    "CRUCIBLE_OP_TRAIT_": OpTrait,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,
@@ -1386,7 +1442,7 @@ def load_dispatch_library(lib_path: str | None = None) -> DeclaredEntries:
 # The entries of the dispatch library that read a PyTorch object by its
 # address.  Each one reads the object only while the calling thread holds the
 # GIL (gil_held.h), and it gives its refusal and reads nothing with no GIL.
-GIL_ENTRIES: tuple[str, ...] = ("crucible_dispatch_storage_generation", "crucible_dispatch_fill_metas")
+GIL_ENTRIES: tuple[str, ...] = ("crucible_dispatch_storage_generation", "crucible_dispatch_mode_op")
 
 
 def is_gil_enabled() -> bool:
@@ -1732,32 +1788,20 @@ class _DispatchLib:
                                "object by its address.  Use an interpreter with the GIL")
         return self._gil_lib.crucible_dispatch_storage_generation(ctypes.c_void_p(tensor.untyped_storage()._cdata))
 
-    def fill_metas(self, addresses: Any, count: int, metas: Any) -> None:
-        """Fill the records of count tensors in metas, as the native paths fill them (fill_meta of record_kernel.h).
+    @property
+    def mode_op(self) -> Any:
+        """The entry crucible_dispatch_mode_op, which takes a pointer to a CrucibleModeOpArgs block.
 
-        addresses is a ctypes array of count c_void_p: the Tensor._cdata of
-        each tensor, or None for a record that the fill keeps.  A tensor that
-        a record cannot describe gets the rank 255, which the trust ladder of
-        the C entries refuses.  The call keeps the GIL (GIL_ENTRIES), so no
-        other Python thread drops a tensor during the read.  The caller makes
-        sure that the interpreter has the GIL (is_gil_enabled).  Complexity:
-        O(count).
-
-        Raises:
-            RuntimeError: If PyTorch raised an error in the read of a tensor
-            ValueError: If the calling thread does not hold the GIL
+        One call fills the record of each tensor of the op, reads the op flags
+        from the thread, dispatches the op, and gives a CrucibleModeOpResult:
+        the result of the dispatch and the compiled state.  On region entry it
+        gives the Vigil the eager
+        word of the thread.  The call keeps the GIL (GIL_ENTRIES), so no other
+        Python thread drops a tensor during the read.  The caller makes sure
+        that the interpreter has the GIL (is_gil_enabled), and it reads the
+        handle status of the result (check_handle_status).
         """
-        check_handle_status(self._gil_lib.crucible_dispatch_fill_metas(addresses, count, metas),
-                            "crucible_dispatch_fill_metas")
-
-    def training_phase(self, is_foreach: bool, grad_enabled: bool) -> int:
-        """The training phase of an op on this thread, from the rule of the native paths (derive_training_phase).
-
-        The value is a TrainingPhase of crucible/Types.h: BACKWARD while the
-        autograd engine runs a graph task on this thread, OPTIMIZER for a
-        fused multi-tensor op with grad off, and FORWARD otherwise.
-        """
-        return self._lib.crucible_dispatch_training_phase(int(is_foreach), int(grad_enabled))
+        return self._gil_lib.crucible_dispatch_mode_op
 
     def set_mode(self, mode: TlsMode) -> None:
         """Set the CrucibleState TLS mode for this thread.

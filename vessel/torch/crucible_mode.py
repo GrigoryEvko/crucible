@@ -37,11 +37,12 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from crucible_native import (
-    CrucibleDispatchArgs,
     CrucibleMeta,
+    CrucibleModeOpArgs,
     DispatchAction,
     DispatchLimit,
     DispatchStatus,
+    OpTrait,
     SchemaNameResult,
     _DispatchLib,
     _VesselLib as _NativeVesselLib,
@@ -164,15 +165,6 @@ ROLE_STRUCTURAL, ROLE_DATA = 0, 1
 # role (kMaxSchemaArguments of vessel/torch/entry_slots.h).  An argument at a
 # later position is structural.
 MAX_SCHEMA_ARGUMENTS = 32
-
-# The op flags of an entry (OpFlags of crucible/TraceRing.h).  Bits 2 and 3
-# hold the training phase, a TrainingPhase of crucible/Types.h that the
-# dispatch library gives (crucible_dispatch_training_phase).
-OP_INFERENCE_MODE = 1 << 0
-OP_IS_MUTABLE = 1 << 1
-OP_PHASE_SHIFT = 2
-OP_TORCH_FUNCTION = 1 << 4
-OP_GRAD_ENABLED = 1 << 5
 
 # The kinds of an argument of a schema, one for each row of the rules above
 # that reads the type of the argument.
@@ -438,27 +430,27 @@ class _OpPlan(NamedTuple):
 
     steps holds one tuple for each argument of the schema that can give an
     input or a slot: (position, name, default, kind, is_optional, role).  The
-    position of a kwarg-only argument is _KWARG_ONLY.  schema_flags holds the
-    op flags of the schema: IS_MUTABLE for an op that writes an argument.
-    is_foreach is True for a fused multi-tensor op, whose name holds
-    "_foreach_" (is_foreach_op_name of record_kernel.h).
+    position of a kwarg-only argument is _KWARG_ONLY.  op_traits holds the
+    OpTrait bits of the schema: MUTABLE for an op that writes an argument, and
+    FOREACH for a fused multi-tensor op, whose name holds "_foreach_"
+    (is_foreach_op_name of record_kernel.h).  The C entry reads each other
+    field of the op flags from the thread (crucible_dispatch_mode_op).
     """
 
     name: str
     schema_hash: int
     num_returns: int
     steps: tuple
-    schema_flags: int
-    is_foreach: bool
+    op_traits: int
 
 
 class _CallBlock:
-    """The argument block of one shape of an op, which the mode keeps from call to call (CrucibleDispatchArgs).
+    """The argument block of one shape of an op, which the mode keeps from call to call (CrucibleModeOpArgs).
 
     A shape is the schema hash, the count of the inputs, the count of the
     outputs and the count of the scalars.  The block holds its arrays, and
     its pointers name them, so a call writes only the elements of the arrays
-    and the flags, and it passes one pointer to the C entry.  The entry reads
+    and the traits, and it passes one pointer to the C entry.  The entry reads
     each array only during the call, so the next call can write them again.
     """
 
@@ -476,8 +468,10 @@ class _CallBlock:
         self.values = (ctypes.c_int64 * num_scalars)() if num_scalars > 0 else None
         self.tags = (ctypes.c_uint8 * num_scalars)() if num_scalars > 0 else None
         self.roles = (ctypes.c_uint8 * num_scalars)() if num_scalars > 0 else None
-        self.args = CrucibleDispatchArgs(
+        self.args = CrucibleModeOpArgs(
             handle=handle, schema_hash=schema_hash,
+            tensors=ctypes.cast(self.addresses, ctypes.POINTER(ctypes.c_void_p)) if self.addresses is not None
+            else None,
             metas=ctypes.cast(self.metas, ctypes.POINTER(CrucibleMeta)) if self.metas is not None else None,
             scalar_values=ctypes.cast(self.values, ctypes.POINTER(ctypes.c_int64)) if self.values is not None
             else None,
@@ -507,8 +501,8 @@ class CrucibleMode(TorchDispatchMode):
         # no Crucible dispatch key, so the kernels of the library never fire.
         self._dispatch = _DispatchLib()
         # The dispatch library reads each tensor of an op by its address
-        # (_DispatchLib.fill_metas), and only the GIL keeps the other threads
-        # out of that read.
+        # (_DispatchLib.mode_op), and only the GIL keeps the other threads out
+        # of that read.
         if not is_gil_enabled():
             raise RuntimeError("the interpreter runs with no GIL, so the dispatch library reads no tensor by its "
                                "address.  Use an interpreter with the GIL")
@@ -530,7 +524,7 @@ class CrucibleMode(TorchDispatchMode):
         # table holds the shapes of the program: a finite set for a model
         # whose layers do not change.
         self._blocks: dict = {}
-        self._dispatch_op_ex = self._vessel._lib.crucible_dispatch_op_ex
+        self._mode_op = self._dispatch.mode_op
         self._prev_compiled = False
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -634,15 +628,14 @@ class CrucibleMode(TorchDispatchMode):
             block = _CallBlock(self._handle, plan.schema_hash, num_inputs, num_outputs, num_scalars)
             self._blocks[shape] = block
 
-        # The records of the op: [inputs..., outputs...].  The dispatch library
-        # fills the record of each tensor in one call, as the native paths
-        # fill it (fill_meta of record_kernel.h), each field of it.  A Python
-        # number has no TensorImpl, so its address stays None, and this mode
-        # clears its record and fills it.
+        # The records of the op: [inputs..., outputs...].  The C entry fills
+        # the record of each tensor, as the native paths fill it (fill_meta of
+        # record_kernel.h), each field of it.  A Python number has no
+        # TensorImpl, so its address stays None, and this mode clears its
+        # record and fills it.
         if block.metas is not None:
             items = inputs + outputs
             block.addresses[:] = [item._cdata if isinstance(item, torch.Tensor) else None for item in items]
-            self._dispatch.fill_metas(block.addresses, num_inputs + num_outputs, block.metas)
             for i, item in enumerate(items):
                 if not isinstance(item, torch.Tensor):
                     ctypes.memset(ctypes.addressof(block.metas[i]), 0, ctypes.sizeof(CrucibleMeta))
@@ -653,30 +646,32 @@ class CrucibleMode(TorchDispatchMode):
             block.values[:] = values
             block.tags[:] = tags
             block.roles[:] = roles
-        block.args.op_flags = self._op_flags(plan, types)
+        # The C entry reads the other fields of the op flags from the thread.
+        # A tensor subclass with __torch_dispatch__ (types is not empty) sets
+        # the TORCH_FUNCTION bit, as the Python dispatch key does on the native
+        # paths.
+        block.args.op_traits = plan.op_traits | (OpTrait.SUBCLASS if types else 0)
 
-        # Dispatch to Vigil
-        dr = self._dispatch_op_ex(block.pointer)
+        # One call: the records, the op flags, the dispatch, the compiled
+        # state, and the eager word of the thread on region entry.
+        answer = self._mode_op(block.pointer)
+        dr = answer.dispatch
         # A handle that the library refuses, such as on a thread that does not
         # hold the Vigil, raises its error here.  The op already ran eagerly.
-        check_handle_status(dr.handle_status, "crucible_dispatch_op_ex")
-        # The next op starts an iteration of a region, so the Vigil takes the
-        # eager word again, once for each iteration.
-        if dr.enters_region:
-            self._vessel.observe_eager_numerics(self._handle, self._dispatch.eager_numerics())
+        check_handle_status(dr.handle_status, "crucible_dispatch_mode_op")
 
         self._op_count += 1
 
         # Log mode transitions
-        compiled_now = self.is_compiled()
-        action = DispatchAction(dr.action)
+        compiled_now = answer.is_compiled != 0
         if compiled_now and not self._prev_compiled:
             print(f"  [crucible] COMPILED mode activated at op #{self._op_count} "
-                  f"({op_name}), action={action.name}")
+                  f"({op_name}), action={DispatchAction(dr.action).name}")
         self._prev_compiled = compiled_now
 
         if self._verbose:
             # The status is a field of the action COMPILED only.
+            action = DispatchAction(dr.action)
             label = (f"{action.name}:{DispatchStatus(dr.status).name}"
                      if action == DispatchAction.COMPILED else action.name)
             extra = f" scalars={values}" if num_scalars > 0 else ""
@@ -733,35 +728,8 @@ class CrucibleMode(TorchDispatchMode):
             default = argument.default_value if argument.has_default_value() else None
             steps.append((_KWARG_ONLY if argument.kwarg_only else position, argument.name, default, kind,
                           is_optional, ROLE_DATA if is_data else ROLE_STRUCTURAL))
-        plan = _OpPlan(name, schema_hash, len(schema.returns), tuple(steps),
-                       OP_IS_MUTABLE if schema.is_mutable else 0, "_foreach_" in name)
+        traits = ((OpTrait.MUTABLE if schema.is_mutable else 0)
+                  | (OpTrait.FOREACH if "_foreach_" in name else 0))
+        plan = _OpPlan(name, schema_hash, len(schema.returns), tuple(steps), traits)
         self._plans[func] = plan
         return plan
-
-    def _op_flags(self, plan: _OpPlan, types) -> int:
-        """Return the op flags of one op, as the native paths set them (entry_op_flags of record_kernel.h).
-
-        The inference and the grad bits read the modes of this thread.  The
-        dispatch library gives the phase from the rule of the native paths
-        (derive_training_phase of record_kernel.h): BACKWARD while the autograd
-        engine runs a graph task on this thread, OPTIMIZER for a fused
-        multi-tensor op with grad off, and FORWARD otherwise.  The two
-        sessions thus read one source of the phase.
-
-        TORCH_FUNCTION tells that the native paths see the Python dispatch
-        key: an argument is a tensor subclass with __torch_dispatch__ (types is
-        not empty), or a Python dispatch mode other than this one is on the
-        stack.  PyTorch takes this mode off the stack while its handler runs,
-        so the count of the stack leaves it out.  The mode stands in for the
-        native recorder, so its own dispatch sets no bit.
-        """
-        grad_enabled = torch.is_grad_enabled()
-        flags = plan.schema_flags
-        if torch.is_inference_mode_enabled():
-            flags |= OP_INFERENCE_MODE
-        if grad_enabled:
-            flags |= OP_GRAD_ENABLED
-        flags |= self._dispatch.training_phase(plan.is_foreach, grad_enabled) << OP_PHASE_SHIFT
-        if types or torch._C._len_torch_dispatch_stack() > 0:
-            flags |= OP_TORCH_FUNCTION
-        return flags

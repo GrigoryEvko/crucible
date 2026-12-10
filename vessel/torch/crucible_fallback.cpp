@@ -29,6 +29,7 @@
 #include <c10/core/CPUAllocator.h>
 #include <c10/core/CrucibleState.h>
 #include <c10/core/StorageImpl.h>
+#include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <ATen/core/ivalue.h>
@@ -1446,24 +1447,72 @@ CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexce
         [] noexcept { return 0U; });
 }
 
-// The records of the tensors read each tensor only while the calling thread
-// holds the GIL, as the generation of a storage does.  A position of 0 keeps
-// its record, so the caller fills the record of a Python number itself.
-// Linear in count.
-CRUCIBLE_API uint32_t crucible_dispatch_fill_metas(void* const* tensors, uint32_t count, CrucibleMeta* out) noexcept {
-    if (count == 0) return CRUCIBLE_HANDLE_LIVE;
-    if (tensors == nullptr || out == nullptr) return CRUCIBLE_HANDLE_REFUSED;
-    return crucible::vessel::mint_gil_held().match(
-        [tensors, count, out](crucible::vessel::GilHeld gil) noexcept {
-            return run_foreign_call([&gil, tensors, count, out] {
-                for (uint32_t position = 0; position < count; ++position) {
-                    if (tensors[position] != nullptr)
-                        out[position] = crucible::vessel::fill_ffi_meta_at(gil, tensors[position]);
+// One op of CrucibleMode in one call (dispatch_api.h).  The entry reads each
+// tensor only while the calling thread holds the GIL, as the generation of a
+// storage does.  It fills the record of each tensor, a position of 0 keeps
+// the record of the caller, and it reads the op flags from the thread as
+// entry_op_flags of record_kernel.h reads them.  Then it gives the op to
+// crucible_dispatch_op_ex, the one body of the dispatch of records, reads the
+// compiled state through crucible_is_compiled, and on region entry gives the
+// Vigil the eager word of the thread.  The calls to the vessel library are C
+// calls, with no ctypes between them.  An error of PyTorch gives the handle
+// status FOREIGN_ERROR, and an eager word that the vessel does not name gives
+// REFUSED, each after the dispatch of the op.  Linear in n_metas.
+CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOpArgs* args) noexcept {
+    CrucibleModeOpResult refused{};
+    refused.dispatch.action = CRUCIBLE_ACTION_REFUSED;
+    refused.dispatch.handle_status = CRUCIBLE_HANDLE_REFUSED;
+    CRUCIBLE_LET_ELSE(checked_args, crucible::vessel::as_array_typed(args, 1), refused);
+    const CrucibleModeOpArgs& block = *checked_args.value();
+    if (block.pad0 != 0 || block.pad1 != 0) return refused;
+    if (block.n_metas > 0 && (block.tensors == nullptr || block.metas == nullptr)) return refused;
+    CrucibleModeOpResult result = refused;
+    const uint32_t status = crucible::vessel::mint_gil_held().match(
+        [&block, &result](crucible::vessel::GilHeld gil) noexcept {
+            return run_foreign_call([&gil, &block, &result] {
+                for (uint32_t position = 0; position < block.n_metas; ++position) {
+                    if (block.tensors[position] != nullptr)
+                        block.metas[position] = crucible::vessel::fill_ffi_meta_at(gil, block.tensors[position]);
                 }
-                return uint32_t{CRUCIBLE_HANDLE_LIVE};
+                const bool grad_enabled = c10::GradMode::is_enabled();
+                crucible::OpFlags flags = crucible::OpFlags{}.with_phase(crucible::vessel::derive_training_phase(
+                    (block.op_traits & CRUCIBLE_OP_TRAIT_FOREACH) != 0, grad_enabled));
+                if (c10::InferenceMode::is_enabled()) flags = flags.with_inference_mode();
+                if (grad_enabled) flags = flags.with_grad_enabled();
+                if ((block.op_traits & CRUCIBLE_OP_TRAIT_MUTABLE) != 0) flags = flags.with_mutable();
+                if ((block.op_traits & CRUCIBLE_OP_TRAIT_SUBCLASS) != 0
+                    || c10::impl::TorchDispatchModeTLS::stack_len() > 0)
+                    flags = flags.with_torch_function();
+                const CrucibleDispatchArgs dispatch{.handle = block.handle,
+                                                    .schema_hash = block.schema_hash,
+                                                    .metas = block.metas,
+                                                    .scalar_values = block.scalar_values,
+                                                    .scalar_tags = block.scalar_tags,
+                                                    .scalar_roles = block.scalar_roles,
+                                                    .n_metas = block.n_metas,
+                                                    .num_inputs = block.num_inputs,
+                                                    .num_outputs = block.num_outputs,
+                                                    .num_scalars = block.num_scalars,
+                                                    .op_flags = flags.bits(),
+                                                    .pad0 = 0,
+                                                    .pad1 = 0};
+                result.dispatch = crucible_dispatch_op_ex(&dispatch);
+                if (result.dispatch.handle_status != CRUCIBLE_HANDLE_LIVE) return uint32_t{CRUCIBLE_HANDLE_LIVE};
+                uint32_t is_compiled = 0;
+                const uint32_t read = crucible_is_compiled(block.handle, &is_compiled);
+                if (read != CRUCIBLE_HANDLE_LIVE) return read;
+                result.is_compiled = is_compiled != 0 ? uint8_t{1} : uint8_t{0};
+                if (result.dispatch.enters_region == 0) return uint32_t{CRUCIBLE_HANDLE_LIVE};
+                return crucible::vessel::read_eager_numerics().match(
+                    [&block](crucible::EagerNumerics eager) noexcept {
+                        return crucible_observe_eager_numerics(block.handle, eager.bits);
+                    },
+                    [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
             });
         },
         [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+    if (status != CRUCIBLE_HANDLE_LIVE) result.dispatch.handle_status = static_cast<uint8_t>(status);
+    return result;
 }
 
 // The enumerator i of c10::CrucibleMode, in the order of the declarations:
@@ -1523,13 +1572,6 @@ CRUCIBLE_API void crucible_dispatch_set_tls_scope(uint64_t scope_hash) noexcept 
 
 CRUCIBLE_API uint64_t crucible_dispatch_get_tls_scope() noexcept {
     return c10::CrucibleState::get_tls_state().scope_hash();
-}
-
-// The training phase of an op on the calling thread, for CrucibleMode: the
-// phase of derive_training_phase of record_kernel.h, the one rule of the native
-// paths, as a TrainingPhase value.  is_foreach and grad_enabled are 0 or 1.
-CRUCIBLE_API uint8_t crucible_dispatch_training_phase(uint8_t is_foreach, uint8_t grad_enabled) noexcept {
-    return static_cast<uint8_t>(crucible::vessel::derive_training_phase(is_foreach != 0, grad_enabled != 0));
 }
 
 // ── Schema table accessors ──────────────────────────────────────────
