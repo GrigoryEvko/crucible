@@ -20,13 +20,15 @@
 //
 // ── What is recorded ────────────────────────────────────────────────
 //
-//   send      Send, with the fate the transport met.  A payload of a
-//             delegated session is recorded as Delegate instead, with
-//             the hash of the delegated protocol and of its permission
-//             set.
-//   recv      Recv, or Accept for a delegated session.  The crash
-//             record of a crash branch is recorded as Stop, with the
-//             cause the detector saw.
+//   send      Send, with the fate the transport met, the digest of the
+//             payload and the image of the payload in the image list of the
+//             log, when the payload has an image (the digest and the image of
+//             a payload, below).  A payload of a delegated session is
+//             recorded as Delegate instead, with the hash of the delegated
+//             protocol and of its permission set.
+//   recv      Recv, with the digest and the image as for a send, or Accept
+//             for a delegated session.  The crash record of a crash branch
+//             is recorded as Stop, with the cause the detector saw.
 //   select    Select, with the fate.  A Commit, Roll or Abort label is
 //             also recorded as its checkpoint kind, Active.
 //   branch    Offer, with the branch taken.  A Commit, Roll or Abort
@@ -57,7 +59,10 @@
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Protocol.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/reflect/Hash.h>
 
 #include <concepts>
@@ -166,22 +171,94 @@ template <typename T>
 using hand_off_set_t = [:rule_argument_of(^^T, payload_rule_of(^^T).entry.set_argument):];
 
 template <typename T>
-[[nodiscard]] constexpr SessionEvent event_for_send(RoleTagId self, RoleTagId peer, DeliveryFate fate) noexcept {
+[[nodiscard]] constexpr SessionEvent event_for_send(RoleTagId self, RoleTagId peer, DeliveryFate fate,
+                                                    PayloadHash payload = no_payload_hash) noexcept {
     if constexpr (is_delegation_shape<T>::value) {
         return SessionEvent::delegate_handoff(self, peer, default_proto_hash<hand_off_protocol_t<T>>,
                                               InnerPermSetHash{brand_erased_type_id(^^hand_off_set_t<T>)});
     } else {
-        return SessionEvent::send(self, peer, default_schema_hash<T>, no_payload_hash, fate);
+        return SessionEvent::send(self, peer, default_schema_hash<T>, payload, fate);
     }
 }
 
 template <typename T>
-[[nodiscard]] constexpr SessionEvent event_for_recv(RoleTagId self, RoleTagId peer) noexcept {
+[[nodiscard]] constexpr SessionEvent event_for_recv(RoleTagId self, RoleTagId peer,
+                                                    PayloadHash payload = no_payload_hash) noexcept {
     if constexpr (is_delegation_shape<T>::value) {
         return SessionEvent::accept_handoff(self, peer, default_proto_hash<hand_off_protocol_t<T>>,
                                             InnerPermSetHash{brand_erased_type_id(^^hand_off_set_t<T>)});
     } else {
-        return SessionEvent::recv(self, peer, default_schema_hash<T>);
+        return SessionEvent::recv(self, peer, default_schema_hash<T>, payload);
+    }
+}
+
+// ── The digest and the image of a payload ───────────────────────────
+//
+// A payload with a byte image (foundation/core/Protocol.h) records the hash of
+// its image as its digest, and its image in the image list of the log, so a
+// replay can check a send and give the value of a receive.  A leaf of the
+// image, an integer, an enumeration, a float or a bool, has the bytes of its
+// value as its image, in the little-endian order of the platform.  An
+// Encodable class has the image of encode.  Each other payload, such as a
+// handle, a permission or a Box, records no digest and no image.
+
+template <typename T>
+concept HasLeafImage = ::foundation::core::Hashable<T> && !std::is_class_v<T> && !std::is_array_v<T>;
+
+template <typename T>
+concept HasPayloadImage = HasLeafImage<T> || ::foundation::core::Encodable<T>;
+
+// The count of bytes of the image of a payload with an image.
+template <HasPayloadImage T>
+inline constexpr std::size_t payload_image_bytes = [] {
+    if constexpr (HasLeafImage<T>) {
+        return sizeof(T);
+    } else {
+        return ::foundation::core::encoded_size_v<T>;
+    }
+}();
+
+// The image of a payload with an image.
+template <HasPayloadImage T>
+[[nodiscard]] constexpr ::foundation::core::FixedArray<std::byte, payload_image_bytes<T>>
+payload_image(T const& value) noexcept {
+    if constexpr (HasLeafImage<T>) {
+        return ::foundation::core::bit_cast<::foundation::core::FixedArray<std::byte, sizeof(T)>>(value);
+    } else {
+        return ::foundation::core::build_fixed_array<std::byte, payload_image_bytes<T>>(
+            [&value](auto out) noexcept { ::foundation::core::encode(value, static_cast<decltype(out)&&>(out)); });
+    }
+}
+
+// The digest of a message: the hash of its image, or no_payload_hash for a
+// message with no image.  A value of another type than the message is read
+// as the message that the send converts it to.
+template <typename Message, typename T>
+[[nodiscard]] constexpr PayloadHash payload_digest(T const& value) noexcept {
+    if constexpr (::foundation::core::Hashable<Message>) {
+        Message const& message = value;
+        return PayloadHash{::foundation::core::hash(message).raw()};
+    } else {
+        static_cast<void>(value);
+        return no_payload_hash;
+    }
+}
+
+// True when the recorder writes the image of a message: a message with an
+// image that is no hand-off.
+template <typename T>
+inline constexpr bool records_payload_image = HasPayloadImage<T> && !is_delegation_shape<T>::value;
+
+// The recorded image of a message, or the Unit when the recorder writes none.
+// A value of another type is read as for the digest.
+template <typename Message, typename T>
+[[nodiscard]] constexpr auto recorded_image(T const& value) noexcept {
+    if constexpr (records_payload_image<Message>) {
+        Message const& message = value;
+        return payload_image(message);
+    } else {
+        static_cast<void>(value);
+        return ::foundation::core::Unit{};
     }
 }
 
@@ -290,13 +367,32 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
         recorder.record_(event);
     }
 
+    // Records the event of a send or a receive, with the image of its message
+    // when the recorder writes one (the digest and the image of a payload).
+    template <typename Inner, std::size_t Bytes>
+    static void record_message_(Recorded<Inner>& recorder, SessionEvent event,
+                                ::foundation::core::FixedArray<std::byte, Bytes> const& image) {
+        recorder.writer_.record_now(event, image.view());
+    }
+    template <typename Inner>
+    static void record_message_(Recorded<Inner>& recorder, SessionEvent event, ::foundation::core::Unit /*none*/) {
+        recorder.record_(event);
+    }
+
     // Records the receive of a value, and gives the value and the recorder
     // of the successor in one Record.  The transport form and the pole form
     // of a receive both end here.  A structured binding gives the two out.
     template <typename Inner, typename Value, typename Next>
     [[nodiscard]] static constexpr auto received_(Recorded<Inner>& recorder, Value value, Next next) {
-        record_(recorder, detail::recording::event_for_recv<typename Inner::protocol::message_type>(recorder.self_,
-                                                                                                    recorder.peer_));
+        using Message = typename Inner::protocol::message_type;
+        if constexpr (std::is_same_v<Value, Message>) {
+            record_message_(recorder,
+                            detail::recording::event_for_recv<Message>(
+                                recorder.self_, recorder.peer_, detail::recording::payload_digest<Message>(value)),
+                            detail::recording::recorded_image<Message>(value));
+        } else {
+            record_(recorder, detail::recording::event_for_recv<Message>(recorder.self_, recorder.peer_));
+        }
         return ::foundation::core::Record{std::move(value), wrap_(recorder, std::move(next))};
     }
 
@@ -364,13 +460,18 @@ public:
     [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, T&& value, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using Message = typename Inner::protocol::message_type;
+        // The send moves the value, so the digest and the image come first.
+        PayloadHash const digest = detail::recording::payload_digest<Message>(value);
+        auto const image = detail::recording::recorded_image<Message>(value);
         bool is_delivered = false;
         auto marked = detail::observed_write<Message, typename Inner::resource_type>(
             std::move(transport), [&is_delivered]() noexcept { is_delivered = true; });
         auto result = std::move(recorder.inner_).send(std::forward<T>(value), std::move(marked));
-        record_(recorder, detail::recording::event_for_send<Message>(recorder.self_, recorder.peer_,
-                                                                     is_delivered ? DeliveryFate::Delivered
-                                                                                  : DeliveryFate::LostToCrashedPeer));
+        record_message_(recorder,
+                        detail::recording::event_for_send<Message>(
+                            recorder.self_, recorder.peer_,
+                            is_delivered ? DeliveryFate::Delivered : DeliveryFate::LostToCrashedPeer, digest),
+                        image);
         if constexpr (detail::recording::is_crash_send_shape<decltype(result)>::value) {
             using Wrapped = decltype(wrap_(recorder, std::move(result.next)));
             return CrashSend<Wrapped, Message>{wrap_(recorder, std::move(result.next)), std::move(result.undelivered)};
@@ -399,9 +500,13 @@ public:
               && PoleWritesIn<typename Inner::resource_type, Ctx, typename Inner::protocol::message_type>
     [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, Ctx const& ctx, T&& value) {
         using Message = typename Inner::protocol::message_type;
+        PayloadHash const digest = detail::recording::payload_digest<Message>(value);
+        auto const image = detail::recording::recorded_image<Message>(value);
         auto next = std::move(recorder.inner_).send(ctx, std::forward<T>(value));
-        record_(recorder,
-                detail::recording::event_for_send<Message>(recorder.self_, recorder.peer_, DeliveryFate::Delivered));
+        record_message_(
+            recorder,
+            detail::recording::event_for_send<Message>(recorder.self_, recorder.peer_, DeliveryFate::Delivered, digest),
+            image);
         return wrap_(recorder, std::move(next));
     }
 

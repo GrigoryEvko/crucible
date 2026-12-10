@@ -334,16 +334,26 @@ int check_plain_recording() {
     });
     if (got != 9) return fail("the plain session read the wrong value");
     if (log.size() != 4) return fail("the plain session did not record four events");
-    // The recorder hashes no payload, so it writes the zero of "not hashed".
+    // The recorder writes the hash of the image of each payload, and the image
+    // of each int in the image list: the four bytes of 5, then of 9.
     if (log[0].op() != s::SessionOp::Send || log[0].delivery_fate() != s::DeliveryFate::Delivered
         || log[0].payload_schema() != s::default_schema_hash<int> || log[0].from_role() != kSelf
-        || log[0].payload_hash() != s::no_payload_hash)
+        || log[0].payload_hash() != s::PayloadHash{::foundation::core::hash(5).raw()})
         return fail("the send event is wrong");
     if (log[1].op() != s::SessionOp::Offer || log[1].branch_index() != s::BranchIndex{0}) {
         return fail("the offer event is wrong");
     }
-    if (log[2].op() != s::SessionOp::Recv || log[2].to_role() != kSelf) return fail("the recv event is wrong");
+    if (log[2].op() != s::SessionOp::Recv || log[2].to_role() != kSelf
+        || log[2].payload_hash() != s::PayloadHash{::foundation::core::hash(9).raw()})
+        return fail("the recv event is wrong");
     if (log[3].op() != s::SessionOp::Close) return fail("the close event is wrong");
+    if (log[0].image_ref() != ::foundation::core::some(s::ImageRef{s::ImageIndex{std::uint64_t{0}}, s::ImageLength{4U}})
+        || log[2].image_ref()
+               != ::foundation::core::some(s::ImageRef{s::ImageIndex{std::uint64_t{1}}, s::ImageLength{4U}})
+        || log.images().size() != 8)
+        return fail("the images of the two ints are not in the log");
+    ::fixy::View<std::byte const> const nine = log.images().window(4, 4).expect("the image of 9 lies in the list");
+    if (*nine.first().expect("a byte") != std::byte{9}) return fail("the image of 9 holds the wrong bytes");
     return 0;
 }
 
