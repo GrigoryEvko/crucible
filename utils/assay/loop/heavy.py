@@ -283,29 +283,28 @@ LOCK_FILE = Path(".worktrees/.grun/heavy.lock")
 GATE_FILE = Path(".worktrees/.grun/gate.lock")
 # The turnstile in front of LOCK_FILE, relative to the main work tree of the repository (the turnstile).
 TURN_FILE = Path(".worktrees/.grun/turn.lock")
-# The memory of one job, in GB (the memory).  On 2026-11-15 the compiles of the Debug build with ASan in the lanes of
-# the gate had a 99th percentile of 0.56 GB, its links a peak of 0.50 GB, and its tests a 99th percentile of 0.35 GB.
-# The row default of KIND_GB_PER_JOB holds the same values.
-GB_PER_JOB = 0.6
+# The memory of one job, in GB (the memory): the compile row of default in KIND_GB_PER_JOB, its heaviest kind.
+GB_PER_JOB = 1.18
 # The memory of one job of a lease whose marker gives no memory, in GB (the budget): the largest memory of one job of
 # the gate, a compile of a shard of the vessel.
-UNKNOWN_GB_PER_JOB = 1.7
-# The memory of one job of each kind of each configuration, in GB (the budget, the memory of a command): the 99th
-# percentile of the peaks of the compiles and of the tests, and the largest peak of the links.  The records of the build
-# launcher of the seven lanes gave them on 2026-11-15, from 926 to 2461 compiles, 3081 to 3817 links and about 23000
-# tests for each configuration.  A link is about as heavy as each other link, so its peak counts.  The vessel compiles
-# 96 shards of the same size, so its compile counts at a peak too: 1.65 GB, the peak of a shard on 2026-11-14 with the
-# full debug information, above the 1.56 GB with -g1.  release-v3 takes the row of release.  On 2026-11-16, the same
-# method gave 0.578, 0.316 and 0.372 GB for one build of release-v3, and 0.572, 0.318 and 0.368 GB for the release
-# build of the first lane.
+UNKNOWN_GB_PER_JOB = 2.41
+# The memory of one job of each kind of each configuration, in GB of 10^9 bytes (the budget, the memory of a command):
+# the 99th percentile by nearest rank of the peaks of the compiles and of the tests, and the largest peak of the links,
+# rounded up to 0.01.  The peaks are peak_rss_kb of the cost records of the build launcher (last_cost for a hit of the
+# compile cache) and of the test records in the build directories of the gate tree, read on 2026-12-10: 1659 to 2166
+# compiles, 618 to 789 links and 4688 to 6719 tests for each configuration.  A link is about as heavy as each other
+# link, so its peak counts.  The vessel compiles 96 shards of about the same size, so its compile counts at its peak too:
+# 2.402 GB of the shard crucible_dispatch_register_41, with the smallest shard at 1.970 GB.  The rows of 2026-11-15 gave
+# about half of each compile row.  The pool then admitted about twice the compiles that the memory holds, and each
+# compile past the high limit of the user slice reclaimed in direct mode, at up to 750 s of system time each.
 KIND_GB_PER_JOB = {
-    "default": {"compile": 0.56, "link": 0.50, "test": 0.35},
-    "release": {"compile": 0.52, "link": 0.32, "test": 0.31},
-    "release-v3": {"compile": 0.52, "link": 0.32, "test": 0.31},
-    "tsan": {"compile": 0.49, "link": 0.36, "test": 0.40},
-    "ubsan-strict": {"compile": 0.51, "link": 0.38, "test": 0.31},
-    "bench-fuzz": {"compile": 0.81, "link": 0.50, "test": 0.30},
-    "vessel": {"compile": 1.65, "link": 0.96, "test": 1.13},
+    "default": {"compile": 1.18, "link": 0.51, "test": 0.55},
+    "release": {"compile": 1.13, "link": 0.38, "test": 0.51},
+    "release-v3": {"compile": 1.12, "link": 0.38, "test": 0.52},
+    "tsan": {"compile": 1.12, "link": 0.36, "test": 0.61},
+    "ubsan-strict": {"compile": 1.16, "link": 0.40, "test": 0.52},
+    "bench-fuzz": {"compile": 1.43, "link": 0.49, "test": 0.36},
+    "vessel": {"compile": 2.41, "link": 1.41, "test": 1.21},
 }
 # The kinds of jobs of each step of a lease.  A token of the jobserver names no kind, so a lease reserves the largest
 # kind of the step that holds it.  `loop test` builds and tests in one command, and the vessel builds and tests in two.
