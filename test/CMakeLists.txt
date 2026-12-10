@@ -1090,7 +1090,7 @@ endfunction()
 # count of checks, so each part runs one check.  Exit 3 reports a skip when
 # the compiler cannot run, or when the host cannot give the condition of each
 # check of the part, for example an instruction counter.
-set(FIXTURE_STORE_SELF_TEST_PARTS 37)
+set(FIXTURE_STORE_SELF_TEST_PARTS 38)
 math(EXPR fixture_store_last_part "${FIXTURE_STORE_SELF_TEST_PARTS} - 1")
 foreach(part RANGE ${fixture_store_last_part})
   crucible_script_test(NAME fixture_store_self_test_${part}

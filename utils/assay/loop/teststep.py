@@ -199,6 +199,12 @@ Measured rules
     WILL_FAIL test keep the meaning that ctest gives them.  A WILL_FAIL test
     over its budget therefore does not fail.  No test of the tree has
     WILL_FAIL at this time.
+    A fixture driver that takes its result from the store starts no
+    compiler, so the peak of the run is the peak of the driver.  The fixture
+    record of the run holds the peak of the compile that made the result
+    (assay.loop.fixture.store, the cost of a compile).  The launcher judges
+    and records the larger of the two peaks (fixture_peak_kb()).  The
+    driver judges a run with no launcher in the same way.
 
 CPU limit of a test
     A test whose program is no file of the build, such as a script test,
@@ -274,6 +280,7 @@ module.  `guard selftest tests.loop.test_teststep` runs its test.
 
 import os
 import sys
+import time
 
 from assay.core import budget as cost_budget
 from assay.core import cache_root
@@ -811,6 +818,61 @@ def emulated_run(name: str, emulator: str, run: cost_meter.Measurement) -> cost_
     )
 
 
+def with_peak_at_least(run: cost_meter.Measurement, peak_rss_kb: int | None) -> cost_meter.Measurement:
+    """Return `run` with the peak memory `peak_rss_kb` when that peak is larger, else `run` (the measured rules).
+
+    Args:
+        run: The measurement of the run
+        peak_rss_kb: A peak in KB of a process that the run did not start, such as the stored compile of a fixture,
+            or None
+    """
+    if peak_rss_kb is None or peak_rss_kb <= run.peak_rss_kb:
+        return run
+    return cost_meter.Measurement(
+        run.exit_code,
+        run.user_s,
+        run.system_s,
+        run.wall_s,
+        peak_rss_kb,
+        run.load,
+        run.end,
+        run.cpu_limit_s,
+        run.instructions,
+    )
+
+
+def fixture_peak_kb(build_dir: str | None, name: str, started_ns: int) -> int | None:
+    """Return the peak memory in KB of the compile in the fixture record of the test `name`, or None.
+
+    A fixture driver writes the record in its run, after the start of the
+    measure at `started_ns`.  The driver writes it after the start of Python
+    and after the compile or the lookup of the store, which is much longer
+    than one tick of the clock that sets file times (the settle period of
+    assay.loop.fixture.store).  A record of an earlier run, a test with no
+    fixture record and a record that cannot be read give None.  The cost is
+    one stat() for a test with no record.
+
+    Args:
+        build_dir: The build directory of the test, or None
+        name: The name of the test, which is the name of its fixture
+        started_ns: The wall clock in nanoseconds before the start of the test
+    """
+    if build_dir is None:
+        return None
+    path = cost_record.fixture_record_file(build_dir, name)
+    try:
+        if os.stat(path).st_mtime_ns < started_ns:
+            return None
+    except OSError:
+        return None
+    from pathlib import Path
+
+    try:
+        return cost_record.read_fixture(Path(path)).peak_rss_kb
+    except cost_record.RecordError:
+        return None
+
+
 def judge_and_record(
     name: str,
     program: str,
@@ -1008,6 +1070,7 @@ def main(argv: list[str]) -> int:
     if plan is not None:
         os.environ[TRACED_ENV] = "1"
     cpu_limit_s = None if is_built else TEST_CPU_LIMIT_S
+    started_ns = time.time_ns()
     try:
         run = cost_meter.measure(
             command, cpu_limit_s=cpu_limit_s, count_instructions=True, supervisor=None if plan is None else plan.tracer
@@ -1017,6 +1080,7 @@ def main(argv: list[str]) -> int:
         sys.exit(127)
     if plan is not None:
         safely(lambda: plan.save(run.exit_code), None)
+    run = with_peak_at_least(run, fixture_peak_kb(build_dir, name, started_ns))
     said = limit_line(name, run)
     if said is not None:
         print(said, file=sys.stderr)

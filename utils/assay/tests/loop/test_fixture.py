@@ -277,12 +277,12 @@ class StoreTest:
         """Record that the host cannot give the condition of the check."""
         self.skipped = reason
 
-    def entry_path(self, notes: list[str]) -> Path | None:
-        """Return the path of the entry that a note names, or None."""
+    def entry_path(self, notes: list[str], store_dir: Path | None = None) -> Path | None:
+        """Return the path of the entry that a note names in `store_dir`, or in the store of the tree, or None."""
         for note in notes:
             found = re.search(r"\(entry ([0-9a-f]{64})\)", note)
             if found:
-                return self.store / "entries" / found.group(1)[:2] / found.group(1)
+                return (store_dir or self.store) / "entries" / found.group(1)[:2] / found.group(1)
         return None
 
     @staticmethod
@@ -942,6 +942,84 @@ class StoreTest:
         self.expect(status == 0 and not record_path.exists(),
                     "under the test launcher, the driver writes no record of the test")
 
+    def check_stored_peak(self) -> None:
+        """A result from the store gets the judge of the peak memory of the compile that made it.
+
+        A run from the store starts no compiler, so the peak of the driver
+        alone is far below each limit.  The check plants a peak of 2 GB in the
+        stored result, above the planted limit of 1 GB of the kind test of
+        step-memory.  The run from the store must then fail in the run that the
+        driver judges and in the run that the launcher judges.  A stored result
+        with no peak is a miss, and the driver compiles again.
+        """
+        table = self.root / "test-registry.txt"
+        table.write_text(planted_registry(("step-memory", {"compile": 4, "link": 1, "test": 1}, "GB")))
+        ledgers = self.root / "test-ledgers"
+        ledgers.mkdir()
+        limits = {test_launcher.REGISTRY_ENV: str(table), test_launcher.LEDGERS_ENV: str(ledgers)}
+        refusal = "error: [step-memory] the test neg_size took"
+
+        def run_judged() -> tuple[int, str, str, list[str]]:
+            """Run the driver with the planted limits, and with no launcher, so the driver judges the fixture."""
+            return self.run("neg_size", *SIZE, CRUCIBLE_TEST_LAUNCHED="", CRUCIBLE_TEST_REGISTRY=str(table),
+                            CRUCIBLE_TEST_LEDGERS=str(ledgers))
+
+        first = run_judged()
+        entry = self.entry_path(first[3])
+        newest = self.newest_result(entry)
+        stored_peak = newest.get("peak_rss_kb") if newest is not None else None
+        self.expect(first[0] == 0 and isinstance(stored_peak, int) and 0 < stored_peak < 1 << 20,
+                    f"a compile below the limit passes, and the store keeps the peak memory of the compile: "
+                    f"{first[0]} {stored_peak} {first[3]}")
+        decoded = store.decode_entry(entry.read_bytes()) if entry is not None and entry.is_file() else None
+        if entry is None or decoded is None:
+            return
+        results = store.unpack_results(decoded)
+        results[0]["peak_rss_kb"] = 2 << 20
+        entry.write_bytes(store.encode_entry(store.pack_entry(results)))
+        replay = run_judged()
+        self.expect(replay[0] == 1 and self.has(replay[3], "the result comes from the store")
+                    and replay[2].count(refusal) == 1,
+                    f"the driver refuses a result from the store whose compile was above the limit: {replay[0]} "
+                    f"{replay[3]} {replay[2][-400:]}")
+        # The launched runs have a store of their own.  The launcher gives the driver its clean environment, which is
+        # a part of the key of the compile.  A run of this check under the launcher has that environment too, so a
+        # shared store would give the first launched run the entry with the planted peak.
+        launched_caches = self.root / "launched-caches"
+        launched_store = launched_caches / "neg"
+        environment = proc.environment({**limits, "CRUCIBLE_CACHE_DIR": str(launched_caches)})
+        environment.pop("GITHUB_ACTIONS", None)
+
+        def launch() -> proc.Completed:
+            """Run the fixture through the test launcher, with the planted limits and the store of the check."""
+            return proc.run(proc.Command(
+                [sys.executable, "-S", str(LOOP), "test-step", "--build-dir", str(self.build), "--name", "neg_size",
+                 sys.executable, *DRIVER, str(self.build), str(self.root / "neg" / "neg_size.cpp"), "neg_size",
+                 *SIZE],
+                timeout_s=proc.TOOL_S, env=environment))
+
+        stored = launch()
+        launched_entry = self.entry_path(stored.err.splitlines(), launched_store)
+        launched_decoded = (store.decode_entry(launched_entry.read_bytes())
+                            if launched_entry is not None and launched_entry.is_file() else None)
+        self.expect(stored.exit == 0 and "compiled (no entry)" in stored.err and launched_decoded is not None,
+                    f"a launched compile below the limit passes and stores its result: {stored.exit} "
+                    f"{stored.err[-400:]}")
+        if launched_entry is not None and launched_decoded is not None:
+            launched_results = store.unpack_results(launched_decoded)
+            launched_results[0]["peak_rss_kb"] = 2 << 20
+            launched_entry.write_bytes(store.encode_entry(store.pack_entry(launched_results)))
+            launched = launch()
+            self.expect(launched.exit == 1 and "the result comes from the store" in launched.err
+                        and launched.err.count(refusal) == 1,
+                        f"the launcher refuses a result from the store whose compile was above the limit, with the "
+                        f"peak of the fixture record of the run: {launched.exit} {launched.err[-400:]}")
+        del results[0]["peak_rss_kb"]
+        entry.write_bytes(store.encode_entry(store.pack_entry(results)))
+        again = run_judged()
+        self.expect(again[0] == 0 and self.has(again[3], "compiled (the stored result holds no peak memory"),
+                    f"a stored result with no peak memory is a miss: {again[0]} {again[3]}")
+
     def check_several_results(self) -> None:
         """An entry keeps the result of earlier inputs, so the undo of an edit uses the store."""
         header = self.root / "include/a/A.h"
@@ -1510,6 +1588,7 @@ CHECKS: tuple[Callable[[StoreTest], None], ...] = (
     StoreTest.check_instruction_budget,
     StoreTest.check_inputs_record,
     StoreTest.check_test_record,
+    StoreTest.check_stored_peak,
     StoreTest.check_command_index,
     StoreTest.check_several_results,
     StoreTest.check_driver_answers,
@@ -1831,6 +1910,13 @@ def check_entry_format(failures: list[str]) -> None:
     without_log = store.pack_entry([{**planted_result("a" * 32), "log": None}])
     if store.decode_entry(store.encode_entry(without_log)) is None:
         failures.append("a result with no log, as a different user of the store keeps it, decodes")
+    with_peak = store.pack_entry([{**planted_result("a" * 32), "peak_rss_kb": 1_696_000}])
+    if store.decode_entry(store.encode_entry(with_peak)) != with_peak:
+        failures.append("a result with the peak memory of its compile decodes")
+    for peak in (-1, 1.5, True, "1"):
+        wrong_peak = store.pack_entry([{**planted_result("a" * 32), "peak_rss_kb": peak}])
+        if store.decode_entry(store.encode_entry(wrong_peak)) is not None:
+            failures.append(f"a result with the peak memory {peak!r} is refused")
     newest = planted_result("e" * 32, "newest output\n")
     if store.merge_results(newest, results) != [newest, *results[: count - 1]]:
         failures.append("a new result goes first, and the oldest result goes from a full entry")

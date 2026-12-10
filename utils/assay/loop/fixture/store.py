@@ -357,9 +357,19 @@ CPU time of a process exactly, and it divides that time between the user time
 and the system time from the samples of the timer tick.  A compile of a few
 milliseconds whose samples all fall in the kernel gets a user time of 0 s.
 The record of the fixture keeps the two times as a plain fact, and no rule
-judges them, because the CPU time rises with the load of the host.  The entry
-of the store keeps the times and the count, and a result from the store gives
-the cost of the compile that made it.
+judges them, because the CPU time rises with the load of the host.  The
+driver also keeps the peak resident memory of the largest process of the
+compile (run_compile()).  The entry of the store keeps the times, the count
+and the peak, and a result from the store gives the cost of the compile that
+made it.  A stored result with no peak is a miss, so the driver measures
+again.
+
+The judge of the peak memory of the test reads the run of the driver, and a
+run from the store starts no compiler.  On 2026-12-08 a compile of
+neg_product_class_borrow_without_row had a peak of 1.618 GB, above the limit
+of the test, and a replay from the store had a peak of 30 MB and passed.  So
+the judge of a run from the store takes the larger of the peak of the run and
+the stored peak of the compile (The test record).
 
 The kind fixture of the measured rule step-cost of utils/registry.txt gives
 the limit of the instruction count.  A count above the limit prints an error
@@ -391,7 +401,7 @@ The record of a run
 After each run, from a compile or from the store, the driver writes the
 fixture record `NAME.inputs` in the scratch directory of the fixture
 (assay.core.record, the records): the result, the CPU times, the instruction
-count, and each file that the compile read.  The list is the dependency file
+count, the peak memory of the compile, and each file that the compile read.  The list is the dependency file
 of GCC, the list of the `-M -MG` pass after a fatal error, or the list of the
 stored result, with the path of `realpath()` of each file (real_inputs).  A
 header that the compile opened through a link of layer-roots/ then has the
@@ -408,7 +418,8 @@ launcher judges a test, with the same function
 fixture costs more than the judge.  The measure holds four values.  The
 first is the wall time from the start of main().  The second is the CPU time
 of this process and of each process that it waited for.  The third is the
-peak memory of the largest of these processes.  The fourth is the user
+peak memory of the largest of these processes, or the stored peak of the
+compile of a result from the store when that peak is larger.  The fourth is the user
 instructions of this process from the start of main() and of each process
 that it started.  A host with no accurate count gives no count
 (assay.core.meter, the own run).
@@ -420,7 +431,9 @@ limit that no ledger row keeps.  The driver writes the record
 BUILD_DIR/test-records/NAME.test.cost, with the keys of the record of the
 launcher.  In a run of the test launcher, the environment holds
 CRUCIBLE_TEST_LAUNCHED.  The driver then gives the judge and the record to
-the launcher.
+the launcher.  The launcher measures the driver, and it reads the peak of the
+compile from the fixture record of the run (assay.loop.teststep, the measured
+rules).
 
 utils/assay/tests/loop/test_fixture.py holds the tests of the store, the cost
 budget, the two records, the rule of the reason, the quarantine plugin and
@@ -616,16 +629,19 @@ class CompileResult:
     reads.  `instructions` is the exact count of its user instructions, or
     None when the host gives no exact count.  `inputs` is each file that the
     compile read, by absolute path, or None when the driver does not know
-    them.  A result from the store gives the log, the cost and the inputs of
-    the compile that made it.
+    them.  `peak_rss_kb` is the peak resident memory of the largest process
+    of the compile in KB, or None when the driver did not measure it.  A
+    result from the store gives the log, the cost and the inputs of the
+    compile that made it.
     """
 
-    __slots__ = ("returncode", "output", "user_s", "system_s", "instructions", "inputs", "log", "log_problem")
+    __slots__ = ("returncode", "output", "user_s", "system_s", "instructions", "inputs", "log", "log_problem",
+                 "peak_rss_kb")
 
     def __init__(self, returncode: int, output: str, user_s: float, system_s: float, instructions: int | None,
                  inputs: tuple[str, ...] | None = None, log: sarif.Log | None = None,
-                 log_problem: str = "the compile wrote no SARIF log") -> None:
-        """Hold the exit code, the output, the two CPU times, the instruction count, the inputs and the log."""
+                 log_problem: str = "the compile wrote no SARIF log", peak_rss_kb: int | None = None) -> None:
+        """Hold the exit code, the output, the cost, the inputs and the log of one compile."""
         self.returncode = returncode
         self.output = output
         self.user_s = user_s
@@ -634,6 +650,7 @@ class CompileResult:
         self.inputs = inputs
         self.log = log
         self.log_problem = "" if log is not None else log_problem
+        self.peak_rss_kb = peak_rss_kb
 
     @property
     def cpu_s(self) -> float:
@@ -643,12 +660,12 @@ class CompileResult:
     def with_inputs(self, inputs: tuple[str, ...] | None) -> CompileResult:
         """Return the same result with the inputs `inputs`."""
         return CompileResult(self.returncode, self.output, self.user_s, self.system_s, self.instructions, inputs,
-                             self.log, self.log_problem)
+                             self.log, self.log_problem, self.peak_rss_kb)
 
     def with_log(self, log: sarif.Log | None, log_problem: str) -> CompileResult:
         """Return the same result with the log `log`, or with no log and the reason `log_problem`."""
         return CompileResult(self.returncode, self.output, self.user_s, self.system_s, self.instructions,
-                             self.inputs, log, log_problem)
+                             self.inputs, log, log_problem, self.peak_rss_kb)
 
 
 def _replace_output(argv: list[str], output: Path) -> list[str]:
@@ -1024,7 +1041,11 @@ def run_compile(argv: list[str], directory: Path, env: Mapping[str, str]) -> Com
     The driver runs one child process at a time, so the change of the resource
     use of its waited children over the call is the use of this compile and of
     each process that it waited for.  The instruction counter counts the
-    compile and each process that it starts, and not the driver.
+    compile and each process that it starts, and not the driver.  The peak
+    memory is the ru_maxrss of the waited children after the compile: the
+    peak of the largest process of the compile, or of an earlier child of the
+    driver when that one is larger.  So the peak is never below the peak of
+    the compile.
 
     The driver and each process that it starts get the CPU limit
     COMPILE_CPU_LIMIT_S of assay.loop.step, as each compile of the build does.
@@ -1058,7 +1079,7 @@ def run_compile(argv: list[str], directory: Path, env: Mapping[str, str]) -> Com
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     instructions = meter.read_instruction_counter(counter) if counter is not None else None
     return CompileResult(done.exit, done.out + done.err, after.ru_utime - before.ru_utime,
-                         after.ru_stime - before.ru_stime, instructions)
+                         after.ru_stime - before.ru_stime, instructions, peak_rss_kb=after.ru_maxrss)
 
 
 # ── The result store ───────────────────────────────────────────────
@@ -2061,6 +2082,7 @@ def _is_result(value: object, path_count: int) -> bool:
     returncode = value.get("returncode")
     times = (value.get("user_s"), value.get("system_s"))
     instructions = value.get("instructions", False)
+    peak = value.get("peak_rss_kb")
     return (
         _is_index_pairs(value.get("dependencies"), path_count)
         and _is_states(value.get("roots"))
@@ -2075,6 +2097,7 @@ def _is_result(value: object, path_count: int) -> bool:
         )
         and (instructions is None or (isinstance(instructions, int) and not isinstance(instructions, bool)
                                       and instructions >= 0))
+        and (peak is None or (isinstance(peak, int) and not isinstance(peak, bool) and peak >= 0))
     )
 
 
@@ -2345,10 +2368,12 @@ class ResultStore:
             inputs = tuple(roots.restore(name) for name, _ in result["dependencies"])  # type: ignore[attr-defined]
             stored_log = result["log"]
             log = sarif.map_texts(sarif.from_json(stored_log), roots.restore) if stored_log is not None else None
+            # _is_result() admits only an integer of 0 or more, or None.  A result with no key has no peak.
+            peak = result.get("peak_rss_kb")
             return CompileResult(result["returncode"], roots.restore(result["output"]),  # type: ignore[arg-type]
                                  float(result["user_s"]), float(result["system_s"]),  # type: ignore[arg-type]
                                  result["instructions"], inputs, log,  # type: ignore[arg-type]
-                                 "the stored result holds no SARIF log"), ""
+                                 "the stored result holds no SARIF log", peak if isinstance(peak, int) else None), ""
         return None, newest_reason
 
     def record(
@@ -2429,6 +2454,7 @@ class ResultStore:
             "user_s": round(result.user_s, 3),
             "system_s": round(result.system_s, 3),
             "instructions": result.instructions,
+            "peak_rss_kb": result.peak_rss_kb,
         }
         path = self.entry_path(key)
         try:
@@ -2970,7 +2996,7 @@ def write_run_record(build_dir: Path, fixture_name: str, result: CompileResult, 
     stamp, findings = census if census is not None else (None, None)
     record = cost_record.FixtureRecord(fixture_name, "stored" if is_stored else "compiled", result.user_s,
                                        result.system_s, result.instructions, real_inputs(result.inputs, directory),
-                                       stamp, findings)
+                                       stamp, findings, result.peak_rss_kb)
     try:
         cost_record.write(cost_record.fixture_record_file(build_dir, fixture_name), record)
     except OSError:
@@ -3001,6 +3027,7 @@ def obtain_result(fixture_name: str, argv: list[str], directory: Path, source: P
     hold the marks of `roots` in place of the source root and the build root.
     A stored result whose compile is above the limit of the rule that holds the
     instruction count is a miss, so the driver measures again.  A stored
+    result with no peak memory of its compile is a miss too.  A stored
     result of a compile with no error is a miss too.  The store keeps no such
     compile, because its census reads the object (The quarantine plugin).  The
     store keeps no compile that ends in an internal compiler error, and a
@@ -3017,6 +3044,8 @@ def obtain_result(fixture_name: str, argv: list[str], directory: Path, source: P
         digests = DigestMemo(depfile.parent / f"{fixture_name}{_DIGESTS_SUFFIX}", roots)
         stored, reason = store.lookup(key, digests, roots)
         digests.save()
+        if stored is not None and stored.peak_rss_kb is None:
+            stored, reason = None, "the stored result holds no peak memory of its compile"
         if stored is not None and budget.is_over_limit(fixture_name, stored):
             stored, reason = None, "the stored compile ran more user instructions than the limit"
         if stored is not None and stored.returncode == 0:
@@ -3295,8 +3324,8 @@ def main(argv: list[str]) -> int:
         print(f"the fixture name {fixture_name!r} is not a word of letters, digits, '_', '.' and '-' that starts with "
               f"a letter, a digit or '_'", file=sys.stderr)
         return 2
-    status, budget = run_fixture(build_dir, source, fixture_name, expected_regexes, warnings_dir)
-    return judge_test(fixture_name, build_dir, source, status, start, budget)
+    status, budget, stored_peak_kb = run_fixture(build_dir, source, fixture_name, expected_regexes, warnings_dir)
+    return judge_test(fixture_name, build_dir, source, status, start, budget, stored_peak_kb)
 
 
 def fixture_arguments(argv: list[str]) -> tuple[Path | None, list[str]] | None:
@@ -3316,17 +3345,20 @@ def fixture_arguments(argv: list[str]) -> tuple[Path | None, list[str]] | None:
 
 
 def run_fixture(build_dir: Path, source: Path, fixture_name: str, expected_regexes: list[str],
-                warnings_dir: Path | None) -> tuple[int, CostBudget | None]:
-    """Compile the fixture or take its stored result.  Return the status of its test and the budget.
+                warnings_dir: Path | None) -> tuple[int, CostBudget | None, int | None]:
+    """Compile the fixture or take its stored result.  Return the status of its test, the budget and a stored peak.
 
-    The budget is None when the driver stops before it reads the budget.
+    The budget is None when the driver stops before it reads the budget.  The
+    stored peak is the peak memory in KB of the compile that made a result
+    from the store, and None for a result of a compile of this run, whose
+    peak the measure of the driver holds.
     """
     scratch = build_dir / cost_record.FIXTURE_DIRECTORY / fixture_name
     scratch.mkdir(parents=True, exist_ok=True)
     found = find_compile_command(build_dir, source)
     if found is None:
         _report_module().write_line(f"no compile command for {source}", is_error=True)
-        return 2, None
+        return 2, None, None
     command, directory, roots = found
     output = scratch / f"{fixture_name}.o"
     depfile = scratch / f"{fixture_name}.{os.getpid()}.d"
@@ -3344,14 +3376,15 @@ def run_fixture(build_dir: Path, source: Path, fixture_name: str, expected_regex
     if unmatched is not None:
         own_reason = report_own_reason(fixture_name, source, unmatched, is_stored, warnings_dir)
     over_budget = report_cost(fixture_name, source, result, is_stored, budget)
-    return verdict or own_reason or over_budget, budget
+    return verdict or own_reason or over_budget, budget, result.peak_rss_kb if is_stored else None
 
 
 def judge_test(fixture_name: str, build_dir: Path, source: Path, status: int, start: OwnStart,
-               budget: CostBudget | None) -> int:
+               budget: CostBudget | None, stored_peak_kb: int | None = None) -> int:
     """Judge the run of the fixture as a test, and write its record, as the test launcher does (The test record).
 
     In a run of the test launcher, the launcher judges and records the test, and the function gives the status.
+    The launcher reads the stored peak from the fixture record of the run.
 
     Args:
         fixture_name: The name of the fixture, which is the name of its test
@@ -3360,6 +3393,8 @@ def judge_test(fixture_name: str, build_dir: Path, source: Path, status: int, st
         status: The status of the test before the judge
         start: The start of the measure at the start of main() (assay.core.meter, start_self())
         budget: The cost budget, which holds the limits of the rules of the launcher, or None
+        stored_peak_kb: The peak memory in KB of the compile that made a result from the store, or None.  The judge
+            reads the larger of it and the peak of the run, because a run from the store starts no compiler
 
     Returns:
         The status of the test, or 1 when the judge rejects a test with the status 0
@@ -3368,7 +3403,7 @@ def judge_test(fixture_name: str, build_dir: Path, source: Path, status: int, st
 
     if os.environ.get(test_launcher.LAUNCHED_ENV):
         return status
-    run = _cost_meter_module().measure_self(status, start)
+    run = test_launcher.with_peak_at_least(_cost_meter_module().measure_self(status, start), stored_peak_kb)
     sys.stdout.flush()
     return test_launcher.judge_and_record(fixture_name, sys.executable, _shown(source), str(build_dir), run,
                                           None if budget is None else budget.test_rows)

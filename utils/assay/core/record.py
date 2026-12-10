@@ -44,8 +44,11 @@ The format
     through a link of layer-roots/ has the path of the file of the tree.  The
     object holds format (1), fixture (the name of the fixture) and result
     ("compiled", or "stored" for a result of the store of the driver).  It
-    also holds user_s and system_s (the CPU times of the compile), and
-    instructions (the user instructions of the compile, or null).  The key
+    also holds user_s and system_s (the CPU times of the compile),
+    instructions (the user instructions of the compile, or null), and
+    peak_rss_kb (the peak resident memory of the largest process of the
+    compile in KB, or null when the driver does not know it).  A record
+    with no key peak_rss_kb has no peak.  The key
     has_inputs tells if the driver knows the files of the compile.  The key
     census_stamp holds the stamp argument of the quarantine plugin of the
     compile, or null when the driver knows no census.  The last key, census,
@@ -246,10 +249,22 @@ class FixtureRecord(Value):
     stamp argument of the quarantine plugin of the compile, and `census`
     holds the kind, the line, the column and the entity of each finding of
     the plugin in the source of the fixture.  The two are None when the
-    driver knows no census.
+    driver knows no census.  `peak_rss_kb` is the peak resident memory of the
+    largest process of the compile in KB, or None when the driver does not
+    know it.
     """
 
-    __match_args__ = ("name", "result", "user_s", "system_s", "instructions", "inputs", "census_stamp", "census")
+    __match_args__ = (
+        "name",
+        "result",
+        "user_s",
+        "system_s",
+        "instructions",
+        "inputs",
+        "census_stamp",
+        "census",
+        "peak_rss_kb",
+    )
     name: str
     result: str
     user_s: float
@@ -258,6 +273,7 @@ class FixtureRecord(Value):
     inputs: tuple[str, ...] | None
     census_stamp: str | None
     census: tuple[CensusFinding, ...] | None
+    peak_rss_kb: int | None
 
     def __init__(
         self,
@@ -269,13 +285,14 @@ class FixtureRecord(Value):
         inputs: tuple[str, ...] | None,
         census_stamp: str | None = None,
         census: Sequence[CensusFinding] | None = None,
+        peak_rss_kb: int | None = None,
     ) -> None:
-        """Hold the name, the result, the CPU times, the instruction count, the inputs and the census of one run.
+        """Hold the name, the result, the cost, the inputs and the census of one run.
 
         The record keeps the census as a tuple, and a value does not change after its constructor.
         """
         held = tuple(census) if census is not None else None
-        super().__init__(name, result, user_s, system_s, instructions, inputs, census_stamp, held)
+        super().__init__(name, result, user_s, system_s, instructions, inputs, census_stamp, held, peak_rss_kb)
 
     @property
     def cpu_s(self) -> float:
@@ -422,6 +439,7 @@ def fixture_text(record: FixtureRecord) -> str:
     if inputs is not None and any("\n" in path for path in inputs):
         inputs = None
     instructions = "null" if record.instructions is None else str(record.instructions)
+    peak = "null" if record.peak_rss_kb is None else str(record.peak_rss_kb)
     stamp = "null" if record.census_stamp is None else quote(record.census_stamp)
     census = "null"
     if record.census is not None:
@@ -435,7 +453,7 @@ def fixture_text(record: FixtureRecord) -> str:
     header = (
         f'{{"format": {FORMAT}, "fixture": {quote(record.name)}, "result": {quote(record.result)}, '
         f'"user_s": {record.user_s:.3f}, "system_s": {record.system_s:.3f}, "instructions": {instructions}, '
-        f'"has_inputs": {"true" if inputs is not None else "false"}, "census_stamp": {stamp}, "census": {census}}}'
+        f'"peak_rss_kb": {peak}, "has_inputs": {"true" if inputs is not None else "false"}, "census_stamp": {stamp}, "census": {census}}}'
     )
     return header + "\n" + "".join(f"{path}\n" for path in inputs or ())
 
@@ -652,6 +670,9 @@ def read_fixture(path: Path) -> FixtureRecord:
     instructions = header.get("instructions")
     if instructions is not None and _count(instructions) is None:
         raise RecordError(f"the record {path} gives an instruction count that is not an integer of 0 or more")
+    peak = header.get("peak_rss_kb")
+    if peak is not None and _count(peak) is None:
+        raise RecordError(f"the record {path} gives a peak memory that is not an integer of 0 or more")
     inputs = tuple(body.splitlines()) if header["has_inputs"] else None
     stamp, census = _census(header, path)
     return FixtureRecord(
@@ -663,6 +684,7 @@ def read_fixture(path: Path) -> FixtureRecord:
         inputs,
         stamp,
         census,
+        _count(peak),
     )
 
 

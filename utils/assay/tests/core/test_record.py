@@ -188,6 +188,22 @@ def test_and_fixture_cases(expect: testing.Expect) -> None:
         expect(
             "a census with no finding reads back as an empty census", cost_record.read_fixture(fixture_path) == empty
         )
+        peaked = cost_record.FixtureRecord("neg_a", "stored", 0.5, 0.0, None, inputs, None, None, 1_696_000)
+        cost_record.write(fixture_path, peaked)
+        expect(
+            "a fixture record keeps the peak memory of its compile, and it reads back equal",
+            cost_record.read_fixture(fixture_path) == peaked
+            and cost_record.read_fixture(fixture_path).peak_rss_kb == 1_696_000
+            and blind.peak_rss_kb is None,
+        )
+        header, _, body = fixture_path.read_text().partition("\n")
+        fixture_path.write_text(header.replace('"peak_rss_kb": 1696000', '"peak_rss_kb": -1') + "\n" + body)
+        try:
+            cost_record.read_fixture(fixture_path)
+            is_refused = False
+        except cost_record.RecordError:
+            is_refused = True
+        expect("a fixture record with a peak memory below 0 is refused", is_refused)
         expect(
             "a fixture record that the call gives no census has no census stamp and no census",
             blind.census_stamp is None and blind.census is None,
