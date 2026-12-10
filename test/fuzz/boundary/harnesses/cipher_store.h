@@ -19,8 +19,14 @@
 // line whose order is MAX_COMMIT_ORDER.  A commit that passes is the head of a
 // reopen, because the store loads each line that it writes.
 //
-// The index lines go through the append door of the store itself: the
-// durable log of fixy/os/Fs.h.
+// The head log and the index of a session are framed logs of fixy/os/Fs.h.
+// The input writes each line of a chunk as one frame through the doors of the
+// framed log, and it can also put raw bytes after the frames or in place of
+// the whole log, as an attacker or a crash leaves them.  A log of raw bytes
+// can be a file of another form or hold a damaged frame with data after it,
+// and the open then refuses the store with log_not_framed or log_damaged.
+// That refusal is a correct outcome.  A log of frames and of a torn last
+// frame always opens.
 
 #include "../harness.h"
 #include "region.h"
@@ -80,6 +86,75 @@ inline void append_store_file(::fixy::CText path, Bytes const& bytes) noexcept {
                [](::fixy::fs::DurableFault) noexcept {});
 }
 
+// The most lines of a chunk that the harness writes as frames.  Each frame
+// takes one append and one sync, so the bound keeps a run short.
+inline constexpr std::size_t kFramedLines = 64;
+
+// Appends text as one frame to the framed log at path under the scratch
+// directory, and makes the file when it is missing.  An empty text, a text
+// past the limit of a payload, and a refused append write nothing more.
+inline void append_store_frame(::fixy::CText path, ::fixy::TextView text) noexcept {
+    if (text.size() == 0 || text.size() > ::fixy::fs::kMaxFramePayload) return;
+    ::fixy::fs::mint_framed_log_at(kHarnessCtx, scratch_dir().ref(), path)
+        .and_then([text](::fixy::fs::FramedLog log) noexcept {
+            return ::fixy::fs::append_frame(kHarnessCtx, std::move(log), text);
+        })
+        .match([](::fixy::fs::FramedLog log) noexcept { ::fixy::fs::close_framed_log(kHarnessCtx, std::move(log)); },
+               [](::fixy::fs::DurableFault) noexcept {});
+}
+
+// Appends each line of text, the characters before a newline, as one frame
+// to the framed log at path, at most kFramedLines of them, and gives the
+// characters after the last line that it wrote.
+[[nodiscard]] inline ::fixy::TextView append_store_lines(::fixy::CText path, ::fixy::TextView text) noexcept {
+    ::fixy::TextView rest = text;
+    for (std::size_t written = 0; written < kFramedLines; ++written) {
+        const ::fixy::Option<std::size_t> newline = ::fixy::find(rest, '\n');
+        if (newline.is_none()) break;
+        const std::size_t end = ::fixy::Option<std::size_t>{newline}.value_or(0);
+        append_store_frame(path, rest.window(0, end).expect("the line is inside the text"));
+        rest = rest.window(end + 1, rest.size() - end - 1).expect("the rest is inside the text");
+    }
+    return rest;
+}
+
+// Appends a torn frame to the framed log at path: a length word one above the
+// count of the characters of tail, and the characters.  The file then ends
+// inside the frame, as a crash in the middle of an append leaves it.  The mint
+// of the log writes the header of a new file first.
+inline void append_torn_frame(::fixy::CText path, ::fixy::TextView tail) noexcept {
+    if (tail.size() == 0 || tail.size() >= ::fixy::fs::kMaxFramePayload) return;
+    ::fixy::fs::mint_framed_log_at(kHarnessCtx, scratch_dir().ref(), path)
+        .match([](::fixy::fs::FramedLog log) noexcept { ::fixy::fs::close_framed_log(kHarnessCtx, std::move(log)); },
+               [](::fixy::fs::DurableFault) noexcept {});
+    const ::fixy::FixedArray<std::byte, 4> length_word =
+        ::fixy::build_fixed_array<std::byte, 4>([count = tail.size() + 1](auto run) noexcept {
+            auto cursor = run.begin();
+            for (std::size_t index = 0; index < 4; ++index) {
+                *cursor = ::fixy::bit_cast<std::byte>(::fixy::wrapping_narrow<std::uint8_t>(count >> (8U * index)));
+                ++cursor;
+            }
+        });
+    append_store_file(path, ::fixy::View<std::byte const>{length_word.view()});
+    append_store_file(path, tail);
+}
+
+// How the input writes the head log: each line as a frame and the rest as a
+// torn frame, each line as a frame and the rest as raw bytes, or the whole
+// chunk as the raw bytes of the file.
+enum class LogForm : std::uint8_t {
+    frames_and_torn_tail,
+    frames_and_raw_tail,
+    raw_file,
+};
+
+// True when reason is a refusal that a log of raw bytes can give: a file of
+// another form, a damaged frame with data after it, or a read that fails.
+[[nodiscard]] inline bool is_refusal_of_raw_log(Cipher::OpenError reason) noexcept {
+    return reason == Cipher::OpenError::log_not_framed || reason == Cipher::OpenError::log_damaged
+        || reason == Cipher::OpenError::log_unreadable;
+}
+
 // Byte offsets of the step and the session in a 72-byte event record.
 inline constexpr std::size_t kRecordStepOffset = 0;
 inline constexpr std::size_t kRecordSessionOffset = 8;
@@ -99,8 +174,22 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
         return cursor.take_bytes(count);
     };
     static_cast<void>(write_scratch_file("store/HEAD", take_chunk()));
+    const std::uint8_t log_form_byte = cursor.take<std::uint8_t>() % 3;
+    const detail::LogForm log_form =
+        ::fixy::enum_from<detail::LogForm>(log_form_byte).expect("each number below three names a form");
     const ::fixy::View<std::byte const> log_bytes = take_chunk();
-    static_cast<void>(write_scratch_file("store/log", log_bytes));
+    const ::fixy::HeapText log_text = text_of(log_bytes);
+    make_scratch_directory("store");
+    if (log_form == detail::LogForm::raw_file) {
+        static_cast<void>(write_scratch_file("store/log", log_bytes));
+    } else {
+        const ::fixy::TextView tail = detail::append_store_lines("store/log", log_text.view());
+        if (log_form == detail::LogForm::frames_and_torn_tail) {
+            detail::append_torn_frame("store/log", tail);
+        } else {
+            detail::append_store_file("store/log", tail);
+        }
+    }
     const auto object_hash = cursor.take<std::uint64_t>();
     detail::StorePath const object = detail::object_path(object_hash);
     static_cast<void>(write_scratch_file(object.c_text(), take_chunk()));
@@ -147,9 +236,18 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     if (root.append(scratch_dir().path().c_text()).is_err() || root.append(::fixy::TextView{"/store"}).is_err()) {
         return;
     }
-    auto cipher = Cipher::open(kHarnessCtx, test_alloc(),
-                               ::fixy::mint_tagged<::fixy::tags::source::External>(root.c_text().view()))
-                      .expect("the harness opens its store");
+    CipherOpenResult opened = Cipher::open(kHarnessCtx, test_alloc(),
+                                           ::fixy::mint_tagged<::fixy::tags::source::External>(root.c_text().view()));
+    if (opened.is_err()) {
+        // Frames and a torn last frame always open.  Raw bytes can refuse the
+        // store, and the refusal names the log.
+        CRUCIBLE_FUZZ_CLAIM("cipher_store", log_form != detail::LogForm::frames_and_torn_tail);
+        CRUCIBLE_FUZZ_CLAIM("cipher_store", opened.is_err_and([](Cipher::OpenError const& reason) noexcept {
+            return detail::is_refusal_of_raw_log(reason);
+        }));
+        return;
+    }
+    auto cipher = std::move(opened).expect("the harness opens its store");
     const auto view = cipher.mint_open_view(kHarnessCtx);
     // The log is the record of the commits, so a log with a commit gives the
     // head: the hash of its last commit, which is not zero.
@@ -188,10 +286,9 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
             bool const is_line = line.append_decimal(first_step).is_ok() && line.append(',').is_ok()
                               && line.append_decimal(std::uint64_t{first_step} + event_count - 1).is_ok()
                               && line.append(',').is_ok() && line.append_decimal(event_count).is_ok()
-                              && line.append(',').is_ok() && line.append(batch_name.c_text()).is_ok()
-                              && line.append('\n').is_ok();
+                              && line.append(',').is_ok() && line.append(batch_name.c_text()).is_ok();
             CRUCIBLE_FATAL_INVARIANT(is_line);
-            detail::append_store_file(index.c_text(), line.c_text().view());
+            detail::append_store_frame(index.c_text(), line.c_text().view());
         }
 
         // The store's own writer takes only events, and only the decoder
@@ -202,8 +299,17 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
             (void)cipher.persist_session_events(kHarnessCtx, view, test_alloc(), events.view());
         }
     }
-    // Lines an attacker appends to the index after the writer ran.
-    detail::append_store_file(index.c_text(), extra_index_lines);
+    // Lines an attacker appends to the index after the writer ran: frames when
+    // the first byte of the chunk is even, and raw bytes when it is odd.  A
+    // raw tail can damage the index, and the load then refuses it.
+    const bool is_raw_index_tail = extra_index_lines.get(0).is_some_and(
+        [](auto const& first) noexcept { return (::fixy::bit_cast<std::uint8_t>(*first) & 1U) != 0; });
+    if (is_raw_index_tail) {
+        detail::append_store_file(index.c_text(), extra_index_lines);
+    } else {
+        const ::fixy::HeapText extra_text = text_of(extra_index_lines);
+        static_cast<void>(detail::append_store_lines(index.c_text(), extra_text.view()));
+    }
 
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(kRegionArenaBlock);
     if (object_hash != 0) {
@@ -243,7 +349,6 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     ::fixy::FixedText<20> ceiling_digits{};
     const ::fixy::TextView ceiling = ::fixy::format(ceiling_digits, "{}", Cipher::MAX_COMMIT_ORDER)
                                          .expect("twenty digits hold the ceiling of the order");
-    const ::fixy::HeapText log_text = text_of(log_bytes);
     CRUCIBLE_FUZZ_CLAIM("cipher_store", !is_error(Cipher::CommitError::order_exhausted)
                                             || ::fixy::find(log_text.view(), ceiling).is_some());
     if (committed.is_ok()) {
@@ -346,6 +451,7 @@ inline constexpr std::size_t kRecordLastPadOffset = 71;
     const SeedBytes head_bytes = head.finish();
     const SeedBytes log_bytes = log.finish();
     chunk(::fixy::View<std::byte const>{head_bytes.view()});
+    seed.append_raw(static_cast<std::uint8_t>(cipher_store_detail::LogForm::frames_and_torn_tail));
     chunk(::fixy::View<std::byte const>{log_bytes.view()});
     seed.append_raw(hash ^ object_name_xor);
     chunk(::fixy::View<std::byte const>{image.view()});
