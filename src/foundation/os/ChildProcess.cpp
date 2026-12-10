@@ -9,10 +9,12 @@
 #include <foundation/os/ChildProcess.h>
 
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
@@ -182,7 +184,7 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
     if (result >= 0) result = raw_syscall(keys.pipe, static_cast<void const*>(&pipes.output), kOpenCloseOnExec);
     if (result >= 0) {
         result = raw_syscall(keys.open, kAtCurrentDirectory, "/dev/null", kOpenReadOnly | kOpenCloseOnExec);
-        if (result >= 0) pipes.null_input = static_cast<std::int32_t>(result);
+        if (result >= 0) pipes.null_input = core::wrapping_narrow<std::int32_t>(result);
     }
     bool const is_standard =
         result >= 0
@@ -200,7 +202,8 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
 // the step and of the errno of result goes to the status pipe.
 [[noreturn]] void fail_program_step(ProgramStartKeys const& keys, std::int32_t status, ProgramStartStep step,
                                     long result) noexcept {
-    StatusRecord const record{.step = static_cast<std::uint32_t>(step), .error = static_cast<std::uint32_t>(-result)};
+    StatusRecord const record{.step = static_cast<std::uint32_t>(step),
+                              .error = core::wrapping_narrow<std::uint32_t>(-result)};
     static_cast<void>(raw_syscall(keys.write, status, static_cast<void const*>(&record), sizeof(record)));
     exit_process(kChildSetupFailed);
 }
@@ -214,7 +217,7 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
     long const read_limit = raw_syscall(keys.limit, kLimitOfOpenFiles, static_cast<void const*>(&limit));
     if (read_limit < 0) return read_limit;
     for (std::uint64_t descriptor = kFirstOwnDescriptor; descriptor < limit.soft; ++descriptor) {
-        if (descriptor != static_cast<std::uint64_t>(keep)) {
+        if (descriptor != core::saturating_narrow<std::uint64_t>(keep)) {
             static_cast<void>(raw_syscall(keys.close, descriptor));
         }
     }
@@ -256,7 +259,8 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
 // texts when it is not null, and a null pointer after them.
 using ExecPointers = core::FixedArray<char const*, kProgramTexts + 2>;
 
-[[nodiscard]] ExecPointers exec_pointers_of(char const* first, ProgramTexts const& texts) noexcept {
+[[nodiscard]] ExecPointers exec_pointers_of(char const* first,
+                                            ProgramTexts const& texts CRUCIBLE_LIFETIMEBOUND) noexcept {
     char const* const base = core::detail::text_first_(texts.bytes());
     // The array starts with a null pointer in each place, so the pointer
     // after the last text is null.
@@ -273,6 +277,8 @@ using ExecPointers = core::FixedArray<char const*, kProgramTexts + 2>;
         *cursor = nullptr;
     });
 }
+void exec_pointers_of(char const* first, ProgramTexts const&& texts) =
+    delete("the pointers name the characters of the texts, and a temporary list ends with the full expression");
 
 }  // namespace
 
@@ -311,14 +317,14 @@ core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys co
     }
     static_cast<void>(raw_syscall(keys.close, pipes.status.read_end));
     if (taken == 0) {
-        return ProgramStart{static_cast<std::int32_t>(child), pipes.output.read_end};
+        return ProgramStart{core::wrapping_narrow<std::int32_t>(child), pipes.output.read_end};
     }
     // The child wrote its record in one write of 8 bytes to an empty pipe,
     // so the read gives the whole record, and no other result can come.
     if (taken != static_cast<long>(sizeof(record))) {
         core::fatal("the read of the status pipe of the start of a program gave no whole record");
     }
-    static_cast<void>(wait_child_(static_cast<std::int32_t>(child)).is_ok());
+    static_cast<void>(wait_child_(core::wrapping_narrow<std::int32_t>(child)).is_ok());
     static_cast<void>(raw_syscall(keys.close, pipes.output.read_end));
     return core::err(ProgramStartError{.step = static_cast<ProgramStartStep>(record.step),
                                        .error = static_cast<Errno>(record.error)});

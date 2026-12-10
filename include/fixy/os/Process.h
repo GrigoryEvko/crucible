@@ -514,7 +514,11 @@ public:
 
     ~ProgramChild();
 
-    [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
+    // The id of the program.  A ProgramChild that names a process holds an
+    // id above zero, and the empty one holds zero, so the bits are the id.
+    [[nodiscard]] ProcessId id() const noexcept {
+        return static_cast<ProcessId>(::foundation::core::bit_cast<std::uint32_t>(id_));
+    }
 
 private:
     ProgramChild(std::int32_t id, std::int32_t output, ::fixy::time::ClockWaitKeys clocks) noexcept
@@ -705,9 +709,13 @@ struct ChildDoor {
         return parts;
     }
 
-    // The texts of the arguments and of the environment of a program.
-    [[nodiscard]] static ::foundation::os::ProgramTexts const& texts_of(ProgramArguments const& arguments) noexcept;
-    [[nodiscard]] static ::foundation::os::ProgramTexts const& texts_of(ProgramEnvironment const& environment) noexcept;
+    // The start of the program at path with the texts of arguments and of
+    // environment (the start of a program).
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::detail::ProgramStart,
+                                                    ::foundation::os::ProgramStartError>
+    start_program(::foundation::os::ProgramStartKeys const& keys, ::foundation::core::CText path,
+                  ProgramArguments const& arguments, ProgramEnvironment const& environment,
+                  ::foundation::os::DescriptorClose close) noexcept;
 
     // The name of checked characters, which check_environment_name checked.
     template <std::size_t Capacity>
@@ -1214,13 +1222,11 @@ private:
     ::foundation::os::ProgramTexts texts_{};
 };
 
-inline ::foundation::os::ProgramTexts const& detail::ChildDoor::texts_of(ProgramArguments const& arguments) noexcept {
-    return arguments.texts_;
-}
-
-inline ::foundation::os::ProgramTexts const&
-detail::ChildDoor::texts_of(ProgramEnvironment const& environment) noexcept {
-    return environment.texts_;
+inline ::foundation::core::Result<::foundation::os::detail::ProgramStart, ::foundation::os::ProgramStartError>
+detail::ChildDoor::start_program(::foundation::os::ProgramStartKeys const& keys, ::foundation::core::CText path,
+                                 ProgramArguments const& arguments, ProgramEnvironment const& environment,
+                                 ::foundation::os::DescriptorClose close) noexcept {
+    return ::foundation::os::detail::start_program_(keys, path, arguments.texts_, environment.texts_, close);
 }
 
 // Puts each switch of the record switches that holds a value into
@@ -1299,9 +1305,7 @@ start_program(Ctx const& ctx, ProgramPath const& path, ProgramArguments const& a
     };
     ::fixy::time::ClockWaitKeys const clocks{.read = ::fixy::mint_grant_key<sc::SyscallId::clock_gettime>(ctx),
                                              .sleep = ::fixy::mint_grant_key<sc::SyscallId::clock_nanosleep>(ctx)};
-    return ::foundation::os::detail::start_program_(keys, path.value().c_text().c_text(),
-                                                    detail::ChildDoor::texts_of(arguments),
-                                                    detail::ChildDoor::texts_of(environment), close)
+    return detail::ChildDoor::start_program(keys, path.value().c_text().c_text(), arguments, environment, close)
         .map([clocks](::foundation::os::detail::ProgramStart start) noexcept {
             return detail::ChildDoor::make_program(start.child, start.output, clocks);
         });
