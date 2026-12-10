@@ -89,7 +89,7 @@ constexpr std::size_t kFormCount = 10;
 
 // The set has 64 positions, so its word is a word of 64 bits, and a row of the
 // roster holds no padding byte between its forms and its reason: the roster of
-// 86 rows passes PaddedListFits of foundation/core/Scalar.h.
+// 85 rows passes PaddedListFits of foundation/core/Scalar.h.
 using FormSet = ::fixy::BitSet<64, BorrowForm>;
 
 constexpr ::fixy::FixedArray<BorrowForm, kFormCount> kForms{
@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 86;
+constexpr std::size_t kRosterRows = 85;
 
 using enum BorrowForm;
 
@@ -347,8 +347,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "src/BackgroundThread.cpp defines it, and no header shows it."},
     RosterRow{"crucible::cipher::CompiledBody", forms_of(unreadable),
               "A consumer defines it in its own unit, and the header never reads it."},
-    RosterRow{"crucible::testing::UncheckedSchemaNameDoor", forms_of(unreadable),
-              "A test door that test/test_vessel_c_entries.cpp defines."},
 };
 
 // The capacity of a qualified name of a class, and of the text of the faults.

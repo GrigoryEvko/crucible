@@ -23,24 +23,6 @@
 #include <cstdlib>
 #include <utility>
 
-namespace crucible::testing {
-
-// The test door of a Sanitized name, which crucible/SchemaTable.h names as a
-// friend of the name.  It plants a name on a hash that no check read, such as
-// a name that holds a zero, which sanitize_schema_name refuses.  Then the
-// test reaches the refusal of the export of a test build.  Only this test
-// defines the door.
-class UncheckedSchemaNameDoor final {
-public:
-    [[nodiscard]] static SanitizedSchemaName plant(SchemaHash hash, ::fixy::TextView characters) noexcept {
-        return SanitizedSchemaName{hash,
-                                   ::fixy::mint_tagged<::fixy::tags::source::FromUser>(SchemaNameParts{characters})
-                                       .retag<::fixy::tags::source::Sanitized>()};
-    }
-};
-
-}  // namespace crucible::testing
-
 namespace {
 
 // The context of the test, which each check of the Check family takes.
@@ -507,8 +489,8 @@ void test_export_writes_only_names_that_the_loader_takes(CrucibleHandle handle) 
                    && leading_zero.append('b').is_ok(),
                "the text holds a zero and two letters");
         EXPECT(leading_zero.size() == 3, "the view of the name holds the zero");
-        const crucible::SanitizedSchemaName unchecked = crucible::testing::UncheckedSchemaNameDoor::plant(
-            crucible::SchemaHash{kEmptyStoredSchema}, leading_zero.view());
+        const crucible::SanitizedSchemaName unchecked =
+            crucible::mint_planted_schema_name(kTest, crucible::SchemaHash{kEmptyStoredSchema}, leading_zero.view());
         EXPECT(crucible::register_schema_name(kForeground, ::foundation::effects::testing::test().alloc, unchecked)
                    .is_ok(),
                "the table takes the Sanitized name");

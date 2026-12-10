@@ -2238,6 +2238,14 @@ crucible_neg_compile_test(neg_schema_register_retagged_name
 crucible_neg_compile_test(neg_schema_sanitized_name_from_test
   "is private within this context"
   "neg_schema_sanitized_name_from_test.cpp:21:54: error: .constexpr crucible::SanitizedSchemaName::SanitizedSchemaName\\(crucible::SchemaHash, Checked\\)")
+# The test door of a Sanitized name takes a context that owns Test.  A call
+# with no context and a call with a foreground context do not compile.
+crucible_neg_compile_test(neg_schema_planted_name_without_context
+  "no matching function for call to .mint_planted_schema_name\\(crucible::SchemaHash, foundation::core::TextView\\)."
+  "candidate expects 3 arguments, 2 provided")
+crucible_neg_compile_test(neg_schema_planted_name_context_not_test
+  "no matching function for call to .mint_planted_schema_name\\("
+  "required for the satisfaction of .CtxPlantsSchemaName<Ctx>.")
 
 # The ring storage of TransactionLog<N> is fixy::CyclicBuffer<Transaction,
 # N>, and two gates hold the positive power-of-two capacity:

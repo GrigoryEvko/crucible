@@ -143,7 +143,7 @@ private:
 // foundation/Platform.h).  A table takes a name only as an internal name or a
 // Sanitized name, and each of the two types proves the checks of the validator
 // of the loader.  So a Release build exports with no check.  Only the test
-// door of a Sanitized name (UncheckedSchemaNameDoor) plants a name that the
+// door of a Sanitized name (mint_planted_schema_name) plants a name that the
 // validator refuses.
 constexpr bool kChecksExportedNames = ::foundation::has_test_oracles;
 

@@ -11,6 +11,7 @@
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Oracle.h>
+#include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
 #include <concepts>
@@ -76,16 +77,6 @@ struct Sealed {};
 template <typename Tag>
 concept SchemaNameBoundary =
     std::same_as<Tag, ::fixy::tags::source::External> || std::same_as<Tag, ::fixy::tags::source::ABIBoundary>;
-
-namespace testing {
-
-// The test door of a Sanitized name (SanitizedSchemaName), a named friend of
-// the name.  This header only declares it.  The one test that defines it
-// plants a name that no check read, so the test reaches a refusal of a later
-// door.  A search for this name lists each such plant.
-class UncheckedSchemaNameDoor;
-
-}  // namespace testing
 
 // The two roles of the parts of an internal schema name: the name, such as
 // "aten::add", and the overload, such as "Tensor".
@@ -230,10 +221,25 @@ namespace detail {
 
 }  // namespace detail
 
+// A context of a test: it owns Test, which only the testing door of
+// foundation/effects/Effect.h gives.
+template <class Ctx>
+concept CtxPlantsSchemaName = ::foundation::effects::IsExecCtx<Ctx>
+                           && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>;
+
+class SanitizedSchemaName;
+
+// The test door of a Sanitized name (the definition below the class).
+template <class Ctx>
+    requires CtxPlantsSchemaName<Ctx>
+[[nodiscard]] SanitizedSchemaName mint_planted_schema_name(Ctx const& ctx, SchemaHash hash,
+                                                           ::fixy::TextView characters) noexcept;
+
 // A name from outside the process, such as a name of a trace file or of the
 // C interface, that passed sanitize_schema_name, with its hash.  The
-// constructor is private, and its one friend in the product is that door.  So
-// no retag of a boundary name to Sanitized makes a name that a table takes,
+// constructor is private, and its friends are that door and the test door
+// mint_planted_schema_name, which takes a context that owns Test.  So no
+// retag of a boundary name to Sanitized makes a name that a table takes,
 // and a name from outside is checked once, at its boundary.  The name holds
 // the hash that the door checked and the Sanitized tag that the door gives,
 // so a table registers the name only on that hash.
@@ -260,8 +266,23 @@ private:
     friend auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<SchemaNameParts, Tag> name) noexcept;
     template <SchemaNameBoundary Tag>
     friend auto sanitize_schema_name(SchemaHash hash, ::fixy::Tagged<::fixy::TextView, Tag> name) noexcept;
-    friend class ::crucible::testing::UncheckedSchemaNameDoor;
+    template <class Ctx>
+        requires CtxPlantsSchemaName<Ctx>
+    friend SanitizedSchemaName mint_planted_schema_name(Ctx const& ctx, SchemaHash hash,
+                                                        ::fixy::TextView characters) noexcept;
 };
+
+// The test door of a Sanitized name, for a context that owns Test.  It plants
+// a name on a hash that no check read, such as a name that holds a zero,
+// which sanitize_schema_name refuses.  Then a test reaches the refusal of a
+// later door, such as the export of a test build.
+template <class Ctx>
+    requires CtxPlantsSchemaName<Ctx>
+[[nodiscard]] SanitizedSchemaName mint_planted_schema_name(Ctx const& /*ctx*/, SchemaHash hash,
+                                                           ::fixy::TextView characters) noexcept {
+    return SanitizedSchemaName{hash, ::fixy::mint_tagged<::fixy::tags::source::FromUser>(SchemaNameParts{characters})
+                                         .retag<::fixy::tags::source::Sanitized>()};
+}
 
 // A name that crossed no trust boundary, with its hash: the name of an
 // operator of the generated op table, or a literal of the program.  Its hash

@@ -57,6 +57,7 @@ that the axis does not apply to the row.
 | `mint_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 12 |
 | `mint_metalog_consumer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
 | `mint_metalog_producer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
+| `mint_planted_schema_name` | `include/crucible/SchemaTable.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_published_run` | `include/crucible/MetaLog.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_synthetic_data_ptr` | `include/crucible/TensorMeta.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_tensor_shape` | `include/crucible/TensorMeta.h` | Y | Y | Y | Y | token | · | HS14: 2 |
@@ -461,5 +462,5 @@ that the axis does not apply to the row.
 
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
-| crucible (`include/crucible/`) | 84 | 47 | 29 | 8 | 0 | 0 |
+| crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
 | substrate (`include/foundation/`, `include/fixy/`) | 214 | 83 | 127 | 4 | 0 | 0 |
