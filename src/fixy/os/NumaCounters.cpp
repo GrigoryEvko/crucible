@@ -25,14 +25,14 @@ constexpr CText counter_path_suffix{"/numastat"};
 
 // The refusal of a step for an error of the kernel.
 [[nodiscard]] constexpr NumaQueryError kernel_error(NumaQueryStep step, ::foundation::os::Errno error) noexcept {
-    return NumaQueryError{step, static_cast<int>(std::to_underlying(error))};
+    return NumaQueryError{step, error};
 }
 
 // The names of the six counters, and the field of each one.
 struct CounterName {
-    char const* name;
-    std::size_t length;
-    std::uint64_t NodeAllocationCounters::* field;
+    char const* name = nullptr;
+    std::size_t length = 0;
+    std::uint64_t NodeAllocationCounters::* field = nullptr;
 };
 
 constexpr CounterName counter_names[] = {
@@ -60,7 +60,7 @@ constexpr std::size_t counter_count = sizeof(counter_names) / sizeof(counter_nam
 
 // The error of a text that is not a numastat file.
 [[nodiscard]] constexpr NumaQueryError format_error() noexcept {
-    return NumaQueryError{NumaQueryStep::CounterFormat, 0};
+    return NumaQueryError{NumaQueryStep::CounterFormat, ::foundation::os::Errno{}};
 }
 
 }  // namespace

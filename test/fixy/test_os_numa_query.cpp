@@ -70,7 +70,7 @@ template <class Census>
         && census.err().match(
             [](fixy::numa::NumaQueryError error) {
                 return error.step == fixy::numa::NumaQueryStep::PageQuery
-                    && error.error_number == foundation::os::error_number(foundation::os::Errno::enosys);
+                    && error.error == foundation::os::Errno::enosys;
             },
             [] { return false; });
 }
@@ -224,15 +224,16 @@ void test_counters_of_nodes_with_no_file() {
         fixy::numa::read_allocation_counters(ctx, fixy::NumaNodeId::None).err().expect("None has no counters");
     fixy::numa::NumaQueryError const any_error =
         fixy::numa::read_allocation_counters(ctx, fixy::NumaNodeId::Any).err().expect("Any has no counters");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         none_error.step == fixy::numa::NumaQueryStep::NodeNotConcrete && none_error.error_number == 0);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         any_error.step == fixy::numa::NumaQueryStep::NodeNotConcrete && any_error.error_number == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, none_error.step == fixy::numa::NumaQueryStep::NodeNotConcrete
+                                    && none_error.error == foundation::os::Errno{});
+    CRUCIBLE_TEST_ASSERT(kTest, any_error.step == fixy::numa::NumaQueryStep::NodeNotConcrete
+                                    && any_error.error == foundation::os::Errno{});
     fixy::numa::NumaQueryError const missing =
         fixy::numa::read_allocation_counters(ctx, fixy::numa::concrete_numa_node(253).expect("node 253 has an id"))
             .err()
             .expect("no shipped host has node 253");
-    CRUCIBLE_TEST_ASSERT(kTest, missing.step == fixy::numa::NumaQueryStep::CounterRead && missing.error_number != 0);
+    CRUCIBLE_TEST_ASSERT(kTest, missing.step == fixy::numa::NumaQueryStep::CounterRead
+                                    && missing.error != foundation::os::Errno{});
     ::fixy::check::pass(kTest, "  test_counters_of_nodes_with_no_file: PASSED\n");
 }
 
@@ -256,7 +257,8 @@ void test_parse_of_counter_texts() {
         [](fixy::Result<fixy::numa::NodeAllocationCounters, fixy::numa::NumaQueryError> const& parsed) {
             return parsed.err().match(
                 [](fixy::numa::NumaQueryError error) {
-                    return error.step == fixy::numa::NumaQueryStep::CounterFormat && error.error_number == 0;
+                    return error.step == fixy::numa::NumaQueryStep::CounterFormat
+                        && error.error == foundation::os::Errno{};
                 },
                 [] { return false; });
         };

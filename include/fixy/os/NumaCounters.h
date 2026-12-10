@@ -62,7 +62,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 [[nodiscard]] Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters(Ctx const& ctx,
                                                                                       NumaNodeId node) noexcept {
     if (!is_concrete_numa_node(node)) {
-        return err(NumaQueryError{NumaQueryStep::NodeNotConcrete, 0});
+        return err(NumaQueryError{NumaQueryStep::NodeNotConcrete, ::foundation::os::Errno{}});
     }
     return detail::read_allocation_counters_(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),

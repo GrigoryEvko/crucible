@@ -289,10 +289,10 @@ Result<NumaNodeMask, numa::NumaQueryError> read_allowed_numa_nodes_(::foundation
     FixedText<status_bytes> status{};
     for (::foundation::os::Errno const error :
          ::foundation::os::read_file(io, block, "/proc/self/status", status).err()) {
-        return err(numa::NumaQueryError{numa::NumaQueryStep::AllowedRead, ::foundation::os::error_number(error)});
+        return err(numa::NumaQueryError{numa::NumaQueryStep::AllowedRead, error});
     }
     return numa::allowed_numa_nodes_of_status(status.view())
-        .ok_or(numa::NumaQueryError{numa::NumaQueryStep::AllowedFormat, 0});
+        .ok_or(numa::NumaQueryError{numa::NumaQueryStep::AllowedFormat, ::foundation::os::Errno{}});
 }
 
 }  // namespace fixy::detail

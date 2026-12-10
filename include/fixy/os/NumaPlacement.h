@@ -454,11 +454,12 @@ enum class NumaQueryStep : std::uint8_t {
     AllowedFormat = 6,  // the status holds no node list of the allowed nodes
 };
 
-// The refusal of a NUMA query: the step that failed, and the errno that
-// the kernel gave for it.  The errno is 0 when the step made no call.
+// The refusal of a NUMA query: the step that failed, and the error that the
+// kernel gave for it.  The error is Errno{}, the number 0, when the step made
+// no call.
 struct NumaQueryError {
     NumaQueryStep step = NumaQueryStep::PageQuery;
-    int error_number = 0;
+    ::foundation::os::Errno error{};
 };
 
 // The concrete node that the index names, or no value for an index that
@@ -579,10 +580,11 @@ template <typename T, std::size_t Extent, ::foundation::effects::IsExecCtx Ctx>
     requires CtxFitsNumaPageQuery<Ctx>
 [[nodiscard]] Result<PageNodeCensus, NumaQueryError> census_page_nodes(Ctx const& ctx, View<T, Extent> range) noexcept {
     PageNodeCensus census{};
-    int const error = ::foundation::os::error_number_of(::fixy::detail::census_page_nodes_(
-        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::move_pages>(ctx),
-        first_of_(::foundation::core::detail::BaseLayerRead{}, range), range.size() * sizeof(T), census));
-    if (error != 0) {
+    for (::foundation::os::Errno const error :
+         ::fixy::detail::census_page_nodes_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::move_pages>(ctx),
+                                            first_of_(::foundation::core::detail::BaseLayerRead{}, range),
+                                            range.size() * sizeof(T), census)
+             .err()) {
         return err(NumaQueryError{NumaQueryStep::PageQuery, error});
     }
     return census;
