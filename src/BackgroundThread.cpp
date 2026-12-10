@@ -1157,7 +1157,6 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // the floor of the metadata log, so a skipped work releases nothing
         // of its own.
         if (work.reset_point != owner.requested_reset()) return StageStep::Next;
-        (void)owner.works_built_.bump();
 
         // One epoch of the build scratch covers this work item.  The graph
         // and its CSR arrays die at its end, so only the region leaves the
@@ -1177,24 +1176,36 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // its op, and the publish stage releases a record only after the
         // build of its work.
         ::fixy::Option<::fixy::Box<BgGraphPublish>> publish{::fixy::none};
+        bool is_refused = false;
+        BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        build.scratch.arena.with_epoch(
-            [&build_state, meta_log, alloc, &work, &publish](TraceScratch::Epoch& epoch) noexcept {
-                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.tails.view(),
-                                               work.numerics)
-                    .match(
-                        [&](BuiltTrace trace) noexcept {
-                            publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
-                                alloc,
-                                BgGraphPublish{.payload = std::move(trace.region), .reset_point = work.reset_point}));
-                        },
-                        [](BuildRefusal /*refusal*/) noexcept {});
-            });
+        build.scratch.arena.with_epoch([&build_state, meta_log, alloc, &work, &publish, &is_refused,
+                                        &refused](TraceScratch::Epoch& epoch) noexcept {
+            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, work.ops.view(), work.tails.view(),
+                                           work.numerics)
+                .match(
+                    [&](BuiltTrace trace) noexcept {
+                        publish = ::fixy::some(
+                            ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = std::move(trace.region),
+                                                                                   .reset_point = work.reset_point}));
+                    },
+                    [&is_refused, &refused](BuildRefusal refusal) noexcept {
+                        is_refused = true;
+                        refused = refusal;
+                    });
+        });
 
-        // A refused work sends no region.  The floor of a later commit marker
-        // releases its records.
+        // A built work counts in works_built, and a refused work counts in
+        // the counter of its kind of refusal (works_refused).  A refused work
+        // sends no region.  The floor of a later commit marker releases its
+        // records.
+        if (is_refused) {
+            owner.count_refused_(refused);
+        } else {
+            (void)owner.works_built_.bump();
+        }
         detail::bg_pipeline::push_some(ctx, sink, std::move(publish));
         return StageStep::Next;
     };

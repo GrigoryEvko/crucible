@@ -328,6 +328,7 @@ crucible_test(test_vigil_idle_wait)
 # runs.  The tsan preset reports a read of the detector itself as a race.
 crucible_test(test_vigil_detector_snapshot)
 crucible_test(test_background_thread_refused_ops)
+crucible_test(test_background_thread_refused_works)
 crucible_test(test_background_thread_start_stop)
 # The checks of the handles of a BackgroundThread hold under the ignore
 # semantic, where a CRUCIBLE_PRE is only an assumption.

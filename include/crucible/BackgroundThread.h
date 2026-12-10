@@ -1369,9 +1369,10 @@ public:
     // snapshot covers each op that the ring held at the call of the flush.
     alignas(64)::fixy::Atomic<DetectorSnapshot> detector_snapshot{};
 
-    // The count of work items that the build stage built.  It skips each
-    // work cut before the requested reset.  The foreground reads the count
-    // for diagnostics.
+    // The count of work items that the build stage built into a graph.  It
+    // skips each work cut before the requested reset, and each work that the
+    // build refused (works_refused).  The foreground reads the count for
+    // diagnostics.
     [[nodiscard]] uint64_t works_built() const noexcept { return works_built_.get(); }
 
 private:
@@ -2391,6 +2392,63 @@ public:
         EntryPastTheLadder,
     };
 
+    // The count of the works that the build stage refused, for one kind of
+    // refusal.  A refused work builds no region, and works_built does not
+    // count it.  The build stage is the one writer, and the foreground reads
+    // the counts for diagnostics.
+    [[nodiscard]] uint64_t works_refused(BuildRefusal kind) const noexcept { return refused_count_(kind).get(); }
+
+private:
+    // The counter of one kind of refusal.
+    [[nodiscard]] ::fixy::AtomicMonotonic<uint64_t> const& refused_count_(BuildRefusal kind) const noexcept {
+        switch (kind) {
+            case BuildRefusal::MetaLogOverflow:
+                return refused_meta_log_overflow_;
+            case BuildRefusal::MetaOutOfOrder:
+                return refused_meta_out_of_order_;
+            case BuildRefusal::RunCountMismatch:
+                return refused_run_count_mismatch_;
+            case BuildRefusal::MetaRunNotPublished:
+                return refused_meta_run_not_published_;
+            case BuildRefusal::EntryPastTheLadder:
+                return refused_entry_past_the_ladder_;
+            default:
+                ::fixy::unreachable();
+        }
+    }
+
+    // Counts one work that the build refused, in the counter of its kind.
+    void count_refused_(BuildRefusal kind) noexcept {
+        switch (kind) {
+            case BuildRefusal::MetaLogOverflow:
+                (void)refused_meta_log_overflow_.bump();
+                return;
+            case BuildRefusal::MetaOutOfOrder:
+                (void)refused_meta_out_of_order_.bump();
+                return;
+            case BuildRefusal::RunCountMismatch:
+                (void)refused_run_count_mismatch_.bump();
+                return;
+            case BuildRefusal::MetaRunNotPublished:
+                (void)refused_meta_run_not_published_.bump();
+                return;
+            case BuildRefusal::EntryPastTheLadder:
+                (void)refused_entry_past_the_ladder_.bump();
+                return;
+            default:
+                ::fixy::unreachable();
+        }
+    }
+
+    // The counts of the refused works, one counter for each kind of refusal.
+    // The build stage is the one writer of each count.
+    ::fixy::AtomicMonotonic<uint64_t> refused_meta_log_overflow_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_meta_out_of_order_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_run_count_mismatch_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_meta_run_not_published_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+    ::fixy::AtomicMonotonic<uint64_t> refused_entry_past_the_ladder_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
+
+public:
     // A graph and the parts of its region, or the reason that the build
     // made none.
     using TraceBuild = ::fixy::Result<BuiltTrace, BuildRefusal>;
