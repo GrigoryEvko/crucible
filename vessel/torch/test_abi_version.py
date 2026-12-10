@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory() as folder:
 UNDECLARED = PRELUDE + """
 import crucible_mode
 vessel = crucible_mode._VesselLib()
-for owner, name in ((vessel, "crucible_output_ptr"), (vessel._lib, "crucible_entry_of_no_table")):
+for owner, name in ((vessel, "crucible_op_addresses"), (vessel._lib, "crucible_entry_of_no_table")):
     try:
         getattr(owner, name)
         print(f"{name} is reachable", flush=True)
@@ -224,7 +224,7 @@ CHECKS = (
     ("field type", FIELD_TYPE, ("refused, naming the Structure: True",)),
     ("pair", PAIR, ("refused, naming the first library: True", "mapped after the refusal: False",
                     "kernel after the refusal: False")),
-    ("undeclared", UNDECLARED, ("crucible_output_ptr raises AttributeError",
+    ("undeclared", UNDECLARED, ("crucible_op_addresses raises AttributeError",
                                 "crucible_entry_of_no_table raises AttributeError")),
     ("declared", DECLARED, ("each entry of the table has its declaration: True",)),
 )

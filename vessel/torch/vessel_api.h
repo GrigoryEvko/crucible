@@ -134,12 +134,12 @@ enum {
     CRUCIBLE_HANDLE_FULL = 4,
     // An argument other than the handle breaks its rule: an eager word that
     // EagerNumerics does not name, an out pointer that is null or not
-    // aligned for its type, or a position of crucible_output_ptr or
-    // crucible_input_ptr that the replay cannot answer (a position past the
-    // op, or no op matched since the start of the replay of a region).
+    // aligned for its type, or a read of crucible_op_addresses that the
+    // replay cannot answer (no op matched since the start of the replay of a
+    // region).
     CRUCIBLE_HANDLE_REFUSED = 5,
     // The Vigil records, and it does not replay a compiled region, so
-    // crucible_output_ptr and crucible_input_ptr have no address to give.
+    // crucible_op_addresses has no address to give.
     CRUCIBLE_HANDLE_NOT_REPLAYING = 6,
     // PyTorch raised an error in an entry of the dispatch library, and
     // crucible_dispatch_last_error gives its text.  The entry wrote no value.
@@ -432,7 +432,11 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     region, which the foreground owns.  The read runs under the claim of the
 //     calling thread.  Each is 0 when the Vigil has no active region, and the
 //     pool is 0 when the region has no plan.
-// The pad words are zero.
+// The block is no atomic snapshot: the entry reads each field of the
+// background thread one at a time, so two of them can come from two moments,
+// and they need not agree with the foreground fields of the same block.  So a
+// caller derives no field from another, such as a ring count from
+// bg_iterations.  The pad words are zero.
 typedef struct {
     uint64_t compiled_iterations;
     uint64_t diverged_count;
@@ -492,17 +496,29 @@ CRUCIBLE_VESSEL_API const char* crucible_schema_name(uint64_t schema_hash) CRUCI
 
 // ── Compiled mode accessors ──────────────────────────────────────────
 
-// out: the pre-allocated output pointer for output j of the current op: the
-// first byte of the storage of the output.  A view at an offset starts
-// storage_offset elements later.  Null when the output has no slot.  While
-// the Vigil records, the status is NOT_REPLAYING.  A j past the outputs of
-// the op, or a call before the first match of a region, gives REFUSED.  A
-// status other than LIVE writes nothing.
-CRUCIBLE_VESSEL_API uint32_t crucible_output_ptr(CrucibleHandle h, uint16_t j, void** out) CRUCIBLE_VESSEL_NOEXCEPT;
+// The addresses of the current op of the replay in one block, which
+// crucible_op_addresses fills.  The caller gives two arrays and their
+// capacities.  The entry writes num_inputs and num_outputs, the counts of the
+// current op, and the first addresses of each side, at most the capacity of
+// its array.  An address is the first byte of the storage of the slot.  A
+// view at an offset starts storage_offset elements later.  An address is
+// null for a slot with none.  A capacity of 0 reads only the counts, and its
+// array can then be null.
+typedef struct {
+    void** inputs;
+    void** outputs;
+    uint16_t input_capacity;
+    uint16_t output_capacity;
+    uint16_t num_inputs;
+    uint16_t num_outputs;
+} CrucibleOpAddresses;
 
-// out: the pre-allocated input pointer for input j of the current op, or
-// null, with the statuses of crucible_output_ptr for the inputs.
-CRUCIBLE_VESSEL_API uint32_t crucible_input_ptr(CrucibleHandle h, uint16_t j, void** out) CRUCIBLE_VESSEL_NOEXCEPT;
+// io: the addresses of the slots of each input and each output of the
+// current op of the replay (CrucibleOpAddresses), in one call.  While the
+// Vigil records, the status is NOT_REPLAYING.  A call before the first match
+// of a region, a null block, and a capacity above 0 with an array that is
+// null or not aligned give REFUSED.  A status other than LIVE writes nothing.
+CRUCIBLE_VESSEL_API uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpAddresses* io) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── Trace export ────────────────────────────────────────────────────
 

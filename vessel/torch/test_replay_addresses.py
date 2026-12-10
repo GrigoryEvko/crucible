@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""A read of an address of the replay that the Vigil cannot answer gives a Python error, and the process continues.
+"""A read of the addresses of the replay gives each address of the current op in one call, or a Python error.
 
-crucible_output_ptr and crucible_input_ptr give the address of a slot of the
-current op of a compiled replay.  A Vigil that records has no such address,
-and the current op has no slot at a position past its outputs or its inputs.
-The call comes from Python, which is outside the program, so the entry gives
-a status and writes nothing: NOT_REPLAYING while the Vigil records, and
-REFUSED for a position past the op.  Python raises CrucibleNotReplayingError
-and ValueError for them.
+crucible_op_addresses gives the address of the slot of each input and each
+output of the current op of a compiled replay, with their counts, in one
+call.  A Vigil that records has no such address.  The call comes from
+Python, which is outside the program, so the entry gives a status and writes
+nothing: NOT_REPLAYING while the Vigil records, and REFUSED for a block that
+breaks its rule.  Python raises CrucibleNotReplayingError and ValueError for
+them.
 
 The check runs in a child process, because the defect that it finds ends the
 process:
 
-    record    output_ptr and input_ptr of a session that records each raise
+    record    op_addresses of a session that records raises
               CrucibleNotReplayingError, and the session then replays its
-              loop.  Then a position past the outputs and past the inputs of
-              the current op each raise ValueError, and the session replays
-              on
+              loop.  Then op_addresses gives the inputs and the outputs of a
+              matched op in the middle of the region, a block with a capacity
+              of 0 gives the same counts and writes no address, and a capacity
+              above 0 with a null array raises ValueError.  A second
+              thread that reads through the same wrapper has its own kept
+              block, its read raises CrucibleWrongThreadError, and the
+              thread that holds the Vigil reads its own addresses again.
+              The session replays on
 
 Usage:
     python test_replay_addresses.py
@@ -41,9 +46,12 @@ CHILD_SECONDS = 600
 # The name of the error of a read of an address while the Vigil records.
 NOT_REPLAYING_ERROR = "CrucibleNotReplayingError"
 
-# The name of the error of a position that the current op of the replay does
-# not have: the entry gives REFUSED.
+# The name of the error of a block that breaks its rule, such as a capacity
+# above 0 with a null array: the entry gives REFUSED.
 REFUSED_ERROR = "ValueError"
+
+# The name of the error of a read on a thread that does not hold the Vigil.
+WRONG_THREAD_ERROR = "CrucibleWrongThreadError"
 
 # The child prints the name of the class of each error, so that it runs on a
 # module with no such class too.  The loop flushes after each iteration, so its
@@ -51,10 +59,21 @@ REFUSED_ERROR = "ValueError"
 RECORD = """
 import sys
 sys.path.insert(0, sys.argv[1])
+import ctypes
+import threading
 import torch
 torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
-from crucible_native import CrucibleNative
+from crucible_native import CrucibleNative, CrucibleOpAddresses, check_handle_status
+
+def counts_only(vessel, handle):
+    block = CrucibleOpAddresses()
+    check_handle_status(vessel._lib.crucible_op_addresses(handle, ctypes.byref(block)), "crucible_op_addresses")
+    return (block.num_inputs, block.num_outputs)
+
+def null_array(vessel, handle):
+    block = CrucibleOpAddresses(input_capacity=1)
+    check_handle_status(vessel._lib.crucible_op_addresses(handle, ctypes.byref(block)), "crucible_op_addresses")
 
 def report(name, call):
     try:
@@ -66,8 +85,7 @@ def report(name, call):
 
 with CrucibleNative() as ctx:
     vessel = ctx._live_vessel()
-    report("output_ptr while the Vigil records", lambda: vessel.output_ptr(ctx._handle, 0))
-    report("input_ptr while the Vigil records", lambda: vessel.input_ptr(ctx._handle, 0))
+    report("op_addresses while the Vigil records", lambda: vessel.op_addresses(ctx._handle))
     source = torch.ones(16)
     replays = False
     for _ in range(32):
@@ -78,10 +96,43 @@ with CrucibleNative() as ctx:
             break
     print(f"the session replays after the refusals: {replays}", flush=True)
     if replays:
-        report("output_ptr past the outputs", lambda: vessel.output_ptr(ctx._handle, 65535))
-        report("input_ptr past the inputs", lambda: vessel.input_ptr(ctx._handle, 65535))
+        # One replayed iteration, then the first op of the next one, so the
+        # current op of the replay is a matched op in the middle of the region.
         torch.relu(source * 2.0 + 1.0)
-        print(f"the session replays after the positions: {ctx.is_compiled()}", flush=True)
+        scaled = source * 2.0
+        addresses = vessel.op_addresses(ctx._handle)
+        counts = (len(addresses.inputs), len(addresses.outputs))
+        print(f"the op has inputs and outputs: {counts[0] >= 1 and counts[1] >= 1}", flush=True)
+        print(f"a capacity of 0 gives the counts: {counts_only(vessel, ctx._handle) == counts}", flush=True)
+        report("a null array with a capacity of 1", lambda: null_array(vessel, ctx._handle))
+        # A second thread reads through the same wrapper.  This thread holds
+        # the Vigil, so the read of the other thread is refused.  The other
+        # thread has its own kept block, and this thread reads its own
+        # addresses again from its own block.
+        own_block = vessel._address_block()
+        other = {}
+
+        def read_on_other_thread():
+            other["block"] = vessel._address_block()
+            try:
+                vessel.op_addresses(ctx._handle)
+            except Exception as error:
+                other["error"] = type(error).__name__
+
+        thread = threading.Thread(target=read_on_other_thread)
+        thread.start()
+        thread.join()
+        print(f"the other thread has its own block: {other['block'][2] is not own_block[2]}", flush=True)
+        print(f"the read of the other thread: {other.get('error', 'no error')}", flush=True)
+        kept = ([address or 0 for address in own_block[0][:counts[0]]],
+                [address or 0 for address in own_block[1][:counts[1]]])
+        print(f"the arrays of this thread hold its addresses: {kept == (addresses.inputs, addresses.outputs)}",
+              flush=True)
+        print(f"this thread reads its own addresses again: "
+              f"{vessel.op_addresses(ctx._handle) == addresses and vessel._address_block() is own_block}",
+              flush=True)
+        torch.relu(scaled + 1.0)
+        print(f"the session replays after the reads: {ctx.is_compiled()}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -105,12 +156,16 @@ def main() -> int:
     else:
         if child.returncode != 0:
             problems.append(f"record: the child ends with {child.returncode}: {child.stderr[-2000:]!r}")
-        for marker in (f"output_ptr while the Vigil records: {NOT_REPLAYING_ERROR}",
-                       f"input_ptr while the Vigil records: {NOT_REPLAYING_ERROR}",
+        for marker in (f"op_addresses while the Vigil records: {NOT_REPLAYING_ERROR}",
                        "the session replays after the refusals: True",
-                       f"output_ptr past the outputs: {REFUSED_ERROR}",
-                       f"input_ptr past the inputs: {REFUSED_ERROR}",
-                       "the session replays after the positions: True", "the child ended"):
+                       "the op has inputs and outputs: True",
+                       "a capacity of 0 gives the counts: True",
+                       f"a null array with a capacity of 1: {REFUSED_ERROR}",
+                       "the other thread has its own block: True",
+                       f"the read of the other thread: {WRONG_THREAD_ERROR}",
+                       "the arrays of this thread hold its addresses: True",
+                       "this thread reads its own addresses again: True",
+                       "the session replays after the reads: True", "the child ended"):
             if marker not in child.stdout:
                 problems.append(f"record: the child does not print {marker!r}: {child.stdout!r}")
     for line in problems:

@@ -48,6 +48,7 @@ import logging
 import os
 import platform
 import sys
+import threading
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -132,6 +133,18 @@ class CrucibleSlot(ctypes.Structure):
         ("pad1", ctypes.c_uint16),
         ("pad2", ctypes.c_uint32),
     ]
+
+
+# The words of each array of the first call of _VesselLib.op_addresses.  An op
+# with more positions on a side takes a second call with arrays of its counts.
+OP_ADDRESS_CAPACITY = 16
+
+
+class OpAddresses(NamedTuple):
+    """The slot address of each input and each output of the current op of the replay, 0 for no slot."""
+
+    inputs: list[int]
+    outputs: list[int]
 
 
 class RegionSlot(NamedTuple):
@@ -232,6 +245,23 @@ class CrucibleStatus(ctypes.Structure):
         ("pad0", ctypes.c_uint8),
         ("pad1", ctypes.c_uint16),
         ("pad2", ctypes.c_uint32),
+    ]
+
+
+class CrucibleOpAddresses(ctypes.Structure):
+    """The addresses of the current op of the replay, in the layout of CrucibleOpAddresses of vessel_api.h.
+
+    The caller gives the two arrays and their capacities, and the entry
+    writes the counts of the op and the first addresses of each side.
+    """
+
+    _fields_ = [
+        ("inputs", ctypes.POINTER(ctypes.c_void_p)),
+        ("outputs", ctypes.POINTER(ctypes.c_void_p)),
+        ("input_capacity", ctypes.c_uint16),
+        ("output_capacity", ctypes.c_uint16),
+        ("num_inputs", ctypes.c_uint16),
+        ("num_outputs", ctypes.c_uint16),
     ]
 
 
@@ -358,8 +388,8 @@ class HandleStatus(enum.IntEnum):
     # The process holds the most live Vigils (CRUCIBLE_VIGIL_SLOTS), so the create makes no Vigil.
     FULL = 4
     # An argument other than the handle breaks its rule: an eager word that EagerNumerics does not name, an out
-    # pointer that is null or not aligned, or a position of output_ptr or input_ptr that the replay cannot answer (a
-    # position past the op, or no op matched since the start of the replay of a region).
+    # pointer that is null or not aligned, or a read of op_addresses that the replay cannot answer (no op matched since
+    # the start of the replay of a region).
     REFUSED = 5
     # The Vigil records and replays no compiled region, so it has no address of an output or an input.
     NOT_REPLAYING = 6
@@ -1006,6 +1036,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleModeOpArgs": CrucibleModeOpArgs,
     "CrucibleModeOpResult": CrucibleModeOpResult,
     "CrucibleStatus": CrucibleStatus,
+    "CrucibleOpAddresses": CrucibleOpAddresses,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
 }
@@ -1509,6 +1540,28 @@ class _VesselLib:
         through its last argument, a pointer, only with the status LIVE.
         """
         self._lib = load_vessel_library(lib_path)
+        # The block and the arrays of op_addresses, kept for each thread.  The
+        # library is a CDLL, so a call drops the GIL, and one instance can
+        # serve two threads.  Arrays of one thread are thus never the target
+        # of a call of another thread.
+        self._address_blocks = threading.local()
+
+    def _address_block(self) -> tuple[Any, Any, Any, Any]:
+        """The arrays, the block and its pointer that op_addresses keeps for the calling thread."""
+        kept = getattr(self._address_blocks, "kept", None)
+        if kept is None:
+            kept = self._address_blocks.kept = self._make_address_block(OP_ADDRESS_CAPACITY)
+        return kept
+
+    @staticmethod
+    def _make_address_block(capacity: int) -> tuple[Any, Any, Any, Any]:
+        """Make the arrays of CAPACITY words of each side, their CrucibleOpAddresses block, and a pointer to it."""
+        inputs = (ctypes.c_void_p * capacity)()
+        outputs = (ctypes.c_void_p * capacity)()
+        block = CrucibleOpAddresses(inputs=ctypes.cast(inputs, ctypes.POINTER(ctypes.c_void_p)),
+                                    outputs=ctypes.cast(outputs, ctypes.POINTER(ctypes.c_void_p)),
+                                    input_capacity=capacity, output_capacity=capacity)
+        return inputs, outputs, block, ctypes.pointer(block)
 
     def _read(self, name: str, h: int, value_type: type[Any]) -> Any:
         """The value that the query NAME of the vessel library writes for the handle H.
@@ -1648,29 +1701,27 @@ class _VesselLib:
         """The number of operations in the active region."""
         return self.status(h).active_num_ops
 
-    def output_ptr(self, h: int, position: int) -> int:
-        """The address of the slot of the output POSITION of the current op of the replay, or 0 for no slot.
+    def op_addresses(self, h: int) -> OpAddresses:
+        """The slot address of each input and each output of the current op of the replay (crucible_op_addresses).
+
+        An address is 0 for a slot with none.  One call reads both sides into
+        the arrays that the wrapper keeps for the calling thread.  An op with
+        more positions than the arrays grows them, and takes a second call.
+        Complexity: O(the positions of the op).
 
         Raises:
             CrucibleNotReplayingError: If the Vigil records, so it has no address
             CrucibleHandleError: If the library refuses the handle (check_handle_status)
-            ValueError: If the current op has no output at POSITION, or no op matched since the start of the replay
+            ValueError: If no op matched since the start of the replay
         """
-        address = ctypes.c_void_p(0)
-        check_handle_status(self._lib.crucible_output_ptr(h, position, ctypes.byref(address)), "crucible_output_ptr")
-        return address.value or 0
-
-    def input_ptr(self, h: int, position: int) -> int:
-        """The address of the slot of the input POSITION of the current op of the replay, or 0 for no slot.
-
-        Raises:
-            CrucibleNotReplayingError: If the Vigil records, so it has no address
-            CrucibleHandleError: If the library refuses the handle (check_handle_status)
-            ValueError: If the current op has no input at POSITION, or no op matched since the start of the replay
-        """
-        address = ctypes.c_void_p(0)
-        check_handle_status(self._lib.crucible_input_ptr(h, position, ctypes.byref(address)), "crucible_input_ptr")
-        return address.value or 0
+        inputs, outputs, block, pointer = self._address_block()
+        while True:
+            check_handle_status(self._lib.crucible_op_addresses(h, pointer), "crucible_op_addresses")
+            if block.num_inputs <= len(inputs) and block.num_outputs <= len(outputs):
+                return OpAddresses([address or 0 for address in inputs[:block.num_inputs]],
+                                   [address or 0 for address in outputs[:block.num_outputs]])
+            inputs, outputs, block, pointer = self._address_blocks.kept = self._make_address_block(
+                max(block.num_inputs, block.num_outputs))
 
     def _count_into(self, name: str, h: int, buffer: Any, capacity: int) -> int:
         """The count that the array query NAME writes for the handle H, with at most CAPACITY items into BUFFER."""

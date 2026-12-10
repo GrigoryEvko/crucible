@@ -245,26 +245,35 @@ template <class Value, class Read>
     }
 }
 
-// The status of an entry that writes one address of the replay of the Vigil
-// of a handle to out.  read gives the answer of an address door of the Vigil
-// (Vigil::output_ptr).  The entry writes the address, or null for a slot with
-// none, and gives LIVE.  A refusal writes nothing and gives its status
-// (status_of_refusal).  Only the thread that holds the Vigil changes its mode,
-// and that thread runs this entry, so the mode stays the same for the read.
-template <class Read>
-[[nodiscard]] static uint32_t answer_in_replay(CrucibleHandle handle, void** out, Read&& read) noexcept {
-    CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
-    void** const target = checked.value();
-    return on_held_vigil(handle, [target, &read](crucible::Vigil& vigil) noexcept -> uint32_t {
-        return read(vigil).match(
-            [target](::fixy::Option<::fixy::RunAddress> address) noexcept -> uint32_t {
-                *target = address.match(
-                    [](::fixy::RunAddress found) noexcept { return ::foundation::core::foreign_pointer(found); },
-                    [] noexcept -> void* { return nullptr; });
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [](crucible::AddressRefusal refusal) noexcept { return status_of_refusal(refusal); });
-    });
+// The address of a slot of the replay as the C caller sees it: the first byte
+// of its storage, or null for a slot with none.
+[[nodiscard]] static void* address_of_slot(::fixy::Option<::fixy::RunAddress> address) noexcept {
+    return address.match([](::fixy::RunAddress found) noexcept { return ::foundation::core::foreign_pointer(found); },
+                         [] noexcept -> void* { return nullptr; });
+}
+
+// The addresses of one side of the current op of the replay: the count of the
+// positions that the op has on Side, and the first addresses, at most
+// capacity, in the array out of the C caller.  The first position that the op
+// does not have ends the walk.  The caller already read the mode of the
+// replay, so the only refusal here is NoPosition.  The count saturates at
+// UINT16_MAX, the last position of a side.  Linear in the positions.
+template <crucible::SlotSide Side>
+[[nodiscard]] static uint16_t write_side_addresses(crucible::Vigil& vigil, void** out, uint16_t capacity) noexcept {
+    uint16_t count = 0;
+    for (;;) {
+        ::fixy::Option<void*> address{::fixy::none};
+        vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::SlotPosition<Side>{count})
+            .match(
+                [&address](::fixy::Option<::fixy::RunAddress> found) noexcept {
+                    address = ::fixy::Option<void*>::some(address_of_slot(found));
+                },
+                [](crucible::AddressRefusal) noexcept {});
+        if (address.is_none()) return count;
+        if (count < capacity) out[count] = std::move(address).value_or(nullptr);
+        if (count == UINT16_MAX) return count;
+        ++count;
+    }
 }
 
 // ── FFI entry validation ─────────────────────────────────────────────
@@ -710,18 +719,34 @@ uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numeri
     });
 }
 
-// A call while the Vigil records gives NOT_REPLAYING, and a position past the
-// outputs of the op gives REFUSED.  Each reads nothing.  The C caller knows
-// the device of its own tensor.
-uint32_t crucible_output_ptr(CrucibleHandle h, uint16_t j, void** out) noexcept {
-    return answer_in_replay(h, out, [j](crucible::Vigil& vigil) noexcept {
-        return vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{j});
-    });
-}
-
-uint32_t crucible_input_ptr(CrucibleHandle h, uint16_t j, void** out) noexcept {
-    return answer_in_replay(h, out, [j](crucible::Vigil& vigil) noexcept {
-        return vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::InputPosition{j});
+// The read of position 0 of the outputs gives the mode of the replay: a Vigil
+// that records gives NOT_REPLAYING, and a call before the first match gives
+// REFUSED, each with no write.  An op with no output reads NoPosition there,
+// which is a count of 0.  Only the thread that holds the Vigil changes its
+// mode, and that thread runs this entry, so the mode stays the same for the
+// walk.  The C caller knows the device of its own tensor.  Linear in the
+// positions of the op.
+uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpAddresses* io) noexcept {
+    CRUCIBLE_LET_ELSE(checked_io, crucible::vessel::as_array_typed(io, 1), CRUCIBLE_HANDLE_REFUSED);
+    CrucibleOpAddresses& block = *checked_io.value();
+    CRUCIBLE_LET_ELSE(checked_inputs, crucible::vessel::as_array_typed(block.inputs, block.input_capacity),
+                      CRUCIBLE_HANDLE_REFUSED);
+    CRUCIBLE_LET_ELSE(checked_outputs, crucible::vessel::as_array_typed(block.outputs, block.output_capacity),
+                      CRUCIBLE_HANDLE_REFUSED);
+    void** const inputs = checked_inputs.value();
+    void** const outputs = checked_outputs.value();
+    return on_held_vigil(h, [&block, inputs, outputs](crucible::Vigil& vigil) noexcept -> uint32_t {
+        const uint32_t mode =
+            vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
+                .match([](::fixy::Option<::fixy::RunAddress>) noexcept { return uint32_t{CRUCIBLE_HANDLE_LIVE}; },
+                       [](crucible::AddressRefusal refusal) noexcept {
+                           return refusal == crucible::AddressRefusal::NoPosition ? uint32_t{CRUCIBLE_HANDLE_LIVE}
+                                                                                  : status_of_refusal(refusal);
+                       });
+        if (mode != CRUCIBLE_HANDLE_LIVE) return mode;
+        block.num_inputs = write_side_addresses<crucible::SlotSide::input>(vigil, inputs, block.input_capacity);
+        block.num_outputs = write_side_addresses<crucible::SlotSide::output>(vigil, outputs, block.output_capacity);
+        return CRUCIBLE_HANDLE_LIVE;
     });
 }
 
