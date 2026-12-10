@@ -4523,6 +4523,31 @@ fixy_neg_compile_test(neg_sess_checkpoint_handle_friend_specialized
 # source file of its own.
 fixy_test(test_session_recording test_session_recording.cpp test_session_recording_decorators.cpp)
 
+# Replay.h drives a handle from the log of a recorded session.  A replay
+# gives the recorded values, reads an image across the edge of a segment, and
+# a step that diverges from the log ends the process with the place of its
+# event.
+fixy_test(test_session_replay test_session_replay.cpp)
+
+# The mint of a replay takes a cursor of a log and a context.  The cursor
+# reads a log that outlives it, a replay refuses a payload with no image, and
+# a replayed handle refuses a crash-watched inner handle.
+fixy_neg_compile_test(neg_sess_replay_mint_from_a_log
+  "no matching function for call to .mint_replayed_session<fixy::session::Send<int, fixy::session::End> >"
+  "cannot convert .log. \\(type .fixy::session::SessionEventLog.\\) to type .fixy::session::ReplayCursor.")
+fixy_neg_compile_test(neg_sess_replay_mint_not_a_context
+  "no matching function for call to .mint_replayed_session<fixy::session::Send<int, fixy::session::End> >\\(const int&"
+  "requires  CtxFitsSession<Ctx, Proto, fixy::session::ReplayCursor>")
+fixy_neg_compile_test(neg_sess_replay_cursor_of_a_temporary_log
+  "use of deleted function .fixy::session::ReplayCursor::ReplayCursor\\(const fixy::session::SessionEventLog&&\\)"
+  "\\[Replay_Log_Temporary\\] the log is a temporary")
+fixy_neg_compile_test(neg_sess_replay_payload_has_no_image
+  "use of deleted function .void fixy::session::Replayed<H>::send\\(T&&\\) &&"
+  "\\[Replay_Payload_Has_No_Image\\] the payload has no byte image")
+fixy_neg_compile_test(neg_sess_replay_crash_watched_inner
+  "static assertion failed"
+  "\\[Replay_Inner_Handle\\]: a replay drives a plain handle over a ReplayCursor")
+
 # A log has one writer, and a second writer for it ends the process.  Two
 # threads record into two logs, and the merge of the two logs gives the
 # same sequence on each run.  The tsan preset runs the same test.

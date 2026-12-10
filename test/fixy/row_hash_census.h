@@ -106,6 +106,7 @@
 #include <fixy/session/MachineBridge.h>
 #include <fixy/session/Projection.h>
 #include <fixy/session/Protocol.h>
+#include <fixy/session/Replay.h>
 #include <fixy/session/Stepping.h>
 #include <fixy/session/VigilMode.h>
 #include <fixy/session/Witnessed.h>
@@ -790,6 +791,8 @@ using CrashWatchedHandle =
                                   fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg>>>;
 using RecordedHandle = ::fixy::session::Recorded<PlainHandle>;
 using RecordedCrashWatchedHandle = ::fixy::session::Recorded<CrashWatchedHandle>;
+using ReplayedHandle =
+    ::fixy::session::Replayed<::fixy::session::SessionHandle<::fixy::session::End, ::fixy::session::ReplayCursor>>;
 using CheckpointAtEnd = ::fixy::session::CheckpointHandle<
     PlainHandle, ::fixy::session::End, void,
     ::fixy::session::CheckpointFrame<::fixy::session::End, ::fixy::session::End, void>>;
@@ -893,6 +896,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::session::SessionFromMachine, ^^::fixy::session::SessionFromMachine<MachineState, ::fixy::session::End>},
     {^^::fixy::session::CrashWatched, ^^CrashWatchedHandle},
     {^^::fixy::session::Recorded, ^^RecordedHandle},
+    {^^::fixy::session::Replayed, ^^ReplayedHandle},
     {^^::fixy::session::CheckpointHandle, ^^CheckpointAtEnd},
 
     {^^::fixy::concurrent::ChaseLevDeque, ^^::fixy::concurrent::ChaseLevDeque<int, 8>},
@@ -2079,6 +2083,10 @@ inline constexpr StatedZero kZeros[] = {
      "the stateless order of two steps of an event log: it compares two steps and holds nothing"},
 
     {^^::fixy::session::RecordingDoor, kDoor},
+    {^^::fixy::session::ReplayDoor, kDoor},
+    {^^::fixy::session::ReplayCursor,
+     "the Resource of a replayed handle: it holds a prefix of a log and the places of the next event and image, and "
+     "it makes no claim about a value"},
 
     {^^::fixy::session::vigil_mode::mode_tag, kVocabulary},
     {^^::fixy::session::vigil_mode::ModeRecordingToCompiled, kModeMessage},

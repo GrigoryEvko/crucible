@@ -599,6 +599,20 @@ public:
                      ImageLength{::foundation::core::narrow<std::uint32_t>(generation_threshold_)
                                      .expect("the length of an image of an event fits 32 bits")}});
     }
+    // True when this event records the same step as expected: each lane is
+    // equal, apart from the step, the session, and the image reference of a
+    // send or a receive.  A replay compares a recorded event with the event
+    // that its step builds (fixy/session/Replay.h).
+    [[nodiscard]] constexpr bool records_same_step(SessionEvent const& expected) const noexcept {
+        bool const has_image_lanes = op_ == SessionOp::Send || op_ == SessionOp::Recv;
+        bool const has_same_thresholds = has_image_lanes
+                                      || (epoch_threshold_ == expected.epoch_threshold_
+                                          && generation_threshold_ == expected.generation_threshold_);
+        return op_ == expected.op_ && from_role_ == expected.from_role_ && to_role_ == expected.to_role_
+            && schema_lane_ == expected.schema_lane_ && hash_lane_ == expected.hash_lane_
+            && branch_lane_ == expected.branch_lane_ && reason_kind_ == expected.reason_kind_ && pad_ == expected.pad_
+            && has_same_thresholds;
+    }
     // The branch that a select or an offer took.
     [[nodiscard]] constexpr BranchIndex branch_index() const noexcept {
         CRUCIBLE_PRE(op_ == SessionOp::Select || op_ == SessionOp::Offer);

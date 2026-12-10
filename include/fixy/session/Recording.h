@@ -281,17 +281,18 @@ template <typename Reason>
 // The checkpoint kind of a branch, or no event.  The branch is read under
 // its vendor pins and its names, as the checkpoint door reads it.
 template <typename Branch>
-[[nodiscard]] constexpr std::optional<SessionEvent> checkpoint_event(RoleTagId self, RoleTagId peer,
-                                                                     CheckpointRole role) noexcept {
+[[nodiscard]] constexpr ::foundation::core::Option<SessionEvent> checkpoint_event(RoleTagId self, RoleTagId peer,
+                                                                                  CheckpointRole role) noexcept {
     using Bare = ::fixy::session::detail::checkpoint::bare_t<Branch>;
     if constexpr (std::is_same_v<Bare, Roll>) {
-        return SessionEvent::checkpoint_roll(self, peer, role);
+        return ::foundation::core::some(SessionEvent::checkpoint_roll(self, peer, role));
     } else if constexpr (std::is_same_v<Bare, Abort>) {
-        return SessionEvent::checkpoint_abort(self, peer, role);
+        return ::foundation::core::some(SessionEvent::checkpoint_abort(self, peer, role));
     } else if constexpr (is_checkpoint_primitive<Bare>::value) {
-        return SessionEvent::checkpoint_commit(self, peer, role, default_proto_hash<typename Bare::next>);
+        return ::foundation::core::some(
+            SessionEvent::checkpoint_commit(self, peer, role, default_proto_hash<typename Bare::next>));
     } else {
-        return std::nullopt;
+        return ::foundation::core::none;
     }
 }
 
@@ -405,9 +406,9 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
         record_(recorder, SessionEvent::select(recorder.self_, recorder.peer_, BranchIndex{std::uint8_t{I}}, fate,
                                                detail::recording::label_word_for_select<Wire, I>()));
         using Branch = std::tuple_element_t<I, typename Inner::protocol::branches_tuple>;
-        if (const auto event =
-                detail::recording::checkpoint_event<Branch>(recorder.self_, recorder.peer_, CheckpointRole::Active))
-            record_(recorder, *event);
+        for (SessionEvent const& event :
+             detail::recording::checkpoint_event<Branch>(recorder.self_, recorder.peer_, CheckpointRole::Active))
+            record_(recorder, event);
         return wrap_(recorder, std::move(next));
     }
 
@@ -424,9 +425,9 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
     template <typename Branch, std::size_t I>
     static void record_passive_branch_(seat& held, std::size_t taken) {
         if (taken != I) return;
-        if (const auto event =
-                detail::recording::checkpoint_event<Branch>(held.self, held.peer, CheckpointRole::Passive))
-            held.writer.record_now(*event);
+        for (SessionEvent const& event :
+             detail::recording::checkpoint_event<Branch>(held.self, held.peer, CheckpointRole::Passive))
+            held.writer.record_now(event);
     }
 
     template <typename Branches, std::size_t... Is>
