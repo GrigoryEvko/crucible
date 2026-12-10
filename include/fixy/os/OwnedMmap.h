@@ -58,6 +58,10 @@
 //   shared maps: a private map of it can read a page that another process
 //   writes, and a plain View of that page is a race.
 //
+//   A shared map of map_foreign_region asks for no faults_on_truncate: the
+//   caller of the C library states the size of its object.  A private map of
+//   it takes unchanged_file (the private map of a file).
+//
 // Frozen map
 //   A file with fs-verity and immutable memory (fixy/os/Fs.h) are the frozen
 //   kinds: no process writes their bytes or changes their size.  Each map of a
@@ -68,9 +72,6 @@
 //   A page that the device does not read still ends the process with SIGBUS
 //   at its access, as for each map of a device page.
 //
-//   map_foreign_region asks for no licence: the caller of the C library
-//   states the size of its object.
-//
 // Private map of a file
 //   A private map of a regular file faults past the end of a file that another
 //   process made shorter, also in a page that this process wrote, because the
@@ -78,7 +79,8 @@
 //   the file shows through the map until this process writes the page, so a
 //   plain View of the map races with it, and a value can change between a check
 //   and its use.  The gate asks for the atom unchanged_file, which states that
-//   no process changes the file.  faults_on_truncate says nothing of the bytes,
+//   no process changes the file.  A private map of a descriptor of a C library
+//   takes the same atom (PrivateForeignMapIsLicensed).  faults_on_truncate says nothing of the bytes,
 //   so it is no licence of a private map, and unchanged_file is none of a shared
 //   one.
 //
@@ -530,6 +532,15 @@ template <typename Kind, typename Share, typename... Modifiers>
 concept PrivateFileMapIsLicensed = !std::same_as<Kind, ::fixy::os::kind::File> || !std::is_same_v<Share, share::Private>
                                 || (std::is_same_v<Modifiers, ::fixy::atom::mmap::unchanged_file> || ...);
 
+// A private map of a descriptor of a C library needs the licence
+// unchanged_file too.  The descriptor can name a regular file or shared
+// memory, and a write of another process to either shows through the map
+// until this process writes the page.  The plain View of a private map then
+// races with that write (the private map of a file).
+template <typename Share, typename... Modifiers>
+concept PrivateForeignMapIsLicensed =
+    !std::is_same_v<Share, share::Private> || (std::is_same_v<Modifiers, ::fixy::atom::mmap::unchanged_file> || ...);
+
 // The gate of the map of a file through a handle of the kind Kind with the
 // rights Held.
 template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held, typename... Modifiers>
@@ -551,10 +562,12 @@ concept CtxFitsFileCopyMint = CtxFitsAnonRegionMint<Ctx, Prot, Share> && std::is
                            && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mprotect, Ctx>
                            && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
 
-// The gate of the map of a descriptor that a C library opened.
+// The gate of the map of a descriptor that a C library opened.  A private map
+// takes the licence unchanged_file (PrivateForeignMapIsLicensed).
 template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
-concept CtxFitsForeignRegionMap = CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>
-                               && !std::is_same_v<Share, share::Anonymous> && !std::is_same_v<Share, share::Frozen>;
+concept CtxFitsForeignRegionMap =
+    CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...> && !std::is_same_v<Share, share::Anonymous>
+    && !std::is_same_v<Share, share::Frozen> && PrivateForeignMapIsLicensed<Share, Modifiers...>;
 
 // The gate of OwnedMmap::view.  The view starts the lifetime of its
 // elements over the bytes of the mapping, so each subobject of an element
@@ -1049,7 +1062,7 @@ class [[nodiscard]] OwnedMmap final
                   "claim of the protection, so a tag with no PROT_* bits claims nothing.");
     static_assert(mmap::PrimaryShare<Share>,
                   "OwnedMmap<Tag, Prot, Share, Brand>: Share must be a primary share tag of fixy::mmap::share: "
-                  "Private, Shared or Anonymous.  The type is the claim of the share mode.");
+                  "Private, Shared, Anonymous or Frozen.  The type is the claim of the share mode.");
 
     // Private, and the map of the doors below is its only caller.  A public
     // one lets any address be claimed, and the destructor unmaps whatever it
@@ -1068,7 +1081,7 @@ class [[nodiscard]] OwnedMmap final
     // region.  The map reads the file of descriptor from the byte at offset,
     // and an anonymous map takes the descriptor -1 and the offset 0.  Door is
     // the call of the door file that maps: map_region_, map_sealed_region_ for
-    // sealed memory, or map_file_copy_ for a copy.  Keys are the keys of Door,
+    // sealed memory and the frozen kinds, or map_file_copy_ for a copy.  Keys are the keys of Door,
     // which the mint took from its context.  The body deduces the return type
     // Result<OwnedMmap, Errno>, for the reason that the doors below give.
     template <auto Door, typename... Modifiers, class Keys>

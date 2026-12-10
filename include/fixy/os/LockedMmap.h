@@ -429,26 +429,40 @@ template <typename... Atoms>
 concept LockHoldsNoHugePages =
     (!std::is_same_v<std::remove_cvref_t<Atoms>, ::fixy::atom::mmap::with_share<share::HugeTLB>> && ...);
 
-// The gates of the three mints: the gate of the map, no page of hugetlb, and
-// the allocation capability of the Box.  The file mint and the foreign mint
+// A LockedMmap holds no share Locked (MAP_LOCKED).  The kernel makes such a
+// map VM_LOCKED, and it refuses MADV_DONTNEED on a VM_LOCKED map that is not
+// hugetlb (mm/madvise.c).  So each advise_release_aware of the lock would
+// give einval, and no release would drop a page.  A mapping that keeps its
+// pages in memory and never drops them is an OwnedMmap with Locked.
+template <typename... Atoms>
+concept LockHoldsNoLockedShare =
+    (!std::is_same_v<std::remove_cvref_t<Atoms>, ::fixy::atom::mmap::with_share<share::Locked>> && ...);
+
+// The gates of the three mints: the gate of the map, no page of hugetlb, no
+// share Locked, and the allocation capability of the Box.  The file mint and the foreign mint
 // also read the type of the file system of the descriptor.  The map of a
-// descriptor of a C library has the gate of the pack, and its region is not
-// anonymous (CtxFitsForeignRegionMap of fixy/os/OwnedMmap.h).
+// descriptor of a C library has the gate of the pack, its region is neither
+// anonymous nor frozen, and a private map takes the licence unchanged_file
+// (CtxFitsForeignRegionMap of fixy/os/OwnedMmap.h).
 template <typename Ctx, typename Marker, typename Kind, ::fixy::os::RightSet Held, typename... Atoms>
 concept CtxFitsLockedFileMint = CtxFitsFileMmapMint<Ctx, Kind, Held, Atoms...> && LockHoldsNoHugePages<Atoms...>
-                             && ::foundation::core::AllocationCapability<Marker>
+                             && LockHoldsNoLockedShare<Atoms...> && ::foundation::core::AllocationCapability<Marker>
                              && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstatfs, Ctx>;
 
 template <typename Ctx, typename Marker, typename... Atoms>
 concept CtxFitsLockedAnonMint = CtxFitsAnonMmapMint<Ctx, Atoms...> && LockHoldsNoHugePages<Atoms...>
-                             && ::foundation::core::AllocationCapability<Marker>;
+                             && LockHoldsNoLockedShare<Atoms...> && ::foundation::core::AllocationCapability<Marker>;
 
 template <typename Ctx, typename Marker, typename... Atoms>
-concept CtxFitsLockedForeignMint = CtxFitsMmapMint<Ctx, Atoms...> && !detail::pack_has_anonymous_v<Atoms...>
-                                && LockHoldsNoHugePages<Atoms...> && ::foundation::core::AllocationCapability<Marker>
-                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>
-                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>
-                                && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstatfs, Ctx>;
+concept CtxFitsLockedForeignMint =
+    CtxFitsMmapMint<Ctx, Atoms...> && !detail::pack_has_anonymous_v<Atoms...>
+    && !std::is_same_v<detail::primary_share_of_t<Atoms...>, share::Frozen>
+    && PrivateForeignMapIsLicensed<detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
+    && LockHoldsNoHugePages<Atoms...> && LockHoldsNoLockedShare<Atoms...>
+    && ::foundation::core::AllocationCapability<Marker>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>
+    && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstatfs, Ctx>;
 
 template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand, class Kind, ::fixy::os::RightSet Rights>

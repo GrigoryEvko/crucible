@@ -7732,6 +7732,9 @@ fixy_test(test_os_locked_mmap)
 fixy_neg_compile_test(neg_os_locked_mmap_anon_of_huge_pages
   "no matching function for call to .mint_locked_mmap_anon<\\{anonymous\\}::WriteCopy, \\{anonymous\\}::Anonymous, \\{anonymous\\}::HugePages>\\("
   "required for the satisfaction of .LockHoldsNoHugePages<Atoms \\.\\.\\.>. .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::HugeTLB>")
+fixy_neg_compile_test(neg_os_locked_mmap_anon_locked_share
+  "no matching function for call to .mint_locked_mmap_anon<\\{anonymous\\}::WriteCopy, \\{anonymous\\}::Anonymous, \\{anonymous\\}::KeptInMemory>\\("
+  "required for the satisfaction of .LockHoldsNoLockedShare<Atoms \\.\\.\\.>. .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::Locked>")
 fixy_neg_compile_test(neg_os_locked_mmap_file_of_huge_pages
   "no matching function for call to .mint_locked_mmap<\\{anonymous\\}::ReadWrite, \\{anonymous\\}::Shared, \\{anonymous\\}::HugePages>\\("
   "required for the satisfaction of .LockHoldsNoHugePages<Atoms \\.\\.\\.>. .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::HugeTLB>")
@@ -7794,6 +7797,9 @@ fixy_neg_compile_test(neg_os_locked_mmap_foreign_anonymous_pack
   "no matching function for call to .mint_locked_mmap_foreign<\\{anonymous\\}::WriteAnon, \\{anonymous\\}::Anonymous>\\(\\{anonymous\\}::IoBlockCtx&, "
   "required for the satisfaction of .CtxFitsLockedForeignMint<Ctx, Marker, Atoms ...>."
   "the expression .!\\(pack_has_anonymous_v<Atoms ...>\\) .*evaluated to .false.")
+fixy_neg_compile_test(neg_os_locked_mmap_foreign_private_without_licence
+  "no matching function for call to .mint_locked_mmap_foreign<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Private>\\(\\{anonymous\\}::IoBlockCtx&, "
+  "required for the satisfaction of .PrivateForeignMapIsLicensed<.* .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::Private>")
 fixy_neg_compile_test(neg_os_locked_mmap_foreign_raw_int
   "no matching function for call to .mint_locked_mmap_foreign<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Shared>\\(\\{anonymous\\}::IoBlockCtx&, "
   "cannot convert .3. \\(type .int.\\) to type .fixy::mmap::ForeignDescriptor.")
@@ -8133,6 +8139,11 @@ fixy_neg_compile_test(neg_owned_mmap_file_copy_private
 fixy_neg_compile_test(neg_owned_mmap_region_private_file_without_licence
   "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, "
   "required for the satisfaction of .PrivateFileMapIsLicensed<Kind, Share, Modifiers \\.\\.\\.>.")
+
+# A private map of a descriptor of a C library needs the same licence.
+fixy_neg_compile_test(neg_owned_mmap_foreign_private_without_licence
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, "
+  "required for the satisfaction of .PrivateForeignMapIsLicensed<Share, Modifiers \\.\\.\\.>. .with Share = fixy::mmap::share::Private. Modifiers = \\{\\}.")
 
 fixy_neg_compile_test(neg_owned_mmap_private_map_of_sealed_memory
   "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, "

@@ -61,6 +61,7 @@ using ReadOnly = ::fixy::atom::mmap::with_prot<mmap::prot::ReadOnly>;
 using ReadWrite = ::fixy::atom::mmap::with_prot<mmap::prot::ReadWrite>;
 using Shared = ::fixy::atom::mmap::with_share<mmap::share::Shared>;
 using Private = ::fixy::atom::mmap::with_share<mmap::share::Private>;
+using UnchangedFile = ::fixy::atom::mmap::unchanged_file;
 using DontNeed = mmap::advice::DontNeed;
 
 constexpr std::size_t kPageBytes = 4096;
@@ -343,10 +344,11 @@ void a_negative_descriptor_gives_the_exclusive_back() {
 }
 
 // The refusal of a memory file of hugetlbfs: the cause huge_page_file, einval,
-// no mapping, and the exclusive, which then maps sealed memory.
-template <class Share>
+// no mapping, and the exclusive, which then maps sealed memory.  Shares holds
+// the share and its licence.
+template <class... Shares>
 void expect_huge_page_refusal(mmap::ForeignDescriptor huge) {
-    auto refused = mmap::mint_locked_mmap_foreign<ReadOnly, Share>(
+    auto refused = mmap::mint_locked_mmap_foreign<ReadOnly, Shares...>(
         kCtx, kAlloc, perm::mint_permission_root<PageRegion>(), huge, kPage);
     CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
     auto refusal = std::move(refused).err().expect("a file of hugetlbfs is refused");
@@ -380,7 +382,7 @@ void refuses_a_file_of_hugetlbfs() {
     for (mmap::ForeignDescriptor const huge : make_huge_page_file()) {
         is_made = true;
         expect_huge_page_refusal<Shared>(huge);
-        expect_huge_page_refusal<Private>(huge);
+        expect_huge_page_refusal<Private, UnchangedFile>(huge);
         close_foreign(huge);
     }
     if (!is_made) {
