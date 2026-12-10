@@ -319,6 +319,13 @@ void discard_traced_child_(ChildParts parts) noexcept {
     os::detail::close_child_output_(parts.error_output);
 }
 
+// A program that ended before the signal ignores it, and the collect reads
+// its end.
+core::Result<ChildReport, os::Errno> stop_program_(ChildParts parts) noexcept {
+    ::fixy::signal::detail::end_process_(parts.child);
+    return collect_child_(parts);
+}
+
 core::Result<std::uint64_t, os::Errno> peek_child_word_(PtraceKey key, std::int32_t child,
                                                         ChildAddress address) noexcept {
     std::uint64_t word = 0;

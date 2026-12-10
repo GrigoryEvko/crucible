@@ -54,6 +54,10 @@ struct KernelSchedAttr {
 // limit fails with ENOMEM.
 inline constexpr unsigned kLimitOfAddressSpace = 9;
 
+// The resource of getrlimit that bounds the descriptors of the process
+// (RLIMIT_NOFILE).  Each descriptor of the process is below its soft limit.
+inline constexpr unsigned kLimitOfOpenFiles = 7;
+
 // The argument of getrlimit and setrlimit, in the layout of struct rlimit:
 // the soft limit, which the kernel applies, and the hard limit, the largest
 // soft limit that the process can set.  Each bit set is no limit

@@ -1,12 +1,14 @@
 #pragma once
 
 // The child door of the base: the steps that start a child process with its
-// standard error on a pipe, read that pipe, wait for the end of the child,
-// end a child, and limit the address space of a child.
+// standard error on a pipe, start a program in a child (the start of a
+// program), read that pipe, wait for the end of the child, end a child, and
+// limit the address space of a child.
 //
 // The door file src/foundation/os/ChildProcess.cpp issues pipe2, dup3, read,
-// close, getrlimit and setrlimit through the raw primitive of
-// foundation/os/Syscall.h, and it reads /proc/self/status through the file
+// write, openat, close, close_range, execve, getrlimit and setrlimit through
+// the raw primitive of foundation/os/Syscall.h, and it reads
+// /proc/self/status through the file
 // door of foundation/os/File.h.  It calls
 // fork, waitpid and _exit of the C library through the floor of
 // src/foundation/os/Intercepted.cpp (decision D12 of
@@ -18,13 +20,18 @@
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.
 
+#include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Syscall.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace foundation::os {
 
@@ -53,7 +60,181 @@ struct ChildEnd {
 // The child ends before its body runs.
 inline constexpr std::uint8_t kChildSetupFailed = 127;
 
+// Start of a program
+//   start_program_ starts a program in a child process: a fork, and in the
+//   child the exec of the program with an argument list and an environment
+//   that the parent built.  The parent builds each text and each pointer of
+//   the exec before the fork, so the child computes nothing.
+//
+//   Before the fork the parent opens two pipes with O_CLOEXEC, the status
+//   pipe and the output pipe, and opens /dev/null with O_CLOEXEC.  Each of
+//   the five descriptors must be at 3 or above, because the child puts its
+//   standard descriptors at 0, 1 and 2.  A process that closed a standard
+//   descriptor gives a lower one, and the start gives ebadf at the step pipe.
+//
+//   The child makes raw system calls only, through the keys that its caller
+//   gave: no allocation, no lock, no call of the C library other than _exit,
+//   and no read of a variable of the C library.  It runs these steps:
+//   1. dup3 of the write end of the output pipe onto 1 and onto 2, and of
+//      /dev/null onto 0.  A program that reads its input reads its end at
+//      once, and a program never waits on the input of its parent.
+//   2. The close of each descriptor from 3 up, other than the write end of
+//      the status pipe: two calls of close_range around it.  A kernel older
+//      than 5.9 gives enosys, and the child then closes each descriptor from
+//      3 up to the soft limit of open files with one close for each (the
+//      fallback row close_descriptor_range of foundation/os/KernelFloor.h).
+//      DescriptorClose::each_descriptor takes that path on each kernel.
+//   3. The exec of the program.
+//   A failed step writes its step and its errno to the status pipe, and the
+//   child ends with kChildSetupFailed.  The status pipe has O_CLOEXEC, so an
+//   exec that passes closes it with no byte.
+//
+//   The parent closes its copies of the write ends and of /dev/null, and
+//   reads the status pipe.  The end of the pipe with no byte is an exec that
+//   passed: the parent gets the id of the child and the read end of the
+//   output pipe.  A record of a step is a start that failed: the parent waits
+//   for the child, closes the output pipe and gives the step with its errno.
+//   So a failed start leaves no child and no descriptor.
+//
+//   Fork hooks and signals between the fork and the exec.  The fork of the C
+//   library runs the fork hooks of the process in the child.  The tree
+//   registers none through the fork hook door of fixy/os/ThreadTasks.h.  The
+//   C library and the sanitizer runtime run their own, and the child makes
+//   raw calls only after them.  The child keeps the signal mask of the thread
+//   that started it, because the base issues no rt_sigprocmask outside the
+//   block of SIGPIPE (foundation/os/PipeSignal.h), and that block ends with
+//   the write that holds it.  So a signal can run a handler of the parent in
+//   the child before the exec.  The handlers of the base are the fatal
+//   handlers of fixy/os/Signal.h, which write their report with no lock and
+//   no allocation, so each is async-signal-safe and safe there.  The exec
+//   resets each handler to its default.  The program starts in the working
+//   directory of the parent.
+
+// The largest count of the texts of an argument list or of an environment,
+// and of their characters with the zero after each text.
+inline constexpr std::size_t kProgramTexts = 64;
+inline constexpr std::size_t kProgramTextBytes = 16384;
+
+// The reason that a list of program texts refuses a text.
+enum class ProgramTextError : std::uint8_t {
+    // The text holds a zero, which would end it early in the exec.
+    holds_zero,
+    // The list holds kProgramTexts texts.
+    too_many_texts,
+    // The characters of the list and of the text pass kProgramTextBytes.
+    too_many_bytes,
+};
+
+// The texts of an argument list or of an environment of a program, each with
+// a zero after it, in one buffer (the start of a program).  An append that
+// fails leaves the list as it was.
+class ProgramTexts {
+public:
+    // Appends the characters of the parts, one after the other, as one text.
+    // Complexity: linear in the characters of the parts.
+    template <class... Parts>
+        requires(std::is_same_v<Parts, core::TextView> && ...)
+    [[nodiscard]] core::Result<core::Unit, ProgramTextError> append(Parts... parts) noexcept {
+        std::size_t const count = (parts.size() + ... + std::size_t{0});
+        bool const has_zero = (core::find(parts, '\0').is_some() || ...);
+        if (has_zero) return core::err(ProgramTextError::holds_zero);
+        if (starts_.size() == kProgramTexts) return core::err(ProgramTextError::too_many_texts);
+        if (count + 1 > kProgramTextBytes - bytes_.size()) return core::err(ProgramTextError::too_many_bytes);
+        std::uint16_t const start = static_cast<std::uint16_t>(bytes_.size());
+        static_cast<void>(starts_.append(start).expect("the count of the texts was checked"));
+        (bytes_.append(parts).expect("the count of the characters was checked"), ...);
+        bytes_.append('\0').expect("the count of the characters was checked");
+        return core::Unit{};
+    }
+
+    // The count of the texts.
+    [[nodiscard]] std::size_t size() const noexcept { return starts_.size(); }
+
+    // The text at index, without its zero, or no value at or past size().
+    [[nodiscard]] core::Option<core::TextView> text(std::size_t index) const noexcept {
+        if (index >= starts_.size()) return core::none;
+        std::size_t const start = *starts_.view().get(index).expect("the index is below the count");
+        std::size_t const end = index + 1 < starts_.size()
+                                  ? std::size_t{*starts_.view().get(index + 1).expect("the next text is there")}
+                                  : bytes_.size();
+        return core::Option<core::TextView>::some(
+            bytes_.view().window(start, end - start - 1).expect("the text is in the list"));
+    }
+
+    // Each character of the list, with the zero after each text.
+    [[nodiscard]] core::TextView bytes() const& noexcept { return bytes_.view(); }
+    void bytes() const&& = delete("the characters of a temporary list end with the full expression");
+
+    // The start of each text in bytes(), in the order of the texts.
+    [[nodiscard]] core::View<std::uint16_t const> starts() const& noexcept { return starts_.view(); }
+    void starts() const&& = delete("the starts of a temporary list end with the full expression");
+
+private:
+    core::FixedText<kProgramTextBytes> bytes_{};
+    core::FixedList<std::uint16_t, kProgramTexts> starts_{};
+};
+
+// How the child of the start of a program closes its descriptors from 3 up:
+// with close_range on a kernel that has it, or with one close for each on
+// each kernel (the start of a program).
+enum class DescriptorClose : std::uint8_t {
+    by_kernel,
+    each_descriptor,
+};
+
+// The step of the start of a program that failed (the start of a program).
+enum class ProgramStartStep : std::uint8_t {
+    // A pipe, the open of /dev/null, or a descriptor below 3.
+    pipe,
+    // The fork of the C library.
+    fork,
+    // A move of a descriptor in the child.
+    standard_descriptors,
+    // The close of the descriptors from 3 up in the child.
+    descriptors,
+    // The exec of the program.
+    exec,
+};
+
+// The failed step of a start of a program and its errno.
+struct ProgramStartError {
+    ProgramStartStep step = ProgramStartStep::pipe;
+    std::uint8_t pad_after_step = 0;
+    std::uint16_t pad_before_error = 0;
+    Errno error = Errno::eio;
+};
+
+// The keys of the calls of the start of a program.  The door of
+// fixy/os/Process.h makes each key from the context of its caller.
+struct ProgramStartKeys {
+    SyscallKey<Syscall::pipe2> pipe;
+    SyscallKey<Syscall::openat> open;
+    SyscallKey<Syscall::dup3> duplicate;
+    SyscallKey<Syscall::close_range> close_range;
+    SyscallKey<Syscall::close> close;
+    SyscallKey<Syscall::getrlimit> limit;
+    SyscallKey<Syscall::execve> execute;
+    SyscallKey<Syscall::write> write;
+    SyscallKey<Syscall::read> read;
+};
+
 namespace detail {
+
+// The result of a start of a program in the parent: the id of the child,
+// above zero, and the read end of the pipe of its standard output and its
+// standard error.
+struct ProgramStart {
+    std::int32_t child = 0;
+    std::int32_t output = -1;
+};
+
+// Starts the program at path with the argument list arguments and the
+// environment environment (the start of a program).  The first argument of
+// the program is the path, and arguments follow it.  Each text of
+// environment is NAME=VALUE.
+[[nodiscard]] core::Result<ProgramStart, ProgramStartError>
+start_program_(ProgramStartKeys const& keys, core::CText path, ProgramTexts const& arguments,
+               ProgramTexts const& environment, DescriptorClose close) noexcept;
 
 // The result of a start on the two sides of the fork.  In the parent, child
 // is the id of the child, above zero, and error_output is the read end of

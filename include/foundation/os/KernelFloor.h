@@ -24,6 +24,13 @@
 //   not count the release of a feature call.  A kernel with no perf events
 //   also gives enosys for perf_event_open.
 //
+// Fallback calls
+//   A fallback call is a call whose door does the same work with older calls
+//   on a kernel that lacks it: close_range, which the child of the start of a
+//   program of foundation/os/ChildProcess.h replaces with one close for each
+//   descriptor.  The minimum does not count its release, and the flag row
+//   close_descriptor_range states the fallback in the report of the rows.
+//
 // The start-up check is a function of that door file that the loader runs
 // before main, and before the constructors of the other objects, in each
 // program and each shared library that links the primitive.  It reads the
@@ -216,6 +223,9 @@ enum class KernelFlag : std::uint8_t {
     // OPENAT2_REGULAR of the open of a file of fixy/os/Fs.h and of the read
     // of a file of foundation/os/File.h.
     open_regular_only,
+    // The call close_range, which the child of the start of a program of
+    // foundation/os/ChildProcess.h makes before its exec (a fallback call).
+    close_descriptor_range,
 };
 
 // What a door does on a kernel that lacks the word of a row.
@@ -510,6 +520,12 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .fallback = "The open of a file reads the type of the file after the open. The open of "
                                          "a FIFO with no peer waits for its peer, and the open of a device runs its "
                                          "driver."};
+        case KernelFlag::close_descriptor_range:
+            return FlagFloor{.release = {5, 9, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "close_range",
+                             .fallback = "The child of the start of a program closes each descriptor from 3 up to "
+                                         "the soft limit of open files with one close for each."};
         default:
             break;
     }

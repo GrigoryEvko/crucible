@@ -324,6 +324,10 @@ void test_judges_each_flag_above_the_floor() {
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::open_regular_only, KernelVersion{7, 2, 0})
                              == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::close_descriptor_range, KernelVersion{5, 8, 18})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::close_descriptor_range, KernelVersion{5, 9, 0})
+                             == FlagVerdict::admitted);
     // The release of the BPF atomics is 5.12 on x86-64 and 5.18 on aarch64.
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::bpf_atomics, KernelVersion{5, 11, 22})
                              == FlagVerdict::fallback);
@@ -380,6 +384,7 @@ void test_reports_each_fallback_row_of_a_release() {
     CRUCIBLE_FATAL_INVARIANT(core::starts_with(at_floor, "foundation: the kernel release 5.6.0 lacks "));
     CRUCIBLE_FATAL_INVARIANT(core::find(at_floor, "MADV_POPULATE_WRITE, which 5.14.0 added. ").is_some());
     CRUCIBLE_FATAL_INVARIANT(core::find(at_floor, "MADV_COLLAPSE, which 6.1.0 added. ").is_some());
+    CRUCIBLE_FATAL_INVARIANT(core::find(at_floor, "close_range, which 5.9.0 added. ").is_some());
 
     os::KernelVersion const before_rto{6, 14, 11};
     core::TextView const at_rto = os::format_kernel_fallbacks(before_rto, text).expect("three rows fit the text");

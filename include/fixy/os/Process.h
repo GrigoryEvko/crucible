@@ -136,13 +136,48 @@
 //   TracedChild is the one that a move or a wait left, so a TracedChild
 //   always holds a key.
 //
+// Start of a program
+//   start_program(ctx, path, arguments, environment) starts the program at
+//   path in a child process: a fork, then the exec of the program.  The
+//   parent builds each text of the exec before the fork, and the child runs
+//   the steps of the start of a program of foundation/os/ChildProcess.h: raw
+//   calls only, the output pipe on its standard output and its standard
+//   error, /dev/null on its standard input, the close of each other
+//   descriptor, and the exec.  The first argument of the program is its
+//   path, and ProgramArguments follow it.
+//
+//   The environment of the program holds only the entries of its
+//   ProgramEnvironment, and no entry of the environment of the parent: the
+//   C library owns that environment, and no door reads it after the start
+//   of the process (fixy/os/Environment.h).  add_switches writes back each
+//   switch of the record of the parent that holds a value, in the text form
+//   that the start-up hook reads, so a program of the tree reads the same
+//   switches.  A named entry takes an EnvironmentName, which holds only
+//   letters, digits and '_', and does not start with a digit.
+//
+//   A failed step gives the step and its errno (ProgramStartError).  An
+//   exec that fails gives the step exec with the errno of execve, such as
+//   enoent for a path with no file, and the door leaves no child and no
+//   descriptor.  A ProgramChild names the program that runs.  It is linear:
+//   the caller ends it with wait_program, wait_program_within or
+//   stop_program, each of which gives the ChildReport of the program.  A
+//   ProgramChild that no door ended sends SIGKILL to its program and waits
+//   for its end in its destructor, so no child stays in the process table.
+//
+//   The gate is the row of the calls of the door, not the Test capability:
+//   execve, whose family also holds clone, the call of the fork, and the
+//   clock wait of wait_program_within.  The door makes the key of each raw
+//   call of the start from the context (mint_grant_key of fixy/os/GrantKey.h).
+//
 // This header includes no system header.  The door file src/fixy/os/Process.cpp
 // issues each ptrace call and the open of the probe, and src/fixy/os/Signal.cpp
 // raises SIGSTOP and sends SIGKILL.
 
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/Environment.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/MonotonicClock.h>
+#include <fixy/os/Path.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/contracts/Pre.h>
@@ -152,6 +187,7 @@
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Text.h>
+#include <foundation/core/TextJoin.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
@@ -451,6 +487,46 @@ private:
     [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
 };
 
+// The builders of the texts of a start of a program and the name of an entry
+// of its environment (the start of a program).
+class ProgramArguments;
+class ProgramEnvironment;
+class EnvironmentName;
+
+// One program that a child process runs, and the read end of the pipe of its
+// standard output and its standard error (the start of a program).  Only
+// start_program makes a ProgramChild, and the caller ends it with
+// wait_program, wait_program_within or stop_program.  The type is linear, so
+// the rule must-consume refuses a ProgramChild that no door ends.  A
+// ProgramChild that no door ended still sends SIGKILL to its program and waits
+// for it in its destructor.  A move leaves the empty ProgramChild, which names
+// no process and holds no descriptor.  Each ProgramChild holds the clock keys
+// of a deadline wait, which start_program took from its context.
+class [[nodiscard]][[= ::foundation::linear::linear{}]] ProgramChild final {
+public:
+    ProgramChild(ProgramChild&& other) noexcept : id_{other.id_}, output_{other.output_}, clocks_{other.clocks_} {
+        other.id_ = 0;
+        other.output_ = -1;
+    }
+    ProgramChild& operator=(ProgramChild&&) = delete("a ProgramChild names one process: end it with a door");
+    ProgramChild(ProgramChild const&) = delete("a ProgramChild names one process, and a copy would wait for it twice");
+    ProgramChild& operator=(ProgramChild const&) = delete("a ProgramChild names one process");
+
+    ~ProgramChild();
+
+    [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
+
+private:
+    ProgramChild(std::int32_t id, std::int32_t output, ::fixy::time::ClockWaitKeys clocks) noexcept
+        : id_{id}, output_{output}, clocks_{clocks} {}
+
+    friend struct detail::ChildDoor;
+
+    std::int32_t id_ = 0;
+    std::int32_t output_ = -1;
+    [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
+};
+
 // The number of a system call on the architecture of the build, as the
 // kernel gives it to a tracer.
 enum class SyscallNumber : std::uint64_t {
@@ -611,6 +687,41 @@ struct ChildDoor {
         return parts;
     }
 
+    [[nodiscard]] static ProgramChild make_program(std::int32_t child, std::int32_t output,
+                                                   ::fixy::time::ClockWaitKeys clocks) noexcept {
+        return ProgramChild{child, output, clocks};
+    }
+
+    [[nodiscard]] static ::fixy::time::ClockWaitKeys clocks_of(ProgramChild const& child) noexcept {
+        return child.clocks_;
+    }
+
+    // The parts of the program, and the end of the ProgramChild.
+    [[= ::foundation::linear::drop_door{}]] [[nodiscard]] static ChildParts take(ProgramChild&& child) noexcept {
+        ProgramChild held{std::move(child)};
+        ChildParts const parts{held.id_, held.output_};
+        held.id_ = 0;
+        held.output_ = -1;
+        return parts;
+    }
+
+    // The texts of the arguments and of the environment of a program.
+    [[nodiscard]] static ::foundation::os::ProgramTexts const& texts_of(ProgramArguments const& arguments) noexcept;
+    [[nodiscard]] static ::foundation::os::ProgramTexts const& texts_of(ProgramEnvironment const& environment) noexcept;
+
+    // The name of checked characters, which check_environment_name checked.
+    template <std::size_t Capacity>
+    [[nodiscard]] static constexpr EnvironmentName
+    make_name(::foundation::core::FixedText<Capacity> const& characters) noexcept;
+
+    // The parts of a ProgramChild that its destructor ends.
+    [[nodiscard]] static ChildParts take_in_end(ProgramChild& child) noexcept {
+        ChildParts const parts{child.id_, child.output_};
+        child.id_ = 0;
+        child.output_ = -1;
+        return parts;
+    }
+
     [[nodiscard]] static SyscallStop
     make_entry_stop(PtraceKey key, std::int32_t child, SyscallNumber number,
                     ::foundation::core::FixedArray<std::uint64_t, kSyscallArguments> const& arguments) noexcept {
@@ -664,6 +775,11 @@ attach_tracer_(PtraceKey key, ::fixy::time::ClockWaitKeys clocks, ChildParts par
 
 // Ends the traced child with SIGKILL, collects it, and closes the descriptor.
 void discard_traced_child_(ChildParts parts) noexcept;
+
+// Ends the program of the parts with SIGKILL, reads its output to its end,
+// waits for it, and gives its report (the start of a program).  The
+// descriptor is closed in each case.
+[[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno> stop_program_(ChildParts parts) noexcept;
 
 // Reads the word at address in the memory of the traced child with
 // PTRACE_PEEKDATA.
@@ -727,6 +843,12 @@ inline Child::~Child() {
 inline TracedChild::~TracedChild() {
     if (id_ > 0) {
         detail::discard_traced_child_(detail::ChildDoor::take(*this));
+    }
+}
+
+inline ProgramChild::~ProgramChild() {
+    if (id_ > 0) {
+        static_cast<void>(detail::stop_program_(detail::ChildDoor::take_in_end(*this)));
     }
 }
 
@@ -933,6 +1055,293 @@ template <eff::IsExecCtx Ctx>
     requires CtxFitsChildProcess<Ctx>
 [[noreturn]] inline void exit_now(Ctx const& /*test*/, std::uint8_t code) noexcept {
     ::foundation::os::detail::exit_child_(code);
+}
+
+// The path of a program: an absolute path that the sanitizer of
+// fixy/os/Path.h checked (the start of a program).
+using ProgramPath = ::fixy::AbsolutePath;
+
+using ::foundation::os::DescriptorClose;
+using ::foundation::os::kProgramTextBytes;
+using ::foundation::os::kProgramTexts;
+using ::foundation::os::ProgramStartError;
+using ::foundation::os::ProgramStartStep;
+using ::foundation::os::ProgramTextError;
+
+// The arguments of a program after its path, at most kProgramTexts of them
+// with at most kProgramTextBytes characters (the start of a program).  An
+// append refuses a text with a zero, and an append that fails leaves the list
+// as it was.
+class ProgramArguments {
+public:
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ProgramTextError>
+    append(::foundation::core::TextView argument) noexcept {
+        return texts_.append(argument);
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return texts_.size(); }
+
+    // The argument at index, or no value at or past size().
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::TextView> argument(std::size_t index) const& noexcept {
+        return texts_.text(index);
+    }
+    void argument(std::size_t index) const&& = delete("the argument of a temporary list ends with the full expression");
+
+private:
+    friend struct detail::ChildDoor;
+
+    ::foundation::os::ProgramTexts texts_{};
+};
+
+// The largest count of the characters of the name of an entry of the
+// environment of a program.
+inline constexpr std::size_t kEnvironmentNameBytes = 64;
+
+// True when text is a name of an entry of an environment: one character up
+// to kEnvironmentNameBytes characters, each a letter, a digit or '_', and the
+// first no digit.  So a name holds no '=' and no zero.  Complexity: linear in
+// the size of the text.
+[[nodiscard]] constexpr bool is_environment_name(::foundation::core::TextView text) noexcept {
+    if (text.size() == 0 || text.size() > kEnvironmentNameBytes) return false;
+    bool is_first = true;
+    for (char const character : text) {
+        bool const is_letter =
+            (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') || character == '_';
+        bool const is_digit = character >= '0' && character <= '9';
+        if (!is_letter && (is_first || !is_digit)) return false;
+        is_first = false;
+    }
+    return true;
+}
+
+// The name of an entry of the environment of a program (is_environment_name).
+// A literal builds one at compile time, and check_environment_name builds one
+// from a text at run time.
+class EnvironmentName {
+public:
+    template <std::size_t Length>
+        requires(Length - 1 <= kEnvironmentNameBytes)
+    consteval explicit EnvironmentName(char const (&literal)[Length]) noexcept : characters_{literal} {
+        if (!is_environment_name(characters_.view())) {
+            ::foundation::core::fatal("an environment name holds letters, digits and '_', and starts with no digit");
+        }
+    }
+
+    [[nodiscard]] constexpr ::foundation::core::TextView text() const& noexcept { return characters_.view(); }
+    void text() const&& = delete("the text of a temporary name ends with the full expression");
+
+private:
+    constexpr explicit EnvironmentName(::foundation::core::FixedText<kEnvironmentNameBytes> const& characters) noexcept
+        : characters_{characters} {}
+
+    friend struct detail::ChildDoor;
+
+    ::foundation::core::FixedText<kEnvironmentNameBytes> characters_{};
+};
+
+template <std::size_t Capacity>
+constexpr EnvironmentName
+detail::ChildDoor::make_name(::foundation::core::FixedText<Capacity> const& characters) noexcept {
+    return EnvironmentName{characters};
+}
+
+// The name of text, or no value for a text that is no name
+// (is_environment_name).  Complexity: linear in the size of the text.
+[[nodiscard]] constexpr ::foundation::core::Option<EnvironmentName>
+check_environment_name(::foundation::core::TextView text) noexcept {
+    if (!is_environment_name(text)) return ::foundation::core::none;
+    ::foundation::core::FixedText<kEnvironmentNameBytes> characters{};
+    characters.append(text).expect("a name fits kEnvironmentNameBytes characters");
+    return ::foundation::core::Option<EnvironmentName>::some(detail::ChildDoor::make_name(characters));
+}
+
+// The reason that a ProgramEnvironment refuses an entry.
+enum class EnvironmentError : std::uint8_t {
+    // The value holds a zero, which would end the entry early in the exec.
+    holds_zero,
+    // The environment holds kProgramTexts entries.
+    too_many_entries,
+    // The characters of the entries pass kProgramTextBytes.
+    too_many_bytes,
+    // The environment holds an entry of the name.
+    second_entry,
+};
+
+// The environment of a program: at most kProgramTexts entries NAME=VALUE
+// with at most kProgramTextBytes characters, and one entry for each name (the
+// start of a program).  No entry comes from the environment of the parent.
+// A set that fails leaves the environment as it was.
+class ProgramEnvironment {
+public:
+    // Puts the entry name=value.  Complexity: linear in the characters of the
+    // environment.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, EnvironmentError>
+    set(EnvironmentName const& name, ::foundation::core::TextView value) noexcept {
+        if (value_of(name).is_some()) return ::foundation::core::err(EnvironmentError::second_entry);
+        return texts_.append(name.text(), ::foundation::core::TextView{"="}, value)
+            .map_err([](ProgramTextError error) noexcept {
+                if (error == ProgramTextError::holds_zero) return EnvironmentError::holds_zero;
+                if (error == ProgramTextError::too_many_texts) return EnvironmentError::too_many_entries;
+                return EnvironmentError::too_many_bytes;
+            });
+    }
+
+    // The value of the entry of name, or no value when the environment holds
+    // no such entry.  Complexity: linear in the characters of the
+    // environment.
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::TextView>
+    value_of(EnvironmentName const& name) const& noexcept {
+        ::foundation::core::TextView const wanted = name.text();
+        for (std::size_t index = 0; index < texts_.size(); ++index) {
+            ::foundation::core::TextView const entry = texts_.text(index).expect("the index is below the count");
+            // A name holds no '=', so the first '=' of an entry ends its name.
+            std::size_t const equals = ::foundation::core::find(entry, '=').value_or(entry.size());
+            if (equals == wanted.size() && ::foundation::core::starts_with(entry, wanted)) {
+                std::size_t const start = equals + 1;
+                return ::foundation::core::Option<::foundation::core::TextView>::some(
+                    entry.window(start, entry.size() - start).expect("the value is in the entry"));
+            }
+        }
+        return ::foundation::core::none;
+    }
+    void value_of(EnvironmentName const& name) const&& = delete("the value of a temporary environment dangles");
+
+    [[nodiscard]] std::size_t size() const noexcept { return texts_.size(); }
+
+private:
+    friend struct detail::ChildDoor;
+
+    ::foundation::os::ProgramTexts texts_{};
+};
+
+inline ::foundation::os::ProgramTexts const& detail::ChildDoor::texts_of(ProgramArguments const& arguments) noexcept {
+    return arguments.texts_;
+}
+
+inline ::foundation::os::ProgramTexts const&
+detail::ChildDoor::texts_of(ProgramEnvironment const& environment) noexcept {
+    return environment.texts_;
+}
+
+// Puts each switch of the record switches that holds a value into
+// environment, in the text form that the start-up hook of
+// fixy/os/Environment.h reads: a switch that is on as 1, a number in decimal
+// digits, and TMPDIR as its path.  DEBUGINFOD_URLS has no entry, because the
+// record keeps only whether its value is empty.  The first refusal of a set
+// ends the call.
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, EnvironmentError>
+add_switches(ProgramEnvironment& environment, ::fixy::env::Switches const& switches) noexcept {
+    namespace core = ::foundation::core;
+    using Added = core::Result<core::Unit, EnvironmentError>;
+    core::TextView const on{"1"};
+    auto const set_on = [&environment, on](bool is_on, EnvironmentName const& name) noexcept -> Added {
+        if (!is_on) return core::Unit{};
+        return environment.set(name, on);
+    };
+    auto const set_number = [&environment](core::Option<std::uint64_t> const& number,
+                                           EnvironmentName const& name) noexcept -> Added {
+        return number.match(
+            [&environment, &name](std::uint64_t value) noexcept -> Added {
+                core::FixedText<24> const digits = core::join_text<24>(core::DecimalText{value});
+                return environment.set(name, digits.view());
+            },
+            [] noexcept -> Added { return core::Unit{}; });
+    };
+    CRUCIBLE_TRY(_, set_on(switches.is_perf_quiet, EnvironmentName{"CRUCIBLE_PERF_QUIET"}));
+    CRUCIBLE_TRY(_, set_on(switches.is_perf_verbose, EnvironmentName{"CRUCIBLE_PERF_VERBOSE"}));
+    CRUCIBLE_TRY(_, set_on(switches.is_warden_quiet, EnvironmentName{"CRUCIBLE_WARDEN_QUIET"}));
+    CRUCIBLE_TRY(_, set_on(switches.is_warden_forced, EnvironmentName{"CRUCIBLE_WARDEN_FORCE"}));
+    CRUCIBLE_TRY(_, set_number(switches.pmu_period_hardware, EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_HW"}));
+    CRUCIBLE_TRY(_, set_number(switches.pmu_period_dynamic, EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_IBS"}));
+    CRUCIBLE_TRY(_, set_number(switches.pmu_period_software, EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_SW"}));
+    core::Option<std::uint64_t> const pad_bytes = switches.test_heap_pad.match(
+        [](core::ByteCount pad) noexcept { return core::Option<std::uint64_t>::some(pad.raw()); },
+        [] noexcept -> core::Option<std::uint64_t> { return core::none; });
+    CRUCIBLE_TRY(_, set_number(pad_bytes, EnvironmentName{"CRUCIBLE_TEST_HEAP_PAD"}));
+    return switches.temporary_directory.match(
+        [&environment](::fixy::env::TemporaryDirectoryPath const& path) noexcept -> Added {
+            return environment.set(EnvironmentName{"TMPDIR"}, path.c_text().view());
+        },
+        [] noexcept -> Added { return core::Unit{}; });
+}
+
+// The gate of the start of a program: the row of execve, and the clock wait of
+// wait_program_within.  execve is in the family ProcessControl, which also
+// holds clone, the call that the fork of the C library makes.  Its row holds
+// IO and Block, and each raw call of the start is on its family or below it.
+template <typename Ctx>
+concept CtxFitsProgramStart =
+    eff::IsExecCtx<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::execve, Ctx>
+    && ::fixy::time::CtxAdmitsClockWait<Ctx>;
+
+// Starts the program at path with arguments after its path and with
+// environment, and gives the ProgramChild, or the step that failed with its
+// errno (the start of a program).  close tells how the child closes its
+// descriptors from 3 up.  Complexity: the steps of one fork and one exec, and
+// with DescriptorClose::each_descriptor one close for each descriptor below
+// the soft limit of open files.
+template <eff::IsExecCtx Ctx>
+    requires CtxFitsProgramStart<Ctx>
+[[nodiscard]] ::foundation::core::Result<ProgramChild, ProgramStartError>
+start_program(Ctx const& ctx, ProgramPath const& path, ProgramArguments const& arguments,
+              ProgramEnvironment const& environment, DescriptorClose close = DescriptorClose::by_kernel) noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    ::foundation::os::ProgramStartKeys const keys{
+        .pipe = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::pipe2>(ctx)),
+        .open = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::openat>(ctx)),
+        .duplicate = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::dup3>(ctx)),
+        .close_range = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::close_range>(ctx)),
+        .close = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::close>(ctx)),
+        .limit = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::getrlimit>(ctx)),
+        .execute = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::execve>(ctx)),
+        .write = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::write>(ctx)),
+        .read = ::fixy::granted_call(::fixy::mint_grant_key<sc::SyscallId::read>(ctx)),
+    };
+    ::fixy::time::ClockWaitKeys const clocks{.read = ::fixy::mint_grant_key<sc::SyscallId::clock_gettime>(ctx),
+                                             .sleep = ::fixy::mint_grant_key<sc::SyscallId::clock_nanosleep>(ctx)};
+    return ::foundation::os::detail::start_program_(keys, path.value().c_text().c_text(),
+                                                    detail::ChildDoor::texts_of(arguments),
+                                                    detail::ChildDoor::texts_of(environment), close)
+        .map([clocks](::foundation::os::detail::ProgramStart start) noexcept {
+            return detail::ChildDoor::make_program(start.child, start.output, clocks);
+        });
+}
+
+// Reads the output of the program to its end, waits for its end, and gives
+// its report (the start of a program).  The empty ProgramChild gives echild
+// with no system call.  Complexity: O(n) in the bytes of the output.
+[[nodiscard]] inline ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
+wait_program(ProgramChild&& child) noexcept {
+    detail::ChildParts const parts = detail::ChildDoor::take(std::move(child));
+    if (parts.child <= 0) {
+        return ::foundation::core::err(::foundation::os::Errno::echild);
+    }
+    return detail::collect_child_(parts);
+}
+
+// Waits for the end of the program for at most limit, and ends it with
+// kLimitSignal at the limit (the wait with a limit).  The empty
+// ProgramChild gives echild with no system call.
+[[nodiscard]] inline ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
+wait_program_within(ProgramChild&& child, WaitLimit limit) noexcept {
+    ::fixy::time::ClockWaitKeys const clocks = detail::ChildDoor::clocks_of(child);
+    detail::ChildParts const parts = detail::ChildDoor::take(std::move(child));
+    if (parts.child <= 0) {
+        return ::foundation::core::err(::foundation::os::Errno::echild);
+    }
+    return detail::collect_child_within_(clocks, parts, limit);
+}
+
+// Ends the program with SIGKILL, reads its output to its end, waits for its
+// end, and gives its report.  The empty ProgramChild gives echild with no
+// system call.
+[[nodiscard]] inline ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
+stop_program(ProgramChild&& child) noexcept {
+    detail::ChildParts const parts = detail::ChildDoor::take(std::move(child));
+    if (parts.child <= 0) {
+        return ::foundation::core::err(::foundation::os::Errno::echild);
+    }
+    return detail::stop_program_(parts);
 }
 
 }  // namespace fixy::process

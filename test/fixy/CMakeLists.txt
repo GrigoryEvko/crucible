@@ -6786,6 +6786,9 @@ fixy_neg_compile_test(neg_stage_loop_arms_disagree_on_writer
 # takes, and the empty Child.  Only a context that owns the Test capability
 # starts a child or ends a process with no exit hook.
 fixy_test(test_child_process)
+# The start of a program: a fork, then the exec of a program with an argument
+# list and an environment that the parent built.
+fixy_test(test_os_program)
 fixy_neg_compile_test(neg_spawn_child_without_test_context
   "no matching function for call to .spawn_child"
   "CtxFitsChildProcess")
@@ -8760,6 +8763,18 @@ fixy_neg_compile_test(neg_os_framed_log_mint_ctx_lacks_block
 fixy_neg_compile_test(neg_os_framed_log_mint_lacks_create
   "no matching function for call to .mint_framed_log_at\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
+
+fixy_neg_compile_test(neg_os_program_child_dropped
+  "a linear sum can end with a payload that no consumer took"
+  "started \\(foundation::core::Result<fixy::process::ProgramChild, foundation::os::ProgramStartError>\\)")
+
+fixy_neg_compile_test(neg_os_program_start_ctx_lacks_block
+  "no matching function for call to .start_program\\(\\{anonymous\\}::NoBlockCtx&"
+  "required for the satisfaction of .ContextAdmitsCall<fixy::atom::syscall::SyscallId::execve, Ctx>.")
+
+fixy_neg_compile_test(neg_os_program_start_ctx_lacks_clock_wait
+  "no matching function for call to .start_program\\(\\{anonymous\\}::NoClockCtx&"
+  "required for the satisfaction of .CtxAdmitsClockWait<Ctx>.")
 
 # ── The witness rows: one fixture for each row ─────────────────────────
 #

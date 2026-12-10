@@ -176,6 +176,7 @@ static_assert(kSchedIdle == SCHED_IDLE, "kSchedIdle is not SCHED_IDLE of <linux/
 static_assert(kSchedDeadline == SCHED_DEADLINE, "kSchedDeadline is not SCHED_DEADLINE of <linux/sched.h>");
 static_assert(kPriorityOfThread == PRIO_PROCESS, "kPriorityOfThread is not PRIO_PROCESS of <linux/resource.h>");
 static_assert(kLimitOfAddressSpace == RLIMIT_AS, "kLimitOfAddressSpace is not RLIMIT_AS of <linux/resource.h>");
+static_assert(kLimitOfOpenFiles == RLIMIT_NOFILE, "kLimitOfOpenFiles is not RLIMIT_NOFILE of <linux/resource.h>");
 static_assert(sizeof(KernelLimit) == sizeof(::rlimit), "KernelLimit is not the size of struct rlimit");
 static_assert(offsetof(KernelLimit, soft) == offsetof(::rlimit, rlim_cur),
               "KernelLimit::soft is not at the place of rlim_cur of struct rlimit");
@@ -367,6 +368,10 @@ constexpr long kNoCall = -1;
             return __NR_setrlimit;
         case Syscall::linkat:
             return __NR_linkat;
+        case Syscall::close_range:
+            return __NR_close_range;
+        case Syscall::execve:
+            return __NR_execve;
         default:
             return kNoCall;
     }
@@ -567,7 +572,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // fallocate came in 2.6.23 and memfd_create in 3.17.  fcntl came before 2.6.0,
 // and the file door uses its F_ADD_SEALS, which came in 3.17.  statx came in
 // 4.11.  linkat came in 2.6.16, and the commit of a durable file uses its
-// AT_EMPTY_PATH, which came in 2.6.39.
+// AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
+// close_range came in 5.9.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
@@ -636,6 +642,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::openat2:
             added = KernelVersion{5, 6, 0};
             break;
+        case Syscall::close_range:
+            added = KernelVersion{5, 9, 0};
+            break;
         case Syscall::ptrace:
         case Syscall::pidfd_open:
             added = KernelVersion{5, 3, 0};
@@ -680,6 +689,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::pread:
         case Syscall::ftruncate:
         case Syscall::mremap:
+        case Syscall::execve:
         default:
             break;
     }
@@ -699,15 +709,22 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         || call == Syscall::perf_event_open;
 }
 
+// True when the door of the call falls back to other calls on an older
+// kernel (the fallback calls of foundation/os/KernelFloor.h): the child of
+// the start of a program closes each descriptor with close when close_range
+// gives enosys.  The row close_descriptor_range of the flags states it.
+[[nodiscard]] constexpr bool is_fallback_call(Syscall call) noexcept { return call == Syscall::close_range; }
+
 // The largest release that an enumerator of Syscall needs, other than a
-// feature call, and that a flag of the need each_call needs (the flags of
-// foundation/os/KernelFloor.h).  The walks read each enumerator, so a new
-// call or a new flag joins the derivation with no other edit.
+// feature call and a fallback call, and that a flag of the need each_call
+// needs (the flags of foundation/os/KernelFloor.h).  The walks read each
+// enumerator, so a new call or a new flag joins the derivation with no other
+// edit.
 [[nodiscard]] consteval KernelVersion derive_minimum_kernel() noexcept {
     KernelVersion largest = kFirstRelease;
     for (std::meta::info const enumerator : std::meta::enumerators_of(^^Syscall)) {
         Syscall const call = std::meta::extract<Syscall>(enumerator);
-        if (is_feature_call(call)) {
+        if (is_feature_call(call) || is_fallback_call(call)) {
             continue;
         }
         KernelVersion const needed = introduced_in(call);

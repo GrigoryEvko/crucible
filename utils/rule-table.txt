@@ -1426,6 +1426,16 @@ witness <fixy/os/Process.h> private | fixy::process::Child | fixy::process::Chil
 # spawn_traced_child calls it, after the first stop of the child.  Only a move
 # or a wait leaves the empty TracedChild, which names no process.
 witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
+# A program child names a program that start_program started after its exec
+# passed, its read end of the output and the clock keys of its mint.  The
+# constructor from the id, the read end and the keys is private, so a forger
+# cannot make a linear handle that waits for or kills a process of its choice.
+witness <fixy/os/Process.h> private | fixy::process::ProgramChild | fixy::process::ProgramChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
+# An environment name holds only letters, digits and '_', so an entry of an
+# environment ends its name at its first '='.  The constructor from the
+# characters is private, and only check_environment_name calls it after the
+# check of the grammar.
+witness <fixy/os/Process.h> private | fixy::process::EnvironmentName | fixy::process::EnvironmentName{forge::rvalue<foundation::core::FixedText<64>>()}
 # A system call stop claims that a traced child stays in that stop, so a read
 # of its memory reads the child of the stop.  Its constructor from the key of
 # ptrace of the run, the child and the call is private, and only trace_within

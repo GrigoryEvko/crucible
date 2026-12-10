@@ -210,6 +210,14 @@ enum class SyscallId : std::uint16_t {
     renameat2 = 79,
     unlinkat = 80,
     statx = 81,
+
+    // The pipes, the moves of descriptors, the close of a range of
+    // descriptors and the read of the limit of open files of the start of a
+    // program of fixy/os/Process.h.
+    pipe2 = 82,
+    dup3 = 83,
+    close_range = 84,
+    getrlimit = 85,
 };
 
 }  // namespace fixy::atom::syscall
@@ -228,7 +236,7 @@ struct SyscallFamilyRow final {
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<SyscallFamilyRow, 82> syscall_family_table{{
+inline constexpr std::array<SyscallFamilyRow, 86> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -245,6 +253,8 @@ inline constexpr std::array<SyscallFamilyRow, 82> syscall_family_table{{
     // The probe reads whether a process lives, so the call is a read of the
     // state of the process.
     {sc::SyscallId::pidfd_open, sc::SyscallFamily::ReadOnlyState},
+    // The limit of open files is a read of the state of the process.
+    {sc::SyscallId::getrlimit, sc::SyscallFamily::ReadOnlyState},
 
     // A status read of a file changes nothing, but a walk of a path can wait
     // on the disk.
@@ -271,6 +281,10 @@ inline constexpr std::array<SyscallFamilyRow, 82> syscall_family_table{{
     {sc::SyscallId::ioctl, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fallocate, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fcntl, sc::SyscallFamily::FileMutation},
+    // A move of a descriptor is kin of the duplicate of fcntl, and the close
+    // of a range of descriptors is kin of close.
+    {sc::SyscallId::dup3, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::close_range, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::ftruncate, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::linkat, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::memfd_create, sc::SyscallFamily::FileMutation},
@@ -323,6 +337,9 @@ inline constexpr std::array<SyscallFamilyRow, 82> syscall_family_table{{
     {sc::SyscallId::sendmsg, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::recvmsg, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::socketpair, sc::SyscallFamily::NetworkIo},
+    // A pipe makes the two connected ends of a byte stream, as socketpair
+    // does.
+    {sc::SyscallId::pipe2, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::setsockopt, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::getsockopt, sc::SyscallFamily::NetworkIo},
     {sc::SyscallId::shutdown, sc::SyscallFamily::NetworkIo},
@@ -606,7 +623,9 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::linkat>, syscall::per<sc::SyscallId::memfd_create>,
     syscall::per<sc::SyscallId::mkdirat>, syscall::per<sc::SyscallId::newfstatat>, syscall::per<sc::SyscallId::openat2>,
     syscall::per<sc::SyscallId::renameat>, syscall::per<sc::SyscallId::renameat2>,
-    syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>>;
+    syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>, syscall::per<sc::SyscallId::pipe2>,
+    syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>,
+    syscall::per<sc::SyscallId::getrlimit>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

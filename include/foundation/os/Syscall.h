@@ -193,6 +193,11 @@ enum class Syscall : std::uint8_t {
     // The link of a file with no name to an entry of a directory, which the
     // commit of a durable file of fixy/os/Fs.h makes.
     linkat,
+    // The two calls of the child of the start of a program of the child door
+    // (foundation/os/ChildProcess.h): the close of each descriptor of a range,
+    // and the exec of the program.
+    close_range,
+    execve,
 };
 
 // True when the call can wait for a long time: for another thread or process

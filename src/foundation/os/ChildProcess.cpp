@@ -1,19 +1,24 @@
 // The child door of the base (foundation/os/ChildProcess.h).  pipe2, dup3,
-// read, close, getrlimit and setrlimit go through the raw primitive of
-// foundation/os/Syscall.h, and fork, waitpid and _exit go through the floor of
-// src/foundation/os/Intercepted.cpp.  So this file includes no system header.
+// read, write, openat, close, close_range, execve, getrlimit and setrlimit go
+// through the raw primitive of foundation/os/Syscall.h, and fork, waitpid and
+// _exit go through the floor of src/foundation/os/Intercepted.cpp.  So this
+// file includes no system header.  The start of a program issues each of its
+// calls with a key of its caller, and each other step with a key of
+// ChildProcessKey.
 
 #include <foundation/os/ChildProcess.h>
 
 #include <foundation/NoObject.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
@@ -133,7 +138,191 @@ constexpr std::uint64_t kStatusUnitBytes = 1024;
     return core::Unit{};
 }
 
+// The descriptor of the standard input and of the standard output of a
+// process.
+constexpr std::int32_t kStandardInput = 0;
+constexpr std::int32_t kStandardOutput = 1;
+
+// The first descriptor that a process holds for itself, above the three
+// standard ones.
+constexpr std::int32_t kFirstOwnDescriptor = 3;
+
+// The last descriptor of a range of close_range: each descriptor up.
+constexpr std::uint32_t kLastDescriptor = ~std::uint32_t{0};
+
+// The record that the child of a start of a program writes to the status pipe
+// when a step fails: the step and the errno.
+struct StatusRecord {
+    std::uint32_t step = 0;
+    std::uint32_t error = 0;
+};
+
+// The descriptors of a start of a program in the parent.
+struct ProgramPipes {
+    PipeEnds status{};
+    PipeEnds output{};
+    std::int32_t null_input = -1;
+};
+
+// Closes each descriptor of pipes that is open.
+void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes) noexcept {
+    core::FixedArray<std::int32_t, 5> const descriptors{
+        pipes.status.read_end, pipes.status.write_end, pipes.output.read_end, pipes.output.write_end, pipes.null_input};
+    for (std::int32_t const descriptor : descriptors.view()) {
+        if (descriptor >= 0) static_cast<void>(raw_syscall(keys.close, descriptor));
+    }
+}
+
+// Opens the two pipes and /dev/null of a start of a program (the start of a
+// program).  Each descriptor is at 3 or above, else the open gives ebadf and
+// keeps no descriptor.
+[[nodiscard]] core::Result<ProgramPipes, Errno> open_program_pipes(ProgramStartKeys const& keys) noexcept {
+    ProgramPipes pipes{};
+    long result = raw_syscall(keys.pipe, static_cast<void const*>(&pipes.status), kOpenCloseOnExec);
+    if (result >= 0) result = raw_syscall(keys.pipe, static_cast<void const*>(&pipes.output), kOpenCloseOnExec);
+    if (result >= 0) {
+        result = raw_syscall(keys.open, kAtCurrentDirectory, "/dev/null", kOpenReadOnly | kOpenCloseOnExec);
+        if (result >= 0) pipes.null_input = static_cast<std::int32_t>(result);
+    }
+    bool const is_standard =
+        result >= 0
+        && (pipes.status.read_end < kFirstOwnDescriptor || pipes.status.write_end < kFirstOwnDescriptor
+            || pipes.output.read_end < kFirstOwnDescriptor || pipes.output.write_end < kFirstOwnDescriptor
+            || pipes.null_input < kFirstOwnDescriptor);
+    if (result < 0 || is_standard) {
+        close_program_pipes(keys, pipes);
+        return core::err(is_standard ? Errno::ebadf : static_cast<Errno>(-result));
+    }
+    return pipes;
+}
+
+// Ends the child of a start of a program after a failed step: the record of
+// the step and of the errno of result goes to the status pipe.
+[[noreturn]] void fail_program_step(ProgramStartKeys const& keys, std::int32_t status, ProgramStartStep step,
+                                    long result) noexcept {
+    StatusRecord const record{.step = static_cast<std::uint32_t>(step), .error = static_cast<std::uint32_t>(-result)};
+    static_cast<void>(raw_syscall(keys.write, status, static_cast<void const*>(&record), sizeof(record)));
+    exit_process(kChildSetupFailed);
+}
+
+// Closes each descriptor from 3 up to the soft limit of open files, other
+// than keep, with one close for each (the fallback row
+// close_descriptor_range).  Complexity: one close for each descriptor below
+// the limit.
+[[nodiscard]] long close_each_descriptor(ProgramStartKeys const& keys, std::int32_t keep) noexcept {
+    KernelLimit limit{};
+    long const read_limit = raw_syscall(keys.limit, kLimitOfOpenFiles, static_cast<void const*>(&limit));
+    if (read_limit < 0) return read_limit;
+    for (std::uint64_t descriptor = kFirstOwnDescriptor; descriptor < limit.soft; ++descriptor) {
+        if (descriptor != static_cast<std::uint64_t>(keep)) {
+            static_cast<void>(raw_syscall(keys.close, descriptor));
+        }
+    }
+    return 0;
+}
+
+// Closes each descriptor from 3 up other than keep (the start of a program):
+// two calls of close_range around keep, or one close for each descriptor.
+[[nodiscard]] long close_own_descriptors(ProgramStartKeys const& keys, std::int32_t keep,
+                                         DescriptorClose close) noexcept {
+    if (close == DescriptorClose::each_descriptor) return close_each_descriptor(keys, keep);
+    long below = 0;
+    if (keep > kFirstOwnDescriptor) {
+        below = raw_syscall(keys.close_range, kFirstOwnDescriptor, keep - 1, 0);
+    }
+    long const above = below < 0 ? below : raw_syscall(keys.close_range, keep + 1, kLastDescriptor, 0);
+    if (above == -static_cast<long>(Errno::enosys)) return close_each_descriptor(keys, keep);
+    return above;
+}
+
+// The steps of the child of a start of a program (the start of a program).
+// The child ends in the exec or in fail_program_step.
+[[noreturn]] void run_program_child(ProgramStartKeys const& keys, ProgramPipes const& pipes, char const* path,
+                                    char const* const* arguments, char const* const* environment,
+                                    DescriptorClose close) noexcept {
+    std::int32_t const status = pipes.status.write_end;
+    long moved = raw_syscall(keys.duplicate, pipes.output.write_end, kStandardOutput, 0);
+    if (moved >= 0) moved = raw_syscall(keys.duplicate, pipes.output.write_end, kStandardError, 0);
+    if (moved >= 0) moved = raw_syscall(keys.duplicate, pipes.null_input, kStandardInput, 0);
+    if (moved < 0) fail_program_step(keys, status, ProgramStartStep::standard_descriptors, moved);
+    long const closed = close_own_descriptors(keys, status, close);
+    if (closed < 0) fail_program_step(keys, status, ProgramStartStep::descriptors, closed);
+    long const executed =
+        raw_syscall(keys.execute, path, static_cast<void const*>(arguments), static_cast<void const*>(environment));
+    fail_program_step(keys, status, ProgramStartStep::exec, executed);
+}
+
+// The pointers of the exec of a list of program texts, with first before the
+// texts when it is not null, and a null pointer after them.
+using ExecPointers = core::FixedArray<char const*, kProgramTexts + 2>;
+
+[[nodiscard]] ExecPointers exec_pointers_of(char const* first, ProgramTexts const& texts) noexcept {
+    char const* const base = core::detail::text_first_(texts.bytes());
+    // The array starts with a null pointer in each place, so the pointer
+    // after the last text is null.
+    return core::build_fixed_array<char const*, kProgramTexts + 2>([first, base, &texts](auto run) noexcept {
+        auto cursor = run.begin();
+        if (first != nullptr) {
+            *cursor = first;
+            ++cursor;
+        }
+        for (std::uint16_t const start : texts.starts()) {
+            *cursor = base + start;
+            ++cursor;
+        }
+        *cursor = nullptr;
+    });
+}
+
 }  // namespace
+
+core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys const& keys, core::CText path,
+                                                             ProgramTexts const& arguments,
+                                                             ProgramTexts const& environment,
+                                                             DescriptorClose close) noexcept {
+    char const* const program = core::detail::c_text_first_(path);
+    ExecPointers const argument_pointers = exec_pointers_of(program, arguments);
+    ExecPointers const environment_pointers = exec_pointers_of(nullptr, environment);
+    DescriptorClose const chosen =
+        judge_flag(KernelFlag::close_descriptor_range, running_kernel()) == FlagVerdict::admitted
+            ? close
+            : DescriptorClose::each_descriptor;
+    core::Result<ProgramPipes, Errno> opened = open_program_pipes(keys);
+    if (opened.is_err()) {
+        return core::err(ProgramStartError{.step = ProgramStartStep::pipe, .error = opened.err().value_or(Errno::eio)});
+    }
+    ProgramPipes const pipes = std::move(opened).value_or(ProgramPipes{});
+    long const child = fork_process();
+    if (child < 0) {
+        close_program_pipes(keys, pipes);
+        return core::err(ProgramStartError{.step = ProgramStartStep::fork, .error = static_cast<Errno>(-child)});
+    }
+    if (child == 0) {
+        run_program_child(keys, pipes, program, first_of_(core::detail::BaseLayerRead{}, argument_pointers.view()),
+                          first_of_(core::detail::BaseLayerRead{}, environment_pointers.view()), chosen);
+    }
+    static_cast<void>(raw_syscall(keys.close, pipes.status.write_end));
+    static_cast<void>(raw_syscall(keys.close, pipes.output.write_end));
+    static_cast<void>(raw_syscall(keys.close, pipes.null_input));
+    StatusRecord record{};
+    long taken = raw_syscall(keys.read, pipes.status.read_end, static_cast<void const*>(&record), sizeof(record));
+    while (taken == -static_cast<long>(Errno::eintr)) {
+        taken = raw_syscall(keys.read, pipes.status.read_end, static_cast<void const*>(&record), sizeof(record));
+    }
+    static_cast<void>(raw_syscall(keys.close, pipes.status.read_end));
+    if (taken == 0) {
+        return ProgramStart{static_cast<std::int32_t>(child), pipes.output.read_end};
+    }
+    // The child wrote its record in one write of 8 bytes to an empty pipe,
+    // so the read gives the whole record, and no other result can come.
+    if (taken != static_cast<long>(sizeof(record))) {
+        core::fatal("the read of the status pipe of the start of a program gave no whole record");
+    }
+    static_cast<void>(wait_child_(static_cast<std::int32_t>(child)).is_ok());
+    static_cast<void>(raw_syscall(keys.close, pipes.output.read_end));
+    return core::err(ProgramStartError{.step = static_cast<ProgramStartStep>(record.step),
+                                       .error = static_cast<Errno>(record.error)});
+}
 
 core::Result<ChildStart, Errno> start_child_() noexcept {
     PipeEnds ends{};

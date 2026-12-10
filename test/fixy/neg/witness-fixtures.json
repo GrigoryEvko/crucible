@@ -1682,9 +1682,19 @@
       "constructor": "(?<!~)\\bChildReport\\("
     },
     {
+      "name": "neg_witness_process_environmentname_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEnvironmentName\\("
+    },
+    {
       "name": "neg_witness_process_forkedchild_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bForkedChild\\("
+    },
+    {
+      "name": "neg_witness_process_programchild_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bProgramChild\\("
     },
     {
       "name": "neg_witness_process_syscallentry_direct_construction",
@@ -3416,6 +3426,14 @@
     },
     {
       "type": "fixy::process::TracedChild",
+      "header": "fixy/os/Process.h"
+    },
+    {
+      "type": "fixy::process::ProgramChild",
+      "header": "fixy/os/Process.h"
+    },
+    {
+      "type": "fixy::process::EnvironmentName",
       "header": "fixy/os/Process.h"
     },
     {
