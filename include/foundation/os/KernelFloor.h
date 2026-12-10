@@ -135,6 +135,9 @@ enum class KernelFlag : std::uint8_t {
     advise_dont_dump,
     // MADV_FREE of the lazy release of a range.
     advise_free,
+    // MADV_DONTNEED_LOCKED of the decommit of the page source door of
+    // foundation/os/PageSource.h, for a range that a lock holds.
+    advise_dont_need_locked,
     // MADV_WIPEONFORK of a range that a child process gets as zeros.
     advise_wipe_on_fork,
     // MADV_POPULATE_READ of the test of a foreign object of
@@ -333,6 +336,13 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "MADV_FREE",
                              .fallback = "The advice gives the error of the kernel. The caller releases the range "
                                          "with MADV_DONTNEED."};
+        case KernelFlag::advise_dont_need_locked:
+            return FlagFloor{.release = {5, 18, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "MADV_DONTNEED_LOCKED",
+                             .fallback = "The decommit of the page source gives a refusal with einval for a range "
+                                         "that a lock holds, as after mlockall. The range keeps its frames and its "
+                                         "bytes."};
         case KernelFlag::advise_wipe_on_fork:
             return FlagFloor{.release = {4, 14, 0},
                              .need = FlagNeed::fallback,

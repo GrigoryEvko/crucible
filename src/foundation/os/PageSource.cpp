@@ -9,6 +9,7 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/MemoryPolicyWords.h>
 #include <foundation/os/Syscall.h>
@@ -221,7 +222,13 @@ core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& ran
     return detail::PageSourceDoor::committed(range);
 }
 
-PurgeKind Reservation::decommit(CommittedRange const& range, PurgeKind kind) noexcept {
+// The kernel refuses MADV_DONTNEED with einval for a range that a lock holds
+// (VM_LOCKED, mm/madvise.c), and each map is locked after a call of
+// mlockall(MCL_FUTURE).  MADV_DONTNEED_LOCKED drops the frames of such a
+// range too.  A range of this door is mapped, so each other refusal comes
+// from outside the door, and the refusal gives it to the caller.
+core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange const& range, PurgeKind kind) noexcept {
+    using Decommitted = core::Result<PurgeKind, DecommitRefusal>;
     std::uint8_t* const first = first_of_(range);
     std::size_t const bytes = range.size().raw();
     if (kind == PurgeKind::lazy_free) {
@@ -231,12 +238,17 @@ PurgeKind Reservation::decommit(CommittedRange const& range, PurgeKind kind) noe
     }
     core::Result<core::Unit, Errno> const released =
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseDontNeed));
-    if (released.is_err()) {
-        core::fatal("PageSource: MADV_DONTNEED of {} committed bytes failed with the error {}.  The kernel refuses "
-                    "it only for a range that no map holds or that a lock holds, and the door gives no such range",
-                    bytes, static_cast<std::uint16_t>(released.err().value_or(Errno::einval)));
+    if (released.is_ok()) return PurgeKind::dont_need;
+    Errno const refused = released.err().value_or(Errno::einval);
+    DecommitStep const next =
+        step_after_refused_dont_need(refused, judge_flag(KernelFlag::advise_dont_need_locked, running_kernel()));
+    if (next == DecommitStep::give_refusal) {
+        return Decommitted{core::err(DecommitRefusal{refused})};
     }
-    return PurgeKind::dont_need;
+    core::Result<core::Unit, Errno> const released_locked =
+        unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseDontNeedLocked));
+    if (released_locked.is_ok()) return PurgeKind::dont_need_locked;
+    return Decommitted{core::err(DecommitRefusal{released_locked.err().value_or(Errno::einval)})};
 }
 
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {

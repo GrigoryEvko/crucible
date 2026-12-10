@@ -34,8 +34,10 @@
 // Calls
 //   commit(range)          mprotect to read and write.  The pages fault in
 //                          at their first touch, and each reads zero
-//   decommit(range, kind)  MADV_DONTNEED or MADV_FREE.  The range keeps its
-//                          access, and a page of DONTNEED reads zero again
+//   decommit(range, kind)  MADV_DONTNEED or MADV_FREE, and
+//                          MADV_DONTNEED_LOCKED for a range that a lock
+//                          holds.  The range keeps its access, and a page of
+//                          either DONTNEED reads zero again
 //   bind(range, placement) mbind with MPOL_PREFERRED for one node or
 //                          MPOL_INTERLEAVE for a set of nodes
 //   advise_huge(range)     MADV_HUGEPAGE
@@ -52,9 +54,14 @@
 //   that can be refused has a result that names what the range got, and the
 //   caller takes that result in place of an error:
 //     decommit    a refused MADV_FREE, as a kernel below 4.5 gives, takes
-//                 MADV_DONTNEED, and the result names the kind that ran.  A
-//                 refused MADV_DONTNEED of a range of this door is a defect,
-//                 and the process ends
+//                 MADV_DONTNEED, and the result names the kind that ran.
+//                 The kernel refuses MADV_DONTNEED with einval for a range
+//                 that a lock holds, such as each range after a call of
+//                 mlockall(MCL_FUTURE) anywhere in the process.  The door
+//                 then takes MADV_DONTNEED_LOCKED, on Linux 5.18 or later.
+//                 An older kernel, and each other refusal, give a
+//                 DecommitRefusal with the error of the kernel, and the
+//                 range keeps its frames and its bytes
 //     bind        a refused mbind keeps the policy of the thread, and the
 //                 result is the unknown placement
 //     advise_huge a refused advice keeps the pages of the base size
@@ -94,6 +101,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/KernelFloor.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -152,7 +160,36 @@ enum class PurgeKind : std::uint8_t {
     // MADV_FREE: the kernel takes a frame back only under memory pressure.
     // Until then a page keeps its bytes, and a write to the page keeps it.
     lazy_free,
+    // MADV_DONTNEED_LOCKED: dont_need for a range that a lock holds.  Only a
+    // decommit gives it, after the kernel refused dont_need.
+    dont_need_locked,
 };
+
+// The refusal of a decommit (the fallbacks): the error of the kernel.  The
+// range keeps its frames and its bytes.
+struct DecommitRefusal {
+    Errno error{};
+};
+
+// The step of a decommit after the kernel refused MADV_DONTNEED (the
+// fallbacks).
+enum class DecommitStep : std::uint8_t {
+    // Give the refusal to the caller.
+    give_refusal,
+    // Release the range again with MADV_DONTNEED_LOCKED.
+    take_locked_advice,
+};
+
+// The step after the refusal refused of MADV_DONTNEED, where locked_advice is
+// the verdict of the row advise_dont_need_locked for the running kernel.
+// Only einval is the answer for a range that a lock holds, and only a kernel
+// that has the word takes the second advice.  A test reads each arm with no
+// such kernel.
+[[nodiscard]] constexpr DecommitStep step_after_refused_dont_need(Errno refused, FlagVerdict locked_advice) noexcept {
+    bool const is_locked_range = refused == Errno::einval;
+    bool const has_locked_advice = locked_advice == FlagVerdict::admitted;
+    return is_locked_range && has_locked_advice ? DecommitStep::take_locked_advice : DecommitStep::give_refusal;
+}
 
 // The result of advise_huge (the fallbacks).
 enum class HugePageAdvice : std::uint8_t {
@@ -411,8 +448,10 @@ public:
     [[nodiscard]] core::Result<CommittedRange, Errno> commit(ReservedRange const& range) noexcept;
 
     // Gives the frames of the range back to the kernel, and gives the kind
-    // that ran (the fallbacks).
-    [[nodiscard]] PurgeKind decommit(CommittedRange const& range, PurgeKind kind) noexcept;
+    // that ran, or the refusal of the kernel (the fallbacks).  The kind
+    // dont_need_locked asks for dont_need.
+    [[nodiscard]] core::Result<PurgeKind, DecommitRefusal> decommit(CommittedRange const& range,
+                                                                    PurgeKind kind) noexcept;
 
     // Places the pages of the range, and gives the placement that the range
     // got (the fallbacks).  The unknown placement issues no call.

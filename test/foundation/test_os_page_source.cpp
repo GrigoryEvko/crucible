@@ -5,7 +5,8 @@
 // cap are refused, and the ranges of a reservation lie inside it.
 //
 // The calls: a committed range reads zero, a decommit with MADV_DONTNEED
-// makes it read zero again, a populate and a collapse change no byte, a
+// makes it read zero again, a decommit of a locked range drops its frames
+// with MADV_DONTNEED_LOCKED or gives einval, a populate and a collapse change no byte, a
 // process that refuses THP gets the base pages of a collapse, a bind to a
 // node that the host does not have gives the unknown placement, and on a
 // host with two nodes a bind to node 1 puts the first page on node 1, or
@@ -87,6 +88,12 @@ void write_each_page(::fixy::View<std::uint8_t> bytes, std::uint8_t value) noexc
         *bytes.get(offset).expect("an offset below the size lies in the View") = value;
 }
 
+// True when the decommit gave the kind.
+[[nodiscard]] bool gives_kind(::fixy::Result<os::PurgeKind, os::DecommitRefusal> const& released,
+                              os::PurgeKind kind) noexcept {
+    return released.is_ok_and([kind](os::PurgeKind const& ran) noexcept { return ran == kind; });
+}
+
 // True when the byte at the start of each page of the View holds value.
 [[nodiscard]] bool holds_each_page(::fixy::View<std::uint8_t> bytes, std::uint8_t value) noexcept {
     std::size_t const page = host_page_bytes();
@@ -157,13 +164,63 @@ void test_commit_and_decommit(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, reads_zero(bytes));
     write_each_page(bytes, 0x5a);
     CRUCIBLE_TEST_ASSERT(test, holds_each_page(bytes, 0x5a));
-    CRUCIBLE_TEST_ASSERT(test, reservation.decommit(committed, os::PurgeKind::dont_need) == os::PurgeKind::dont_need);
+    CRUCIBLE_TEST_ASSERT(
+        test, gives_kind(reservation.decommit(committed, os::PurgeKind::dont_need), os::PurgeKind::dont_need));
     ::fixy::View<std::uint8_t> const purged = reservation.bytes_of(committed);
     CRUCIBLE_TEST_ASSERT(test, reads_zero(purged));
     write_each_page(purged, 0x3c);
     // The floor of the base is 5.6, and MADV_FREE came in 4.5.
-    CRUCIBLE_TEST_ASSERT(test, reservation.decommit(committed, os::PurgeKind::lazy_free) == os::PurgeKind::lazy_free);
+    CRUCIBLE_TEST_ASSERT(
+        test, gives_kind(reservation.decommit(committed, os::PurgeKind::lazy_free), os::PurgeKind::lazy_free));
     ::fixy::check::pass(test, "a committed range reads zero, and reads zero again after MADV_DONTNEED\n");
+}
+
+// A lock of the pages makes the kernel refuse MADV_DONTNEED with einval, as
+// for each range after mlockall(MCL_FUTURE).  On a kernel with
+// MADV_DONTNEED_LOCKED the decommit drops the frames with it, and the range
+// reads zero again.  On an older kernel the decommit gives the refusal with
+// einval, and the range keeps its bytes.  The process does not end on either
+// kernel.  The lock of one page fits below the default RLIMIT_MEMLOCK.
+void test_decommit_of_a_locked_range(::fixy::TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end(ByteCount{host_page_bytes()}, os::ReserveAlignment::page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
+    write_each_page(bytes, 0x6b);
+    pages::PageRange const range = pages::storage_of(bytes);
+    pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>, range)
+        .expect("a lock of one page fits below the limit");
+    ::fixy::Result<os::PurgeKind, os::DecommitRefusal> const released =
+        reservation.decommit(committed, os::PurgeKind::dont_need);
+    bool const has_locked_advice =
+        os::judge_flag(os::KernelFlag::advise_dont_need_locked, os::running_kernel()) == os::FlagVerdict::admitted;
+    if (has_locked_advice) {
+        CRUCIBLE_TEST_ASSERT(test, gives_kind(released, os::PurgeKind::dont_need_locked));
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(reservation.bytes_of(committed)));
+    } else {
+        CRUCIBLE_TEST_ASSERT(test, released.err().is_some_and([](os::DecommitRefusal const& refusal) noexcept {
+            return refusal.error == os::Errno::einval;
+        }));
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), 0x6b));
+    }
+    pages::unlock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::munlock>, range)
+        .expect("the unlock of the locked page works");
+    ::fixy::check::pass(test, "a decommit of a locked range drops its frames or gives einval, and the process runs\n");
+}
+
+// The step after a refused MADV_DONTNEED: only einval on a kernel with
+// MADV_DONTNEED_LOCKED takes the second advice.  Each other error, and each
+// kernel with no such word, gives the refusal.  The arms of an older kernel
+// run here with no such kernel.
+void test_step_after_a_refused_decommit(::fixy::TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::einval, os::FlagVerdict::admitted)
+                                   == os::DecommitStep::take_locked_advice);
+    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::einval, os::FlagVerdict::fallback)
+                                   == os::DecommitStep::give_refusal);
+    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::enomem, os::FlagVerdict::admitted)
+                                   == os::DecommitStep::give_refusal);
+    CRUCIBLE_TEST_ASSERT(test, os::step_after_refused_dont_need(os::Errno::eagain, os::FlagVerdict::fallback)
+                                   == os::DecommitStep::give_refusal);
+    ::fixy::check::pass(test, "only einval on a kernel with MADV_DONTNEED_LOCKED takes the second advice\n");
 }
 
 void test_populate_changes_no_byte(::fixy::TestRunnerCtx const& test) {
@@ -555,6 +612,8 @@ int main() {
     test_reserve_refusals(test);
     test_ranges_lie_inside(test);
     test_commit_and_decommit(test);
+    test_decommit_of_a_locked_range(test);
+    test_step_after_a_refused_decommit(test);
     test_populate_changes_no_byte(test);
     test_huge_pages_change_no_byte(test);
     test_refused_collapse_gives_base_pages(test);

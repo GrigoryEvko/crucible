@@ -136,6 +136,8 @@ static_assert(kAdviseSequential == MADV_SEQUENTIAL, "kAdviseSequential is not MA
 static_assert(kAdviseWillNeed == MADV_WILLNEED, "kAdviseWillNeed is not MADV_WILLNEED of <linux/mman.h>");
 static_assert(kAdviseDontNeed == MADV_DONTNEED, "kAdviseDontNeed is not MADV_DONTNEED of <linux/mman.h>");
 static_assert(kAdviseFree == MADV_FREE, "kAdviseFree is not MADV_FREE of <linux/mman.h>");
+static_assert(kAdviseDontNeedLocked == MADV_DONTNEED_LOCKED,
+              "kAdviseDontNeedLocked is not MADV_DONTNEED_LOCKED of <linux/mman.h>");
 static_assert(kAdviseRemove == MADV_REMOVE, "kAdviseRemove is not MADV_REMOVE of <linux/mman.h>");
 static_assert(kAdviseHugePage == MADV_HUGEPAGE, "kAdviseHugePage is not MADV_HUGEPAGE of <linux/mman.h>");
 static_assert(kAdviseNoHugePage == MADV_NOHUGEPAGE, "kAdviseNoHugePage is not MADV_NOHUGEPAGE of <linux/mman.h>");
