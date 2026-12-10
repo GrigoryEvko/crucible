@@ -1,7 +1,9 @@
 // A pipeline over parked channels (fixy/concurrent/ParkedChannel.h).  Each
-// stage names the context of its stage (fixy/concurrent/StageShape.h) and
-// gives it to each door of its parked handles, so no stage holds a context of
-// its own.  The channels hold 2 items and each wait parks at once, so each
+// stage names the context of the thread of its stage, with a stage brand of
+// its own (fixy/concurrent/StageShape.h), and gives it to each door of its
+// parked handles, so no stage holds a context.  The test drives the pipeline
+// with the context of its own thread, and each stage thread mints its context
+// from it.  The channels hold 2 items and each wait parks at once, so each
 // stage parks on a full output and on an empty input many times.  Each item
 // comes out in order, and no boxed item leaks.
 
@@ -37,6 +39,17 @@ using ParkAtOnce = cc::SpinThenPark<0>;
 struct StartTag {};
 struct ParcelTag {};
 struct SquareTag {};
+
+// The stage brands, one for each stage of the pipeline.
+struct SourceStage {};
+struct SquareStage {};
+struct CollectStage {};
+
+template <class Tag>
+using StageCtx = cc::stage_context_t<::fixy::BgLoadCtx, Tag>;
+
+// The test drives the pipeline with the context of its own thread.
+using MainLoadCtx = eff::child_context_t<::fixy::BgLoadCtx, eff::testing::MainThread>;
 
 constexpr std::uint64_t kParcels = 2000;
 // The bound of one timed wait of the last stage.
@@ -98,7 +111,7 @@ void pause_for(std::uint64_t turns) noexcept {
 // Waits for the start signal, pushes each parcel in order, and closes its two
 // handles.
 template <class Input, class Output>
-void push_parcels(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexcept {
+void push_parcels(Input&& in, Output&& out, StageCtx<SourceStage> const& ctx) noexcept {
     CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
     for (std::uint64_t label = 0; label < kParcels; ++label) {
         out.template push_waiting<ParkAtOnce>(ctx, fixy::mint_box<Parcel>(ctx.cap().alloc, label))
@@ -114,7 +127,7 @@ void push_parcels(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexce
 // Squares the label of each parcel, with a delay of a varied length, so the
 // two channels of the stage are full and empty in turn.
 template <class Input, class Output>
-void square_labels(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexcept {
+void square_labels(Input&& in, Output&& out, StageCtx<SquareStage> const& ctx) noexcept {
     ::crucible::test::PhiloxStream delays{73};
     for (;;) {
         fixy::Result<ParcelBox, cc::NoItem> received = in.template receive_waiting<ParkAtOnce>(ctx);
@@ -129,7 +142,7 @@ void square_labels(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexc
 
 // Takes each square with a poll and a timed wait that takes no item.
 template <class Input, class Sink>
-void collect_squares(Input&& in, Sink&& out, ::fixy::BgLoadCtx const& ctx) noexcept {
+void collect_squares(Input&& in, Sink&& out, StageCtx<CollectStage> const& ctx) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     ::crucible::test::PhiloxStream delays{79};
@@ -153,7 +166,7 @@ void collect_squares(Input&& in, Sink&& out, ::fixy::BgLoadCtx const& ctx) noexc
 }
 
 // Builds the three channels and the three stages, and runs the pipeline.
-void run_parked_pipeline(::fixy::BgLoadCtx const& ctx, fixy::Atomic<std::uint64_t>& items) noexcept {
+void run_parked_pipeline(MainLoadCtx const& ctx, fixy::Atomic<std::uint64_t>& items) noexcept {
     auto start_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, StartTag>>();
     auto parcel_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, ParcelTag>>();
     auto square_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, SquareTag>>();
@@ -194,10 +207,19 @@ void run_parked_pipeline(::fixy::BgLoadCtx const& ctx, fixy::Atomic<std::uint64_
         using ParcelIn = decltype(from_source);
         using SquareOut = decltype(to_sink);
         using SquareIn = decltype(from_squares);
-        // The body names the context of its stage, so another context refuses
-        // the stage.
+        // The body names a context of the thread of its stage: the rostered
+        // source of the context of the stage and a row that it holds.  So a
+        // context whose row does not hold the row of the body refuses the
+        // stage, and the stage holds no context.
         static_assert(cc::CtxFitsStage<&push_parcels<StartIn, ParcelOut>, ::fixy::BgLoadCtx>);
+        static_assert(cc::CtxFitsStage<&push_parcels<StartIn, ParcelOut>, MainLoadCtx>);
         static_assert(!cc::CtxFitsStage<&push_parcels<StartIn, ParcelOut>, ::fixy::BgDrainCtx>);
+        static_assert(cc::stage_brand_of<&push_parcels<StartIn, ParcelOut>>() == ^^cc::stage_thread<SourceStage>);
+        // A stage brand of one stage does not repeat in the pipeline.
+        static_assert(cc::StagesNameDistinctThreads<cc::Stage<&push_parcels<StartIn, ParcelOut>, ::fixy::BgLoadCtx>,
+                                                    cc::Stage<&square_labels<ParcelIn, SquareOut>, ::fixy::BgLoadCtx>>);
+        static_assert(!cc::StagesNameDistinctThreads<cc::Stage<&push_parcels<StartIn, ParcelOut>, ::fixy::BgLoadCtx>,
+                                                     cc::Stage<&push_parcels<StartIn, ParcelOut>, ::fixy::BgLoadCtx>>);
         auto source =
             cc::mint_stage<&push_parcels<StartIn, ParcelOut>>(ctx, std::move(start_end), std::move(to_squares));
         auto squarer =
@@ -233,7 +255,7 @@ void run_parked_pipeline(::fixy::BgLoadCtx const& ctx, fixy::Atomic<std::uint64_
 int main() {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     fixy::Atomic<std::uint64_t> items{0};
-    run_parked_pipeline(ctx, items);
+    run_parked_pipeline(eff::testing::on_main_thread(ctx), items);
     CRUCIBLE_FATAL_INVARIANT(items.load_acquire() == kParcels);
     CRUCIBLE_FATAL_INVARIANT(live_parcels.load_acquire() == 0);
     return 0;

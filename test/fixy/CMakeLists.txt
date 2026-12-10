@@ -6557,7 +6557,7 @@ fixy_neg_compile_test(neg_stage_copied
   "Stage holds linear Permission tokens via the consumer/producer handles")
 fixy_neg_compile_test(neg_stage_run_on_an_lvalue
   "as .this. argument discards qualifiers"
-  "in call to .void fixy::concurrent::Stage<FnPtr, Ctx>::run\\(\\) &&")
+  "candidate 1: .void fixy::concurrent::Stage<FnPtr, Ctx>::run\\(\\) &&")
 
 # The refusals of the pipeline, its graph and its two mints.
 # The chain gate has three cells that fail through the same concept and
@@ -6572,6 +6572,10 @@ fixy_neg_compile_test(neg_stage_run_on_an_lvalue
 fixy_neg_compile_test(neg_pipeline_mint_not_a_stage
   "required for the satisfaction of .pipeline_chain<Stages \\.\\.\\.>."
   "the expression .\\(IsStage<Stages> && \\.\\.\\.\\).*, int\\}\\].* evaluated to .false.")
+# Two stages of one pipeline name two stage brands.
+fixy_neg_compile_test(neg_pipeline_two_stages_name_one_brand
+  "no matching function for call to .mint_pipeline\\(const fixy::BgDrainCtx&"
+  "required for the satisfaction of .StagesNameDistinctThreads<Stages \\.\\.\\.>. \\[with Stages = \\{fixy::concurrent::Stage<&int_pass")
 fixy_neg_compile_test(neg_pipeline_mint_chain_break
   "required for the satisfaction of .pipeline_chain<Stages \\.\\.\\.>."
   "StageGraphCheck\\{fixy::concurrent::StageGraphFault::EdgeAcrossChannels, 0, 0, 0\\}"

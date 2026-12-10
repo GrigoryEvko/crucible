@@ -19,24 +19,24 @@
 // the mint of this header.
 //
 // The body names the handles of a stage, so the type of a stage holds only
-// the body and the context.  A body can also name the context, and the stage
-// gives it its own one (the context of a stage in
-// fixy/concurrent/StageShape.h).  So a wait or a notify of the body, such as
-// a door of a parked channel, has only the effects of the context of its
-// stage.  Each gate also refuses a handle that reaches a context, a capability
+// the body and the context.  A body can also name the context of the thread
+// of its stage, which the run mints on that thread (the context of a stage
+// in fixy/concurrent/StageShape.h).  So a stage holds no context, and a wait
+// or a notify of the body, such as a door of a parked channel, has only the
+// effects of the context of its stage.  Each gate also refuses a handle that reaches a context, a capability
 // or a bare tag of its own (StageHandlesReachNoEffect), because a body would
 // take an effect from it that the context of the stage does not own.
 //
 // A stage can run on a thread of its own, so each gate also asks that each
-// parameter of the body and the context move to another thread
-// (StageCrossesThreads, foundation/Transfer.h).  A context that belongs to
-// one thread, such as the branded foreground, does not.
+// handle of the body move to another thread (StageCrossesThreads,
+// foundation/Transfer.h).
 
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/PayloadRow.h>
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/concurrent/WorkingSet.h>
+#include <foundation/Lifetime.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
@@ -95,6 +95,9 @@ template <auto FnPtr>
 [[nodiscard]] consteval bool are_stage_parameters_sendable() {
     const std::meta::info function = std::meta::remove_pointer(^^decltype(FnPtr));
     for (const std::meta::info parameter : std::meta::parameters_of(function)) {
+        // The context of the body does not move: the run mints it on the
+        // thread of the stage (the context of a stage).
+        if (::foundation::effects::is_exec_ctx(std::meta::remove_cvref(parameter))) continue;
         if (!::foundation::transfer::holds(std::meta::remove_cvref(parameter),
                                            ::foundation::transfer::Property::Send)) {
             return false;
@@ -205,23 +208,70 @@ template <auto FnPtr, std::size_t... Is>
     return (!detail::does_parameter_reach_an_effect<::foundation::reflect::param_type_t<FnPtr, Is>>() && ...);
 }
 
-// Calls the body of the stage with its handles, and with the context of the
-// stage when the body names it (the context of a stage in
-// fixy/concurrent/StageShape.h).
-template <auto FnPtr, class Ctx, class... Handles>
-void call_stage_(Ctx const& ctx, Handles&&... handles) noexcept {
+// What a stage holds of its context: the context itself when the body names
+// the context of the stage, a context that names no thread, and nothing for
+// each other body (the context of a stage in fixy/concurrent/StageShape.h).
+struct no_stage_ctx_ final {};
+
+template <auto FnPtr, class Ctx>
+using stored_stage_ctx_t = std::conditional_t<StageBodyTakesUnbrandedCtx<FnPtr, Ctx>, Ctx, no_stage_ctx_>;
+
+// What a stage of the body FnPtr holds of the context of its mint.
+template <auto FnPtr, class Ctx>
+[[nodiscard]] constexpr stored_stage_ctx_t<FnPtr, Ctx> store_stage_ctx_(Ctx const& ctx) noexcept {
+    if constexpr (StageBodyTakesUnbrandedCtx<FnPtr, Ctx>) {
+        return ctx;
+    } else {
+        static_cast<void>(ctx);
+        return no_stage_ctx_{};
+    }
+}
+
+// Calls the body of the stage with its handles, and with the context that it
+// names: none, or the context that the stage holds.
+template <auto FnPtr, class Stored, class... Handles>
+void call_stage_(Stored const& stored, Handles&&... handles) noexcept {
     if constexpr (StageArity<FnPtr>::ctx_count == 0) {
+        static_cast<void>(stored);
         FnPtr(static_cast<Handles&&>(handles)...);
     } else {
-        FnPtr(static_cast<Handles&&>(handles)..., ctx);
+        FnPtr(static_cast<Handles&&>(handles)..., stored);
+    }
+}
+
+// Calls the body of the stage on the thread of the run, with the context of
+// that thread when the body names one.  The thread mints that context from
+// the context of the run, and narrows it to the row of the body (the context
+// of a stage in fixy/concurrent/StageShape.h).
+template <auto FnPtr, class Ctx, class RunCtx, class... Handles>
+void call_stage_in_(stored_stage_ctx_t<FnPtr, Ctx> const& stored, RunCtx const& run, Handles&&... handles) noexcept {
+    if constexpr (StageBodyTakesStageCtx<FnPtr, Ctx>) {
+        namespace eff = ::foundation::effects;
+        using BodyCtx = typename stage_ctx_of<FnPtr>::type;
+        BodyCtx const body_ctx = eff::detail::mint_thread_context_<eff::brand_of_t<BodyCtx>>(run)
+                                     .template in_row<eff::row_type_of_t<BodyCtx>>();
+        FnPtr(static_cast<Handles&&>(handles)..., body_ctx);
+    } else {
+        static_cast<void>(run);
+        call_stage_<FnPtr>(stored, static_cast<Handles&&>(handles)...);
     }
 }
 
 }  // namespace detail
 
-// Each parameter of the body and the context move to the thread of the stage.
+// Each parameter of the body moves to the thread of the stage.  The context
+// that the body names does not, apart from a context that names no thread,
+// which the stage holds.
 template <auto FnPtr, class Ctx>
-concept StageCrossesThreads = detail::are_stage_parameters_sendable<FnPtr>() && ::foundation::transfer::Sendable<Ctx>;
+concept StageCrossesThreads = detail::are_stage_parameters_sendable<FnPtr>()
+                           && (!StageBodyTakesUnbrandedCtx<FnPtr, Ctx> || ::foundation::transfer::Sendable<Ctx>);
+
+// The context of a run fits the stage: a body that names a context of the
+// thread of its stage gets one minted from the context of the run, so the
+// run has the rostered source of the stage and holds the row of the body.
+template <auto FnPtr, class Ctx, class RunCtx>
+concept StageRunsUnder = ::foundation::effects::IsExecCtx<RunCtx>
+                      && (!StageBodyTakesStageCtx<FnPtr, Ctx> || StageBodyTakesStageCtx<FnPtr, RunCtx>);
 
 // No handle of the body reaches a context, a capability or a bare tag, apart
 // from the payload of its channel, whose row the gates above weigh.  So the
@@ -420,13 +470,29 @@ public:
     // the body returns.  The end of the producer handle closes the channel
     // ahead, also when the stages run one after another on one thread.
 
-    void run() && noexcept {
+    //
+    // A body that names a context of the thread of its stage takes the run
+    // with the context of the run, which gives that context (the context of
+    // a stage in fixy/concurrent/StageShape.h).
+    void run() && noexcept
+        requires(!StageBodyTakesStageCtx<FnPtr, Ctx>)
+    {
         consumer_handle_type in = std::move(in_);
         producer_handle_type out = std::move(out_);
-        detail::call_stage_<FnPtr>(ctx_, std::move(in), std::move(out));
+        detail::call_stage_<FnPtr>(stored_, std::move(in), std::move(out));
     }
 
-    [[nodiscard]] constexpr Ctx const& ctx() const noexcept { return ctx_; }
+    template <class RunCtx>
+        requires StageRunsUnder<FnPtr, Ctx, RunCtx>
+    void run(RunCtx const& run_ctx) && noexcept {
+        consumer_handle_type in = std::move(in_);
+        producer_handle_type out = std::move(out_);
+        detail::call_stage_in_<FnPtr, Ctx>(stored_, run_ctx, std::move(in), std::move(out));
+    }
+
+    // True when the context of a run fits the stage.
+    template <class RunCtx>
+    static constexpr bool runs_under = StageRunsUnder<FnPtr, Ctx, RunCtx>;
 
     [[nodiscard]] constexpr consumer_handle_type& in() & noexcept { return in_; }
     [[nodiscard]] constexpr consumer_handle_type const& in() const& noexcept { return in_; }
@@ -440,7 +506,7 @@ private:
     // context it runs in.
     [[nodiscard]] explicit constexpr Stage(Ctx const& ctx, consumer_handle_type&& in,
                                            producer_handle_type&& out) noexcept
-        : ctx_{ctx}, in_{std::move(in)}, out_{std::move(out)} {}
+        : stored_{detail::store_stage_ctx_<FnPtr>(ctx)}, in_{std::move(in)}, out_{std::move(out)} {}
 
     // The constraint here has to be the factory's constraint written out
     // identically.  A constrained function template is befriended only when
@@ -452,7 +518,10 @@ private:
     mint_stage(MintCtx const&, std::remove_reference_t<::foundation::reflect::param_type_t<MintFnPtr, 0>>&&,
                std::remove_reference_t<::foundation::reflect::param_type_t<MintFnPtr, 1>>&&) noexcept;
 
-    [[no_unique_address]] Ctx ctx_;
+    // No byte route builds a stage, so no stage skips the admission of its
+    // mint.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    [[no_unique_address]] detail::stored_stage_ctx_t<FnPtr, Ctx> stored_;
     consumer_handle_type in_;
     producer_handle_type out_;
 };
@@ -504,9 +573,23 @@ public:
     MpmcStage(MpmcStage&&) noexcept = default;
     MpmcStage& operator=(MpmcStage&&) noexcept = default;
 
-    void run() && noexcept { std::move(*this).run_impl_(std::make_index_sequence<input_count + output_count>{}); }
+    // As for Stage::run, a body that names a context of the thread of its
+    // stage takes the run with the context of the run.
+    void run() && noexcept
+        requires(!StageBodyTakesStageCtx<FnPtr, Ctx>)
+    {
+        std::move(*this).run_impl_(std::make_index_sequence<input_count + output_count>{});
+    }
 
-    [[nodiscard]] constexpr Ctx const& ctx() const noexcept { return ctx_; }
+    template <class RunCtx>
+        requires StageRunsUnder<FnPtr, Ctx, RunCtx>
+    void run(RunCtx const& run_ctx) && noexcept {
+        std::move(*this).run_in_(run_ctx, std::make_index_sequence<input_count + output_count>{});
+    }
+
+    // True when the context of a run fits the stage.
+    template <class RunCtx>
+    static constexpr bool runs_under = StageRunsUnder<FnPtr, Ctx, RunCtx>;
 
     template <std::size_t I>
         requires(I < input_count)
@@ -527,7 +610,7 @@ private:
     template <class... Handles>
         requires VariadicStageHandlesMatch<FnPtr, Handles...>
     [[nodiscard]] explicit constexpr MpmcStage(Ctx const& ctx, Handles&&... handles) noexcept
-        : ctx_{ctx}, handles_{std::forward<Handles>(handles)...} {}
+        : stored_{detail::store_stage_ctx_<FnPtr>(ctx)}, handles_{std::forward<Handles>(handles)...} {}
 
     // The constraint here has to be the factory's constraint written out
     // identically, as for mint_stage above.
@@ -537,17 +620,30 @@ private:
 
     template <std::size_t... Is>
     void run_impl_(std::index_sequence<Is...>) && noexcept {
-        run_body_(ctx_, std::move(handles_.at(::foundation::core::index<Is>()))...);
+        run_body_(stored_, std::move(handles_.at(::foundation::core::index<Is>()))...);
+    }
+
+    template <class RunCtx, std::size_t... Is>
+    void run_in_(RunCtx const& run_ctx, std::index_sequence<Is...>) && noexcept {
+        run_body_in_(stored_, run_ctx, std::move(handles_.at(::foundation::core::index<Is>()))...);
     }
 
     // The handles move into the parameters of this call, so they end when
     // the body returns, as for Stage::run.
     template <class... Handles>
-    static void run_body_(Ctx const& ctx, Handles... handles) noexcept {
-        detail::call_stage_<FnPtr>(ctx, std::move(handles)...);
+    static void run_body_(detail::stored_stage_ctx_t<FnPtr, Ctx> const& stored, Handles... handles) noexcept {
+        detail::call_stage_<FnPtr>(stored, std::move(handles)...);
     }
 
-    [[no_unique_address]] Ctx ctx_;
+    template <class RunCtx, class... Handles>
+    static void run_body_in_(detail::stored_stage_ctx_t<FnPtr, Ctx> const& stored, RunCtx const& run_ctx,
+                             Handles... handles) noexcept {
+        detail::call_stage_in_<FnPtr, Ctx>(stored, run_ctx, std::move(handles)...);
+    }
+
+    // No byte route builds a stage, as for Stage.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+    [[no_unique_address]] detail::stored_stage_ctx_t<FnPtr, Ctx> stored_;
     typename handle_pack::record_type handles_;
 };
 
@@ -604,7 +700,15 @@ public:
         FnPtr(std::move(in), std::move(writer));
     }
 
-    [[nodiscard]] constexpr Ctx const& ctx() const noexcept { return ctx_; }
+    // The body names no context, so the run reads none.
+    template <::foundation::effects::IsExecCtx RunCtx>
+    void run(RunCtx const& /*run_ctx*/) && noexcept {
+        std::move(*this).run();
+    }
+
+    // True when the context of a run fits the stage.
+    template <class RunCtx>
+    static constexpr bool runs_under = ::foundation::effects::IsExecCtx<RunCtx>;
 
     [[nodiscard]] constexpr consumer_handle_type const& in() const& noexcept { return in_; }
     [[nodiscard]] constexpr writer_handle_type const& out() const& noexcept { return writer_; }
@@ -613,9 +717,9 @@ private:
     // Private because direct construction would skip the row admission and
     // produce a stage whose payload effects were never weighed against the
     // context it runs in.
-    [[nodiscard]] explicit constexpr SwmrStage(Ctx const& ctx, consumer_handle_type&& in,
+    [[nodiscard]] explicit constexpr SwmrStage(Ctx const& /*ctx*/, consumer_handle_type&& in,
                                                writer_handle_type&& writer) noexcept
-        : ctx_{ctx}, in_{std::move(in)}, writer_{std::move(writer)} {}
+        : in_{std::move(in)}, writer_{std::move(writer)} {}
 
     // The constraint here has to be the factory's constraint written out
     // identically, as for mint_stage above.
@@ -625,7 +729,8 @@ private:
     mint_swmr_stage(MintCtx const&, std::remove_reference_t<::foundation::reflect::param_type_t<MintFnPtr, 0>>&&,
                     std::remove_reference_t<::foundation::reflect::param_type_t<MintFnPtr, 1>>&&) noexcept;
 
-    [[no_unique_address]] Ctx ctx_;
+    // No byte route builds a stage, as for Stage.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
     consumer_handle_type in_;
     writer_handle_type writer_;
 };

@@ -268,9 +268,11 @@ using pipeline_row_union_t = typename detail::pipeline_row_union_impl<std::remov
 // must own the authority to start threads in every case: Bg or Init, the
 // same authority that fixy/os/CpuPinned.h asks of a pin.  The foreground
 // hot path owns neither, and a pipeline never starts from it.
+// The context also gives the context of each stage thread.
 template <class Ctx>
 concept CtxStartsStageThreads =
-    ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>;
+    ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>
+    && ::foundation::effects::CtxGivesThreadContexts<Ctx>;
 
 template <class... Stages>
 struct StagePack {};
@@ -551,18 +553,69 @@ template <class... Stages>
 concept pipeline_chain =
     sizeof...(Stages) >= 1 && (IsStage<Stages> && ...) && StageGraphWellFormed<detail::chain_graph_t<Stages...>>;
 
+namespace detail {
+
+// True when no other stage of the list names the stage brand of the stage of
+// the index I.  A stage whose body names no context of its thread has no
+// brand.  Complexity: linear in the count of the stages, at compile time.
+template <std::size_t I, class... Stages>
+[[nodiscard]] consteval bool is_stage_brand_alone_() {
+    constexpr std::meta::info brand = stage_brand_of<std::remove_cvref_t<Stages...[I]>::fn_ptr()>();
+    if (brand == ^^void) return true;
+    std::size_t count = 0;
+    ((count += stage_brand_of<std::remove_cvref_t<Stages>::fn_ptr()>() == brand ? 1 : 0), ...);
+    return count == 1;
+}
+
+template <class... Stages, std::size_t... Is>
+[[nodiscard]] consteval bool do_stages_name_distinct_threads_(std::index_sequence<Is...> /*order*/) {
+    return (is_stage_brand_alone_<Is, Stages...>() && ...);
+}
+
+}  // namespace detail
+
+// True when no two stages of one pipeline name one stage brand, so two stage
+// threads of one run have two brands (the context of a stage in
+// fixy/concurrent/StageShape.h).  Two pipelines can name one brand.
+// Complexity: quadratic in the count of the stages, at compile time.
+template <class... Stages>
+concept StagesNameDistinctThreads =
+    detail::do_stages_name_distinct_threads_<Stages...>(std::index_sequence_for<Stages...>{});
+
+// True when each stage runs under the context of a run (StageRunsUnder of
+// fixy/concurrent/Stage.h).
+template <class Ctx, class... Stages>
+concept StagesRunUnder = (std::remove_cvref_t<Stages>::template runs_under<Ctx> && ...);
+
 template <class Ctx, class... Stages>
 concept CtxFitsPipeline =
     ::foundation::effects::IsExecCtx<Ctx> && CtxStartsStageThreads<Ctx> && pipeline_chain<Stages...>
+    && StagesNameDistinctThreads<Stages...> && StagesRunUnder<Ctx, Stages...>
     && ::foundation::effects::is_subrow(^^pipeline_row_union_t<Stages...>, ^^typename Ctx::row_type);
 
 template <class Graph>
     requires StageGraphWellFormed<Graph>
 using stage_graph_row_union_t = typename detail::stage_graph_row_union<std::remove_cvref_t<Graph>>::type;
 
+namespace detail {
+
+template <class Ctx, class... Stages>
+[[nodiscard]] consteval bool do_graph_stages_fit_run_(StagePack<Stages...> /*stages*/) {
+    return StagesNameDistinctThreads<Stages...> && StagesRunUnder<Ctx, Stages...>;
+}
+
+}  // namespace detail
+
+// The stages of a graph name distinct stage brands, and each runs under the
+// context of a run, as for a linear pipeline.
+template <class Ctx, class Graph>
+concept GraphStagesFitRun = detail::do_graph_stages_fit_run_<Ctx>(
+    typename detail::stage_graph_traits<std::remove_cvref_t<Graph>>::stage_pack_type{});
+
 template <class Ctx, class Graph>
 concept CtxFitsPipelineDag =
     ::foundation::effects::IsExecCtx<Ctx> && CtxStartsStageThreads<Ctx> && StageGraphWellFormed<Graph>
+    && GraphStagesFitRun<Ctx, Graph>
     && ::foundation::effects::is_subrow(^^stage_graph_row_union_t<Graph>, ^^typename Ctx::row_type);
 
 template <class Stage>
@@ -765,7 +818,7 @@ public:
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_stages(Ctx const& ctx) && noexcept {
         if (will_run_inline()) {
-            std::move(*this).run_inline_(std::index_sequence_for<Stages...>{});
+            std::move(*this).run_inline_(ctx, std::index_sequence_for<Stages...>{});
             return ::foundation::core::Unit{};
         }
         return std::move(*this).run_threaded_(ctx, std::index_sequence_for<Stages...>{});
@@ -781,31 +834,42 @@ private:
         return PipelineDispatchKind::ThreadPerStage;
     }
 
-    template <std::size_t... Is>
-    void run_inline_(std::index_sequence<Is...>) && noexcept {
-        ((void)std::move(stages_.at(::foundation::core::index<Is>())).run(), ...);
+    // The inline runner runs each stage on the caller.  A stage whose body
+    // names a context of the thread of its stage gets one minted on the
+    // caller, for that stage only.
+    template <class Ctx, std::size_t... Is>
+    void run_inline_(Ctx const& ctx, std::index_sequence<Is...>) && noexcept {
+        ((void)std::move(stages_.at(::foundation::core::index<Is>())).run(ctx), ...);
     }
 
     // The frame of one threaded stage: the stage in the Record of the runner,
-    // and the CPU that the stage takes, or -1.
-    template <class Stage>
+    // the context of the run, and the CPU that the stage takes, or -1.
+    template <class Stage, class Ctx>
     struct stage_frame_ {
         Stage* stage = nullptr;
+        Ctx const* ctx = nullptr;
         int cpu = -1;
     };
 
     // Runs on the thread of one stage.  The thread moves the stage out of
     // the Record, so the stage lives on its own thread and ends there.  The
     // caller waits in the join, so it does not touch the Record while a
-    // thread reads it.  A body that moves storage: only this thread empties
-    // the erased frame of the stage.
-    template <class Stage>
+    // thread reads it.  A stage whose context can pin its thread pins it
+    // with the context of its own thread, which the thread mints from the
+    // context of the run, and the stage mints the context of its body from
+    // the context of the run.  A body that moves storage: only this thread
+    // empties the erased frame of the stage.
+    template <class Stage, class Ctx>
     [[= ::foundation::linear::moves_own_storage{}]] static void
         run_threaded_stage_(::foundation::core::ErasedAddress frame) noexcept {
-        stage_frame_<Stage> const& source = ::foundation::core::detail::restore_erased_<stage_frame_<Stage>>(frame);
+        stage_frame_<Stage, Ctx> const& source =
+            ::foundation::core::detail::restore_erased_<stage_frame_<Stage, Ctx>>(frame);
         Stage stage = std::move(*source.stage);
-        pin_current_pipeline_thread_(stage.ctx(), source.cpu);
-        std::move(stage).run();
+        if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<typename Stage::ctx_type>) {
+            pin_current_pipeline_thread_(
+                ::foundation::effects::detail::mint_thread_context_<stage_thread<Stage>>(*source.ctx), source.cpu);
+        }
+        std::move(stage).run(*source.ctx);
     }
 
     // The CPUs come from the mask of the caller at each run, and each stage
@@ -834,11 +898,12 @@ private:
                     ::foundation::core::View<::foundation::core::View<int const> const>{});
             });
         (give_back_unpinnable_stage_cpu_<Stages>(affinity_cpus, ::foundation::core::index<Is>()), ...);
-        ::foundation::core::Record<stage_frame_<Stages>...> frames{stage_frame_<Stages>{
-            &stages_.at(::foundation::core::index<Is>()), affinity_cpus.cpu_of(::foundation::core::index<Is>())}...};
+        ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{
+            stage_frame_<Stages, Ctx>{&stages_.at(::foundation::core::index<Is>()), &ctx,
+                                      affinity_cpus.cpu_of(::foundation::core::index<Is>())}...};
         ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
             ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
-            &run_threaded_stage_<Stages>}...};
+            &run_threaded_stage_<Stages, Ctx>}...};
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
             ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
                                                      ::fixy::thread::ThreadOptions{});
