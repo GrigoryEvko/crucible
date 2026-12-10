@@ -75,12 +75,12 @@ static_assert(syscall_family_table.size() == ::foundation::reflect::enum_count<S
               "fixy/atoms/Syscall.h: the table and the catalog must have the same size.");
 
 // The catalog is append-only.  A new call raises this count.
-static_assert(::foundation::reflect::enum_count<SI> == 69,
+static_assert(::foundation::reflect::enum_count<SI> == 82,
               "fixy/atoms/Syscall.h: SyscallId has a different number of calls than this pin records.  A new "
               "call appends at the next free ordinal and raises the count.  A call that disappeared moves "
               "stored federation keys, and somebody has to justify it.");
-static_assert(::foundation::reflect::enum_count<SF> == 9,
-              "fixy/atoms/Syscall.h: the family chain has nine families; a new family needs a row in "
+static_assert(::foundation::reflect::enum_count<SF> == 10,
+              "fixy/atoms/Syscall.h: the family chain has ten families.  A new family needs a row in "
               "syscall_family_effects_table and a place in the chain.");
 
 // Every family has exactly one row, and the table holds no other row.
@@ -125,16 +125,20 @@ static_assert(every_roster_member_on_axis_<syscall_atom_roster, Axis::SyscallSur
               "fixy/atoms/Syscall.h: every system-call atom engages Axis::SyscallSurface.");
 static_assert(every_roster_member_lifts_<syscall_atom_roster>(),
               "fixy/atoms/Syscall.h: every system-call atom lifts to an effect row.");
-static_assert(std::tuple_size_v<syscall_atom_roster> == 69 + 9,
+static_assert(std::tuple_size_v<syscall_atom_roster> == 82 + 10,
               "fixy/atoms/Syscall.h: the roster holds one atom per call and one per family.");
 static_assert(std::is_same_v<std::tuple_element_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
 static_assert(std::is_same_v<std::tuple_element_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
-static_assert(std::is_same_v<std::tuple_element_t<69 + 8, syscall_atom_roster>, syscall::family<SF::Privilege>>);
+static_assert(std::is_same_v<std::tuple_element_t<82 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
 
 // The family of a call, read off the atom, at one call per family.
 static_assert(syscall::per<SI::clock_gettime>::family == SF::VdsoOnly);
 static_assert(syscall::per<SI::getpid>::family == SF::ReadOnlyState);
 static_assert(syscall::per<SI::write>::family == SF::FileMutation);
+static_assert(syscall::per<SI::fstat>::family == SF::FileMetadataRead);
+static_assert(syscall::per<SI::newfstatat>::family == SF::FileMetadataRead);
+static_assert(syscall::per<SI::statx>::family == SF::FileMetadataRead);
+static_assert(syscall::per<SI::openat2>::family == SF::FileMutation);
 static_assert(syscall::per<SI::mmap>::family == SF::MemoryMapping);
 static_assert(syscall::per<SI::mlock2>::family == SF::MemoryMapping);
 static_assert(syscall::per<SI::futex>::family == SF::ThreadSync);
@@ -160,6 +164,10 @@ static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::gettid>>, fe::Row<f
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::sysinfo>>, fe::Row<fe::Effect::IO, fe::Effect::Nondet>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::uname>>, fe::Row<fe::Effect::IO>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::mmap>>, fe::Row<fe::Effect::IO, fe::Effect::Block>>);
+// A status read of a file lifts no Nondet: the door that returns such a value
+// states the Nondet of its use.
+static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::fstat>>, fe::Row<fe::Effect::IO, fe::Effect::Block>>);
+static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::newfstatat>>, fe::Row<fe::Effect::IO, fe::Effect::Block>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::futex>>, fe::Row<fe::Effect::Block, fe::Effect::Nondet>>);
 static_assert(
     std::is_same_v<fe::lift_row_t<syscall::per<SI::epoll_wait>>, fe::Row<fe::Effect::Block, fe::Effect::Nondet>>);
@@ -182,15 +190,32 @@ static_assert(std::is_same_v<fe::lift_row_t<syscall::family<SF::NoSyscall>>, fe:
 using IoBlockNondet = fe::Row<fe::Effect::IO, fe::Effect::Block, fe::Effect::Nondet>;
 static_assert(std::is_same_v<syscall_family_row_t<SF::VdsoOnly>, fe::Row<fe::Effect::Nondet>>);
 static_assert(std::is_same_v<syscall_family_row_t<SF::ReadOnlyState>, fe::Row<fe::Effect::IO, fe::Effect::Nondet>>);
+static_assert(std::is_same_v<syscall_family_row_t<SF::FileMetadataRead>, IoBlockNondet>);
 static_assert(std::is_same_v<syscall_family_row_t<SF::FileMutation>, IoBlockNondet>);
 static_assert(std::is_same_v<syscall_family_row_t<SF::MemoryMapping>, IoBlockNondet>);
 static_assert(std::is_same_v<syscall_family_row_t<SF::ThreadSync>, IoBlockNondet>,
               "the family of the waits names the calls below it, and the file calls lift IO");
 static_assert(std::is_same_v<syscall_family_row_t<SF::NetworkIo>, IoBlockNondet>);
 
+// True when the family narrow is wide itself or stands below wide on the
+// chain.  The order of the ordinals is not the order of the chain, so the
+// walk follows family_below_.  Complexity: the depth of the chain.
+[[nodiscard]] consteval bool is_at_or_below_on_chain_(SF narrow, SF wide) noexcept {
+    SF step = wide;
+    while (step != SF::NoSyscall) {
+        if (step == narrow) return true;
+        step = family_below_(step);
+    }
+    return narrow == SF::NoSyscall;
+}
+static_assert(is_at_or_below_on_chain_(SF::ReadOnlyState, SF::FileMetadataRead));
+static_assert(is_at_or_below_on_chain_(SF::FileMetadataRead, SF::FileMutation));
+static_assert(!is_at_or_below_on_chain_(SF::FileMutation, SF::FileMetadataRead));
+static_assert(!is_at_or_below_on_chain_(SF::Privilege, SF::FileMetadataRead));
+
 // A wider family lifts each effect of each family below it.  The walk takes
 // each pair of enumerators, so a new family cannot lift less unseen.
-// Complexity: quadratic in the enumerators.
+// Complexity: quadratic in the enumerators, times the depth of the chain.
 [[nodiscard]] consteval bool each_family_row_holds_the_rows_below_() noexcept {
     bool is_superset = true;
 #pragma GCC diagnostic push
@@ -199,7 +224,7 @@ static_assert(std::is_same_v<syscall_family_row_t<SF::NetworkIo>, IoBlockNondet>
         template for (constexpr auto lower : std::define_static_array(std::meta::enumerators_of(^^SF))) {
             constexpr SF wide = [:higher:];
             constexpr SF narrow = [:lower:];
-            if constexpr (narrow <= wide) {
+            if constexpr (is_at_or_below_on_chain_(narrow, wide)) {
                 is_superset =
                     is_superset && fe::is_subrow(^^syscall_family_row_t<narrow>, ^^syscall_family_row_t<wide>);
             }
@@ -238,9 +263,10 @@ concept per_is_admitted_ = requires { typename syscall::per<Id>; };
 template <SF F>
 concept family_is_admitted_ = requires { typename syscall::family<F>; };
 static_assert(per_is_admitted_<SI::bpf>);
-static_assert(!per_is_admitted_<static_cast<SI>(69)>);
+static_assert(!per_is_admitted_<static_cast<SI>(82)>);
 static_assert(family_is_admitted_<SF::Privilege>);
-static_assert(!family_is_admitted_<static_cast<SF>(9)>);
+static_assert(family_is_admitted_<SF::FileMetadataRead>);
+static_assert(!family_is_admitted_<static_cast<SF>(10)>);
 
 // The ordinals that stored keys depend on.
 static_assert(std::to_underlying(SI::clock_gettime) == 0);
@@ -264,5 +290,23 @@ static_assert(std::to_underlying(SI::bind) == 65);
 static_assert(std::to_underlying(SI::sendto) == 66);
 static_assert(std::to_underlying(SI::recvfrom) == 67);
 static_assert(std::to_underlying(SI::ioctl) == 68);
+static_assert(std::to_underlying(SI::fallocate) == 69);
+static_assert(std::to_underlying(SI::fcntl) == 70);
+static_assert(std::to_underlying(SI::fstat) == 71);
+static_assert(std::to_underlying(SI::ftruncate) == 72);
+static_assert(std::to_underlying(SI::linkat) == 73);
+static_assert(std::to_underlying(SI::memfd_create) == 74);
+static_assert(std::to_underlying(SI::mkdirat) == 75);
+static_assert(std::to_underlying(SI::newfstatat) == 76);
+static_assert(std::to_underlying(SI::openat2) == 77);
+static_assert(std::to_underlying(SI::renameat) == 78);
+static_assert(std::to_underlying(SI::renameat2) == 79);
+static_assert(std::to_underlying(SI::unlinkat) == 80);
+static_assert(std::to_underlying(SI::statx) == 81);
+// The ordinal of a family is frozen too: a new family appends at the next
+// free ordinal, and the chain gives its place.
+static_assert(std::to_underlying(SF::FileMutation) == 3);
+static_assert(std::to_underlying(SF::Privilege) == 8);
+static_assert(std::to_underlying(SF::FileMetadataRead) == 9);
 
 }  // namespace fixy::atom::detail::syscall_atom_self_test

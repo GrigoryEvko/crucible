@@ -68,10 +68,14 @@ inline constexpr atom_seal atom_namespace_seal{};
 
 // A chain.  Each family stands for a wider kernel surface than the
 // family below it, and the atom of a family names each call below it too.
+// The enumerators stand in the order of the chain.  Their ordinals are
+// frozen, as the ordinals of SyscallId are, so a new family takes the next
+// free ordinal, and family_below_ gives its place on the chain.
 enum class SyscallFamily : std::uint8_t {
     NoSyscall = 0,  // no kernel transition at all
     VdsoOnly = 1,  // clock_gettime and getcpu through the vDSO, still no kernel transition
     ReadOnlyState = 2,  // getpid, gettid, uname: reads of process state
+    FileMetadataRead = 9,  // fstat, newfstatat, statx: reads of the state of a file, with no change
     FileMutation = 3,  // open, read, write, fsync: the file surface
     MemoryMapping = 4,  // mmap, munmap, mprotect, madvise, mlock
     ThreadSync = 5,  // futex, sched_yield, the scheduler knobs, poll, epoll_wait, the sleeps
@@ -188,6 +192,24 @@ enum class SyscallId : std::uint16_t {
     sendto = 66,
     recvfrom = 67,
     ioctl = 68,
+
+    // The calls of the file doors of fixy/os/Fs.h and fixy/os/Fd.h: the
+    // space of a file, the flags and the seals of a descriptor, the status
+    // reads, the size, the links, the sealed memory, the new directories,
+    // the opens beneath a directory, the renames and the removes.
+    fallocate = 69,
+    fcntl = 70,
+    fstat = 71,
+    ftruncate = 72,
+    linkat = 73,
+    memfd_create = 74,
+    mkdirat = 75,
+    newfstatat = 76,
+    openat2 = 77,
+    renameat = 78,
+    renameat2 = 79,
+    unlinkat = 80,
+    statx = 81,
 };
 
 }  // namespace fixy::atom::syscall
@@ -206,7 +228,7 @@ struct SyscallFamilyRow final {
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<SyscallFamilyRow, 69> syscall_family_table{{
+inline constexpr std::array<SyscallFamilyRow, 82> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -223,6 +245,12 @@ inline constexpr std::array<SyscallFamilyRow, 69> syscall_family_table{{
     // The probe reads whether a process lives, so the call is a read of the
     // state of the process.
     {sc::SyscallId::pidfd_open, sc::SyscallFamily::ReadOnlyState},
+
+    // A status read of a file changes nothing, but a walk of a path can wait
+    // on the disk.
+    {sc::SyscallId::fstat, sc::SyscallFamily::FileMetadataRead},
+    {sc::SyscallId::newfstatat, sc::SyscallFamily::FileMetadataRead},
+    {sc::SyscallId::statx, sc::SyscallFamily::FileMetadataRead},
 
     {sc::SyscallId::open, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::openat, sc::SyscallFamily::FileMutation},
@@ -241,6 +269,16 @@ inline constexpr std::array<SyscallFamilyRow, 69> syscall_family_table{{
     // The control call of a descriptor configures the file or the device
     // behind it, such as the hardware stamps of the NIC of a socket.
     {sc::SyscallId::ioctl, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::fallocate, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::fcntl, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::ftruncate, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::linkat, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::memfd_create, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::mkdirat, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::openat2, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::renameat, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::renameat2, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::unlinkat, sc::SyscallFamily::FileMutation},
 
     {sc::SyscallId::mmap, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::munmap, sc::SyscallFamily::MemoryMapping},
@@ -341,10 +379,11 @@ struct syscall_family_effects {
 // One row per family.  The check file of this header requires each
 // enumerator of SyscallFamily to hold exactly one row, as it does for
 // the calls.
-inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>, 9> syscall_family_effects_table{{
+inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>, 10> syscall_family_effects_table{{
     {sc::SyscallFamily::NoSyscall, {.needs_io = false, .needs_block = false}},
     {sc::SyscallFamily::VdsoOnly, {.needs_io = false, .needs_block = false}},
     {sc::SyscallFamily::ReadOnlyState, {.needs_io = true, .needs_block = false}},
+    {sc::SyscallFamily::FileMetadataRead, {.needs_io = true, .needs_block = true}},
     {sc::SyscallFamily::FileMutation, {.needs_io = true, .needs_block = true}},
     {sc::SyscallFamily::MemoryMapping, {.needs_io = true, .needs_block = true}},
     {sc::SyscallFamily::ThreadSync, {.needs_io = false, .needs_block = true}},
@@ -425,8 +464,10 @@ inline constexpr sc::SyscallId syscall_nondet_calls[] = {
             return sc::SyscallFamily::NoSyscall;
         case sc::SyscallFamily::ReadOnlyState:
             return sc::SyscallFamily::VdsoOnly;
-        case sc::SyscallFamily::FileMutation:
+        case sc::SyscallFamily::FileMetadataRead:
             return sc::SyscallFamily::ReadOnlyState;
+        case sc::SyscallFamily::FileMutation:
+            return sc::SyscallFamily::FileMetadataRead;
         case sc::SyscallFamily::MemoryMapping:
             return sc::SyscallFamily::FileMutation;
         case sc::SyscallFamily::ThreadSync:
@@ -560,16 +601,21 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::get_mempolicy>, syscall::per<sc::SyscallId::set_mempolicy>,
     syscall::per<sc::SyscallId::setsockopt>, syscall::per<sc::SyscallId::getsockopt>,
     syscall::per<sc::SyscallId::shutdown>, syscall::per<sc::SyscallId::bind>, syscall::per<sc::SyscallId::sendto>,
-    syscall::per<sc::SyscallId::recvfrom>, syscall::per<sc::SyscallId::ioctl>>;
+    syscall::per<sc::SyscallId::recvfrom>, syscall::per<sc::SyscallId::ioctl>, syscall::per<sc::SyscallId::fallocate>,
+    syscall::per<sc::SyscallId::fcntl>, syscall::per<sc::SyscallId::fstat>, syscall::per<sc::SyscallId::ftruncate>,
+    syscall::per<sc::SyscallId::linkat>, syscall::per<sc::SyscallId::memfd_create>,
+    syscall::per<sc::SyscallId::mkdirat>, syscall::per<sc::SyscallId::newfstatat>, syscall::per<sc::SyscallId::openat2>,
+    syscall::per<sc::SyscallId::renameat>, syscall::per<sc::SyscallId::renameat2>,
+    syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.
 using syscall_family_atom_roster =
     std::tuple<syscall::family<sc::SyscallFamily::NoSyscall>, syscall::family<sc::SyscallFamily::VdsoOnly>,
-               syscall::family<sc::SyscallFamily::ReadOnlyState>, syscall::family<sc::SyscallFamily::FileMutation>,
-               syscall::family<sc::SyscallFamily::MemoryMapping>, syscall::family<sc::SyscallFamily::ThreadSync>,
-               syscall::family<sc::SyscallFamily::NetworkIo>, syscall::family<sc::SyscallFamily::ProcessControl>,
-               syscall::family<sc::SyscallFamily::Privilege>>;
+               syscall::family<sc::SyscallFamily::ReadOnlyState>, syscall::family<sc::SyscallFamily::FileMetadataRead>,
+               syscall::family<sc::SyscallFamily::FileMutation>, syscall::family<sc::SyscallFamily::MemoryMapping>,
+               syscall::family<sc::SyscallFamily::ThreadSync>, syscall::family<sc::SyscallFamily::NetworkIo>,
+               syscall::family<sc::SyscallFamily::ProcessControl>, syscall::family<sc::SyscallFamily::Privilege>>;
 
 // Every call and every family.  The two lists name each atom, so an
 // includer evaluates the constraint of each atom and no reflection.

@@ -1512,7 +1512,7 @@ fixy_neg_compile_test(neg_syscall_per_outside_the_catalog
   "is_catalogued_call_\\(fixy::atom::syscall::SyscallId\\)\\(Id\\) \\[with Id = \\(fixy::atom::syscall::SyscallId\\)99\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_syscall_family_outside_the_chain
   "template constraint failure for .template<fixy::atom::syscall::SyscallFamily F>  requires  is_catalogued_family_\\(fixy::atom::syscall::SyscallFamily\\)\\(F\\) struct fixy::atom::syscall::family."
-  "is_catalogued_family_\\(fixy::atom::syscall::SyscallFamily\\)\\(F\\) \\[with F = \\(fixy::atom::syscall::SyscallFamily\\)9\\]. evaluated to .false.")
+  "is_catalogued_family_\\(fixy::atom::syscall::SyscallFamily\\)\\(F\\) \\[with F = \\(fixy::atom::syscall::SyscallFamily\\)10\\]. evaluated to .false.")
 
 # ── Fixy/Refined.h ────────────────────────────────────────────────────
 

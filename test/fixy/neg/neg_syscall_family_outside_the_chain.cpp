@@ -5,5 +5,5 @@
 #include <fixy/atoms/Syscall.h>
 
 int main() {
-    return sizeof(::fixy::atom::syscall::family<static_cast<::fixy::atom::syscall::SyscallFamily>(9)>) == 1 ? 0 : 1;
+    return sizeof(::fixy::atom::syscall::family<static_cast<::fixy::atom::syscall::SyscallFamily>(10)>) == 1 ? 0 : 1;
 }
