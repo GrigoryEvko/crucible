@@ -281,6 +281,12 @@ struct PtpClock final {};
 // A memory file whose size never decreases (mint_sealed_memory of
 // fixy/os/Fs.h).
 struct SealedMemory final {};
+// A regular file with fs-verity, whose bytes and size never change
+// (mint_verity_file_at of fixy/os/Fs.h).
+struct VerityFile final {};
+// A memory file with the seals of each write and each change of its size,
+// whose bytes and size never change (mint_immutable_memory of fixy/os/Fs.h).
+struct ImmutableMemory final {};
 }  // namespace kind
 
 namespace detail {
@@ -337,6 +343,8 @@ inline constexpr KindRow kind_table[] = {
     {^^kind::PerfEvent, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
     {^^kind::IoRing, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
     {^^kind::SealedMemory, ::fixy::fs::OpenedType::of_call, SharedState::position, PipeSignal::raises_none},
+    {^^kind::VerityFile, ::fixy::fs::OpenedType::verity_file, SharedState::position, PipeSignal::raises_none},
+    {^^kind::ImmutableMemory, ::fixy::fs::OpenedType::of_call, SharedState::position, PipeSignal::raises_none},
 };
 inline constexpr std::size_t kind_count = sizeof kind_table / sizeof kind_table[0];
 

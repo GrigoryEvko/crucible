@@ -233,6 +233,10 @@ enum class OpenedType : std::uint8_t {
     regular_file,
     // A character device.  The door of the open reads the type.
     character_device,
+    // A regular file with fs-verity.  The door of the open reads the type and
+    // the attribute of verity in one status read (the file with fs-verity of
+    // fixy/os/Fs.h).
+    verity_file,
 };
 
 // An open with Flags makes its file, so the file is a regular file that no
@@ -315,6 +319,14 @@ admit_regular_by_open_(::foundation::core::Result<int, ::foundation::os::Errno> 
 // the refusals of admit_regular_file_.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 admit_character_device_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
+
+// The number of admit_opened_number_ when its file is a regular file with
+// fs-verity, from one status read of the type and of the attributes.  A file
+// of another type gives eftype, a file system that has no fs-verity gives
+// eopnotsupp, and a file with no fs-verity on a file system that has it gives
+// enodata.  Each refusal and each error of the read closes the number.
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+admit_verity_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
 
 }  // namespace detail
 
@@ -442,6 +454,8 @@ private:
     checked_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
         if constexpr (Type == OpenedType::regular_file) {
             return admit_regular_file_(key, opened);
+        } else if constexpr (Type == OpenedType::verity_file) {
+            return admit_verity_file_(key, opened);
         } else {
             static_assert(Type == OpenedType::character_device,
                           "OpenedDescriptorDoor::admit: the type has no check.  Give it an arm that reads it.");

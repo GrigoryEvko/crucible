@@ -119,6 +119,9 @@ struct Anonymous final {};  // zero-filled, no file behind it
 struct Locked final {};  // keeps pages off swap, against RLIMIT_MEMLOCK
 struct Populate final {};  // prefaults every page
 struct HugeTLB final {};  // 2 MiB pages
+// A shared map of a file whose bytes and size never change: a file with
+// fs-verity or immutable memory (the frozen map of fixy/os/Mmap.h).
+struct Frozen final {};
 }  // namespace share
 
 // The madvise tags.  Nothing lifts them — advise takes an Advice
@@ -310,7 +313,8 @@ using mmap_atom_roster =
                mmap::with_share<::fixy::mmap::share::Private>, mmap::with_share<::fixy::mmap::share::Shared>,
                mmap::with_share<::fixy::mmap::share::Anonymous>, mmap::with_share<::fixy::mmap::share::Locked>,
                mmap::with_share<::fixy::mmap::share::Populate>, mmap::with_share<::fixy::mmap::share::HugeTLB>,
-               mmap::trusted_jit, mmap::faults_on_truncate, mmap::unchanged_file>;
+               mmap::with_share<::fixy::mmap::share::Frozen>, mmap::trusted_jit, mmap::faults_on_truncate,
+               mmap::unchanged_file>;
 
 using leak_atom_roster = std::tuple<leak::resource<leak_sample_rationale>>;
 

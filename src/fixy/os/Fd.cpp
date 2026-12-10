@@ -104,6 +104,28 @@ admit_type(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Er
     });
 }
 
+// The refusal of the file of descriptor as a file with fs-verity, from one
+// status read of its type and its attributes, or the error number zero for a
+// file that passes.  The read asks no server of a network file system.
+[[nodiscard]] ::foundation::os::Errno verity_refusal_of(TypeReadKey key, int descriptor) noexcept {
+    namespace os = ::foundation::os;
+    ::statx status{};
+    auto const call = ::fixy::granted_call(key);
+    return os::result_of_restarted([call, descriptor, &status] {
+               return os::raw_syscall(call, descriptor, "", os::kAtEmptyPath | os::kAtStatusNoSync, STATX_TYPE,
+                                      static_cast<void const*>(&status));
+           })
+        .match(
+            [&status](std::uint64_t) noexcept {
+                std::uint32_t const type = std::uint32_t{status.stx_mode} & os::kFileTypeMask;
+                if (type != std::to_underlying(os::FileType::regular)) return os::Errno::eftype;
+                if ((status.stx_attributes_mask & STATX_ATTR_VERITY) == 0) return os::Errno::eopnotsupp;
+                if ((status.stx_attributes & STATX_ATTR_VERITY) == 0) return os::Errno::enodata;
+                return os::Errno{};
+            },
+            [](os::Errno error) noexcept { return error; });
+}
+
 }  // namespace
 
 bool is_descriptor_generation_(int descriptor, std::uint32_t generation) noexcept {
@@ -132,6 +154,19 @@ admit_regular_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundatio
 ::foundation::core::Result<int, ::foundation::os::Errno>
 admit_character_device_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
     return admit_type(key, std::move(opened), ::foundation::os::FileType::character_device);
+}
+
+::foundation::core::Result<int, ::foundation::os::Errno>
+admit_verity_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
+    using Admitted = ::foundation::core::Result<int, ::foundation::os::Errno>;
+    return admit_opened_number_(std::move(opened)).and_then([key](int descriptor) noexcept -> Admitted {
+        ::foundation::os::Errno const refusal = verity_refusal_of(key, descriptor);
+        if (refusal != ::foundation::os::Errno{}) {
+            close_descriptor_(descriptor);
+            return ::foundation::core::err(refusal);
+        }
+        return descriptor;
+    });
 }
 
 int current_descriptor_(int descriptor, std::uint32_t generation) noexcept {

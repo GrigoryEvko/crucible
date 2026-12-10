@@ -58,6 +58,16 @@
 //   shared maps: a private map of it can read a page that another process
 //   writes, and a plain View of that page is a race.
 //
+// Frozen map
+//   A file with fs-verity and immutable memory (fixy/os/Fs.h) are the frozen
+//   kinds: no process writes their bytes or changes their size.  Each map of a
+//   frozen kind has the share Frozen, a shared map that only reads, and the
+//   share Frozen takes only a frozen kind (FrozenMapIsProven).  The map checks
+//   one time that its range is inside the file.  So the type of the map states
+//   that its bytes never change, and its view is a plain View with no race.
+//   A page that the device does not read still ends the process with SIGBUS
+//   at its access, as for each map of a device page.
+//
 //   map_foreign_region asks for no licence: the caller of the C library
 //   states the size of its object.
 //
@@ -85,6 +95,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/AtomPack.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/ForeignDescriptor.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <foundation/Brand.h>
@@ -147,11 +158,13 @@ inline constexpr ::fixy::atom_pack::tag_row<int> share_table[] = {
     {^^share::Locked, ::foundation::os::kMapLocked},
     {^^share::Populate, ::foundation::os::kMapPopulate},
     {^^share::HugeTLB, ::foundation::os::kMapHugeTlb | ::foundation::os::kMapHuge2Mb},
+    {^^share::Frozen, ::foundation::os::kMapShared},
 };
 
 // A mapping has exactly one primary share mode.  The other share tags are
 // flags that stack on a primary.
-inline constexpr std::meta::info primary_share_tags[] = {^^share::Private, ^^share::Shared, ^^share::Anonymous};
+inline constexpr std::meta::info primary_share_tags[] = {^^share::Private, ^^share::Shared, ^^share::Anonymous,
+                                                         ^^share::Frozen};
 
 // A tag is known when its table has a row.  The walk at the foot of
 // fixy/os/Mmap.h reads fixy::mmap::prot and fixy::mmap::share and fails if
@@ -264,10 +277,11 @@ struct ForeignTestKeys final {
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
 map_region_(MapKey key, std::size_t length, int protection, int flags, int descriptor, std::int64_t offset) noexcept;
 
-// Maps as map_region_ does, from the sealed memory of descriptor.  It reads
-// the size of the memory first, and it gives enxio when the length bytes from
-// offset are not inside it.  The seal keeps the size from a decrease, so the
-// answer stays true for the life of the map (the end of a shared file).
+// Maps as map_region_ does, from the sealed memory, the file with fs-verity or
+// the immutable memory of descriptor.  It reads the size of the file first, and
+// it gives enxio when the length bytes from offset are not inside it.  The
+// size of such a file never decreases, so the answer stays true for the life
+// of the map (the end of a shared file).
 [[nodiscard]] ::foundation::core::Result<void*, ::foundation::os::Errno>
 map_sealed_region_(SealedMapKeys keys, std::size_t length, int protection, int flags, int descriptor,
                    std::int64_t offset) noexcept;
@@ -462,11 +476,25 @@ template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
 concept CtxFitsAnonRegionMint =
     CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...> && std::is_same_v<Share, share::Anonymous>;
 
-// A kind of handle that a map of a file takes: a regular file or sealed
-// memory.
+// A kind of handle whose bytes and size never change: a file with fs-verity,
+// or immutable memory (the frozen map of fixy/os/Mmap.h).
 template <typename Kind>
-concept MappedFileKind =
-    std::same_as<Kind, ::fixy::os::kind::File> || std::same_as<Kind, ::fixy::os::kind::SealedMemory>;
+concept FrozenFileKind =
+    std::same_as<Kind, ::fixy::os::kind::VerityFile> || std::same_as<Kind, ::fixy::os::kind::ImmutableMemory>;
+
+// A kind of handle that a map of a file takes: a regular file, sealed memory,
+// or a frozen kind.
+template <typename Kind>
+concept MappedFileKind = std::same_as<Kind, ::fixy::os::kind::File>
+                      || std::same_as<Kind, ::fixy::os::kind::SealedMemory> || FrozenFileKind<Kind>;
+
+// A frozen kind has only frozen maps, which only read, and the share Frozen
+// takes only a frozen kind.  So the share of a map states the fact of its
+// file.
+template <typename Kind, typename Prot, typename Share>
+concept FrozenMapIsProven =
+    (FrozenFileKind<Kind> && std::is_same_v<Share, share::Frozen> && std::is_same_v<Prot, prot::ReadOnly>)
+    || (!FrozenFileKind<Kind> && !std::is_same_v<Share, share::Frozen>);
 
 // Sealed memory has only shared maps (the end of a shared file).
 template <typename Kind, typename Share>
@@ -490,9 +518,9 @@ template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os
 concept CtxFitsFileRegionMint =
     CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...> && !std::is_same_v<Share, share::Anonymous>
     && MappedFileKind<Kind> && SealedMapIsShared<Kind, Share> && SharedFileMapIsLicensed<Kind, Share, Modifiers...>
-    && PrivateFileMapIsLicensed<Kind, Share, Modifiers...>
+    && PrivateFileMapIsLicensed<Kind, Share, Modifiers...> && FrozenMapIsProven<Kind, Prot, Share>
     && ::fixy::os::HoldsRights<Held, file_map_rights<Prot, Share>()>
-    && (!std::same_as<Kind, ::fixy::os::kind::SealedMemory>
+    && ((!std::same_as<Kind, ::fixy::os::kind::SealedMemory> && !FrozenFileKind<Kind>)
         || ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstat, Ctx>);
 
 // The gate of the copy of a file through a handle with the rights Held (the
@@ -505,29 +533,10 @@ concept CtxFitsFileCopyMint = CtxFitsAnonRegionMint<Ctx, Prot, Share> && std::is
                            && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::mprotect, Ctx>
                            && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>;
 
-// A descriptor that a C library opened, such as the descriptor of the map of a
-// BPF object (the source of a map).  It holds the int of the C library and owns
-// nothing.  The C library keeps the descriptor open for the time of the map,
-// and no type of the base reads that promise.  A negative int names no
-// descriptor, so a map of it gives ebadf.
-class ForeignDescriptor final {
-    int number_ = -1;
-
-public:
-    explicit constexpr ForeignDescriptor(int abi_descriptor) noexcept : number_{abi_descriptor} {}
-
-    // False for a negative int.
-    [[nodiscard]] constexpr bool is_open() const noexcept { return number_ >= 0; }
-
-    // The int of the C library, for the map door and for a call of a C ABI (the
-    // ABI descriptor of fixy/os/Handle.h).
-    [[nodiscard]] constexpr int abi_descriptor() const noexcept { return number_; }
-};
-
 // The gate of the map of a descriptor that a C library opened.
 template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
-concept CtxFitsForeignRegionMap =
-    CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...> && !std::is_same_v<Share, share::Anonymous>;
+concept CtxFitsForeignRegionMap = CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...>
+                               && !std::is_same_v<Share, share::Anonymous> && !std::is_same_v<Share, share::Frozen>;
 
 // The gate of OwnedMmap::view.  The view starts the lifetime of its
 // elements over the bytes of the mapping, so each subobject of an element
@@ -1091,8 +1100,8 @@ public:
     }
 
     // The map of the file of a handle from the byte at offset: a regular
-    // file, or sealed memory, whose map checks its range (the end of a shared
-    // file).  The handle holds the rights that file_map_rights names (the
+    // file, or sealed memory or a frozen kind, whose map checks its range (the
+    // end of a shared file).  The handle holds the rights that file_map_rights names (the
     // source of a map).  The borrow of an empty handle gives ebadf.  The
     // permission is read as in the anonymous form.
     template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx, class Kind, ::fixy::os::RightSet Rights>
@@ -1101,7 +1110,7 @@ public:
     mint_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
                 ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
         int const descriptor = ::fixy::os::detail::HandleDoor::descriptor_of(file);
-        if constexpr (std::same_as<Kind, ::fixy::os::kind::SealedMemory>) {
+        if constexpr (std::same_as<Kind, ::fixy::os::kind::SealedMemory> || mmap::FrozenFileKind<Kind>) {
             mmap::detail::SealedMapKeys const keys{
                 .map = map_key_(ctx), .status = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx)};
             return map_<&mmap::detail::map_sealed_region_, Modifiers...>(keys, descriptor, length, offset);

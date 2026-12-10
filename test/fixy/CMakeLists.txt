@@ -2831,7 +2831,7 @@ fixy_neg_compile_test(neg_path_forge_sanitized_tag
 fixy_neg_compile_test(neg_os_tag_namespace_holds_a_non_tag
   "static assertion failed: fixy/atoms/Os\\.h: a class declared in one of the ten tag namespaces has state"
   "static assertion failed: fixy/atoms/Os\\.h: the ten tag namespaces hold a different number of tags"
-  "the comparison reduces to .\\(47 == 46\\).")
+  "the comparison reduces to .\\(48 == 47\\).")
 
 # ── The binary session core ───────────────────────────────────────────
 #
@@ -8155,6 +8155,50 @@ fixy_neg_compile_test(neg_sealed_memory_without_block
 fixy_neg_compile_test(neg_sealed_memory_without_io
   "no matching function for call to .mint_sealed_memory\\(const .anonymous.::BlockOnlyCtx&, fixy::fs::FileOffset\\)"
   "required for the satisfaction of .CtxFitsSealedMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Block> >.")
+
+# ── Frozen kinds and the frozen map ──────────────────────────────────
+#
+# A file with fs-verity and immutable memory are the frozen kinds: no process
+# changes their bytes or their size.  The mint of immutable memory writes its
+# bytes and seals the memory, the adopt takes only a memory file with the four
+# seals, and the open of a file with fs-verity reads the attribute of verity.
+# A frozen map takes only a frozen kind, and only reads.  The test reports a
+# skip of the open of a file with fs-verity when the file system of TMPDIR has
+# no fs-verity.
+fixy_test(test_os_frozen_memory)
+fixy_neg_compile_test(neg_immutable_memory_without_block
+  "no matching function for call to .mint_immutable_memory\\(const \\{anonymous\\}::IoOnlyCtx&, foundation::core::View<const std::byte>&\\)"
+  "required for the satisfaction of .CtxFitsImmutableMemoryMint<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
+fixy_neg_compile_test(neg_immutable_memory_of_a_text
+  "no matching function for call to .mint_immutable_memory\\(const fixy::TestRunnerCtx&, foundation::core::TextView\\)"
+  "cannot convert .foundation::core::TextView\\(\"bytes\"\\). \\(type .foundation::core::TextView.\\) to type .foundation::core::View<const std::byte>.")
+fixy_neg_compile_test(neg_os_fs_verity_file_at_lacks_lookup
+  "no matching function for call to .mint_verity_file_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>"
+  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync. Needed = fixy::os::RightSet::lookup\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_os_fs_verity_file_at_ctx_lacks_block
+  "no matching function for call to .mint_verity_file_at\\(\\{anonymous\\}::IoOnlyCtx&"
+  "required for the satisfaction of .CtxFitsVerityOpenAt<Ctx, Rights>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >")
+fixy_neg_compile_test(neg_os_fs_adopt_immutable_memory_of_an_int
+  "no matching function for call to .adopt_immutable_memory\\(\\{anonymous\\}::IoBlockCtx&, int\\)"
+  "cannot convert .3. \\(type .int.\\) to type .fixy::mmap::ForeignDescriptor.")
+fixy_neg_compile_test(neg_os_fs_adopt_immutable_memory_without_block
+  "no matching function for call to .adopt_immutable_memory\\(\\{anonymous\\}::IoOnlyCtx&, fixy::mmap::ForeignDescriptor\\)"
+  "required for the satisfaction of .CtxFitsImmutableMemoryAdopt<Ctx>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::IO> >.")
+fixy_neg_compile_test(neg_os_frozen_map_of_a_regular_file
+  "no matching function for call to .mint_frozen_map\\(\\{anonymous\\}::IoBlockCtx&, .*fixy::os::HandleRef<fixy::os::kind::File,"
+  "required for the satisfaction of .FrozenFileKind<Kind>. .with Kind = fixy::os::kind::File.")
+fixy_neg_compile_test(neg_os_frozen_map_of_sealed_memory
+  "no matching function for call to .mint_frozen_map\\(\\{anonymous\\}::IoBlockCtx&, .*fixy::os::HandleRef<fixy::os::kind::SealedMemory,"
+  "required for the satisfaction of .FrozenFileKind<Kind>. .with Kind = fixy::os::kind::SealedMemory.")
+fixy_neg_compile_test(neg_os_frozen_map_writable_view
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::ImmutableRegion, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Frozen, .*::view<std::byte>\\(\\)."
+  "required for the satisfaction of .MappingViewElement<Prot, T>. .with Prot = fixy::mmap::prot::ReadOnly. T = std::byte.")
+fixy_neg_compile_test(neg_os_mmap_of_immutable_memory_shared
+  "no matching function for call to .mint_mmap<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Shared>\\("
+  "required for the satisfaction of .FrozenMapIsProven<Kind, .*Kind = fixy::os::kind::ImmutableMemory")
+fixy_neg_compile_test(neg_os_mmap_frozen_of_a_regular_file
+  "no matching function for call to .mint_mmap<\\{anonymous\\}::ReadOnly, \\{anonymous\\}::Frozen>\\("
+  "required for the satisfaction of .FrozenMapIsProven<Kind, .*Kind = fixy::os::kind::File")
 
 # ── The file surface ──────────────────────────────────────────────────
 #

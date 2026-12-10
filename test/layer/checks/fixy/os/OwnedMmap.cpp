@@ -186,6 +186,30 @@ using ReadOnlyAlias = mmap::prot::ReadOnly;
 static_assert(!mmap::MappedProt<NotAProt> && !mmap::MappedProt<const mmap::prot::ReadOnly>);
 static_assert(mmap::MappedProt<ReadOnlyAlias>);
 static_assert(mmap::PrimaryShare<mmap::share::Anonymous> && !mmap::PrimaryShare<mmap::share::Locked>);
+
+// The share Frozen is a shared map that only reads a frozen kind, and its view
+// is a plain View.  A frozen kind takes no other share, and no other kind and
+// no foreign descriptor takes the share Frozen.
+static_assert(mmap::PrimaryShare<mmap::share::Frozen>
+              && mmap::share_flags_of(^^mmap::share::Frozen) == ::foundation::os::kMapShared);
+static_assert(std::is_same_v<mmap::mapping_view_t<mmap::share::Frozen, std::byte const>,
+                             ::foundation::core::View<std::byte const>>);
+static_assert(mmap::FrozenFileKind<::fixy::os::kind::VerityFile>
+              && mmap::FrozenFileKind<::fixy::os::kind::ImmutableMemory>
+              && !mmap::FrozenFileKind<::fixy::os::kind::SealedMemory>
+              && !mmap::FrozenFileKind<::fixy::os::kind::File>);
+static_assert(mmap::FrozenMapIsProven<::fixy::os::kind::VerityFile, mmap::prot::ReadOnly, mmap::share::Frozen>);
+static_assert(!mmap::FrozenMapIsProven<::fixy::os::kind::ImmutableMemory, mmap::prot::ReadWrite, mmap::share::Frozen>,
+              "a frozen map only reads");
+static_assert(!mmap::FrozenMapIsProven<::fixy::os::kind::ImmutableMemory, mmap::prot::ReadOnly, mmap::share::Shared>
+                  && !mmap::FrozenMapIsProven<::fixy::os::kind::VerityFile, mmap::prot::ReadOnly, mmap::share::Private>,
+              "a frozen kind takes only the share Frozen");
+static_assert(
+    !mmap::FrozenMapIsProven<::fixy::os::kind::File, mmap::prot::ReadOnly, mmap::share::Frozen>
+        && !mmap::FrozenMapIsProven<::fixy::os::kind::SealedMemory, mmap::prot::ReadOnly, mmap::share::Frozen>,
+    "the share Frozen takes only a frozen kind");
+static_assert(!mmap::CtxFitsForeignRegionMap<IoBlockCtx, mmap::prot::ReadOnly, mmap::share::Frozen>,
+              "a foreign descriptor has no proof of a frozen kind");
 static_assert(mmap::RegionModifier<mmap::share::Locked> && !mmap::RegionModifier<mmap::share::Private>);
 static_assert(mmap::RegionModifier<Jit> && mmap::RegionModifier<Faults> && mmap::RegionModifier<Unchanged>
               && !mmap::RegionLicence<mmap::share::Locked>);

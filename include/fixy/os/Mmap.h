@@ -433,6 +433,7 @@ concept CtxFitsFileMmapMint =
     && SealedMapIsShared<Kind, detail::primary_share_of_t<Atoms...>>
     && SharedFileMapIsLicensed<Kind, detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
     && PrivateFileMapIsLicensed<Kind, detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
+    && FrozenMapIsProven<Kind, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>>
     && detail::FileRegionMintAdmits<Ctx, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Kind, Held,
                                     detail::region_modifiers_t<Atoms...>>;
 
@@ -500,6 +501,36 @@ mint_file_copy(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand>
                ::fixy::fs::FileOffset offset = ::fixy::fs::FileOffset{0}) noexcept {
     using Region = OwnedMmap<Tag, prot::ReadOnly, share::Anonymous, Brand>;
     return detail::linear_region_<Region>(Region::mint_file_copy(ctx, owner, file, length, offset));
+}
+
+// A frozen map: a map of a file whose bytes and size never change, which only
+// reads (the frozen map of fixy/os/OwnedMmap.h).  Its view is a plain View,
+// because no writer of its bytes exists in any process.
+template <typename Tag, typename Brand = ::foundation::brand::DefaultBrand>
+using FrozenMmap = OwnedMmap<Tag, prot::ReadOnly, share::Frozen, Brand>;
+
+// The gate of the mint of a frozen map of the file of a handle of the kind
+// Kind with the rights Held: a frozen kind, and the gate of the map of a file
+// with the read-only protection and the share Frozen.
+template <typename Ctx, typename Kind, ::fixy::os::RightSet Held>
+concept CtxFitsFrozenMapMint = FrozenFileKind<Kind>
+                            && CtxFitsFileMmapMint<Ctx, Kind, Held, ::fixy::atom::mmap::with_prot<prot::ReadOnly>,
+                                                   ::fixy::atom::mmap::with_share<share::Frozen>>;
+
+// Maps length bytes of a file with fs-verity or of immutable memory from the
+// byte at offset, as a frozen map.  The map checks that the range is inside
+// the file, and gives enxio for a range that is not, so no access faults past
+// an end.  The permission is read as in mint_mmap.  A reader of the map can
+// keep a value across a check and its use, hash the bytes one time, read
+// them with vector loads, and give the map to each thread with no lock.
+template <::foundation::effects::IsExecCtx Ctx, typename Tag, typename Brand, class Kind, ::fixy::os::RightSet Rights>
+    requires CtxFitsFrozenMapMint<Ctx, Kind, Rights>
+[[nodiscard]] inline ::foundation::core::Result<Linear<FrozenMmap<Tag, Brand>>, ::foundation::os::Errno>
+mint_frozen_map(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& owner,
+                ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length,
+                ::fixy::fs::FileOffset offset = ::fixy::fs::FileOffset{0}) noexcept {
+    return mint_mmap<::fixy::atom::mmap::with_prot<prot::ReadOnly>, ::fixy::atom::mmap::with_share<share::Frozen>>(
+        ctx, owner, file, length, offset);
 }
 
 // An anonymous mapping maps no file.  The permission is read as in

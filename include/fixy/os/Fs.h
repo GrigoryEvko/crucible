@@ -65,6 +65,7 @@
 #include <fixy/os/AtomPack.h>
 #include <fixy/os/Environment.h>
 #include <fixy/os/Fd.h>
+#include <fixy/os/ForeignDescriptor.h>
 #include <fixy/os/Handle.h>
 #include <fixy/os/Process.h>
 #include <foundation/NoObject.h>
@@ -156,6 +157,21 @@ inline constexpr ::fixy::os::RightSet sealed_memory_rights =
 
 // The handle of sealed memory (the sealed memory below).
 using SealedMemory = ::fixy::os::Handle<::fixy::os::kind::SealedMemory, sealed_memory_rights>;
+
+// The rights of a file with fs-verity: a read, a positioned read and a map.
+// No right writes, and the kernel refuses each write of such a file.
+inline constexpr ::fixy::os::RightSet verity_file_rights =
+    ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek | ::fixy::os::RightSet::map;
+
+// The handle of a file with fs-verity (the file with fs-verity below).
+using VerityFile = ::fixy::os::Handle<::fixy::os::kind::VerityFile, verity_file_rights>;
+
+// The rights of immutable memory: a read and a map.  The seals refuse each
+// write.
+inline constexpr ::fixy::os::RightSet immutable_memory_rights = ::fixy::os::RightSet::read | ::fixy::os::RightSet::map;
+
+// The handle of immutable memory (the immutable memory below).
+using ImmutableMemory = ::fixy::os::Handle<::fixy::os::kind::ImmutableMemory, immutable_memory_rights>;
 
 // What the open of a character device permits (the character device below).
 enum class DeviceAccess : std::uint8_t {
@@ -269,6 +285,33 @@ using LinkKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::linkat>;
 using SealedMemoryKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::fallocate,
                         ::fixy::atom::syscall::SyscallId::fcntl>;
+
+// The keys of the make of immutable memory: the memory file, the write of its
+// bytes, and its seals.
+using ImmutableMemoryKeys =
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::write,
+                        ::fixy::atom::syscall::SyscallId::fcntl>;
+
+// The key of the adopt of immutable memory: the read of the seals and the
+// second number.
+using ImmutableAdoptKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fcntl>;
+
+// The seals of immutable memory: no write, no decrease and no increase of the
+// size, and no later seal (the immutable memory below).
+inline constexpr unsigned int immutable_memory_seals = ::foundation::os::kSealWrite | ::foundation::os::kSealShrink
+                                                     | ::foundation::os::kSealGrow | ::foundation::os::kSealSeal;
+
+// The verdict of the seals of a memory file as immutable memory: the unit when
+// they hold each seal of immutable_memory_seals, and eperm when they lack one.
+// F_SEAL_FUTURE_WRITE does not stand for F_SEAL_WRITE, because it leaves an
+// earlier writable map.  Complexity: one compare.
+[[nodiscard]] constexpr ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+judge_immutable_seals(unsigned int seals) noexcept {
+    if ((seals & immutable_memory_seals) != immutable_memory_seals) {
+        return ::foundation::core::err(::foundation::os::Errno::eperm);
+    }
+    return ::foundation::core::Unit{};
+}
 
 namespace detail {
 
@@ -623,6 +666,27 @@ set_size_(SizeSetKey key, ::foundation::os::OpenNumber descriptor, std::int64_t 
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 make_sealed_memory_(SealedMemoryKeys keys, std::int64_t length) noexcept;
 
+// Opens path beneath directory for a read, and gives the descriptor (the file
+// with fs-verity).  On a kernel with OPENAT2_REGULAR the open asks for a
+// regular file, so the open of a FIFO does not wait.  The caller reads the
+// type and the attribute of verity.
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+open_verity_beneath_(BeneathOpenKey key, int directory, char const* path) noexcept;
+
+// Makes immutable memory of the count bytes at first, and gives its
+// descriptor (the immutable memory).  A count of zero gives einval.  Each
+// error closes the descriptor.  FileDoor is the one caller that keeps the
+// descriptor.
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+make_immutable_memory_(ImmutableMemoryKeys keys, void const* first, std::size_t count) noexcept;
+
+// Gives a second number of the memory file of descriptor when it holds the
+// seals of immutable memory (the immutable memory).  A file that takes no
+// seal gives einval, and a file that lacks one of the seals gives eperm.  The
+// descriptor of the caller stays open.
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno> adopt_immutable_memory_(ImmutableAdoptKey key,
+                                                                                               int descriptor) noexcept;
+
 }  // namespace detail
 
 // The count of the directories that the walk of a tree removal holds open at
@@ -897,6 +961,24 @@ concept CtxFitsSealedMemoryMint =
     CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::fallocate,
                     ::fixy::atom::syscall::SyscallId::fcntl>;
 
+// The open of a file with fs-verity under a directory with the rights Held:
+// the open, and the status read of its type and its attributes.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsVerityOpenAt =
+    CtxFitsFileCallWith<Ctx, Held, ::fixy::os::RightSet::lookup, ::fixy::atom::syscall::SyscallId::openat2,
+                        ::fixy::atom::syscall::SyscallId::statx>;
+
+// The make of immutable memory: the memory file, the write of its bytes and
+// its seals.
+template <typename Ctx>
+concept CtxFitsImmutableMemoryMint =
+    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::write,
+                    ::fixy::atom::syscall::SyscallId::fcntl>;
+
+// The adopt of immutable memory: the read of its seals and its second number.
+template <typename Ctx>
+concept CtxFitsImmutableMemoryAdopt = CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fcntl>;
+
 // The directory at an absolute path: the one door from a path of the process
 // tree to a directory handle.  The path is absolute by type, so the open reads
 // no current directory.  Each other open goes under the handle that it gives,
@@ -947,13 +1029,31 @@ template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
 mint_character_device_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept;
 
+// The open of a file with fs-verity, the mint of immutable memory and its
+// adopt (below), declared here and defined below FileDoor for the same
+// reason.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsVerityOpenAt<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>
+mint_verity_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept;
+
+template <eff::IsExecCtx Ctx>
+    requires CtxFitsImmutableMemoryMint<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
+mint_immutable_memory(Ctx const& ctx, ::foundation::core::View<std::byte const> bytes) noexcept;
+
+template <eff::IsExecCtx Ctx>
+    requires CtxFitsImmutableMemoryAdopt<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
+adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descriptor) noexcept;
+
 // The door to the open of a path and to a new memory file.  No object of it
 // exists.  Its members are private, and its friends are the gated mints that
 // open a path, open_root_directory, mint_file_at, open_directory_at,
-// mint_temporary_file_at and mint_character_device_at, and the mint of
-// sealed memory.  A Handle befriends this class, so a handle
-// over a path or over sealed memory comes only from one of those mints, after
-// their gates.
+// mint_temporary_file_at, mint_character_device_at and mint_verity_file_at,
+// the mints of sealed and of immutable memory, and the adopt of immutable
+// memory.  A Handle befriends this class, so a handle over a path or over a
+// memory file comes only from one of those doors, after their gates.
 //
 // Each member that makes a handle gives the door of the opened descriptor the
 // type of the kind of the handle (opened_type_of of fixy/os/Handle.h).  So a
@@ -993,6 +1093,21 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     friend auto mint_character_device_at(FriendCtx const&, DirectoryRef<FriendRights>,
                                          ::foundation::core::CText) noexcept
         -> ::foundation::core::Result<Linear<CharacterDevice<FriendAccess>>, ::foundation::os::Errno>;
+
+    template <::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+        requires CtxFitsVerityOpenAt<FriendCtx, FriendRights>
+    friend auto mint_verity_file_at(FriendCtx const&, DirectoryRef<FriendRights>, ::foundation::core::CText) noexcept
+        -> ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>;
+
+    template <eff::IsExecCtx FriendCtx>
+        requires CtxFitsImmutableMemoryMint<FriendCtx>
+    friend auto mint_immutable_memory(FriendCtx const&, ::foundation::core::View<std::byte const>) noexcept
+        -> ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>;
+
+    template <eff::IsExecCtx FriendCtx>
+        requires CtxFitsImmutableMemoryAdopt<FriendCtx>
+    friend auto adopt_immutable_memory(FriendCtx const&, ::fixy::mmap::ForeignDescriptor) noexcept
+        -> ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>;
 
     friend class detail::DurableFileDoor;
 
@@ -1085,6 +1200,18 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
                                   ::foundation::os::OpenHowFlags{flags}, 0),
             [](OpenedDescriptor<type_of_<Device>> descriptor) noexcept {
                 return mint_linear<Device>(Device{std::move(descriptor)});
+            });
+    }
+
+    // The open of a file with fs-verity: the open for a read, and one status
+    // read of its type and of the attribute of verity.
+    [[nodiscard]] static ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>
+    open_verity_at_(RegularOpenKeys keys, int directory, const char* path) noexcept {
+        return detail::OpenedDescriptorDoor::admit<type_of_<VerityFile>>(
+            keys.key<::fixy::atom::syscall::SyscallId::statx>(),
+            detail::open_verity_beneath_(keys.key<::fixy::atom::syscall::SyscallId::openat2>(), directory, path),
+            [](OpenedDescriptor<type_of_<VerityFile>> descriptor) noexcept {
+                return mint_linear<VerityFile>(VerityFile{std::move(descriptor)});
             });
     }
 };
@@ -1273,6 +1400,85 @@ mint_character_device_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation:
         ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::statx>(
             ctx),
         directory, ::foundation::core::detail::c_text_first_(path));
+}
+
+// File with fs-verity
+//   mint_verity_file_at opens the regular file at a path beneath a directory
+//   for a read, and admits it only when fs-verity guards it.  The status read
+//   of the type gives the attribute STATX_ATTR_VERITY in the same call, so the
+//   check is one call.  The kernel refuses each write and each truncate of
+//   such a file, also of root, and no call takes fs-verity off a file.  So the
+//   bytes and the size of the file never change for the life of the handle,
+//   and a rename or an unlink of its path does not touch the opened file.  A
+//   map of it is a FrozenMmap of fixy/os/Mmap.h, whose View has no race.
+//
+//   A path of another type gives eftype.  A file system with no fs-verity,
+//   such as tmpfs, gives eopnotsupp, and a file with no fs-verity on a file
+//   system that has it gives enodata.  On a kernel with OPENAT2_REGULAR the
+//   open asks for a regular file, so the open of a FIFO does not wait.
+//
+//   fs-verity checks each page against the Merkle tree of the file when the
+//   page comes from the disk.  A read error or a page that fails its hash
+//   gives EIO to a read, and ends the process with SIGBUS at the access of a
+//   map, as for each map of a device page.  The producer of the file enables
+//   fs-verity (FS_IOC_ENABLE_VERITY, the tool fsverity enable), on ext4 and
+//   f2fs since Linux 5.4 and on btrfs since 5.15.
+template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+    requires CtxFitsVerityOpenAt<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>
+mint_verity_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
+    int const directory = ::fixy::os::detail::HandleDoor::descriptor_of(dir);
+    if (directory < 0) {
+        return ::foundation::core::err(::foundation::os::Errno::ebadf);
+    }
+    return FileDoor::open_verity_at_(
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::statx>(
+            ctx),
+        directory, ::foundation::core::detail::c_text_first_(path));
+}
+
+// Immutable memory
+//   mint_immutable_memory makes a memory file that holds the bytes, and seals
+//   it against each write (F_SEAL_WRITE), each decrease and each increase of
+//   its size (F_SEAL_SHRINK, F_SEAL_GROW) and each later seal (F_SEAL_SEAL).
+//   No path names it.  The mint writes the bytes with write, one copy, then
+//   adds the four seals in one call, and reads the seals back.  No writable
+//   map of the file exists at any time, so the seal of the writes cannot fail
+//   with ebusy.  F_SEAL_WRITE also refuses a later writable shared map, which
+//   F_SEAL_FUTURE_WRITE would refuse too, but F_SEAL_FUTURE_WRITE leaves an
+//   earlier writable map, so the mint takes F_SEAL_WRITE.  The bytes and the
+//   size then never change, in this process and in each process that gets a
+//   number of the file.  A map of it is a FrozenMmap of fixy/os/Mmap.h.
+//
+//   An empty View gives einval.  On Linux 6.3 or a subsequent version no
+//   program of the memory can start (MFD_NOEXEC_SEAL).
+//
+//   adopt_immutable_memory takes a descriptor that a C library or another
+//   process gave, and gives a handle of a second number of its file only when
+//   the file holds the four seals.  A file that takes no seal, such as a
+//   regular file, gives einval (F_GET_SEALS).  A memory file that lacks one of
+//   the seals gives eperm, also one with F_SEAL_FUTURE_WRITE in place of
+//   F_SEAL_WRITE.  A negative descriptor gives ebadf.  The number of the caller
+//   stays open, and its owner closes it.
+template <eff::IsExecCtx Ctx>
+    requires CtxFitsImmutableMemoryMint<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
+mint_immutable_memory(Ctx const& ctx, ::foundation::core::View<std::byte const> bytes) noexcept {
+    return FileDoor::own_linear_<ImmutableMemory>(detail::make_immutable_memory_(
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::memfd_create, ::fixy::atom::syscall::SyscallId::write,
+                                ::fixy::atom::syscall::SyscallId::fcntl>(ctx),
+        first_of_(::foundation::core::detail::BaseLayerRead{}, bytes), bytes.size()));
+}
+
+template <eff::IsExecCtx Ctx>
+    requires CtxFitsImmutableMemoryAdopt<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
+adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descriptor) noexcept {
+    if (!descriptor.is_open()) {
+        return ::foundation::core::err(::foundation::os::Errno::ebadf);
+    }
+    return FileDoor::own_linear_<ImmutableMemory>(detail::adopt_immutable_memory_(
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fcntl>(ctx), descriptor.abi_descriptor()));
 }
 
 // A rename under a directory with the rights Held.  The rename makes the

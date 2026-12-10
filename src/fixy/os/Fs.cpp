@@ -253,6 +253,13 @@ CheckedRegularOpen open_regular_beneath_(RegularOpenKeys keys, int directory, ch
         admit_regular_file_(keys.key<sc::SyscallId::statx>(), open_beneath_(open_key, directory, path, word, mode))};
 }
 
+core::Result<int, os::Errno> open_verity_beneath_(BeneathOpenKey key, int directory, char const* path) noexcept {
+    os::OpenHowFlags const word{os::kOpenReadOnly | os::kOpenNoFollow | os::kOpenCloseOnExec};
+    bool const is_regular_open =
+        os::judge_flag(os::KernelFlag::open_regular_only, os::running_kernel()) == os::FlagVerdict::admitted;
+    return open_beneath_(key, directory, path, is_regular_open ? word.with_regular_only() : word, 0);
+}
+
 UnitResult unlink_beneath_(UnlinkKeys keys, int directory, core::CText path) noexcept {
     auto const unlink_key = keys.key<sc::SyscallId::unlinkat>();
     return act_on_final_name<core::Unit>(
@@ -871,6 +878,60 @@ core::Result<int, os::Errno> make_sealed_memory_(SealedMemoryKeys keys, std::int
                          }));
             return held.release();
         });
+}
+
+namespace {
+
+// Writes the count bytes at first to the memory file of descriptor.
+[[nodiscard]] UnitResult write_bytes(::fixy::GrantKey<sc::SyscallId::write> key, int descriptor, void const* first,
+                                     std::size_t count) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    char const* const bytes = static_cast<char const*>(first);
+    return write_full_steps_(count, [call, descriptor, bytes](std::size_t offset, std::size_t remaining) {
+        return os::result_of(os::raw_syscall(call, descriptor, bytes + offset, remaining));
+    });
+}
+
+// The seals of the memory file of descriptor, or einval for a file that takes
+// no seal.
+[[nodiscard]] core::Result<unsigned int, os::Errno> read_seals(ImmutableAdoptKey key, int descriptor) noexcept {
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, os::kFcntlGetSeals))
+        .map([](std::uint64_t seals) noexcept { return core::wrapping_narrow<unsigned int>(seals); });
+}
+
+// The unit when the file of descriptor holds each seal of immutable memory,
+// eperm when it lacks one, or the error of the read of the seals.
+[[nodiscard]] UnitResult check_immutable_seals(ImmutableAdoptKey key, int descriptor) noexcept {
+    return read_seals(key, descriptor).and_then([](unsigned int seals) noexcept {
+        return judge_immutable_seals(seals);
+    });
+}
+
+}  // namespace
+
+core::Result<int, os::Errno> make_immutable_memory_(ImmutableMemoryKeys keys, void const* first,
+                                                    std::size_t count) noexcept {
+    if (count == 0) {
+        return core::err(os::Errno::einval);
+    }
+    auto const write_key = keys.key<sc::SyscallId::write>();
+    auto const seal_key = keys.key<sc::SyscallId::fcntl>();
+    return open_memory_file(keys.key<sc::SyscallId::memfd_create>())
+        .and_then([write_key, seal_key, first, count](int descriptor) noexcept -> core::Result<int, os::Errno> {
+            // The number closes on a failure, and the caller owns it on a success.
+            ScopedNumber held{CloseNumber{}, descriptor};
+            CRUCIBLE_TRY(_, write_bytes(write_key, descriptor, first, count));
+            CRUCIBLE_TRY(_, os::unit_of(os::raw_syscall(::fixy::granted_call(seal_key), descriptor, os::kFcntlAddSeals,
+                                                        immutable_memory_seals)));
+            CRUCIBLE_TRY(_, check_immutable_seals(seal_key, descriptor));
+            return held.release();
+        });
+}
+
+core::Result<int, os::Errno> adopt_immutable_memory_(ImmutableAdoptKey key, int descriptor) noexcept {
+    CRUCIBLE_TRY(_, check_immutable_seals(key, descriptor));
+    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, os::kFcntlDuplicateCloseOnExec, 0))
+        .map([](std::uint64_t duplicated) noexcept { return core::wrapping_narrow<int>(duplicated); });
 }
 
 }  // namespace fixy::fs::detail
