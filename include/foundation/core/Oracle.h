@@ -15,8 +15,11 @@
 //                           cell holds one
 //   cell.admits(holds)      true when holds gives true for the state, and
 //                           true where the cell holds no state
-//   require_oracle(holds, kind, site)
-//                           the same check for an oracle with no state
+//   CRUCIBLE_ORACLE(kind, fact)
+//                           the check of an oracle with no state, as a
+//                           statement with a site of its own
+//   CRUCIBLE_ORACLE_AT(kind, site, fact)
+//                           the same check with the site of the caller
 //   report_oracle(kind, site)
 //                           the one report door of an oracle: it writes the
 //                           text of the kind and the site, and it ends the
@@ -31,22 +34,29 @@
 // layout and the code of a type with an oracle are those of the type with none.
 //
 // An owner holds a cell as a member with [[no_unique_address]], so an empty
-// cell takes no byte.  A check takes a function and not a value, so a build
-// with no oracle computes nothing for it.
+// cell takes no byte.  A check of a cell takes a function of the state and
+// not a value, so a build with no oracle computes nothing for it.  The check
+// takes the function by value: a closure that a reference binds is an object
+// on the stack, and a build with AddressSanitizer gives that object a frame
+// with redzones at each check.
 //
-// A check takes its site as a constant of static storage, such as
-// `static constexpr Site here{};` in the body of the door of the owner.  A
-// constant evaluation of the door builds each Site of a call again, also a
-// default argument, and the constructor of Site walks its two names.  So a
-// check with a Site of its call would cost that walk at each read, and a loop
-// of reads in a constant evaluation would cross the limit of its operations.
-// A check refuses such a Site at compile time.
+// A check of an oracle with no state is a statement and not a function, so
+// no closure exists.  The fact is an expression that the statement evaluates
+// only in a build with the test oracles.
+//
+// A check of a cell and CRUCIBLE_ORACLE_AT take their site as a constant of
+// static storage, such as `static constexpr Site here{};` in the body of the
+// door of the owner.  A constant evaluation of the door builds each Site of a
+// call again, also a default argument, and the constructor of Site walks its
+// two names.  So a check with a Site of its call would cost that walk at each
+// read, and a loop of reads in a constant evaluation would cross the limit of
+// its operations.  Such a check refuses a Site of its call at compile time.
+// CRUCIBLE_ORACLE builds its Site only on the path of a false fact.
 //
 // admits is the query of an owner that answers as a build with no oracle
 // does: a cell with no state refuses no use, so it gives true.  So a Release
 // build folds each test of admits to true.
 
-#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Fatal.h>
 
@@ -131,28 +141,55 @@ namespace detail {
                           detail::site_function_(site));
 }
 
-// The check of an oracle with no state: holds runs only in a build with the
-// test oracles, and a false result ends the process.  The site is a constant
-// of static storage of the caller.  The door calls holds with no consume, so
-// holds holds no linear value by value (HoldsNoLinearValue).
-template <class Holds>
-    requires ::foundation::linear::HoldsNoLinearValue<Holds>
-constexpr void require_oracle(Holds&& holds, OracleKind kind, Site const& site) noexcept {
-    if constexpr (::foundation::has_test_oracles) {
-        if (!::foundation::linear::call_lent(static_cast<Holds&&>(holds))) [[unlikely]] {
-            report_oracle(kind, site);
-        }
-    }
-}
-// A fact that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.
-template <class Holds>
-    requires(!::foundation::linear::HoldsNoLinearValue<Holds>)
-void require_oracle(Holds&&, OracleKind, Site const&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-template <class Holds>
-void require_oracle(Holds&&, OracleKind, Site&&) =
-    delete("a check of an oracle takes no Site that its call builds, because a constant evaluation builds that Site at "
-           "each call: give a static constexpr Site of the caller");
+namespace detail {
+
+// The fact of a check of an oracle with no state.  It is a bool, so a fact
+// of another type, such as a count, an Option or a pointer, does not pass as
+// a test of zero.
+[[nodiscard]] CRUCIBLE_INLINE constexpr bool oracle_fact_(bool fact) noexcept { return fact; }
+template <class Fact>
+void oracle_fact_(Fact const&) =
+    delete("the fact of an oracle is an expression of the type bool: write the compare, such as count() == 0u");
+
+// The site of a check of an oracle with the site of its caller.
+[[nodiscard]] CRUCIBLE_INLINE constexpr Site const& oracle_site_(Site const& site) noexcept { return site; }
+Site const& oracle_site_(Site&&) = delete(
+    "a check of an oracle takes no Site that its call builds, because a constant evaluation builds that Site at "
+    "each call: give a static constexpr Site of the caller");
+
+}  // namespace detail
+
+// The check of an oracle with no state.  The statement evaluates the fact
+// only in a build with the test oracles, and a false fact ends the process
+// through report_oracle with the kind and the site of the statement.  So
+// the fact must have no side effect: a build with no oracle does not run it.
+// The fact is an expression in place and no closure, so the check keeps no
+// object on the stack.  The statement declares no name, so the scope of its
+// caller gets no name of the base.  The site is the place of the statement.
+// The statement builds it only on the path of a false fact, which ends the
+// process, so a constant evaluation of a true fact builds no Site and walks no
+// name of a Site.
+#define CRUCIBLE_ORACLE(kind, ...)                                                     \
+    do {                                                                               \
+        if constexpr (::foundation::has_test_oracles) {                                \
+            if (!::foundation::core::detail::oracle_fact_(__VA_ARGS__)) [[unlikely]] { \
+                ::foundation::core::report_oracle(kind, ::foundation::core::Site{});   \
+            }                                                                          \
+        }                                                                              \
+    } while (false)
+
+// The same check with the site of the caller, for a door that reports the
+// site of its own caller.  The site is a constant of static storage, and the
+// statement refuses a Site that its call builds.  The fact must have no side
+// effect, as for CRUCIBLE_ORACLE.
+#define CRUCIBLE_ORACLE_AT(kind, site, ...)                                                              \
+    do {                                                                                                 \
+        if constexpr (::foundation::has_test_oracles) {                                                  \
+            if (!::foundation::core::detail::oracle_fact_(__VA_ARGS__)) [[unlikely]] {                   \
+                ::foundation::core::report_oracle(kind, ::foundation::core::detail::oracle_site_(site)); \
+            }                                                                                            \
+        }                                                                                                \
+    } while (false)
 
 namespace detail {
 
@@ -175,8 +212,8 @@ public:
     // Ends the process when holds gives false for the state.  The site is a
     // constant of static storage of the caller.
     template <class Holds>
-    constexpr void require(Holds&& holds, OracleKind kind, Site const& site) const noexcept {
-        if (!static_cast<Holds&&>(holds)(state_)) [[unlikely]] {
+    constexpr void require(Holds holds, OracleKind kind, Site const& site) const noexcept {
+        if (!holds(state_)) [[unlikely]] {
             report_oracle(kind, site);
         }
     }
@@ -187,8 +224,8 @@ public:
 
     // True when holds gives true for the state.
     template <class Holds>
-    [[nodiscard]] constexpr bool admits(Holds&& holds) const noexcept {
-        return static_cast<Holds&&>(holds)(state_);
+    [[nodiscard]] constexpr bool admits(Holds holds) const noexcept {
+        return holds(state_);
     }
 };
 
@@ -204,7 +241,7 @@ public:
     constexpr void write(Body&& /*body*/) noexcept {}
 
     template <class Holds>
-    constexpr void require(Holds&& /*holds*/, OracleKind /*kind*/, Site const& /*site*/) const noexcept {}
+    constexpr void require(Holds /*holds*/, OracleKind /*kind*/, Site const& /*site*/) const noexcept {}
     template <class Holds>
     void require(Holds&&, OracleKind, Site&&) const = delete(
         "a check of an oracle takes no Site that its call builds, because a constant evaluation builds that Site at "
@@ -212,7 +249,7 @@ public:
 
     // True: a cell with no state refuses no use.
     template <class Holds>
-    [[nodiscard]] constexpr bool admits(Holds&& /*holds*/) const noexcept {
+    [[nodiscard]] constexpr bool admits(Holds /*holds*/) const noexcept {
         return true;
     }
 };

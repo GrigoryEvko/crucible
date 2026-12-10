@@ -248,10 +248,8 @@ public:
         : table_{::fixy::mint_masked_array<KernelCacheSlot, 64>(alloc, ::fixy::ElementCount{capacity})} {
         // The initializers state the table and the count, so the check is an
         // oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept { return table_.size() == capacity && size_.load_acquire() == 0; },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        table_.size() == capacity && size_.load_acquire() == 0);
     }
 
     KernelCache(const KernelCache&) = delete("lock-free hash map with atomic state cannot be copied");
@@ -565,9 +563,7 @@ add_branch(::foundation::effects::Alloc a, ::foundation::effects::cap::Nondet no
 
     // The build of two arms and the store of arm_run above state the count,
     // so the check is an oracle of the test builds.
-    static constexpr ::foundation::core::Site here{};
-    ::foundation::core::require_oracle([&branch] noexcept { return branch->num_arms() == 2u; },
-                                       ::foundation::core::OracleKind::restated_write, here);
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, branch->num_arms() == 2u);
     return branch;
 }
 

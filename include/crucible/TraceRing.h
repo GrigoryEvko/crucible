@@ -371,9 +371,7 @@ struct alignas(crucible::warden::kHugePageBytes) CRUCIBLE_OWNER TraceRing {
             set_packed_scalar_types(static_cast<uint16_t>(others | (uint32_t{::fixy::bit_cast<uint8_t>(t)} << shift)));
             // The store of the packed word states the slot, so the check of
             // the round trip is an oracle of the test builds.
-            static constexpr ::foundation::core::Site here{};
-            ::foundation::core::require_oracle([&] noexcept { return get_scalar_type(i) == t; },
-                                               ::foundation::core::OracleKind::restated_write, here);
+            CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, get_scalar_type(i) == t);
         }
 
         // The tags of the five slots, two bits for each slot, slot 0 in the
@@ -722,13 +720,9 @@ public:
         producer.state_.own_head.reset_under_quiescence(::fixy::WideStart::zero());
         // The resets above state each counter, so the check is an oracle of
         // the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return ring.head_.get() == 0 && ring.tail_.get() == 0 && consumer.state_.own_tail.get() == 0
-                    && producer.state_.cached_tail.get() == 0 && producer.state_.own_head.get() == 0;
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        ring.head_.get() == 0 && ring.tail_.get() == 0 && consumer.state_.own_tail.get() == 0
+                            && producer.state_.cached_tail.get() == 0 && producer.state_.own_head.get() == 0);
     }
 
     // head and tail are read at different instants while both threads run, so

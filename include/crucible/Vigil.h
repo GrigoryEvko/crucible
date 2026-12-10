@@ -1728,18 +1728,14 @@ private:
         // context, and the switch of the context states it.  So the check is an
         // oracle of the test builds: there a switch that keeps the old region
         // ends the process.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return region_cache_
-                    .with_region(held_regions_, slot,
-                                 [&alt](RegionNode const& entry) noexcept {
-                                     return ::fixy::same_target(::fixy::some(::fixy::to(entry)),
-                                                                ::fixy::some(::fixy::to(alt)));
-                                 })
-                    .value_or(false);
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        region_cache_
+                            .with_region(held_regions_, slot,
+                                         [&alt](RegionNode const& entry) noexcept {
+                                             return ::fixy::same_target(::fixy::some(::fixy::to(entry)),
+                                                                        ::fixy::some(::fixy::to(alt)));
+                                         })
+                            .value_or(false));
         return true;
     }
 

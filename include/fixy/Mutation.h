@@ -854,9 +854,7 @@ public:
         value_.emplace(std::move(v));
         // The emplace above states it, so the check is an oracle of the test
         // builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return value_.has_value(); },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, value_.has_value());
         return ::foundation::core::WriteOnceRefDoor::lend_<Fresh>(*std::as_const(value_));
     }
     template <class... Rest>

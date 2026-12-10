@@ -40,16 +40,12 @@ struct Edge {
     void set_src_port(uint8_t p) noexcept {
         CRUCIBLE_PRE(::foundation::decide::in_range<uint8_t>(p, 0, kMaxPort));
         src_port = p;
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return src_port == p; },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, src_port == p);
     }
     void set_dst_port(uint8_t p) noexcept {
         CRUCIBLE_PRE(::foundation::decide::in_range<uint8_t>(p, 0, kMaxPort));
         dst_port = p;
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return dst_port == p; },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, dst_port == p);
     }
 };
 

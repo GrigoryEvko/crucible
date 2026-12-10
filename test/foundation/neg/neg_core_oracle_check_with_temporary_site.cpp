@@ -6,7 +6,6 @@
 #include <foundation/core/Oracle.h>
 
 int main() {
-    ::foundation::core::require_oracle([] noexcept { return true; }, ::foundation::core::OracleKind::forged_tag,
-                                       ::foundation::core::Site{});
+    CRUCIBLE_ORACLE_AT(::foundation::core::OracleKind::forged_tag, ::foundation::core::Site{}, true);
     return 0;
 }

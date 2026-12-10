@@ -108,9 +108,7 @@ public:
         seal_.seal(ctx);
         // The seal above states it, so the check is an oracle of the test
         // builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return seal_.is_sealed(); },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, seal_.is_sealed());
     }
 
     // Not constexpr: the phase is an atomic, and no constant evaluation can
@@ -206,9 +204,7 @@ public:
         seal_.reopen(reopen);
         // The clear and the reopen above state it, so the check is an oracle
         // of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return count() == 0u && !is_sealed(); },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, count() == 0u && !is_sealed());
     }
 
 private:

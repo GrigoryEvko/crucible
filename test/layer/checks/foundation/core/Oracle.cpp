@@ -45,7 +45,8 @@ static_assert(static_cast<std::uint8_t>(OracleKind::aliased_brands) == 9);
     mark.write([](bool& is_spent) noexcept { is_spent = true; });
     static constexpr Site here{};
     mark.require([](bool is_spent) noexcept { return is_spent; }, OracleKind::owed_alternative_end, here);
-    require_oracle([] noexcept { return true; }, OracleKind::forged_tag, here);
+    CRUCIBLE_ORACLE(OracleKind::forged_tag, true);
+    CRUCIBLE_ORACLE_AT(OracleKind::forged_tag, here, true);
     return true;
 }
 static_assert(writes_and_checks_a_cell());

@@ -594,9 +594,7 @@ struct RegionNode : TraceNode {
         variant_id.advance(new_id);
         // The advance above writes the id, so the check is an oracle of the
         // test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return variant_id.get() == new_id; },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, variant_id.get() == new_id);
     }
 };
 
@@ -1237,9 +1235,7 @@ make_region(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
     node->first_op_schema = first_op_schema_of(ops.view());
     // The store above writes the ops, so the check of their count is an
     // oracle of the test builds.
-    static constexpr ::foundation::core::Site here{};
-    ::foundation::core::require_oracle([&] noexcept { return node->ops.size() == ops.size(); },
-                                       ::foundation::core::OracleKind::restated_write, here);
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, node->ops.size() == ops.size());
     CRUCIBLE_POST(node, ::foundation::decide::implies(ops.size() > 0u, node->content_hash.raw() != 0));
     return node;
 }
@@ -1260,10 +1256,8 @@ void init_region_node(DagFrame<Fresh>& frame, std::type_identity_t<DagFrameRef<R
     node->first_op_schema = first_op_schema_of(ops.view());
     // The store and the write above state the ops and the hash, so the check
     // is an oracle of the test builds.
-    static constexpr ::foundation::core::Site here{};
-    ::foundation::core::require_oracle(
-        [&] noexcept { return node->ops.size() == ops.size() && node->content_hash == precomputed_hash; },
-        ::foundation::core::OracleKind::restated_write, here);
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                    node->ops.size() == ops.size() && node->content_hash == precomputed_hash);
 }
 
 // The hash of the recipe takes part in the content hash, and the node does not
@@ -1280,9 +1274,7 @@ template <class Fresh>
     node->first_op_schema = first_op_schema_of(ops.view());
     // The store above writes the ops, so the check of their count is an
     // oracle of the test builds.
-    static constexpr ::foundation::core::Site here{};
-    ::foundation::core::require_oracle([&] noexcept { return node->ops.size() == ops.size(); },
-                                       ::foundation::core::OracleKind::restated_write, here);
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, node->ops.size() == ops.size());
     CRUCIBLE_POST(node, ::foundation::decide::implies(ops.size() > 0u, node->content_hash.raw() != 0));
     return node;
 }
@@ -1350,13 +1342,9 @@ make_loop(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
     node->epsilon = epsilon;
     // The two stores and the writes above state the body, the edges, the
     // kind and the count, so the check is an oracle of the test builds.
-    static constexpr ::foundation::core::Site here{};
-    ::foundation::core::require_oracle(
-        [&] noexcept {
-            return is_link_to(node->body.option(), *body) && node->feedback_edges.size() == feedback.size()
-                && node->term_kind == term_kind && node->repeat_count == repeat_count;
-        },
-        ::foundation::core::OracleKind::restated_write, here);
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                    is_link_to(node->body.option(), *body) && node->feedback_edges.size() == feedback.size()
+                        && node->term_kind == term_kind && node->repeat_count == repeat_count);
     return node;
 }
 

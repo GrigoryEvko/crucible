@@ -394,13 +394,9 @@ plan_pointwise_(std::index_sequence<Is...> /*inputs*/, bool const (&apart)[sizeo
                 if (is_apart) {
                     // The oracle of the alias proof of two brands
                     // (detail::require_apart_runs_ of foundation/core/Region.h).
-                    static constexpr Site here{};
-                    ::foundation::core::require_oracle(
-                        [out, &shape, &source] noexcept {
-                            return relation_of_(out, shape, strided_first_of_(source), strided_lanes_of_(source))
-                                == RunOverlap::Disjoint;
-                        },
-                        OracleKind::aliased_brands, here);
+                    CRUCIBLE_ORACLE(OracleKind::aliased_brands,
+                                    relation_of_(out, shape, strided_first_of_(source), strided_lanes_of_(source))
+                                        == RunOverlap::Disjoint);
                 }
                 RunOverlap const relation =
                     is_apart ? RunOverlap::Disjoint

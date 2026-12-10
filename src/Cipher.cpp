@@ -1175,10 +1175,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
 
     // The append of the event and the store of the head above state them, so
     // the check is an oracle of the test builds.
-    static constexpr ::foundation::core::Site here{};
-    ::foundation::core::require_oracle(
-        [&] noexcept { return head_ == content_hash && !log_.empty() && log_.back().step_id() == step_id; },
-        ::foundation::core::OracleKind::restated_write, here);
+    CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                    head_ == content_hash && !log_.empty() && log_.back().step_id() == step_id);
     if (!is_head_written) {
         return ::fixy::err(CommitError::head_write);
     }

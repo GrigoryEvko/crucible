@@ -125,13 +125,9 @@ private:
         slots_ = ::fixy::mint_masked_array<Slot>(init.alloc, ::fixy::ElementCount{initial_capacity.value()});
         // The initializers and the store above state the three members, so the
         // check is an oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return capacity_.value() == initial_capacity.value() && slots_.size() == initial_capacity.value()
-                    && size_.get() == 0;
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, capacity_.value() == initial_capacity.value()
+                                                                            && slots_.size() == initial_capacity.value()
+                                                                            && size_.get() == 0);
     }
 
     [[nodiscard, gnu::pure]] static constexpr bool semantic_equal_(const NumericalRecipe& a,

@@ -1953,7 +1953,7 @@ using SumLends = LendCount<unsigned char, LendCountStep::atomic>;
 //   of the tag of a slot states that the tag is below the count, with no
 //   test, and the optimizer folds each check that the tag makes true.  A test
 //   build (has_test_oracles, as for the end of a linear alternative) keeps
-//   one compare of the tag with the count in the read (require_oracle of
+//   one compare of the tag with the count in the read (CRUCIBLE_ORACLE of
 //   foundation/core/Oracle.h), and a tag that names no alternative ends the
 //   process.  The compare is a test oracle of the doors and of the rule
 //   forged-tag: a test that forges a tag in a region of the class PROBE
@@ -3198,9 +3198,7 @@ public:
     // the stack.  The tag names an alternative (the oracle of the tag).
     [[nodiscard]] constexpr std::size_t index_(SumKey /*key*/) const noexcept {
         std::size_t const tag = cells_.tag_;
-        static constexpr Site here{};
-        ::foundation::core::require_oracle([tag] noexcept { return tag < sizeof...(Ts); }, OracleKind::forged_tag,
-                                           here);
+        CRUCIBLE_ORACLE(OracleKind::forged_tag, tag < sizeof...(Ts));
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }
@@ -3326,9 +3324,7 @@ public:
     // the stack.  The tag names an alternative (the oracle of the tag).
     [[nodiscard]] constexpr std::size_t index_(SumKey /*key*/) const noexcept {
         std::size_t const tag = row_.value_.tag_;
-        static constexpr Site here{};
-        ::foundation::core::require_oracle([tag] noexcept { return tag < sizeof...(Ts); }, OracleKind::forged_tag,
-                                           here);
+        CRUCIBLE_ORACLE(OracleKind::forged_tag, tag < sizeof...(Ts));
         [[assume(tag < sizeof...(Ts))]];
         return tag;
     }

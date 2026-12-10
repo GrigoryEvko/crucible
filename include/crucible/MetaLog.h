@@ -517,13 +517,9 @@ public:
         state.own_head.reset_under_quiescence(::fixy::WideStart::zero());
         // The resets above state each counter, so the check is an oracle of
         // the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return log.head_.get() == 0 && log.tail_.get() == 0 && consumer.state_.own_tail.get() == 0
-                    && state.cached_tail.get() == 0 && state.own_head.get() == 0;
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        log.head_.get() == 0 && log.tail_.get() == 0 && consumer.state_.own_tail.get() == 0
+                            && state.cached_tail.get() == 0 && state.own_head.get() == 0);
     }
 
     // Copies the published run into dst, one record for each element of dst,
@@ -719,9 +715,7 @@ private:
         // would name the slot past the block just written, and every reader
         // would skip the block.  The construction states it, so the check is
         // an oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return result.raw() == h; },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, result.raw() == h);
         // n is at least one after the test of zero and at most CAPACITY by
         // the type of the run, so the check of the step folds away.
         return ::fixy::Option<FilledRun>::some(

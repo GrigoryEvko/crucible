@@ -3411,9 +3411,7 @@ namespace detail {
 template <class T, class Brand, std::size_t Extent, class Input, class InputBrand, std::size_t InputExtent>
 void require_apart_runs_(ViewMut<T, Brand, Extent> const& out,
                          ViewMut<Input, InputBrand, InputExtent> const& input) noexcept {
-    static constexpr Site here{};
-    ::foundation::core::require_oracle([&out, &input] noexcept { return !shares_bytes(run_of_(out), run_of_(input)); },
-                                       OracleKind::aliased_brands, here);
+    CRUCIBLE_ORACLE(OracleKind::aliased_brands, !shares_bytes(run_of_(out), run_of_(input)));
 }
 
 // The loop of write_each when no input overlaps the output.  Each pointer is

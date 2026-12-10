@@ -518,16 +518,11 @@ private:
         CRUCIBLE_POST(slot, !is_slot_of_(target, slot));
         // The fresh claim and the build of the region above state the slot,
         // so the check is an oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                bool const is_fresh = read_slot_(slot, [step_id, stamp](Transaction const& tx) noexcept {
-                    return tx.status == TxStatus::RECORDING && tx.step_id.get() == step_id
-                        && tx.event_order.get() == stamp;
-                });
-                return is_fresh && regions_.at(slot).is_none();
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        read_slot_(slot, [step_id, stamp](Transaction const& tx) noexcept {
+                            return tx.status == TxStatus::RECORDING && tx.step_id.get() == step_id
+                                && tx.event_order.get() == stamp;
+                        }) && regions_.at(slot).is_none());
         return slot;
     }
 
@@ -548,18 +543,12 @@ private:
         // assignment leaves the field at the value of the reset slot, which
         // reads as an uncommitted transaction.  The check is an oracle of the
         // test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                bool const is_written =
-                    read_slot_(committed.slot_, [content_hash, merkle_root](Transaction const& tx) noexcept {
-                        return tx.content_hash == content_hash && tx.merkle_root == merkle_root;
-                    });
-                return is_written && regions_.at(committed.slot_).is_some_and([region](RegionKey held) noexcept {
-                    return held == region;
-                });
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        read_slot_(committed.slot_, [content_hash, merkle_root](Transaction const& tx) noexcept {
+                            return tx.content_hash == content_hash && tx.merkle_root == merkle_root;
+                        }) && regions_.at(committed.slot_).is_some_and([region](RegionKey held) noexcept {
+                            return held == region;
+                        }));
     }
 
     // The activation of activate.  The compare of the claim is a run-time
@@ -595,18 +584,14 @@ private:
         // the superseded transaction with the largest place.
         // The write of active_ and the writes of the loop above state the two
         // facts, so the check is an oracle of the test builds.
-        uint64_t const displacements = displacements_.get();
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return is_slot_of_(active_, committed.slot_)
-                    && displaced.is_none_or([this, displacements](Committed previous) noexcept {
-                           return read_slot_(previous.slot_, [displacements](Transaction const& tx) noexcept {
-                               return tx.status == TxStatus::SUPERSEDED && tx.displacement_order.get() == displacements;
-                           });
-                       });
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(
+            ::foundation::core::OracleKind::restated_write,
+            is_slot_of_(active_, committed.slot_) && displaced.is_none_or([this](Committed previous) noexcept {
+                uint64_t const displacements = displacements_.get();
+                return read_slot_(previous.slot_, [displacements](Transaction const& tx) noexcept {
+                    return tx.status == TxStatus::SUPERSEDED && tx.displacement_order.get() == displacements;
+                });
+            }));
         return displaced;
     }
 

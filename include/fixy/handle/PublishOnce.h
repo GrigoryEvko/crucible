@@ -151,9 +151,7 @@ public:
         // exchange and ends the process above this line, so no writer
         // remains.  The read is of this thread's own store, so the check is an
         // oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return slot_.load_acquire() == ptr; },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, slot_.load_acquire() == ptr);
     }
 
     [[nodiscard]] CRUCIBLE_INLINE T* observe() const noexcept { return slot_.load_acquire(); }

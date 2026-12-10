@@ -6070,8 +6070,13 @@ target_link_libraries(test_core_oracle PRIVATE fixy)
 # A check of an oracle takes no Site that its call builds: a constant
 # evaluation would build and walk that Site at each call.
 foundation_neg_compile_test(neg_core_oracle_check_with_temporary_site
-  "use of deleted function .void foundation::core::require_oracle\\(Holds&&, OracleKind, Site&&\\)"
+  "use of deleted function .const foundation::core::Site& foundation::core::detail::oracle_site_\\(foundation::core::Site&&\\)"
   "a check of an oracle takes no Site that its call builds")
+# The fact of a check of an oracle is a bool, so a count does not pass as a
+# test of zero.
+foundation_neg_compile_test(neg_core_oracle_fact_not_bool
+  "use of deleted function .void foundation::core::detail::oracle_fact_\\(const Fact&\\)"
+  "the fact of an oracle is an expression of the type bool")
 # A build with the test oracles reads the primary template OracleCellOf<T,
 # IsChecked>, and each other build reads its partial specialization
 # OracleCellOf<T, false>.  The two forms delete the same overload, so the regex

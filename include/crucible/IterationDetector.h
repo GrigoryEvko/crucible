@@ -288,9 +288,7 @@ struct IterationDetector {
         refuted_ = decltype(refuted_){};
         // The writes above state it, so the check is an oracle of the test
         // builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return refuted_count_ == 0u; },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, refuted_count_ == 0u);
     }
 
     // Starts again from an empty history after the foreground diverged from
@@ -613,13 +611,9 @@ private:
         table_used_ = 0;
         // The writes above state each counter, so the check is an oracle of
         // the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return signature_len.get() == 0u && ops_since_boundary.get() == 0u && boundaries_detected.get() == 0u
-                    && !confirmed && last_completed_len == 0u && table_used_ == 0u;
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        signature_len.get() == 0u && ops_since_boundary.get() == 0u && boundaries_detected.get() == 0u
+                            && !confirmed && last_completed_len == 0u && table_used_ == 0u);
     }
 
     // The slot of the accepted period in the ring of refuted periods.  A

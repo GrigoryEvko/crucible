@@ -43,9 +43,11 @@ void require_a_false_mark() noexcept {
     mark.require([](bool is_spent) noexcept { return is_spent; }, fc::OracleKind::owed_alternative_end, here);
 }
 
-void require_a_false_fact() noexcept {
+void require_a_false_fact() noexcept { CRUCIBLE_ORACLE(fc::OracleKind::forged_tag, false); }
+
+void require_a_false_fact_at_a_site() noexcept {
     static constexpr fc::Site here{};
-    fc::require_oracle([] noexcept { return false; }, fc::OracleKind::forged_tag, here);
+    CRUCIBLE_ORACLE_AT(fc::OracleKind::restated_write, here, false);
 }
 
 void test_a_false_fact_ends_the_process_with_the_oracles() {
@@ -53,7 +55,8 @@ void test_a_false_fact_ends_the_process_with_the_oracles() {
     fc::OracleCell<bool> mark{false};
     mark.write([](bool& is_spent) noexcept { is_spent = true; });
     mark.require([](bool is_spent) noexcept { return is_spent; }, fc::OracleKind::owed_alternative_end, here);
-    fc::require_oracle([] noexcept { return true; }, fc::OracleKind::forged_tag, here);
+    CRUCIBLE_ORACLE(fc::OracleKind::forged_tag, true);
+    CRUCIBLE_ORACLE_AT(fc::OracleKind::forged_tag, here, true);
     if constexpr (::foundation::has_test_oracles) {
         ::fixy::check::expect_dies(
             kTest, [] noexcept { require_a_false_mark(); },
@@ -64,9 +67,16 @@ void test_a_false_fact_ends_the_process_with_the_oracles() {
             ::fixy::TextView{"foundation: fatal: a sum of the Choice family: the tag names no alternative"});
         ::fixy::check::expect_dies(
             kTest, [] noexcept { require_a_false_fact(); }, ::fixy::TextView{" in require_a_false_fact\n"});
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { require_a_false_fact_at_a_site(); },
+            ::fixy::TextView{"foundation: fatal: a door did not hold a fact that its own writes state"});
+        ::fixy::check::expect_dies(
+            kTest, [] noexcept { require_a_false_fact_at_a_site(); },
+            ::fixy::TextView{" in require_a_false_fact_at_a_site\n"});
     } else {
         require_a_false_mark();
         require_a_false_fact();
+        require_a_false_fact_at_a_site();
     }
 }
 

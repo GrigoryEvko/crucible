@@ -222,13 +222,9 @@ struct CRUCIBLE_OWNER PoolAllocator {
         // The writes of the pool and of the columns above state the count, the
         // bytes and the state of the pool, so the check is an oracle of the
         // test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return num_slots() == plan_slots && pool_bytes() == plan.pool_bytes
-                    && (plan_slots == 0u || is_initialized());
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, num_slots() == plan_slots
+                                                                            && pool_bytes() == plan.pool_bytes
+                                                                            && (plan_slots == 0u || is_initialized()));
         return ::fixy::Unit{};
     }
 
@@ -247,10 +243,8 @@ struct CRUCIBLE_OWNER PoolAllocator {
         // Back to the default-constructed shape, which is what a subsequent
         // initialisation requires.  The reset and the two writes above state
         // it, so the check is an oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept { return pool_.size() == 0u && columns_.size() == 0u && num_external_ == 0u; },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        pool_.size() == 0u && columns_.size() == 0u && num_external_ == 0u);
     }
 
     // A caller takes one of these once per initialise-and-destroy cycle and
@@ -342,13 +336,9 @@ public:
         write_slot_(sid, ::fixy::some(data.address()), data.device(), ::fixy::View<uint8_t>{});
         // write_slot_ above writes the address, so the check is an oracle of
         // the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return find_address_(sid).expect("a slot id of the plan is below the count of its slots")
-                    == ::fixy::some(data.address());
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        find_address_(sid).expect("a slot id of the plan is below the count of its slots")
+                            == ::fixy::some(data.address()));
     }
 
     // The bytes of a slot as a read-only View of T, for a reader of an input:
@@ -639,9 +629,7 @@ private:
         write_slot_(sid, address, kHostDevice, bytes);
         // The address is the first byte of bytes by its mint above, so the
         // check is an oracle of the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle([&] noexcept { return is_address_of_bytes_(address, bytes); },
-                                           ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, is_address_of_bytes_(address, bytes));
     }
 
     // Takes an external slot back to its state after init: no address, the host

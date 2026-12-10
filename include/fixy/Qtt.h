@@ -406,16 +406,15 @@ private:
     constexpr void mark_niche_consumed_() noexcept { niche_state_::mark(impl_.peek_mut(key_{})); }
 
     // The state in the niche is the payload itself, so each check of it is
-    // an oracle with no state of its own (require_oracle).
+    // an oracle with no state of its own (CRUCIBLE_ORACLE_AT).
     constexpr void require_niche_live_(oracle_kind_ kind, site_ const& site) const noexcept {
-        ::foundation::core::require_oracle([this] noexcept { return is_niche_live_(); }, kind, site);
+        CRUCIBLE_ORACLE_AT(kind, site, is_niche_live_());
     }
 
     // Only the exactly-once grade owes a discharge, as in the base tracker.
     constexpr void report_niche_obligation_([[maybe_unused]] site_ const& site) const noexcept {
         if constexpr (Grade == ::foundation::algebra::lattices::QttGrade::One) {
-            ::foundation::core::require_oracle([this] noexcept { return !is_niche_live_(); },
-                                               oracle_kind_::open_obligation, site);
+            CRUCIBLE_ORACLE_AT(oracle_kind_::open_obligation, site, !is_niche_live_());
         }
     }
 

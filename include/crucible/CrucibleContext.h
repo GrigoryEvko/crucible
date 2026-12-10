@@ -331,13 +331,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         // no method can safely act on.  The lease change of the guard and the
         // write of the plan above write the pair, so the check is an oracle of
         // the test builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept {
-                return ::fixy::same_target(plan_, ::fixy::some(plan))
-                    && ::fixy::same_target(region_, ::fixy::some(region));
-            },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, holds_pair_(region, plan));
         return ::fixy::Unit{};
     }
 
@@ -353,10 +347,8 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         // against a region that is gone.  stop_replay_ and the lease change of
         // the guard above state it, so the check is an oracle of the test
         // builds.
-        static constexpr ::foundation::core::Site here{};
-        ::foundation::core::require_oracle(
-            [&] noexcept { return plan_.is_none() && region_.is_none() && !guard_.is_held(); },
-            ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        plan_.is_none() && region_.is_none() && !guard_.is_held());
     }
 
     // Stops the replay at a divergence that no guard of an op saw, such as
@@ -439,17 +431,12 @@ public:
     [[nodiscard]] ::fixy::Result<::fixy::Unit, ActivationRefusal>
     switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(plan_.is_some());
-        static constexpr ::foundation::core::Site here{};
         const DagRef<RegionNode const> alt =
             cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
         CRUCIBLE_LET_ELSE(new_plan, alt->plan.option(), ::fixy::err(ActivationRefusal::no_plan));
         // The lease change of the guard and the write of the plan state the
         // pair of the new region on each path that gives a value, so the check
-        // is an oracle of the test builds.
-        const auto holds_new_pair = [&] noexcept {
-            return ::fixy::same_target(region_, ::fixy::some(alt))
-                && ::fixy::same_target(plan_, ::fixy::some(new_plan));
-        };
+        // of each path is an oracle of the test builds.
 
         if (div_pos == 0) {
             stop_replay_();
@@ -462,7 +449,7 @@ public:
                 return refuse_storage_();
             lend_guard_(cache, slot);
             plan_ = ::fixy::some(new_plan);
-            ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
+            CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, holds_pair_(alt, new_plan));
             return ::fixy::Unit{};
         }
 
@@ -517,7 +504,7 @@ public:
         // Leaving the region on the old region while the engine has moved to
         // the new one is the torn pair the activation contract guards
         // against.
-        ::foundation::core::require_oracle(holds_new_pair, ::foundation::core::OracleKind::restated_write, here);
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, holds_pair_(alt, new_plan));
         return ::fixy::Unit{};
     }
 
@@ -864,6 +851,12 @@ private:
         if (region_.is_some()) engine_.init_(*table_, guard_, pool_);
     }
 
+    // True when the context holds region and plan as its pair: the plan,
+    // which is the mode, and the region of the guard.
+    [[nodiscard]] bool holds_pair_(DagRef<RegionNode const> region, DagRef<MemoryPlan const> plan) const noexcept {
+        return ::fixy::same_target(plan_, ::fixy::some(plan)) && ::fixy::same_target(region_, ::fixy::some(region));
+    }
+
     // Stops the replay, and keeps the lease of the guard: the plan goes, so
     // the mode records, the list of the external reads drops, and the engine
     // lets its region go, so a stale proof of the active mode ends the
@@ -936,7 +929,6 @@ private:
         using ::fixy::side_as;
         using Start = ::foundation::core::side::WindowStart;
         using Length = ::foundation::core::side::WindowLength;
-        static constexpr ::foundation::core::Site here{};
         OutputWindows windows{};
         CRUCIBLE_TRY(op, engine_.last_matched_op().ok_or(OutputRefusal::NoMatchedOp));
         for (const SlotId sid : op.entry().output_slot_ids()) {
@@ -946,8 +938,7 @@ private:
                 *plan.slots.view().get(sid.raw()).expect("init checked each slot id against the plan");
             if (slot.is_external) [[unlikely]]
                 return ::fixy::err(OutputRefusal::ExternalOutput);
-            ::foundation::core::require_oracle([&] noexcept { return pool_.is_pool_window_(sid, slot); },
-                                               ::foundation::core::OracleKind::restated_write, here);
+            CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, pool_.is_pool_window_(sid, slot));
             const ::foundation::ByteWindow window{side_as<Start>(::fixy::ByteCount{slot.offset_bytes}),
                                                   side_as<Length>(::fixy::ByteCount{slot.nbytes})};
             if (windows.append(window).is_err()) [[unlikely]]
