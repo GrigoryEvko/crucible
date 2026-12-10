@@ -12,6 +12,16 @@ struct BackgroundOwner {
     static int key() noexcept;
 };
 
+struct InitGrant;
+
+template <class Grant>
+struct KeyGrant;
+
+template <>
+struct KeyGrant<InitGrant> {
+    static int key() noexcept;
+};
+
 }  // namespace host
 
 }  // namespace foundation::effects

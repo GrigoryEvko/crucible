@@ -3,6 +3,7 @@
 
 #include <foundation/os/File.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/Syscall.h>
@@ -11,6 +12,22 @@
 #include <cstdint>
 
 namespace foundation::os {
+
+namespace detail {
+
+// The source of the keys of the calls of this file (SyscallKey of
+// foundation/os/Syscall.h).  The file door runs below each context, so no
+// mint takes its keys from one.  The class is defined only in this file, so
+// only this file makes its keys.  No object of the class exists.
+class FileDoorKey final : ::foundation::NoObject<FileDoorKey> {
+public:
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
+    }
+};
+
+}  // namespace detail
 
 namespace {
 
@@ -29,7 +46,7 @@ constexpr int kReadOnly = kOpenReadOnly | kOpenCloseOnExec;
     bool has_failed = false;
     Errno failure = Errno::eio;
     while (!is_at_end && !has_failed && total < capacity) {
-        result_of(raw_syscall(Syscall::read, descriptor, first + total, capacity - total))
+        result_of(raw_syscall(detail::FileDoorKey::make_<Syscall::read>(), descriptor, first + total, capacity - total))
             .match(
                 [&](std::uint64_t taken) {
                     is_at_end = taken == 0;
@@ -42,7 +59,7 @@ constexpr int kReadOnly = kOpenReadOnly | kOpenCloseOnExec;
                     }
                 });
     }
-    static_cast<void>(raw_syscall(Syscall::close, descriptor));
+    static_cast<void>(raw_syscall(detail::FileDoorKey::make_<Syscall::close>(), descriptor));
     if (has_failed) {
         return core::err(failure);
     }
@@ -57,9 +74,10 @@ core::Result<std::size_t, Errno> detail::read_file_floor_(AbsoluteCText path, co
     OpenHow const how{.flags = OpenHowFlags{kReadOnly}.with_regular_only().raw()};
     bool const is_regular_open = judge_flag(KernelFlag::open_regular_only, running_kernel()) == FlagVerdict::admitted;
     return result_of_restarted([first, &how, is_regular_open] {
-               return is_regular_open ? raw_syscall(Syscall::openat2, kAtCurrentDirectory, first,
-                                                    static_cast<void const*>(&how), sizeof how)
-                                      : raw_syscall(Syscall::openat, kAtCurrentDirectory, first, kReadOnly);
+               return is_regular_open ? raw_syscall(detail::FileDoorKey::make_<Syscall::openat2>(), kAtCurrentDirectory,
+                                                    first, static_cast<void const*>(&how), sizeof how)
+                                      : raw_syscall(detail::FileDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory,
+                                                    first, kReadOnly);
            })
         .and_then([&buffer](std::uint64_t descriptor) noexcept {
             return read_and_close(static_cast<int>(descriptor), buffer);

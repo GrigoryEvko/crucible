@@ -5,6 +5,7 @@
 
 #include <foundation/os/PageSource.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
@@ -33,7 +34,30 @@ struct PageSourceDoor {
     [[nodiscard]] static CommittedRange committed(ReservedRange const& range) noexcept { return CommittedRange{range}; }
 };
 
+// The source of the keys of the calls of this file (SyscallKey of
+// foundation/os/Syscall.h).  The page source runs below each context, under
+// the allocator, so no mint takes its keys from one.  The class is defined
+// only in this file, so only this file makes its keys.  No object of the
+// class exists.
+class PageSourceKey final : ::foundation::NoObject<PageSourceKey> {
+public:
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
+    }
+};
+
 }  // namespace detail
+
+namespace {
+
+// The key of the call Call of this file.
+template <Syscall Call>
+[[nodiscard]] constexpr SyscallKey<Call> key_of() noexcept {
+    return detail::PageSourceKey::make_<Call>();
+}
+
+}  // namespace
 
 namespace {
 
@@ -76,7 +100,7 @@ constexpr std::uint64_t kLargestPageBytes = std::uint64_t{64} << 10;
 
 // Maps bytes of address space with no access and no reserve of swap.
 [[nodiscard]] core::Result<std::uint8_t*, Errno> map_no_access(std::size_t bytes) noexcept {
-    CRUCIBLE_TRY(address, result_of(raw_syscall(Syscall::mmap, Word{}, bytes, kProtectNone,
+    CRUCIBLE_TRY(address, result_of(raw_syscall(key_of<Syscall::mmap>(), Word{}, bytes, kProtectNone,
                                                 kMapPrivateAnonymous | kMapNoReserve, kNoFile, 0)));
     return bytes_at(address);
 }
@@ -85,7 +109,7 @@ constexpr std::uint64_t kLargestPageBytes = std::uint64_t{64} << 10;
 // address or a count that no map of the door has, so a refusal is a defect
 // of the door, and the process ends.
 void unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
-    core::Result<std::uint64_t, Errno> const unmapped = result_of(raw_syscall(Syscall::munmap, first, bytes));
+    core::Result<std::uint64_t, Errno> const unmapped = result_of(raw_syscall(key_of<Syscall::munmap>(), first, bytes));
     if (unmapped.is_err()) {
         core::fatal("PageSource: the unmap of {} bytes that the door mapped failed with the error {}.  The kernel "
                     "refuses an unmap only for an address or a count that no map of the door has",
@@ -134,7 +158,7 @@ core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment align
 core::Result<NumaNodeId, Errno> current_node() noexcept {
     unsigned cpu = 0;
     unsigned node = 0;
-    CRUCIBLE_TRY(taken, result_of(raw_syscall(Syscall::getcpu, static_cast<void const*>(&cpu),
+    CRUCIBLE_TRY(taken, result_of(raw_syscall(key_of<Syscall::getcpu>(), static_cast<void const*>(&cpu),
                                               static_cast<void const*>(&node), Word{})));
     static_cast<void>(taken);
     return NumaNodeId{node};
@@ -192,7 +216,7 @@ core::View<std::uint8_t> Reservation::bytes_of(CommittedRange const& range) & no
 
 core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
-    CRUCIBLE_TRY(opened, result_of(raw_syscall(Syscall::mprotect, first, range.bytes_, kProtectReadWrite)));
+    CRUCIBLE_TRY(opened, result_of(raw_syscall(key_of<Syscall::mprotect>(), first, range.bytes_, kProtectReadWrite)));
     static_cast<void>(opened);
     return detail::PageSourceDoor::committed(range);
 }
@@ -201,12 +225,12 @@ PurgeKind Reservation::decommit(CommittedRange const& range, PurgeKind kind) noe
     std::uint8_t* const first = first_of_(range);
     std::size_t const bytes = range.size().raw();
     if (kind == PurgeKind::lazy_free) {
-        if (unit_of(raw_syscall(Syscall::madvise, first, bytes, kAdviseFree)).is_ok()) {
+        if (unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseFree)).is_ok()) {
             return PurgeKind::lazy_free;
         }
     }
     core::Result<core::Unit, Errno> const released =
-        unit_of(raw_syscall(Syscall::madvise, first, bytes, kAdviseDontNeed));
+        unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseDontNeed));
     if (released.is_err()) {
         core::fatal("PageSource: MADV_DONTNEED of {} committed bytes failed with the error {}.  The kernel refuses "
                     "it only for a range that no map holds or that a lock holds, and the door gives no such range",
@@ -230,14 +254,14 @@ Placement Reservation::bind(ReservedRange const& range, Placement placement) noe
     // first touch, and no page of a new range has a frame to move.
     std::uint64_t const mask = nodes.mask_word();
     core::Result<core::Unit, Errno> const bound =
-        unit_of(raw_syscall(Syscall::mbind, first, range.bytes_, policy, static_cast<void const*>(&mask),
+        unit_of(raw_syscall(key_of<Syscall::mbind>(), first, range.bytes_, policy, static_cast<void const*>(&mask),
                             std::uint64_t{kNumaNodeSetBits} + 1, 0));
     return bound.is_ok() ? placement : Placement::unknown();
 }
 
 HugePageAdvice Reservation::advise_huge(ReservedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
-    return unit_of(raw_syscall(Syscall::madvise, first, range.bytes_, kAdviseHugePage)).is_ok()
+    return unit_of(raw_syscall(key_of<Syscall::madvise>(), first, range.bytes_, kAdviseHugePage)).is_ok()
              ? HugePageAdvice::advised
              : HugePageAdvice::refused;
 }
@@ -251,15 +275,15 @@ PageKind Reservation::collapse(CommittedRange const& range) noexcept {
     if (head >= bytes) return PageKind::base;
     std::size_t const whole = (bytes - head) & ~(kPageSourceHugePageBytes - 1);
     if (whole == 0) return PageKind::base;
-    return unit_of(raw_syscall(Syscall::madvise, aligned, whole, kAdviseCollapse)).is_ok() ? PageKind::huge
-                                                                                           : PageKind::base;
+    return unit_of(raw_syscall(key_of<Syscall::madvise>(), aligned, whole, kAdviseCollapse)).is_ok() ? PageKind::huge
+                                                                                                     : PageKind::base;
 }
 
 PopulateKind Reservation::populate(CommittedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     std::size_t const bytes = range.size().raw();
     core::Result<core::Unit, Errno> const populated =
-        unit_of(raw_syscall(Syscall::madvise, first, bytes, kAdvisePopulateWrite));
+        unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdvisePopulateWrite));
     if (populated.is_ok()) return PopulateKind::kernel;
     if (populated.err().value_or(Errno::enomem) != Errno::einval) return PopulateKind::deferred;
     // An atomic or of zero faults in the page for a write, and a write of
@@ -278,9 +302,9 @@ core::Result<NumaNodeId, Errno> Reservation::node_of_first_page(CommittedRange c
     constexpr unsigned kNoFlags = 0;
     void const* const page = first_of_(range);
     int status = 0;
-    CRUCIBLE_TRY(queried,
-                 result_of(raw_syscall(Syscall::move_pages, kCallingProcess, 1, static_cast<void const*>(&page), Word{},
-                                       static_cast<void const*>(&status), kNoFlags)));
+    CRUCIBLE_TRY(queried, result_of(raw_syscall(key_of<Syscall::move_pages>(), kCallingProcess, 1,
+                                                static_cast<void const*>(&page), Word{},
+                                                static_cast<void const*>(&status), kNoFlags)));
     static_cast<void>(queried);
     CRUCIBLE_TRY(node, result_of(static_cast<long>(status)));
     return NumaNodeId{static_cast<std::uint32_t>(node)};
@@ -291,7 +315,7 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     if (size < bytes_) return core::err(Errno::einval);
     if (size == bytes_) return core::Unit{};
     if (alignment_ == ReserveAlignment::page) {
-        CRUCIBLE_TRY(moved, result_of(raw_syscall(Syscall::mremap, first_, bytes_, size, kRemapMayMove)));
+        CRUCIBLE_TRY(moved, result_of(raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove)));
         first_ = bytes_at(moved);
         bytes_ = size;
         return core::Unit{};
@@ -302,7 +326,7 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     // as it was, and the door unmaps the place.
     CRUCIBLE_TRY(place, map_aligned(size, alignment_bytes(alignment_, page_bytes_), page_bytes_));
     core::Result<std::uint64_t, Errno> moved =
-        result_of(raw_syscall(Syscall::mremap, first_, bytes_, size, kRemapMayMove | kRemapFixed, place));
+        result_of(raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove | kRemapFixed, place));
     if (moved.is_err()) {
         unmap_mapped(place, size);
         return core::err(moved.err().value_or(Errno::enomem));

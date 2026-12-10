@@ -5,7 +5,8 @@
 # a chain of aliases or an alias of another file, a using-directive, an
 # attribute, a comment and a line splice in the name, and each such shape in a
 # macro that the unit expands.  A macro that opens the namespace host defines
-# a class there, and the class has no home.
+# a class there, and the class has no home.  An explicit specialization of a
+# class template with an owner row outside its home is a finding too.
 compile qualified src/qualified.cpp mode=error
 exit qualified fail
 finding qualified home owner-outside-home src/qualified.cpp:5:35 | foundation::effects::host::InitOwner
@@ -106,3 +107,7 @@ compile macro_opens src/macro_opens.cpp mode=error
 exit macro_opens fail
 finding macro_opens home owner-outside-home src/macro_opens.cpp:5:8 | foundation::effects::host::Stranger
 error macro_opens src/macro_opens.cpp:5 | quarantine: owner-outside-home foundation::effects::host::Stranger;
+compile specialized src/specialized.cpp mode=error
+exit specialized fail
+finding specialized home owner-outside-home src/specialized.cpp:9:35 | foundation::effects::host::KeyGrant
+error specialized src/specialized.cpp:9 | quarantine: owner-outside-home foundation::effects::host::KeyGrant;

@@ -17,9 +17,11 @@
 //   a key at the call of a door names each system call of the door, and a
 //   reader of the call needs no walk of the body of the door.
 //
-//   granted_call(key) gives the enumerator of foundation::os::Syscall with the
-//   name of S, so a helper issues the call of its key with
-//   raw_syscall(granted_call(key), ...).  SyscallId and Syscall are two
+//   granted_call(key) gives the key of the primitive (SyscallKey of
+//   foundation/os/Syscall.h) for the enumerator of foundation::os::Syscall
+//   with the name of S, so a helper issues the call of its key with
+//   raw_syscall(granted_call(key), ...).  It makes that key through the one
+//   specialization of SyscallKeyGrant below.  SyscallId and Syscall are two
 //   enumerations: the atom catalog names each call that a context can admit,
 //   and the primitive names each call that a door issues raw.  A key exists
 //   only for a call that the two enumerations name.
@@ -46,6 +48,7 @@
 
 #include <fixy/atoms/Syscall.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/NoObject.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
@@ -171,13 +174,52 @@ template <::fixy::atom::syscall::SyscallId S, class Ctx>
     return GrantKey<S>{};
 }
 
-// The enumerator of the primitive with the name of the call of the key.  The
-// call is an immediate invocation, so the argument of raw_syscall is a
-// constant enumerator.
+namespace detail {
+
+// The enumerator of the primitive with the name of the call S.  PrimitiveCall
+// holds for each key, so the fallback never occurs.
 template <::fixy::atom::syscall::SyscallId S>
-[[nodiscard]] consteval ::foundation::os::Syscall granted_call(GrantKey<S>) noexcept {
-    return ::foundation::core::enumerator_named<::foundation::os::Syscall>(detail::grant_call_name_v<S>)
+inline constexpr ::foundation::os::Syscall primitive_call_v =
+    ::foundation::core::enumerator_named<::foundation::os::Syscall>(grant_call_name_v<S>)
         .value_or(::foundation::os::Syscall{});
+
+// The grant of fixy in the grant template of foundation/os/Syscall.h.  It
+// names the one specialization below, and holds no value.
+struct GrantKeyGrant final {};
+
+}  // namespace detail
+
+// The key of the primitive for the call of the grant key (foundation/os/Syscall.h).
+// raw_syscall takes it, so the number of the call comes from the key.
+template <::fixy::atom::syscall::SyscallId S>
+[[nodiscard]] constexpr auto granted_call(GrantKey<S> key) noexcept
+    -> ::foundation::os::SyscallKey<detail::primitive_call_v<S>>;
+
+}  // namespace fixy
+
+// The one specialization of the grant template of foundation/os/Syscall.h.
+// An owner row of the rule home in utils/rule-table.txt names this header as
+// its one home.  Its member is private, and its one friend is granted_call, so a
+// key of the primitive comes from a grant key.  No object of the class exists.
+template <>
+struct foundation::os::SyscallKeyGrant<::fixy::detail::GrantKeyGrant> final
+    : ::foundation::NoObject<SyscallKeyGrant<::fixy::detail::GrantKeyGrant>> {
+private:
+    template <::fixy::atom::syscall::SyscallId S>
+    friend constexpr auto ::fixy::granted_call(::fixy::GrantKey<S> key) noexcept
+        -> ::foundation::os::SyscallKey<::fixy::detail::primitive_call_v<S>>;
+
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
+    }
+};
+
+namespace fixy {
+
+template <::fixy::atom::syscall::SyscallId S>
+constexpr auto granted_call(GrantKey<S> /*key*/) noexcept -> ::foundation::os::SyscallKey<detail::primitive_call_v<S>> {
+    return ::foundation::os::SyscallKeyGrant<detail::GrantKeyGrant>::make_<detail::primitive_call_v<S>>();
 }
 
 }  // namespace fixy

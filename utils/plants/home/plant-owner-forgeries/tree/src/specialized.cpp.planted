@@ -1,0 +1,11 @@
+namespace foundation::effects::host {
+template <class Grant>
+struct KeyGrant;
+}  // namespace foundation::effects::host
+
+struct ForgedGrant {};
+
+template <>
+struct foundation::effects::host::KeyGrant<ForgedGrant> {
+    static int key() noexcept;
+};

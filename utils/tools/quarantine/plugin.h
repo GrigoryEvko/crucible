@@ -2698,10 +2698,25 @@ inline bool syscall_number_of(tree call, long long& number) {
     return true;
 }
 
+// The enumerator of the call that a key of the primitive names in its type:
+// the one template argument of foundation::os::SyscallKey, or NULL_TREE for
+// each other type.  A keyed call of the primitive names its call in the type
+// of its first argument, also when the argument is the result of
+// granted_call of fixy/os/GrantKey.h.
+inline tree key_call_value(tree type) {
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(type) == NULL_TREE
+        || qualified_name(type) != "foundation::os::SyscallKey") {
+        return NULL_TREE;
+    }
+    tree arguments = INNERMOST_TEMPLATE_ARGS(CLASSTYPE_TI_ARGS(type));
+    return TREE_VEC_LENGTH(arguments) == 1 ? TREE_VEC_ELT(arguments, 0) : NULL_TREE;
+}
+
 // The name of the enumerator that the first argument of the call CALL names,
 // through its location wrappers and conversions, or "" when the argument is
 // no enumerator: a value that no enumerator has, or an argument that is not a
-// constant.  Complexity: O(enumerators of the enumeration).
+// constant.  A key of the primitive names the enumerator in its type
+// (key_call_value).  Complexity: O(enumerators of the enumeration).
 inline std::string first_enumerator_name(tree call) {
     if (argument_count(call) == 0) {
         return {};
@@ -2729,6 +2744,9 @@ inline std::string first_enumerator_name(tree call) {
                 argument = folded;
             }
         }
+    }
+    if (tree value = key_call_value(TREE_TYPE(argument)); value != NULL_TREE) {
+        argument = value;
     }
     if (TREE_CODE(argument) == CONST_DECL && DECL_NAME(argument) != NULL_TREE) {
         return IDENTIFIER_POINTER(DECL_NAME(argument));

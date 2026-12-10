@@ -12,6 +12,7 @@
 # configuration of the gate writes the lower count into this file.
 format 1
 rule syscalls
+include/foundation/os/Syscall.h | raw-syscall | 1 | foundation::os::raw_syscall(foundation::os::SyscallKey<T0_0>, foundation::os::Word, foundation::os::Word, foundation::os::Word, foundation::os::Word, foundation::os::Word, foundation::os::Word): raw_syscall(?) | the forwarder of a key to the primitive: each caller passes a key, whose call the rule reads at the call
 src/fixy/os/CpuPinned.cpp | raw-syscall | 1 | fixy::detail::sched_getaffinity_sys(fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_getaffinity>): raw_syscall(sched_getaffinity) | The gate CtxFitsRuntimeAffinity of read_affinity and apply_affinity_to_mask.  The call reads the mask of the calling thread, and it changes nothing
 src/fixy/os/CpuPinned.cpp | raw-syscall | 1 | fixy::detail::sched_setaffinity_sys(fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity>, const foundation::algebra::lattices::AffinityMask&): raw_syscall(sched_setaffinity) | The affinity door.  The gates CtxFitsAffinityMint and CtxFitsRuntimeAffinity admit each caller, and the door records a pin event
 src/fixy/os/Fd.cpp | raw-syscall | 1 | fixy::fs::detail::(anonymous namespace)::read_type_bits(int): raw_syscall(statx) | effects::IO and effects::Block of the gates of the callers in fixy/os/Fd.h, Fs.h and Time.h.  The door of an open reads the type of the file that it opened with statx, and it closes a file of another type

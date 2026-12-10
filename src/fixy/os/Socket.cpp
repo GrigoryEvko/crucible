@@ -70,10 +70,10 @@ UnitResult set_tcp_option_(SocketKey<sc::SyscallId::setsockopt> key, os::OpenNum
 
 CountResult read_tcp_option_(SocketKey<sc::SyscallId::getsockopt> key, os::OpenNumber number, TcpOption option,
                              void* value, std::uint32_t capacity) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
     std::uint32_t length = capacity;
-    return os::result_of_restarted([socket, option, value, &length] {
+    return os::result_of_restarted([call, socket, option, value, &length] {
                return os::raw_syscall(call, socket, kTcpLevel, name_of(option), value,
                                       static_cast<void const*>(&length));
            })
@@ -82,10 +82,10 @@ CountResult read_tcp_option_(SocketKey<sc::SyscallId::getsockopt> key, os::OpenN
 
 UnitResult set_option_(SocketKey<sc::SyscallId::setsockopt> key, os::OpenNumber number, int level, int name,
                        void const* value, std::uint32_t size) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
     return os::unit_of(os::result_of_restarted(
-        [socket, level, name, value, size] { return os::raw_syscall(call, socket, level, name, value, size); }));
+        [call, socket, level, name, value, size] { return os::raw_syscall(call, socket, level, name, value, size); }));
 }
 
 core::Result<int, os::Errno> open_socket_(SocketKey<sc::SyscallId::socket> key, int domain, int type,
@@ -109,32 +109,32 @@ core::Result<SocketPairNumbers, os::Errno> open_socket_pair_(SocketKey<sc::Sysca
 
 UnitResult bind_address_(SocketKey<sc::SyscallId::bind> key, os::OpenNumber number, void const* address,
                          std::uint32_t size) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
-    return os::unit_of(
-        os::result_of_restarted([socket, address, size] { return os::raw_syscall(call, socket, address, size); }));
+    return os::unit_of(os::result_of_restarted(
+        [call, socket, address, size] { return os::raw_syscall(call, socket, address, size); }));
 }
 
 CountResult send_with_flags_(SocketKey<sc::SyscallId::sendto> key, os::OpenNumber number, void const* first,
                              std::size_t count, int flags) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
-    return count_of(os::result_of_restarted([socket, first, count, flags] {
+    return count_of(os::result_of_restarted([call, socket, first, count, flags] {
         return os::raw_syscall(call, socket, first, count, flags | send_no_signal_flag, 0, 0);
     }));
 }
 
 CountResult receive_with_flags_(SocketKey<sc::SyscallId::recvfrom> key, os::OpenNumber number, void* first,
                                 std::size_t count, int flags) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
     return count_of(os::result_of_restarted(
-        [socket, first, count, flags] { return os::raw_syscall(call, socket, first, count, flags, 0, 0); }));
+        [call, socket, first, count, flags] { return os::raw_syscall(call, socket, first, count, flags, 0, 0); }));
 }
 
 UnitResult set_hardware_timestamping_(SocketKey<sc::SyscallId::ioctl> key, os::OpenNumber number,
                                       core::TextView interface_name) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
     if (interface_name.size() >= interface_name_capacity) {
         return core::err(os::Errno::enametoolong);
@@ -153,7 +153,7 @@ UnitResult set_hardware_timestamping_(SocketKey<sc::SyscallId::ioctl> key, os::O
     CRUCIBLE_TRY(_, request.name.copy_window(0, core::detail::view_of_text_(interface_name))
                         .map_err([](core::LengthMismatch) noexcept { return os::Errno::enametoolong; }));
     request.data = os::Word{static_cast<void const*>(&config)}.bits();
-    return os::unit_of(os::result_of_restarted([socket, &request] {
+    return os::unit_of(os::result_of_restarted([call, socket, &request] {
         return os::raw_syscall(call, socket, set_hardware_timestamping_request, static_cast<void const*>(&request));
     }));
 }
@@ -161,7 +161,7 @@ UnitResult set_hardware_timestamping_(SocketKey<sc::SyscallId::ioctl> key, os::O
 core::Result<TimestampedCount, os::Errno> receive_with_timestamps_(SocketKey<sc::SyscallId::recvmsg> key,
                                                                    os::OpenNumber number, void* first,
                                                                    std::size_t count, int flags) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const socket = number.raw();
     // 256 bytes hold the SCM_TIMESTAMPING message and the other messages
     // that a receive can carry.  A cut message gives ShortTimestampMessage.
@@ -173,7 +173,7 @@ core::Result<TimestampedCount, os::Errno> receive_with_timestamps_(SocketKey<sc:
         .control = os::Word{static_cast<void const*>(first_of_(core::detail::BaseLayerRead{}, control.view()))}.bits(),
         .control_length = control.size(),
     };
-    CountResult taken = count_of(os::result_of_restarted([socket, &message, flags] {
+    CountResult taken = count_of(os::result_of_restarted([call, socket, &message, flags] {
         return os::raw_syscall(call, socket, static_cast<void const*>(&message), flags);
     }));
     // The kernel writes at most the control capacity, and prefix_up_to holds

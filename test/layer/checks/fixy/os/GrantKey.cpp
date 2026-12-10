@@ -53,20 +53,25 @@ using DoorGrants =
                  sc::per<sc::SyscallId::mlock>, sc::per<sc::SyscallId::mlock2>, sc::per<sc::SyscallId::munlock>,
                  sc::per<sc::SyscallId::madvise>, sc::per<sc::SyscallId::mincore>, sc::per<sc::SyscallId::prctl>>;
 
-static_assert(granted_call(mint_grant_key<sc::SyscallId::sched_setaffinity, DoorGrants>())
-              == os::Syscall::sched_setaffinity);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::sched_getaffinity, DoorGrants>())
-              == os::Syscall::sched_getaffinity);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::sched_setattr, DoorGrants>()) == os::Syscall::sched_setattr);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::sched_getattr, DoorGrants>()) == os::Syscall::sched_getattr);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::sched_setscheduler, DoorGrants>())
-              == os::Syscall::sched_setscheduler);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::setpriority, DoorGrants>()) == os::Syscall::setpriority);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::mlock, DoorGrants>()) == os::Syscall::mlock);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::mlock2, DoorGrants>()) == os::Syscall::mlock2);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::munlock, DoorGrants>()) == os::Syscall::munlock);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::madvise, DoorGrants>()) == os::Syscall::madvise);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::mincore, DoorGrants>()) == os::Syscall::mincore);
-static_assert(granted_call(mint_grant_key<sc::SyscallId::prctl, DoorGrants>()) == os::Syscall::prctl);
+// The key of the primitive that granted_call gives names the call of the
+// grant key.
+template <sc::SyscallId S>
+inline constexpr os::Syscall granted_v = decltype(granted_call(mint_grant_key<S, DoorGrants>()))::call;
+
+static_assert(granted_v<sc::SyscallId::sched_setaffinity> == os::Syscall::sched_setaffinity);
+static_assert(granted_v<sc::SyscallId::sched_getaffinity> == os::Syscall::sched_getaffinity);
+static_assert(granted_v<sc::SyscallId::sched_setattr> == os::Syscall::sched_setattr);
+static_assert(granted_v<sc::SyscallId::sched_getattr> == os::Syscall::sched_getattr);
+static_assert(granted_v<sc::SyscallId::sched_setscheduler> == os::Syscall::sched_setscheduler);
+static_assert(granted_v<sc::SyscallId::setpriority> == os::Syscall::setpriority);
+static_assert(granted_v<sc::SyscallId::mlock> == os::Syscall::mlock);
+static_assert(granted_v<sc::SyscallId::mlock2> == os::Syscall::mlock2);
+static_assert(granted_v<sc::SyscallId::munlock> == os::Syscall::munlock);
+static_assert(granted_v<sc::SyscallId::madvise> == os::Syscall::madvise);
+static_assert(granted_v<sc::SyscallId::mincore> == os::Syscall::mincore);
+static_assert(granted_v<sc::SyscallId::prctl> == os::Syscall::prctl);
+// A key of the primitive comes only from a grant or a source of a door file.
+static_assert(!std::is_default_constructible_v<os::SyscallKey<os::Syscall::read>>);
+static_assert(!std::is_trivially_copyable_v<os::SyscallKey<os::Syscall::read>>);
 
 }  // namespace fixy::detail::grant_key_invariants

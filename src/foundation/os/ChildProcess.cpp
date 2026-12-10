@@ -5,6 +5,7 @@
 
 #include <foundation/os/ChildProcess.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Choice.h>
@@ -23,6 +24,19 @@
 #include <cstdint>
 
 namespace foundation::os::detail {
+
+// The source of the keys of the calls of this file (SyscallKey of
+// foundation/os/Syscall.h).  The child door runs below each context, also in
+// a child after the fork, so no mint takes its keys from one.  The class is
+// defined only in this file, so only this file makes its keys.  No object of
+// the class exists.
+class ChildProcessKey final : ::foundation::NoObject<ChildProcessKey> {
+public:
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
+    }
+};
 
 namespace {
 
@@ -46,7 +60,9 @@ struct PipeEnds {
     std::int32_t write_end = -1;
 };
 
-void close_descriptor(std::int32_t descriptor) noexcept { static_cast<void>(raw_syscall(Syscall::close, descriptor)); }
+void close_descriptor(std::int32_t descriptor) noexcept {
+    static_cast<void>(raw_syscall(ChildProcessKey::make_<Syscall::close>(), descriptor));
+}
 
 [[nodiscard]] ChildEnd child_end_of(ProcessStatus const& status) noexcept {
     ChildEndKind const kind = status.end == ProcessEnd::signaled ? ChildEndKind::signaled : ChildEndKind::exited;
@@ -103,12 +119,14 @@ constexpr std::uint64_t kStatusUnitBytes = 1024;
 // limit, which the read of the limit gives.
 [[nodiscard]] core::Result<core::Unit, Errno> set_soft_limit(core::ByteCount wanted) noexcept {
     KernelLimit limit{};
-    long const read_limit = raw_syscall(Syscall::getrlimit, kLimitOfAddressSpace, static_cast<void const*>(&limit));
+    long const read_limit = raw_syscall(ChildProcessKey::make_<Syscall::getrlimit>(), kLimitOfAddressSpace,
+                                        static_cast<void const*>(&limit));
     if (read_limit < 0) {
         return core::err(static_cast<Errno>(-read_limit));
     }
     limit.soft = wanted.raw() < limit.hard ? wanted.raw() : limit.hard;
-    long const set_limit = raw_syscall(Syscall::setrlimit, kLimitOfAddressSpace, static_cast<void const*>(&limit));
+    long const set_limit = raw_syscall(ChildProcessKey::make_<Syscall::setrlimit>(), kLimitOfAddressSpace,
+                                       static_cast<void const*>(&limit));
     if (set_limit < 0) {
         return core::err(static_cast<Errno>(-set_limit));
     }
@@ -119,7 +137,8 @@ constexpr std::uint64_t kStatusUnitBytes = 1024;
 
 core::Result<ChildStart, Errno> start_child_() noexcept {
     PipeEnds ends{};
-    long const opened = raw_syscall(Syscall::pipe2, static_cast<void const*>(&ends), kOpenCloseOnExec);
+    long const opened =
+        raw_syscall(ChildProcessKey::make_<Syscall::pipe2>(), static_cast<void const*>(&ends), kOpenCloseOnExec);
     if (opened < 0) {
         return core::err(static_cast<Errno>(-opened));
     }
@@ -132,11 +151,11 @@ core::Result<ChildStart, Errno> start_child_() noexcept {
     if (child == 0) {
         // dup3 with no flag clears O_CLOEXEC on the copy, so the standard
         // error of the child stays open.
-        long const moved = raw_syscall(Syscall::dup3, ends.write_end, kStandardError, 0);
+        long const moved = raw_syscall(ChildProcessKey::make_<Syscall::dup3>(), ends.write_end, kStandardError, 0);
         close_descriptor(ends.read_end);
         close_descriptor(ends.write_end);
         // Core dump of foundation/os/ChildProcess.h.
-        long const undumped = raw_syscall(Syscall::prctl, kSetDumpable, kNotDumpable);
+        long const undumped = raw_syscall(ChildProcessKey::make_<Syscall::prctl>(), kSetDumpable, kNotDumpable);
         if (moved < 0 || undumped < 0) {
             exit_process(kChildSetupFailed);
         }
@@ -147,7 +166,7 @@ core::Result<ChildStart, Errno> start_child_() noexcept {
 }
 
 void make_child_dumpable_() noexcept {
-    if (raw_syscall(Syscall::prctl, kSetDumpable, kDumpable) < 0) {
+    if (raw_syscall(ChildProcessKey::make_<Syscall::prctl>(), kSetDumpable, kDumpable) < 0) {
         exit_process(kChildSetupFailed);
     }
 }
@@ -156,9 +175,9 @@ void make_child_dumpable_() noexcept {
 // that bound with one compare.
 core::Result<core::View<char>, Errno> read_child_output_(std::int32_t error_output, core::View<char> bytes) noexcept {
     char* const first = first_of_(core::detail::BaseLayerRead{}, bytes);
-    long taken = raw_syscall(Syscall::read, error_output, first, bytes.size());
+    long taken = raw_syscall(ChildProcessKey::make_<Syscall::read>(), error_output, first, bytes.size());
     while (taken == -static_cast<long>(Errno::eintr)) {
-        taken = raw_syscall(Syscall::read, error_output, first, bytes.size());
+        taken = raw_syscall(ChildProcessKey::make_<Syscall::read>(), error_output, first, bytes.size());
     }
     if (taken < 0) {
         return core::err(static_cast<Errno>(-taken));

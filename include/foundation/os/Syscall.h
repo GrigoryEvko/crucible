@@ -79,9 +79,12 @@
 //
 // This header is in the floor layer F0_os of the rule table, below the
 // families of foundation/core, so the Report family and each door can use it.
-// It names no type of the base, of the C library or of the kernel.
+// It names no type of the C library or of the kernel, and of the base it names
+// only the seal of foundation/ByteSeal.h, of the layer below it.
 // foundation/os/KernelFloor.h gives the release of the kernel that the raw
 // calls need, and the start-up check of it.
+
+#include <foundation/ByteSeal.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -224,5 +227,62 @@ private:
 // the kernel.  The words that the call does not read can stay empty.
 [[nodiscard]] long raw_syscall(Syscall call, Word first = {}, Word second = {}, Word third = {}, Word fourth = {},
                                Word fifth = {}, Word sixth = {}) noexcept;
+
+// The grant of keys of fixy (the grant of a system call key).  This layer
+// names no type of fixy, so the template has no definition here.  Its one
+// specialization is in fixy/os/GrantKey.h.  An owner row of the rule home in
+// utils/rule-table.txt names that header as its one home, so the ledger of
+// the rule refuses a specialization in each other file.
+template <class Grant>
+struct SyscallKeyGrant;
+
+namespace detail {
+
+// The sources of the keys of the door files of src/foundation/os, which run
+// with no context: the pages, the child door, the guarded region, the file
+// and directory doors, the report of the primitive and the report sink.  Each
+// one is defined only in its own door file.
+class PageSourceKey;
+class ChildProcessKey;
+class GuardedRegionKey;
+class FileDoorKey;
+class DirectoryDoorKey;
+class PrimitiveReportKey;
+class ReportSinkKey;
+
+}  // namespace detail
+
+// The key of the system call S (the system call key).  raw_syscall takes the
+// key, and the number of the call comes from the key.  The constructor is
+// private.  Its friends are the grant of fixy, whose mints take a key from a
+// context or a grant set, and the sources of the door files of this layer.
+template <Syscall S>
+class SyscallKey final {
+public:
+    static constexpr Syscall call = S;
+
+private:
+    constexpr SyscallKey() noexcept = default;
+
+    template <class Grant>
+    friend struct SyscallKeyGrant;
+    friend class detail::PageSourceKey;
+    friend class detail::ChildProcessKey;
+    friend class detail::GuardedRegionKey;
+    friend class detail::FileDoorKey;
+    friend class detail::DirectoryDoorKey;
+    friend class detail::PrimitiveReportKey;
+    friend class detail::ReportSinkKey;
+
+    // A copy of bytes builds no key (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// Issues the system call of the key, as raw_syscall above does.
+template <Syscall S>
+[[nodiscard]] inline long raw_syscall(SyscallKey<S> /*key*/, Word first = {}, Word second = {}, Word third = {},
+                                      Word fourth = {}, Word fifth = {}, Word sixth = {}) noexcept {
+    return raw_syscall(S, first, second, third, fourth, fifth, sixth);
+}
 
 }  // namespace foundation::os

@@ -8,3 +8,4 @@ home owner host | a class of a namespace named host is an owner, and only an own
 home owner foundation::effects::host::InitOwner include/foundation/effects/Effect.h | the init context of the plant
 home owner foundation::effects::host::BackgroundOwner include/foundation/effects/Effect.h | the background context of the plant
 home owner foundation::effects::host::ForegroundOwner include/foundation/effects/Ctx.h | the foreground context of the plant
+home owner foundation::effects::host::KeyGrant include/foundation/effects/Effect.h | the grant of a key of the plant: its one specialization stands in its home

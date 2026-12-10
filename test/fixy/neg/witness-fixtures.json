@@ -1567,6 +1567,11 @@
       "constructor": "(?<!~)\\bReservedRange\\("
     },
     {
+      "name": "neg_witness_os_syscallkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSyscallKey\\("
+    },
+    {
       "name": "neg_witness_os_transitkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bTransitKey\\("
@@ -2122,6 +2127,10 @@
     {
       "type": "foundation::os::CommittedRange",
       "header": "foundation/os/PageSource.h"
+    },
+    {
+      "type": "foundation::os::SyscallKey<foundation::os::Syscall::getpid>",
+      "header": "foundation/os/Syscall.h"
     },
     {
       "type": "foundation::effects::ctx_cap::Fg",

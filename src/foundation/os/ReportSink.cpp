@@ -22,12 +22,27 @@
 
 #include <foundation/core/Report.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PipeSignal.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
 #include <cstdint>
+
+namespace foundation::os::detail {
+
+// The source of the key of write of the report sink (SyscallKey of
+// foundation/os/Syscall.h).  A report runs below each context, also in the
+// fatal exit, so no mint takes its key from one.  The class is defined only
+// in this file, so only this file makes its key.  No object of the class
+// exists.
+class ReportSinkKey final : ::foundation::NoObject<ReportSinkKey> {
+public:
+    [[nodiscard]] static constexpr SyscallKey<Syscall::write> make_() noexcept { return SyscallKey<Syscall::write>{}; }
+};
+
+}  // namespace foundation::os::detail
 
 namespace foundation::core::detail {
 
@@ -52,7 +67,7 @@ void write_sink_(Sink sink, char const* bytes, std::size_t count) noexcept {
     std::size_t written = 0;
     bool has_stopped = false;
     while (!has_stopped && written < count) {
-        os::result_of(os::raw_syscall(os::Syscall::write, descriptor, bytes + written, count - written))
+        os::result_of(os::raw_syscall(os::detail::ReportSinkKey::make_(), descriptor, bytes + written, count - written))
             .match(
                 [&](std::uint64_t taken) {
                     written += static_cast<std::size_t>(taken);

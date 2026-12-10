@@ -14,6 +14,7 @@
 // call, a clock_nanosleep, a close, an openat and an openat2 raw, between the
 // hooks of that file.
 
+#include <foundation/NoObject.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
@@ -200,6 +201,24 @@ static_assert(offsetof(KernelSchedAttr, deadline_ns) == offsetof(::sched_attr, s
               "KernelSchedAttr::deadline_ns is not at the place of sched_deadline of struct sched_attr");
 static_assert(offsetof(KernelSchedAttr, period_ns) == offsetof(::sched_attr, sched_period),
               "KernelSchedAttr::period_ns is not at the place of sched_period of struct sched_attr");
+
+namespace detail {
+
+// The source of the keys of the write of the report of a failed check and of
+// the read of the release of the kernel at start-up (SyscallKey of
+// foundation/os/Syscall.h).  The two run below each context, before main or
+// in the fatal exit, so no mint takes their keys from one.  The class is
+// defined only in this file, so only this file makes its keys.  No object of
+// the class exists.
+class PrimitiveReportKey final : ::foundation::NoObject<PrimitiveReportKey> {
+public:
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
+    }
+};
+
+}  // namespace detail
 
 namespace {
 
@@ -802,7 +821,8 @@ void write_to_standard_error(char const* bytes, std::size_t count) noexcept {
     PipeSignalBlock block = PipeSignalBlock::block_calling_thread();
     std::size_t written = 0;
     while (written < count) {
-        long const taken = raw_syscall(Syscall::write, kStandardError, bytes + written, count - written);
+        long const taken = raw_syscall(detail::PrimitiveReportKey::make_<Syscall::write>(), kStandardError,
+                                       bytes + written, count - written);
         if (taken > 0) {
             written += static_cast<std::size_t>(taken);
             continue;
@@ -822,7 +842,8 @@ void write_to_standard_error(char const* bytes, std::size_t count) noexcept {
 // and it keeps the release of an admitted kernel for running_kernel().
 [[gnu::constructor(101)]] void refuse_an_older_kernel() noexcept {
     ::new_utsname names{};
-    long const word = raw_syscall(Syscall::uname, static_cast<void const*>(&names));
+    long const word =
+        raw_syscall(detail::PrimitiveReportKey::make_<Syscall::uname>(), static_cast<void const*>(&names));
     KernelVersion running{};
     bool const is_readable = word >= 0 && read_release(names.release, running);
     KernelVerdict const verdict = !is_readable             ? KernelVerdict::unreadable

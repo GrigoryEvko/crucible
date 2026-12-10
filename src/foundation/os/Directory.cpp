@@ -17,6 +17,7 @@
 
 #include <foundation/os/Directory.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/OpenFlags.h>
@@ -26,6 +27,18 @@
 #include <cstdint>
 
 namespace foundation::os::detail {
+
+// The source of the keys of the calls of this file (SyscallKey of
+// foundation/os/Syscall.h).  The directory door runs below each context, so
+// no mint takes its keys from one.  The class is defined only in this file,
+// so only this file makes its keys.  No object of the class exists.
+class DirectoryDoorKey final : ::foundation::NoObject<DirectoryDoorKey> {
+public:
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
+    }
+};
 
 namespace {
 
@@ -95,7 +108,8 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
     bool has_failed = false;
     Errno failure = Errno::eio;
     while (!is_done && !has_failed) {
-        result_of(raw_syscall(Syscall::getdents64, descriptor, static_cast<void const*>(records), kRecordBytes))
+        result_of(raw_syscall(DirectoryDoorKey::make_<Syscall::getdents64>(), descriptor,
+                              static_cast<void const*>(records), kRecordBytes))
             .match(
                 [&](std::uint64_t written) {
                     if (written == 0) {
@@ -132,7 +146,7 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
 // the caller can act on, so the door does not report one.
 [[nodiscard]] core::Result<core::Unit, Errno> walk_and_close(int descriptor, EntryVisit visit) noexcept {
     core::Result<core::Unit, Errno> walked = walk(descriptor, visit);
-    static_cast<void>(raw_syscall(Syscall::close, descriptor));
+    static_cast<void>(raw_syscall(DirectoryDoorKey::make_<Syscall::close>(), descriptor));
     return walked;
 }
 
@@ -140,8 +154,10 @@ constexpr int kDirectoryFlags = kOpenReadOnly | kOpenDirectory | kOpenCloseOnExe
 
 core::Result<core::Unit, Errno> list_directory_(AbsoluteCText path, EntryVisit visit) noexcept {
     char const* const first = core::detail::c_text_first_(path.c_text());
-    return result_of_restarted(
-               [first] { return raw_syscall(Syscall::openat, kAtCurrentDirectory, first, kDirectoryFlags); })
+    return result_of_restarted([first] {
+               return raw_syscall(DirectoryDoorKey::make_<Syscall::openat>(), kAtCurrentDirectory, first,
+                                  kDirectoryFlags);
+           })
         .and_then(
             [visit](std::uint64_t descriptor) noexcept { return walk_and_close(static_cast<int>(descriptor), visit); });
 }

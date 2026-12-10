@@ -556,6 +556,7 @@ home owner foundation::core::ParallelForFrameKeyDoor include/fixy/concurrent/Spa
 home owner foundation::core::GrainRangeKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a grain loop to the constructor of a range of grains: GrainRange befriends it, and its one definition gives a range with no check only to ParallelForRunner, which checks the plan, the run and each output one time for each call and cuts the grains
 home owner foundation::core::LaneRingFrameKeyDoor include/fixy/concurrent/LaneRing.h | the door of a ring of lanes to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to LaneRing, for the run of its lanes
 home owner foundation::core::LapSealedFrameKeyDoor include/foundation/core/LapSealed.h | the door of a holder of laps to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to LapSealed, to end the Sealed of a slot of its own array and to start the next one there
+home owner foundation::os::SyscallKeyGrant include/fixy/os/GrantKey.h | the grant of a system call key: SyscallKey befriends this class template, and its one specialization makes the key of the primitive only for granted_call, from a grant key that a mint of fixy took from a context or a grant set
 
 home combine foundation::reflect::combine_ids include/foundation/reflect/Mix.h | row_hash folds through one body of combine_ids, and a copy of the salt, of the shift mix or of fmix64 can drift from it with no failed check
 
@@ -684,6 +685,9 @@ witness <foundation/os/SpinHint.h> private | foundation::os::OfferedSpinArm | fo
 witness <foundation/os/PageSource.h> private | foundation::os::Reservation | foundation::os::Reservation{forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::os::ReserveAlignment>()}
 witness <foundation/os/PageSource.h> private | foundation::os::ReservedRange | foundation::os::ReservedRange{forge::rvalue<foundation::core::Identity>(), forge::rvalue<std::uintptr_t>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>()}
 witness <foundation/os/PageSource.h> private | foundation::os::CommittedRange | foundation::os::CommittedRange{forge::lvalue<foundation::os::ReservedRange const>()}
+# The key of a system call has a private constructor.  Its friends are the
+# grant of fixy/os/GrantKey.h and the key sources of the foundation door files.
+witness <foundation/os/Syscall.h> private | foundation::os::SyscallKey<foundation::os::Syscall::getpid> | foundation::os::SyscallKey<foundation::os::Syscall::getpid>{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ctx_cap::Fg | foundation::effects::ctx_cap::Fg{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ctx_cap::BrandedFg<int> | foundation::effects::ctx_cap::BrandedFg<int>{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>> | foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>>{}

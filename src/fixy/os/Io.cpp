@@ -176,7 +176,7 @@ namespace detail {
 core::Result<std::size_t, os::Errno> send_file_(SendfileKey key, DestinationNumberOf destination, SourceNumberOf source,
                                                 SourceOffsetOf source_offset, std::size_t length,
                                                 ::fixy::os::detail::PipeSignal signal) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const to = destination.value().raw();
     int const from = source.value().raw();
     std::int64_t offset = source_offset.value().raw();
@@ -201,7 +201,7 @@ core::Result<std::size_t, os::Errno> copy_file_range_(CopyRangeKey key, SourceNu
                                                       SourceOffsetOf source_offset, DestinationNumberOf destination,
                                                       DestinationOffsetOf destination_offset,
                                                       std::size_t length) noexcept {
-    constexpr os::Syscall call = ::fixy::granted_call(key);
+    auto const call = ::fixy::granted_call(key);
     int const from = source.value().raw();
     int const to = destination.value().raw();
     std::int64_t in_offset = source_offset.value().raw();

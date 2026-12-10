@@ -11,7 +11,10 @@
 # helpers take the call from a key: the read evaluates an immediate
 # invocation, and a constexpr function that is not immediate gives the read
 # no constant, so its helper is the kind wrong-helper.  The empty class Key
-# of the base is the kind unrostered-witness.
+# of the base is the kind unrostered-witness.  A keyed helper takes a
+# SyscallKey, as foundation/os/Syscall.h gives it, and the read names its
+# call from the type of the key.  The forwarder of a key names no call in its
+# pattern.  The empty class SyscallKey is the kind unrostered-witness too.
 
 compile sentinel src/use.cpp sentinel=include/fixy/os/Raw.h stage=c
 exit sentinel pass
@@ -29,3 +32,6 @@ finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:47:87 | planted::clo
 finding sentinel syscalls wrong-helper include/fixy/os/Raw.h:47:87 | planted::clone3_sys(planted::Key<planted::Call::clone3>, long int): raw_syscall(?)
 finding sentinel syscalls outside-door src/use.cpp:7:45 | planted::outside(long int): planted::raw_syscall
 finding sentinel syscalls raw-syscall src/use.cpp:7:45 | planted::outside(long int): raw_syscall(write)
+finding sentinel witness-roster unrostered-witness include/fixy/os/Raw.h:57:8 | foundation::os::SyscallKey
+finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:65:23 | planted::raw_syscall(foundation::os::SyscallKey<T0_0>, long int): raw_syscall(?)
+finding sentinel syscalls raw-syscall include/fixy/os/Raw.h:69:23 | planted::write_sys(foundation::os::SyscallKey<planted::Call::write>, long int): raw_syscall(write)

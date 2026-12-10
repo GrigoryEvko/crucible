@@ -4,6 +4,7 @@
 
 #include <foundation/os/GuardedRegion.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -21,6 +22,18 @@ namespace detail {
 struct GuardedRegionDoor {
     [[nodiscard]] static GuardedRegion build(char* first, std::size_t total_bytes) noexcept {
         return GuardedRegion{first, total_bytes};
+    }
+};
+
+// The source of the keys of the calls of this file (SyscallKey of
+// foundation/os/Syscall.h).  A guarded region runs below each context, so no
+// mint takes its keys from one.  The class is defined only in this file, so
+// only this file makes its keys.  No object of the class exists.
+class GuardedRegionKey final : ::foundation::NoObject<GuardedRegionKey> {
+public:
+    template <Syscall Call>
+    [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
+        return SyscallKey<Call>{};
     }
 };
 
@@ -68,13 +81,13 @@ enum class MapPlacement : std::uint8_t {
 [[nodiscard]] core::Result<GuardedRegion, Errno> map_region(Word wanted, MapPlacement placement,
                                                             core::ByteCount rounded) noexcept {
     std::size_t const total = kGuardBytes + rounded.raw();
-    CRUCIBLE_TRY(address, result_of(raw_syscall(Syscall::mmap, wanted, total, kProtectNone, map_flags_of(placement),
-                                                kNoFile, 0)));
+    CRUCIBLE_TRY(address, result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::mmap>(), wanted, total,
+                                                kProtectNone, map_flags_of(placement), kNoFile, 0)));
     char* const first = __builtin_bit_cast(char*, address);
-    core::Result<std::uint64_t, Errno> const opened =
-        result_of(raw_syscall(Syscall::mprotect, first + kGuardBytes, rounded.raw(), kProtectReadWrite));
+    core::Result<std::uint64_t, Errno> const opened = result_of(raw_syscall(
+        detail::GuardedRegionKey::make_<Syscall::mprotect>(), first + kGuardBytes, rounded.raw(), kProtectReadWrite));
     if (opened.is_err()) {
-        static_cast<void>(raw_syscall(Syscall::munmap, first, total));
+        static_cast<void>(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, total));
         return core::err(opened.err().value_or(Errno::enomem));
     }
     return detail::GuardedRegionDoor::build(first, total);
@@ -102,7 +115,8 @@ core::Result<GuardedRegion, Errno> map_guarded_region_at(RegionAddress first_usa
 
 GuardedRegion::~GuardedRegion() {
     if (first_ == nullptr) return;
-    core::Result<std::uint64_t, Errno> const unmapped = result_of(raw_syscall(Syscall::munmap, first_, total_bytes_));
+    core::Result<std::uint64_t, Errno> const unmapped =
+        result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first_, total_bytes_));
     if (unmapped.is_err()) {
         core::fatal("GuardedRegion: the unmap of a map that the door made failed with the error {}.  The kernel "
                     "refuses an unmap only for an address or a count that no map of the door has",

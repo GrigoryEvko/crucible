@@ -47,3 +47,26 @@ inline long write_sys(Key<Call::write> key, long word) noexcept { return raw_sys
 inline long clone3_sys(Key<Call::clone3> key, long word) noexcept { return raw_syscall(computed_by(key), word); }
 
 }  // namespace planted
+
+// A key of the primitive names its call in its type, as SyscallKey of
+// foundation/os/Syscall.h does.  The forwarder names no call in its pattern,
+// and a keyed helper reads the call from the type of its key.
+namespace foundation::os {
+
+template <planted::Call Called>
+struct SyscallKey {};
+
+}  // namespace foundation::os
+
+namespace planted {
+
+template <Call Called>
+long raw_syscall(foundation::os::SyscallKey<Called> /*key*/, long word) noexcept {
+    return raw_syscall(Called, word);
+}
+
+inline long write_sys(foundation::os::SyscallKey<Call::write> key, long word) noexcept {
+    return raw_syscall(key, word);
+}
+
+}  // namespace planted
