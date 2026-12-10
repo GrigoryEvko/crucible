@@ -87,6 +87,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 #include <utility>
 
@@ -172,6 +173,12 @@ private:
 
 template <class Signature, class Brand>
 class LibraryFunction;
+
+// The signature of a function of a library: a function type with noexcept,
+// the one form that LibraryFunction has.  The query reads the reflection of
+// the type, so no file can specialize it.
+template <class Signature>
+concept NoexceptFunction = std::is_function_v<Signature> && std::meta::is_noexcept(^^Signature);
 
 // A function of a loaded library, which a call runs (the loader door).  Brand
 // is the scope brand of its library, so the function lives only in the scope
@@ -276,7 +283,7 @@ template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Bod
 
 // The lookup door of a function, declared here for the same reason.
 template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
-    requires CtxFitsLibraryLoad<Ctx> && std::is_function_v<Signature>
+    requires CtxFitsLibraryLoad<Ctx> && NoexceptFunction<Signature>
 [[nodiscard]] auto find_function(Ctx const& ctx, Library<Brand> const& library, ::foundation::core::CText name,
                                  ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic) noexcept
     -> ::foundation::core::Result<LibraryFunction<Signature, Brand>, LoaderFailure>;
@@ -299,7 +306,7 @@ class LoaderDoor final : ::foundation::NoObject<LoaderDoor> {
             Fresh, ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>>;
 
     template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
-        requires CtxFitsLibraryLoad<Ctx> && std::is_function_v<Signature>
+        requires CtxFitsLibraryLoad<Ctx> && NoexceptFunction<Signature>
     friend auto ::fixy::os::find_function(
         Ctx const& ctx, Library<Brand> const& library, ::foundation::core::CText name,
         ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic) noexcept
@@ -416,7 +423,7 @@ void with_library(Ctx const& ctx, ::foundation::core::CText path,
 // function gives refused_symbol, and the diagnostic holds the text of the
 // loader.
 template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
-    requires CtxFitsLibraryLoad<Ctx> && std::is_function_v<Signature>
+    requires CtxFitsLibraryLoad<Ctx> && NoexceptFunction<Signature>
 auto find_function(Ctx const& /*ctx*/, Library<Brand> const& library, ::foundation::core::CText name,
                    ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic) noexcept
     -> ::foundation::core::Result<LibraryFunction<Signature, Brand>, LoaderFailure> {

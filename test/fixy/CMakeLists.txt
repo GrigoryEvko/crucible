@@ -8749,6 +8749,9 @@ fixy_neg_compile_test(neg_library_body_holds_a_linear_value
   "use of deleted function .void fixy::os::with_library\\("
   "the body holds a linear value by value, and the door calls it with no consume")
 
+fixy_neg_compile_test(neg_library_function_without_noexcept
+  "no matching function for call to .find_function<int\\(\\)>\\("
+  "required for the satisfaction of .NoexceptFunction<Signature>. .with Signature = int\\(\\).")
 fixy_neg_compile_test(neg_library_function_called_after_close
   "use of deleted function .void fixy::os::with_library\\("
   "the end of the scope of with_library closes the library, so the result of the body holds no reference")
