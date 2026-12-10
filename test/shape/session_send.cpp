@@ -40,6 +40,10 @@ constexpr auto write_item = [](ProbeChannel& channel, Item& value) noexcept {
     return true;
 };
 
+// The brand of the thread of the probe.  A pin takes a context of a named
+// thread, so the form of a pin pins under the branded foreground context.
+struct ProbeThread final {};
+
 using SendLoop = s::Loop<s::Send<Item, s::Continue>>;
 using LoopHandle =
     decltype(s::mint_session<SendLoop>(::foundation::effects::testing::foreground(), std::declval<ProbeChannel>()));
@@ -60,7 +64,7 @@ using LoopHandle =
 // even the slot of the thread, and calls nothing.  The count of the loop is a
 // parameter, so the function keeps its loop.
 [[gnu::used]] void send_through_a_pin(LoopHandle& handle, Item& item, std::uint32_t count) noexcept {
-    handle = s::HandleFactory::pin(::foundation::effects::testing::foreground(), std::move(handle),
+    handle = s::HandleFactory::pin(::foundation::effects::testing::foreground<ProbeThread>(), std::move(handle),
                                    [&item, count](auto pinned) noexcept {
                                        Item value = item;
                                        for (std::uint32_t sent = 0; sent < count; ++sent) {

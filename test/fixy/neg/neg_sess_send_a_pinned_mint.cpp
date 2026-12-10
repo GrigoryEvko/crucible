@@ -23,14 +23,17 @@ struct Wire {
     int last_sent = 0;
 };
 using Proto = s::Loop<s::Send<int, s::Continue>>;
+struct Driver final {};
 }  // namespace neg_sess_send_a_pinned_mint_types
 
 int main() {
     namespace s = ::fixy::session;
     using neg_sess_send_a_pinned_mint_types::Proto;
     using neg_sess_send_a_pinned_mint_types::Wire;
-    const auto ctx = ::foundation::effects::testing::foreground();
-    auto head = s::mint_session<Proto, s::check::Pinned<::foundation::effects::brand_of_t<decltype(ctx)>>>(ctx, Wire{});
+    // A mint under a pinned policy takes a context of the thread of its brand.
+    using neg_sess_send_a_pinned_mint_types::Driver;
+    const auto ctx = ::foundation::effects::testing::foreground<Driver>();
+    auto head = s::mint_session<Proto, s::check::Pinned<Driver>>(ctx, Wire{});
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto body = [moved = std::move(head)]() mutable noexcept {
         std::move(moved).detach(s::detach_reason::TestInstrumentation{});

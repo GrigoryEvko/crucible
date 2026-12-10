@@ -23,13 +23,15 @@ struct Wire {
     int last_sent = 0;
 };
 using Proto = s::Loop<s::Send<int, s::Continue>>;
+struct Driver final {};
 }  // namespace neg_sess_send_a_pinned_handle_types
 
 int main() {
     namespace s = ::fixy::session;
     using neg_sess_send_a_pinned_handle_types::Proto;
     using neg_sess_send_a_pinned_handle_types::Wire;
-    const auto ctx = ::foundation::effects::testing::foreground();
+    // A pin takes a context of a named thread.
+    const auto ctx = ::foundation::effects::testing::foreground<neg_sess_send_a_pinned_handle_types::Driver>();
     auto head = s::mint_session<Proto>(ctx, Wire{});
     auto back = s::HandleFactory::pin(ctx, std::move(head), [](auto pinned) noexcept -> decltype(pinned) {
         ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};

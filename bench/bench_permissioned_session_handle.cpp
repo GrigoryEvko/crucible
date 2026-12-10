@@ -68,6 +68,11 @@ struct BenchRegion {
 
 constexpr auto kForeground = ::foundation::effects::testing::foreground();
 
+// The brand of the thread of the bench.  A pin takes a context of a named
+// thread, so the pinned forms pin under the branded foreground context.
+struct BenchThread final {};
+constexpr auto kBenchThread = ::foundation::effects::testing::foreground<BenchThread>();
+
 using SendLoop = s::Loop<s::Send<Item, s::Continue>>;
 
 using EmptySetLoopHandle = decltype(s::mint_session<SendLoop>(kForeground, std::declval<FakeChannel>()));
@@ -166,7 +171,7 @@ template <CallerForm Form, typename Handle>
         item = value;
         return Handle{std::move(local)};
     } else if constexpr (Form == CallerForm::PinnedHandle) {
-        return s::HandleFactory::pin(kForeground, std::move(handle), [&item](auto pinned) noexcept {
+        return s::HandleFactory::pin(kBenchThread, std::move(handle), [&item](auto pinned) noexcept {
             Item value = item;
             for (std::uint32_t sent = 0; sent < kSendsPerBody; ++sent) {
                 ++value;
@@ -177,7 +182,7 @@ template <CallerForm Form, typename Handle>
             return pinned;
         });
     } else if constexpr (Form == CallerForm::PinAlone) {
-        return s::HandleFactory::pin(kForeground, std::move(handle), [](auto pinned) noexcept { return pinned; });
+        return s::HandleFactory::pin(kBenchThread, std::move(handle), [](auto pinned) noexcept { return pinned; });
     } else {
         Item value = item + 1;
         make_item_opaque(value);

@@ -24,6 +24,7 @@ struct Wire {
     int last_sent = 0;
 };
 using Proto = s::Send<int, s::End>;
+struct Driver final {};
 constexpr auto write_value = [](Wire& wire, int& value) noexcept {
     wire.last_sent = value;
     return true;
@@ -35,7 +36,8 @@ int main() {
     using neg_sess_send_a_with_session_handle_types::Proto;
     using neg_sess_send_a_with_session_handle_types::Wire;
     using neg_sess_send_a_with_session_handle_types::write_value;
-    const auto ctx = ::foundation::effects::testing::foreground();
+    // A context of a named thread, so the session opens pinned to it.
+    const auto ctx = ::foundation::effects::testing::foreground<neg_sess_send_a_with_session_handle_types::Driver>();
     [[maybe_unused]] const Wire back =
         s::with_session<Proto>(ctx, Wire{}, [](auto head) noexcept -> decltype(std::move(head).send(1, write_value)) {
             ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};

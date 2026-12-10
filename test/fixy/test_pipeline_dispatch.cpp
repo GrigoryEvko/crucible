@@ -102,10 +102,12 @@ static void holder_stage(Consumer<1 * KiB>&&, Producer<1 * KiB>&&) noexcept {
 static_assert(cc::StageArity<&holder_stage>::handle_count == 2 && cc::StageArity<&holder_stage>::ctx_count == 0);
 static_assert(cc::PipelineStage<&holder_stage>);
 
-// A stage that names its context and builds a holder.  The stage gives the
-// body its own context.
+// A stage that names its context and builds a holder.  The thread of the
+// stage gives the body the context of its stage brand.
 static fixy::Atomic<int> holder_ctx_calls{0};
-static void holder_ctx_stage(Consumer<1536>&&, Producer<1536>&&, fixy::HotFgCtx const& /*ctx*/) noexcept {
+struct HolderCtxTag final {};
+static void holder_ctx_stage(Consumer<1536>&&, Producer<1536>&&,
+                             cc::stage_context_t<fixy::BgDrainCtx, HolderCtxTag> const& /*ctx*/) noexcept {
     auto holder = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>);
     holder.with_mut([](auto run) noexcept {
         auto element = run.get_mut(1).expect("the holder holds the element");
@@ -115,8 +117,8 @@ static void holder_ctx_stage(Consumer<1536>&&, Producer<1536>&&, fixy::HotFgCtx 
     static_cast<void>(holder_ctx_calls.fetch_add_acq_rel(1));
 }
 static_assert(cc::StageArity<&holder_ctx_stage>::ctx_count == 1);
-static_assert(cc::CtxFitsStage<&holder_ctx_stage, fixy::HotFgCtx>
-              && !cc::CtxFitsStage<&holder_ctx_stage, fixy::BgDrainCtx>);
+static_assert(cc::CtxFitsStage<&holder_ctx_stage, fixy::BgDrainCtx>
+              && !cc::CtxFitsStage<&holder_ctx_stage, fixy::HotFgCtx>);
 
 using SmallA = cc::Stage<&small_a, fixy::HotFgCtx>;
 using SmallB = cc::Stage<&small_b, fixy::HotFgCtx>;
@@ -190,7 +192,7 @@ static void test_holder_stages_build_their_holders() {
     fixy::HotFgCtx ctx = ::foundation::effects::testing::foreground();
     const fixy::BgDrainCtx coordinator{::foundation::effects::testing::bg()};
     auto s0 = cc::mint_stage<&holder_stage>(ctx, Consumer<1 * KiB>{}, Producer<1 * KiB>{});
-    auto s1 = cc::mint_stage<&holder_ctx_stage>(ctx, Consumer<1536>{}, Producer<1536>{});
+    auto s1 = cc::mint_stage<&holder_ctx_stage>(coordinator, Consumer<1536>{}, Producer<1536>{});
     auto p = cc::mint_pipeline(coordinator, std::move(s0), std::move(s1));
     CRUCIBLE_FATAL_INVARIANT(std::move(p).run(coordinator).is_ok());
     CRUCIBLE_FATAL_INVARIANT(holder_ctx_calls.load_acquire() == 1);

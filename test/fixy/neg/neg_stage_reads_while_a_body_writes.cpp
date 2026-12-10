@@ -42,12 +42,13 @@ void bump_first(Holder& holder) noexcept {
 }
 }  // namespace
 int main() {
-    ::fixy::HotFgCtx ctx = ::foundation::effects::testing::foreground();
     ::fixy::BgDrainCtx const coordinator{::foundation::effects::testing::bg()};
     Holder holder{};
-    auto stage = cc::mint_stage<&reading_stage>(ctx, Consumer{holder}, Producer{});
-    auto pipeline = cc::mint_pipeline(coordinator, std::move(stage));
-    auto reader = [pipeline = std::move(pipeline)](auto const& run_ctx) mutable noexcept {
+    // The reader mints its pipeline on its own thread, from the foreground
+    // context of that thread, and its stage reads the holder.
+    auto reader = [&holder = std::as_const(holder)](auto const& run_ctx) noexcept {
+        ::fixy::HotFgCtx const ctx = ::foundation::effects::testing::foreground();
+        auto pipeline = cc::mint_pipeline(run_ctx, cc::mint_stage<&reading_stage>(ctx, Consumer{holder}, Producer{}));
         static_cast<void>(std::move(pipeline).run(run_ctx).is_ok());
     };
     auto writer = [&holder]() noexcept { bump_first(holder); };

@@ -71,16 +71,18 @@ static void one_to_one_body(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {
 // ports.  Each edge names the port that it leaves and the port that it
 // enters.  The fan-in body names the context of its stage.
 static void fan_out_body(FakeConsumer<int>&&, FakeProducer<int>&&, FakeProducer<int>&&) noexcept { dag_calls.add(1); }
-static void fan_in_body(FakeConsumer<int>&&, FakeConsumer<int>&&, FakeProducer<int>&&, fixy::HotFgCtx const&) noexcept {
+struct FanInTag final {};
+static void fan_in_body(FakeConsumer<int>&&, FakeConsumer<int>&&, FakeProducer<int>&&,
+                        cc::stage_context_t<fixy::BgDrainCtx, FanInTag> const&) noexcept {
     dag_calls.add(1);
 }
 
 using PlainStage = cc::Stage<&one_to_one_body, fixy::HotFgCtx>;
 using FanOutStage = cc::MpmcStage<&fan_out_body, fixy::HotFgCtx>;
-using FanInStage = cc::MpmcStage<&fan_in_body, fixy::HotFgCtx>;
+using FanInStage = cc::MpmcStage<&fan_in_body, fixy::BgDrainCtx>;
 
-static_assert(cc::CtxFitsVariadicStage<&fan_in_body, fixy::HotFgCtx>
-              && !cc::CtxFitsVariadicStage<&fan_in_body, fixy::BgDrainCtx>);
+static_assert(cc::CtxFitsVariadicStage<&fan_in_body, fixy::BgDrainCtx>
+              && !cc::CtxFitsVariadicStage<&fan_in_body, fixy::HotFgCtx>);
 
 static_assert(cc::stage_input_count_v<FanOutStage> == 1 && cc::stage_output_count_v<FanOutStage> == 2);
 static_assert(cc::stage_input_count_v<FanInStage> == 2 && cc::stage_output_count_v<FanInStage> == 1);
@@ -632,12 +634,13 @@ static void test_diamond_dag_runtime() {
         cc::mint_mpmc_stage<&fan_out_body>(ctx, FakeConsumer<int>{}, FakeProducer<int>{}, FakeProducer<int>{});
     auto left = cc::mint_stage<&one_to_one_body>(ctx, FakeConsumer<int>{}, FakeProducer<int>{});
     auto right = cc::mint_stage<&one_to_one_body>(ctx, FakeConsumer<int>{}, FakeProducer<int>{});
-    auto fan_in = cc::mint_mpmc_stage<&fan_in_body>(ctx, FakeConsumer<int>{}, FakeConsumer<int>{}, FakeProducer<int>{});
+    const fixy::BgDrainCtx coordinator{::foundation::effects::testing::bg()};
+    auto fan_in =
+        cc::mint_mpmc_stage<&fan_in_body>(coordinator, FakeConsumer<int>{}, FakeConsumer<int>{}, FakeProducer<int>{});
 
     using Cycle = cc::StageGraph<cc::StagePack<PlainStage, PlainStage>, cc::EdgePack<cc::StageEdge<1, 0>>>;
     static_assert(!cc::StageGraphWellFormed<Cycle>);
 
-    const fixy::BgDrainCtx coordinator{::foundation::effects::testing::bg()};
     auto pipeline = cc::mint_pipeline_dag(coordinator, Diamond<1>{}, std::move(fan_out), std::move(left),
                                           std::move(right), std::move(fan_in));
     CRUCIBLE_FATAL_INVARIANT(std::move(pipeline).run(coordinator).is_ok());

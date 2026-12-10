@@ -165,8 +165,11 @@ struct SummarySink {
 // Waits for the start signal.  Then it builds each batch in place in a Box,
 // fills it in the frame of the Box, and pushes the Box.  It closes its two
 // handles at the end.
+struct FillStage final {};
+struct ReadStage final {};
+
 template <class Input, class Output>
-void fill_batches(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexcept {
+void fill_batches(Input&& in, Output&& out, cc::stage_context_t<::fixy::BgLoadCtx, FillStage> const& ctx) noexcept {
     CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
     for (std::uint64_t label = 0; label < kBatches; ++label) {
         auto [count, filled] =
@@ -188,7 +191,7 @@ void fill_batches(Input&& in, Output&& out, ::fixy::BgLoadCtx const& ctx) noexce
 // an argument, the bodies capture the label alone, and no borrow of the batch
 // leaves them.
 template <class Input, class Sink>
-void read_batches(Input&& in, Sink&& out, ::fixy::BgLoadCtx const& ctx) noexcept {
+void read_batches(Input&& in, Sink&& out, cc::stage_context_t<::fixy::BgLoadCtx, ReadStage> const& ctx) noexcept {
     Summary summary{};
     for (;;) {
         ::fixy::Result<BatchBox, cc::NoItem> received = in.template receive_waiting<ParkAtOnce>(ctx);
