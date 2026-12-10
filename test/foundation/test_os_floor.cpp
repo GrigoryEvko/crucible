@@ -348,6 +348,10 @@ void test_refuses_a_flag_of_each_call() {
                              == FlagVerdict::admitted);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::open_path, KernelVersion{2, 6, 38}) == FlagVerdict::refused);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::open_path, KernelVersion{2, 6, 39}) == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::status_attribute_verity, KernelVersion{5, 4, 99})
+                             == FlagVerdict::refused);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::status_attribute_verity, KernelVersion{5, 5, 0})
+                             == FlagVerdict::admitted);
 }
 
 // The count of the rows of the need fallback that the release running lacks,

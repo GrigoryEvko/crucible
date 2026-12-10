@@ -208,11 +208,19 @@ inline constexpr unsigned int kMemoryFileNoExecSeal = 0x8;
 // thread of the process starts a program (F_DUPFD_CLOEXEC).
 inline constexpr int kFcntlDuplicateCloseOnExec = 1030;
 
-// The command of fcntl that adds seals to a memory file (F_ADD_SEALS), and
-// the seals.  The file takes no later seal (F_SEAL_SEAL), and its size does
-// not decrease (F_SEAL_SHRINK).
+// The commands of fcntl that add seals to a memory file (F_ADD_SEALS) and
+// read its seals (F_GET_SEALS), and the seals.  The file takes no later seal
+// (F_SEAL_SEAL), its size does not decrease (F_SEAL_SHRINK) or increase
+// (F_SEAL_GROW), and no write changes a byte of it (F_SEAL_WRITE).
+// F_SEAL_FUTURE_WRITE refuses only each later writable map and write, and an
+// earlier writable map keeps its writes.  F_GET_SEALS gives einval for a
+// file that takes no seal.
 inline constexpr int kFcntlAddSeals = 1033;
+inline constexpr int kFcntlGetSeals = 1034;
 inline constexpr unsigned int kSealSeal = 0x1;
 inline constexpr unsigned int kSealShrink = 0x2;
+inline constexpr unsigned int kSealGrow = 0x4;
+inline constexpr unsigned int kSealWrite = 0x8;
+inline constexpr unsigned int kSealFutureWrite = 0x10;
 
 }  // namespace foundation::os

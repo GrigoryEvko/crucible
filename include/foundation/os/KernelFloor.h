@@ -226,6 +226,9 @@ enum class KernelFlag : std::uint8_t {
     // The call close_range, which the child of the start of a program of
     // foundation/os/ChildProcess.h makes before its exec (a fallback call).
     close_descriptor_range,
+    // STATX_ATTR_VERITY of the open of a file with fs-verity of fixy/os/Fs.h,
+    // which the read of the type gives in the same call.
+    status_attribute_verity,
 };
 
 // What a door does on a kernel that lacks the word of a row.
@@ -288,6 +291,8 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {4, 11, 0},
                              .need = FlagNeed::each_call,
                              .word = "AT_EMPTY_PATH, AT_STATX_DONT_SYNC, STATX_TYPE"};
+        case KernelFlag::status_attribute_verity:
+            return FlagFloor{.release = {5, 5, 0}, .need = FlagNeed::each_call, .word = "STATX_ATTR_VERITY"};
         case KernelFlag::resolve_beneath:
             return FlagFloor{
                 .release = {5, 6, 0}, .need = FlagNeed::each_call, .word = "RESOLVE_BENEATH, RESOLVE_NO_MAGICLINKS"};

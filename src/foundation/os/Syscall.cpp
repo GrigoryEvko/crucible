@@ -103,6 +103,11 @@ static_assert(kFcntlDuplicateCloseOnExec == F_DUPFD_CLOEXEC,
 static_assert(kFcntlAddSeals == F_ADD_SEALS, "kFcntlAddSeals is not F_ADD_SEALS of <linux/fcntl.h>");
 static_assert(kSealSeal == F_SEAL_SEAL, "kSealSeal is not F_SEAL_SEAL of <linux/fcntl.h>");
 static_assert(kSealShrink == F_SEAL_SHRINK, "kSealShrink is not F_SEAL_SHRINK of <linux/fcntl.h>");
+static_assert(kFcntlGetSeals == F_GET_SEALS, "kFcntlGetSeals is not F_GET_SEALS of <linux/fcntl.h>");
+static_assert(kSealGrow == F_SEAL_GROW, "kSealGrow is not F_SEAL_GROW of <linux/fcntl.h>");
+static_assert(kSealWrite == F_SEAL_WRITE, "kSealWrite is not F_SEAL_WRITE of <linux/fcntl.h>");
+static_assert(kSealFutureWrite == F_SEAL_FUTURE_WRITE,
+              "kSealFutureWrite is not F_SEAL_FUTURE_WRITE of <linux/fcntl.h>");
 
 // The argument words of foundation/os/MapWords.h are the words of the kernel
 // header.
