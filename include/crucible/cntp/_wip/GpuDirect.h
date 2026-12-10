@@ -279,8 +279,8 @@ check_gpu_nic_compat(cog::CogIdentity const& gpu, cog::GpuTargetCaps const& gpu_
 
 // The address and the byte count of a plan are refined, and each door that
 // makes them runs the predicate, so the two checks of a plan read neither.
-// A trusted mint of either value takes the key of mint_trusted_refinement_key,
-// and the door-use row of that key names no file of a GPUDirect plan.
+// A trusted mint of either value takes a TrustedRefinementKey, and no grant
+// of that key is in a file of a GPUDirect plan.
 [[nodiscard]] constexpr ::fixy::Result<::fixy::Unit, GpuDirectError>
 validate_mr_plan(GpuDirectMrPlan const& plan, cog::GpuTargetCaps const& gpu_caps,
                  cog::NicPortTargetCaps const& nic_caps) noexcept {

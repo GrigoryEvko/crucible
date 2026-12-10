@@ -207,7 +207,7 @@ that the axis does not apply to the row.
 | `mint_tagged(T0_1)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 26 |
 | `mint_tagged(foundation::core::ForeignText)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 26 |
 | `mint_tagged(std::remove_reference_t<T0_1>&)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 26 |
-| `mint_trusted_refinement_key` | `include/fixy/Refined.h` | Y | Y | Y | · | token | · | HS14: 11 |
+| `mint_trusted_refinement_key` | `include/fixy/Refined.h` | Y | Y | Y | Y | ctx | Y | HS14: 12 |
 | `mint_version_source` | `include/fixy/EpochVersioned.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_wait_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
@@ -461,4 +461,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 84 | 47 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 213 | 81 | 128 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 213 | 82 | 127 | 4 | 0 | 0 |

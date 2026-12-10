@@ -3,10 +3,13 @@
 // for it declared in some other namespace is inert, so a weakening
 // constrained on the relation fails its constraint.
 
+#include <fixy/Ctx.h>
 #include <fixy/PredicateImplies.h>
 #include <fixy/Refined.h>
 
 namespace {
+
+constexpr fixy::TestRunnerCtx kTest{foundation::effects::testing::test()};
 
 namespace elsewhere {
 inline constexpr ::foundation::fail_closed::edge<fixy::refined::predicate_t<fixy::non_negative>,
@@ -20,7 +23,7 @@ static_assert(::foundation::fail_closed::Admitted<^^elsewhere, fixy::refined::pr
 template <auto P, auto Q, class T>
     requires fixy::PredicateImplies<P, Q>
 [[nodiscard]] constexpr fixy::Refined<Q, T> weaken(fixy::Refined<P, T>&& r) noexcept {
-    return fixy::mint_refined_trusted<Q>(fixy::mint_trusted_refinement_key(), std::move(r).into());
+    return fixy::mint_refined_trusted<Q>(fixy::mint_trusted_refinement_key(kTest), std::move(r).into());
 }
 
 }  // namespace

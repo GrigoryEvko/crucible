@@ -2283,6 +2283,9 @@ inline constexpr StatedZero kZeros[] = {
                              "value in a signature"},
     {^^::fixy::SharedLockEndKey, kPasskey},
     {^^::fixy::TrustedRefinementKey, kPasskey},
+    {^^::fixy::TrustedRefinementKeyGrant,
+     "the grant of the key of the trusted mints: each specialization has a static member only, no object of it "
+     "exists, and it is never a value"},
     {^^::fixy::DetSafeKey, kPasskey},
     {^^::fixy::AllocClassKey, kPasskey},
     {^^::fixy::DetSafeKeyGrant,

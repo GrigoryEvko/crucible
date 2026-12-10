@@ -4,6 +4,7 @@
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <fixy/Tagged.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Simd.h>
@@ -59,6 +60,28 @@ using TensorDim = ::fixy::Refined<::fixy::bounded_above<kMaxTensorDimExtent>, in
 
 class TensorShape;
 struct UncheckedTensorMeta;
+struct TensorDimArray;
+
+// The grant tag of the key of the trusted mint of a lane.
+struct TensorDimLaneGrant final {};
+
+}  // namespace crucible
+
+// The grant of the key of the trusted mints of this header (the trusted mints
+// of fixy/Refined.h).  Its member is private, and its friend is
+// TensorDimArray, whose lanes each hold a TensorDim by the one write of a
+// lane, so the read of a lane does not check the bound again.  No object of
+// the class exists.
+template <>
+struct fixy::TrustedRefinementKeyGrant<crucible::TensorDimLaneGrant> final
+    : ::foundation::NoObject<TrustedRefinementKeyGrant<crucible::TensorDimLaneGrant>> {
+private:
+    friend struct ::crucible::TensorDimArray;
+
+    [[nodiscard]] static constexpr TrustedRefinementKey make_() noexcept { return TrustedRefinementKey{}; }
+};
+
+namespace crucible {
 
 // The lanes of the sizes or of the strides of a tensor.  The Protocol family
 // takes its equality, hash and image from the private block of lanes.
@@ -127,7 +150,7 @@ public:
         // check the bound again.
         [[nodiscard]] constexpr operator TensorDim() const noexcept {
             return ::fixy::mint_refined_trusted<::fixy::bounded_above<kMaxTensorDimExtent>>(
-                ::fixy::mint_trusted_refinement_key(), *lane_);
+                ::fixy::TrustedRefinementKeyGrant<TensorDimLaneGrant>::make_(), *lane_);
         }
 
     private:

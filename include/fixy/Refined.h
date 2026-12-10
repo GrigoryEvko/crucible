@@ -23,8 +23,8 @@
 // mint_refined runs the predicate, mint_refined_trusted does not. A
 // search for the trusted spelling therefore finds every site that
 // asks the type system to take an invariant on faith.  A trusted mint
-// also takes a key that only mint_trusted_refinement_key gives, so a call
-// that argument-dependent lookup resolves still spells that door.
+// also takes a key that only a grant of a door that holds the predicate by
+// its construction, or the test door, gives (TrustedRefinementKey below).
 //
 // This header holds the refinement and the sealed refinement.
 // fixy/Predicates.h holds the predicates and their combinators.
@@ -42,6 +42,8 @@
 #include <foundation/algebra/lattices/BoolLattice.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/reflect/Instance.h>
 
 #include <compare>
@@ -136,17 +138,35 @@ template <auto Pred, typename T>
 
 class TrustedRefinementKey;
 
-[[nodiscard]] constexpr TrustedRefinementKey mint_trusted_refinement_key() noexcept;
+// The grant of the key of the two trusted mints.  No definition: each header
+// of a door that holds the predicate by its own construction holds one
+// specialization with its own grant tag, whose private member make_ names the
+// doors of that header as its friends.  A home owner row of
+// utils/rule-table.txt names the headers that hold a specialization.
+template <class Grant>
+struct TrustedRefinementKeyGrant;
 
-// The key of the two trusted mints.  Only mint_trusted_refinement_key makes
-// one, and the door-use row of that mint names each file that may call it.
-// The mint takes no parameter, so argument-dependent lookup never finds it,
-// and each call spells its name.  A caller cannot copy or move a key, so a
-// call of a trusted mint takes the key that a call of the door gives in the
-// same expression.  The key is empty, and a trusted mint inlines, so the key
-// costs no instruction.
+// A context of a test: it owns Test, which only the testing door of
+// foundation/effects/Effect.h gives.
+template <class Ctx>
+concept CtxMintsTestRefinementKey = ::foundation::effects::IsExecCtx<Ctx>
+                                 && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>;
+
+template <class Ctx>
+    requires CtxMintsTestRefinementKey<Ctx>
+[[nodiscard]] constexpr TrustedRefinementKey mint_trusted_refinement_key(Ctx const& ctx) noexcept;
+
+// The key of the two trusted mints.  A grant of a door that holds the
+// predicate by its construction makes one, and so does the test door with a
+// context that owns Test.  A caller cannot copy or move a key, so a call of a
+// trusted mint takes the key that a door gives in the same expression.  The
+// key is empty, and a trusted mint inlines, so the key costs no instruction.
 class [[nodiscard]] TrustedRefinementKey final {
-    friend constexpr TrustedRefinementKey mint_trusted_refinement_key() noexcept;
+    template <class Grant>
+    friend struct TrustedRefinementKeyGrant;
+    template <class Ctx>
+        requires CtxMintsTestRefinementKey<Ctx>
+    friend constexpr TrustedRefinementKey mint_trusted_refinement_key(Ctx const& ctx) noexcept;
 
     // The constructors are user-provided, so no bit copy and no lifetime start
     // over bytes builds a key.  The copy constructor is private, so a key that
@@ -156,11 +176,15 @@ class [[nodiscard]] TrustedRefinementKey final {
 
 public:
     TrustedRefinementKey& operator=(TrustedRefinementKey const&) =
-        delete("a key of a trusted mint serves one call: pass mint_trusted_refinement_key() in the call of the mint");
+        delete("a key of a trusted mint serves one call: make the key in the call of the mint");
 };
 
-// The one door of the key of the two trusted mints.
-[[nodiscard]] constexpr TrustedRefinementKey mint_trusted_refinement_key() noexcept { return TrustedRefinementKey{}; }
+// The test door of the key of the two trusted mints.
+template <class Ctx>
+    requires CtxMintsTestRefinementKey<Ctx>
+[[nodiscard]] constexpr TrustedRefinementKey mint_trusted_refinement_key(Ctx const& /*ctx*/) noexcept {
+    return TrustedRefinementKey{};
+}
 
 // No invocability requirement here: this path bypasses the predicate
 // entirely, so even a predicate that cannot be called on T is

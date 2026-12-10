@@ -1,6 +1,6 @@
-// A trusted mint takes the key of mint_trusted_refinement_key first.  A call
-// with no key does not compile, so each call of the trusted mint spells the
-// door of the key.
+// A trusted mint takes a TrustedRefinementKey first.  A call with no key does
+// not compile, so each call of the trusted mint takes a key of a grant or of
+// the test door.
 
 #include <fixy/Refined.h>
 

@@ -32,6 +32,9 @@ using ::fixy::Refined;
 using ::fixy::SealedRefined;
 using ::fixy::check::expect_dies;
 
+// The context of the test, which makes the key of the trusted mints.
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
 struct TwoWords {
     std::uint64_t lo = 0;
     std::uint64_t hi = 0;
@@ -185,13 +188,14 @@ static_assert((fixy::mint_refined<fixy::positive>(8) <=> minted) == std::strong_
 // The trusted door admits what the predicate refuses, which is its
 // whole reason to exist and why it is a separate spelling.
 constexpr Refined<fixy::positive, int> taken_on_faith =
-    fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), -1);
+    fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), -1);
 static_assert(taken_on_faith.value() == -1);
 static_assert(!fixy::positive(taken_on_faith.value()));
 
 constexpr SealedRefined<fixy::positive, int> sealed = fixy::mint_sealed_refined<fixy::positive>(9);
 static_assert(sealed.value() == 9);
-static_assert(fixy::mint_sealed_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), 0).value() == 0);
+static_assert(fixy::mint_sealed_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), 0).value()
+              == 0);
 
 // The trusted mint asks nothing of the predicate, so a predicate the
 // payload cannot be fed to is still admissible there.
@@ -199,7 +203,7 @@ template <auto Pred, typename T>
 concept CheckedMintable = requires(T v) { fixy::mint_refined<Pred>(std::move(v)); };
 template <auto Pred, typename T>
 concept TrustedMintable =
-    requires(T v) { fixy::mint_refined_trusted<Pred>(fixy::mint_trusted_refinement_key(), std::move(v)); };
+    requires(T v) { fixy::mint_refined_trusted<Pred>(fixy::mint_trusted_refinement_key(kTest), std::move(v)); };
 
 static_assert(CheckedMintable<fixy::positive, int>);
 static_assert(!CheckedMintable<fixy::non_null, int>, "non_null takes a pointer; the checked door refuses an int");
@@ -399,8 +403,8 @@ int check_contracts_abort() {
     expect_dies(
         test, [refused] noexcept { (void)fixy::mint_sealed_refined<fixy::positive>(refused); },
         ::fixy::TextView{"foundation: contract violation: Pred(v)"});
-    (void)fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), refused);
-    (void)fixy::mint_sealed_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), refused);
+    (void)fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), refused);
+    (void)fixy::mint_sealed_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), refused);
 
     int const admitted = -vol;
     if (fixy::mint_refined<fixy::positive>(admitted).value() != admitted) return 34;
@@ -427,7 +431,7 @@ int check_refined_doors_and_aliases() {
     // The trusted door carries a value the predicate would refuse.
     int sentinel = -seed;
     Refined<fixy::positive, int> trusted =
-        fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), sentinel);
+        fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), sentinel);
     if (trusted.value() != -42) return 41;
 
     Refined<fixy::positive, int> lo = fixy::mint_refined<fixy::positive>(seed);
@@ -478,7 +482,7 @@ int check_sealed_doors() {
 
     int sentinel = -3 * seed / 5;
     SealedRefined<fixy::positive, int> trusted =
-        fixy::mint_sealed_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), sentinel);
+        fixy::mint_sealed_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), sentinel);
     if (trusted.value() != -3) return 62;
 
     Refined<fixy::positive, int> unsealed = fixy::mint_refined<fixy::positive>(seed * 2);
@@ -531,7 +535,7 @@ void instantiate_every_combinator_at_runtime() noexcept {
 
     using RmoT = Refined<fixy::positive, MoveOnly>;
     MoveOnly mo{vol};
-    RmoT rmo = fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(), std::move(mo));
+    RmoT rmo = fixy::mint_refined_trusted<fixy::positive>(fixy::mint_trusted_refinement_key(kTest), std::move(mo));
     static_assert(sizeof(RmoT) == sizeof(MoveOnly), "Refined<P, MoveOnly> must EBO-collapse to sizeof(MoveOnly) "
                                                     "regardless of T's copyability");
     static_cast<void>(rmo);
@@ -571,7 +575,7 @@ void instantiate_every_combinator_at_runtime() noexcept {
 template <auto P, auto Q, class T>
     requires fixy::PredicateImplies<P, Q>
 [[nodiscard]] constexpr Refined<Q, T> weaken_along_the_relation(Refined<P, T>&& refined) noexcept {
-    return fixy::mint_refined_trusted<Q>(fixy::mint_trusted_refinement_key(), std::move(refined).into());
+    return fixy::mint_refined_trusted<Q>(fixy::mint_trusted_refinement_key(kTest), std::move(refined).into());
 }
 
 // Each weakening below holds only through a chain, and a run-time value

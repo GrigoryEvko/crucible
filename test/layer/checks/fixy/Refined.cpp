@@ -2,7 +2,16 @@
 
 #include <fixy/Refined.h>
 
+#include <fixy/Ctx.h>
+
 namespace fixy {
+
+namespace detail {
+
+// The context of the checks, which makes the key of the trusted mints.
+inline constexpr TestRunnerCtx refined_check_ctx{::foundation::effects::testing::test()};
+
+}  // namespace detail
 
 namespace detail::admit_refined_self_test {
 
@@ -16,6 +25,21 @@ static_assert(admit_refined<positive>(-1, Refusal::NotPositive).err()
               == ::foundation::core::some(Refusal::NotPositive));
 
 }  // namespace detail::admit_refined_self_test
+
+namespace detail::trusted_refinement_key_self_test {
+
+// The test door of the key takes only a context that owns Test, and no door of
+// the key takes no argument.  The fixtures of the test door show the refusals
+// of a call.
+static_assert(CtxMintsTestRefinementKey<TestRunnerCtx>);
+static_assert(!CtxMintsTestRefinementKey<
+              ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>>);
+static_assert(!CtxMintsTestRefinementKey<int>);
+static_assert(!std::is_default_constructible_v<TrustedRefinementKey>);
+static_assert(!std::is_copy_constructible_v<TrustedRefinementKey>);
+static_assert(!std::is_move_constructible_v<TrustedRefinementKey>);
+
+}  // namespace detail::trusted_refinement_key_self_test
 
 namespace detail::refined_constant_self_test {
 
@@ -123,9 +147,9 @@ static_assert(std::is_constructible_v<SealedRefined<positive, int>, Refined<posi
 // The mints run in a constant expression, and the checked one runs the
 // predicate there.
 static_assert(mint_refined<positive>(42).value() == 42);
-static_assert(mint_refined_trusted<positive>(mint_trusted_refinement_key(), -1).value() == -1);
+static_assert(mint_refined_trusted<positive>(mint_trusted_refinement_key(refined_check_ctx), -1).value() == -1);
 static_assert(mint_sealed_refined<positive>(42).value() == 42);
-static_assert(mint_sealed_refined_trusted<positive>(mint_trusted_refinement_key(), -1).value() == -1);
+static_assert(mint_sealed_refined_trusted<positive>(mint_trusted_refinement_key(refined_check_ctx), -1).value() == -1);
 
 static_assert(std::is_same_v<typename AlignedTo<64, void*>::predicate_type, std::remove_cv_t<decltype(aligned<64>)>>);
 static_assert(
@@ -174,9 +198,9 @@ using PositiveCapped = Refined<all_of<positive, bounded_above<100>>, int>;
 using AlignedNonNullPtr = Refined<all_of<non_null, aligned<64>>, void*>;
 
 [[maybe_unused]] constexpr auto pc1_witness =
-    mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(mint_trusted_refinement_key(), 42);
+    mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(mint_trusted_refinement_key(refined_check_ctx), 42);
 [[maybe_unused]] constexpr auto pc2_witness =
-    mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(mint_trusted_refinement_key(), 1);
+    mint_refined_trusted<all_of<positive, bounded_above<100>>, int>(mint_trusted_refinement_key(refined_check_ctx), 1);
 
 // The checked mint in a constant expression runs the predicate there,
 // and the alias trampoline admits the boundary where Lo equals Hi.

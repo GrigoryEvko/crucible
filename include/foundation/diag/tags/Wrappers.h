@@ -137,9 +137,9 @@ struct RefinementViolation : tag_base {
                                                     "constructs the value with a violated invariant.";
     static constexpr tag_text_literal remediation = "Either validate the value before the mint (call Pred(v) "
                                                     "explicitly and branch), OR use "
-                                                    "mint_refined_trusted<Pred>(mint_trusted_refinement_key(), v) "
-                                                    "at sites where the caller has already proven the invariant "
-                                                    "by other means.  Never use the trusted mint as a general "
+                                                    "mint_refined_trusted<Pred>(key, v) with the key of a grant "
+                                                    "of the header of a door that proves the invariant by its "
+                                                    "construction.  Never use the trusted mint as a general "
                                                     "escape hatch — every use is a documented load-bearing "
                                                     "assertion that the caller is responsible for.  See "
                                                     "fixy/Refined.h for the predicate catalog.";

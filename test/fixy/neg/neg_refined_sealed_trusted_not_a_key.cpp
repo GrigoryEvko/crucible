@@ -1,5 +1,5 @@
-// The trusted mint of the sealed refinement takes a key of
-// mint_trusted_refinement_key, and no other value converts to a key.  A call
+// The trusted mint of the sealed refinement takes a TrustedRefinementKey,
+// and no other value converts to a key.  A call
 // with an integer in the place of the key does not compile.
 
 #include <fixy/Refined.h>

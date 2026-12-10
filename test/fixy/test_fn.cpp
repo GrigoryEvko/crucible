@@ -45,6 +45,9 @@ using ::fixy::fn;
 using ::fixy::IsAccepted;
 using ::fixy::mint_fn;
 
+// The context of the test, which makes the key of the trusted mints.
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
 // ---------------------------------------------------------------------
 // The shortest binding.
 
@@ -622,20 +625,20 @@ static_assert(mint_fn<int, refined_by_positive>(::fixy::mint_refined_constant<::
         ::fixy::check::expect_dies(
             test,
             [refused] noexcept {
-                (void)mint_fn<int, refined_by_positive>(
-                    ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(), refused));
+                (void)mint_fn<int, refined_by_positive>(::fixy::mint_refined_trusted<::fixy::positive>(
+                    ::fixy::mint_trusted_refinement_key(kTest), refused));
             },
             kFalseProof);
         ::fixy::check::expect_dies(
             test,
             [refused] noexcept {
-                (void)::fixy::mint_fn_for<positive_count>(
-                    ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(), refused));
+                (void)::fixy::mint_fn_for<positive_count>(::fixy::mint_refined_trusted<::fixy::positive>(
+                    ::fixy::mint_trusted_refinement_key(kTest), refused));
             },
             kFalseProof);
     } else {
         auto const unchecked = mint_fn<int, refined_by_positive>(
-            ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(), refused));
+            ::fixy::mint_refined_trusted<::fixy::positive>(::fixy::mint_trusted_refinement_key(kTest), refused));
         if (unchecked.value() != refused) return 22;
     }
     return 0;
