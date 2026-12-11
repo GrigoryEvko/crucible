@@ -64,14 +64,14 @@ struct AffinityMask {
     // the bound.
     [[nodiscard]] static constexpr AffinityMask single(std::uint16_t core) noexcept {
         CRUCIBLE_FATAL_INVARIANT(::foundation::decide::in_range<std::uint16_t>(core, 0, kMaxCore));
-        AffinityMask m{};
-        m.words[core / 64] = std::uint64_t{1} << (core % 64);
-        return m;
+        Words bits{};
+        bits.word[core / 64] = std::uint64_t{1} << (core % 64);
+        return of_words_(bits);
     }
 
     [[nodiscard]] constexpr bool contains(std::uint16_t core) const noexcept {
         CRUCIBLE_FATAL_INVARIANT(::foundation::decide::in_range<std::uint16_t>(core, 0, kMaxCore));
-        return (words[core / 64] & (std::uint64_t{1} << (core % 64))) != 0;
+        return (word_at_(core / 64U) & (std::uint64_t{1} << (core % 64))) != 0;
     }
 
     // True when the mask holds the CPU.  A CPU past kMaxCore is in no mask.
@@ -93,13 +93,13 @@ struct AffinityMask {
     [[nodiscard]] static constexpr AffinityMask range(std::uint16_t first_core, std::uint16_t last_core) noexcept {
         CRUCIBLE_FATAL_INVARIANT(first_core <= last_core);
         CRUCIBLE_FATAL_INVARIANT(::foundation::decide::in_range<std::uint16_t>(last_core, 0, kMaxCore));
-        AffinityMask m{};
+        Words bits{};
         for (std::uint16_t c = first_core; c <= last_core; ++c) {
-            m.words[c / 64] |= std::uint64_t{1} << (c % 64);
+            bits.word[c / 64] |= std::uint64_t{1} << (c % 64);
         }
         // The loop writes each core from first_core to last_core.  The check
         // file proves the count at the edges of each word and of the mask.
-        return m;
+        return of_words_(bits);
     }
 
     // The position past the last core, where a walk ends: kBits.
@@ -184,14 +184,25 @@ struct AffinityMask {
     }
 
 private:
-    // The words of a mask as a plain array, for the walk.
+    friend struct AffinityLattice;
+
+    // The words of a mask as a plain array.  The code of the mask and of its
+    // lattice reads and writes a word through it, and not through the
+    // subscript of std::array, whose assertion of a debug build calls a
+    // function of libstdc++.  Each caller keeps the position below kWords.
     struct Words {
         std::uint64_t word[kWords];
     };
 
-    // The word at the position, which the walk keeps below kWords.
+    [[nodiscard]] constexpr Words words_() const noexcept { return __builtin_bit_cast(Words, *this); }
+
+    [[nodiscard]] static constexpr AffinityMask of_words_(Words const& bits) noexcept {
+        return __builtin_bit_cast(AffinityMask, bits);
+    }
+
+    // The word at the position.
     [[nodiscard]] constexpr std::uint64_t word_at_(std::uint32_t position) const noexcept {
-        return __builtin_bit_cast(Words, *this).word[position];
+        return words_().word[position];
     }
 };
 
@@ -211,30 +222,34 @@ struct AffinityLattice {
 
     [[nodiscard]] static constexpr element_type bottom() noexcept { return element_type{}; }
     [[nodiscard]] static constexpr element_type top() noexcept {
-        element_type m{};
-        for (auto& w : m.words)
+        AffinityMask::Words bits{};
+        for (std::uint64_t& w : bits.word)
             w = std::numeric_limits<std::uint64_t>::max();
-        return m;
+        return AffinityMask::of_words_(bits);
     }
     [[nodiscard]] static constexpr bool leq(element_type a, element_type b) noexcept {
+        AffinityMask::Words const lower = a.words_();
+        AffinityMask::Words const upper = b.words_();
         for (std::size_t i = 0; i < AffinityMask::kWords; ++i) {
-            if ((a.words[i] & b.words[i]) != a.words[i]) return false;
+            if ((lower.word[i] & upper.word[i]) != lower.word[i]) return false;
         }
         return true;
     }
     [[nodiscard]] static constexpr element_type join(element_type a, element_type b) noexcept {
-        element_type r{};
+        AffinityMask::Words bits = a.words_();
+        AffinityMask::Words const other = b.words_();
         for (std::size_t i = 0; i < AffinityMask::kWords; ++i) {
-            r.words[i] = a.words[i] | b.words[i];
+            bits.word[i] |= other.word[i];
         }
-        return r;
+        return AffinityMask::of_words_(bits);
     }
     [[nodiscard]] static constexpr element_type meet(element_type a, element_type b) noexcept {
-        element_type r{};
+        AffinityMask::Words bits = a.words_();
+        AffinityMask::Words const other = b.words_();
         for (std::size_t i = 0; i < AffinityMask::kWords; ++i) {
-            r.words[i] = a.words[i] & b.words[i];
+            bits.word[i] &= other.word[i];
         }
-        return r;
+        return AffinityMask::of_words_(bits);
     }
 
     // A timestamp-counter read is sound only when the thread cannot
