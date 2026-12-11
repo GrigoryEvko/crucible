@@ -1409,6 +1409,24 @@ def stored_cases(expect: testing.Expect) -> None:
             and written == [kept.relative_to(out).as_posix()]
             and counts_file.read(kept, RULE).counts == stored.counts,
         )
+        targeted_out = work / "targeted"
+        targeted = runner.WriteRequest(
+            scratch.root, scratch.build, build_targets=((scratch.build, ("planted_target",)),), counts_out=targeted_out
+        )
+        found = runner.counts_of_builds(
+            RULE,
+            targeted,
+            lambda _context: {key: build_count + 5},
+            lambda root, build: runner.PluginContext(root, build),
+        )
+        targeted_file = counts_file.path_of(targeted_out / stored.configuration, RULE)
+        expect(
+            "a write keeps the counts file of a build that it reads with named targets too, as the vessel build of the "
+            "gate, so a later reduce can read the counts of the vessel targets",
+            found == [{key: build_count + 5}]
+            and targeted_file.is_file()
+            and counts_file.read(targeted_file, RULE).counts == {key: build_count + 5},
+        )
         written_cases(expect, scratch, work, planted(build_count, "same"), key)
         before = scratch.ledger.read_text(encoding="utf-8")
         wrong = work / "wrong.json"

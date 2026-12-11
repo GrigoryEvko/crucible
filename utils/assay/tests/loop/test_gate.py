@@ -1335,6 +1335,56 @@ def child_commit(root: Path, parent: str, path: str, text: str) -> str:
     return git.replaced_commit(root, plain, {path: text.encode("utf-8")})
 
 
+def kept_vessel_cases(expect: testing.Expect) -> None:
+    """Hold the vessel in the kept counts: a rule of the vessel in a round with no vessel build reads the kept counts
+    of the vessel, and with no such file it gets no reduce, so a row that only a vessel unit gives keeps its value."""
+    vessel = gate.VESSEL_CONFIGURATION
+    if vessel is None:
+        expect("the presets of the tree give the vessel configuration", False)
+        return
+    with tempfile.TemporaryDirectory(prefix="gate-kept-vessel-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root)
+        tree = work / "land" / gate.TREE
+        store = work / "land"
+        for configuration in [*gate.CONFIGURATIONS, vessel]:
+            if configuration.name == gate.ALWAYS:
+                continue
+            folder = store / gate.KEPT_COUNTS / configuration.configuration_name
+            folder.mkdir(parents=True)
+            for rule in ("quarantine", "home"):
+                (folder / f"{rule}.json").write_text("{}\n", encoding="utf-8")
+            if configuration is not vessel:
+                (folder / gate.COUNTS_COMMIT).write_text(f"{head}\n", encoding="utf-8")
+        built = {gate.ALWAYS}
+        words, reason = gate.kept_reduce_words(root, tree, store, "quarantine", built, head, None, vessel)
+        expect(
+            f"with no kept counts of the vessel of a landed commit, a rule of the vessel gets no reduce in a round that "
+            f"did not build the vessel, so a row that only a vessel unit gives keeps its value: {reason}",
+            words == [] and "did not build the vessel" in reason,
+        )
+        vessel_folder = store / gate.KEPT_COUNTS / vessel.configuration_name
+        (vessel_folder / gate.COUNTS_COMMIT).write_text(f"{head}\n", encoding="utf-8")
+        words, reason = gate.kept_reduce_words(root, tree, store, "quarantine", built, head, None, vessel)
+        expect(
+            "with kept counts of the vessel, the reduce of a rule of the vessel reads them",
+            reason == "" and str(vessel_folder / "quarantine.json") in words,
+        )
+        words, _ = gate.kept_reduce_words(root, tree, store, "quarantine", built, head, vessel, vessel)
+        expect(
+            "a round that built the vessel reads the vessel targets in its build, and not the kept counts",
+            str(gate.build_directory(tree, vessel)) in words
+            and "--target" in words
+            and str(vessel_folder / "quarantine.json") not in words,
+        )
+        words, reason = gate.kept_reduce_words(root, tree, store, "home", built, head, None, vessel)
+        expect(
+            "a rule that the vessel step does not check reads no counts of the vessel",
+            reason == "" and str(vessel_folder / "home.json") not in words,
+        )
+
+
 def kept_cases(expect: testing.Expect) -> None:
     """Hold the kept counts: a landing keeps the counts of the reduce, and a later round of one configuration reads
     them in place of the builds that it did not build."""
@@ -3310,6 +3360,7 @@ def main(argv: list[str]) -> int:
             run_cases,
             reduce_cases,
             kept_cases,
+            kept_vessel_cases,
             written_cases,
             partial_cases,
             counted_cases,

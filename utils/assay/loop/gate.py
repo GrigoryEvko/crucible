@@ -497,7 +497,13 @@ Kept counts
     names the landed commit in its file COUNTS_COMMIT.  A kept folder of a
     commit that is not in the history of the landed commit stays, because a
     different lane landed after it.  A folder that the run did not write
-    stays as it was.  The first rounds of a work directory keep no counts,
+    stays as it was.  The vessel build of a round keeps the counts of the
+    vessel targets in the folder of the vessel configuration.  A rule of
+    VESSEL_COUNTED_RULES in a round that did not build the vessel reads that
+    kept file, and with no such file of a landed commit it gets no reduce.
+    A header under include/ can give a finding only through a unit of the
+    vessel targets, so the units of the other builds cannot keep its row.
+    The first rounds of a work directory keep no counts,
     so a plugin rule gets its first reduce in a round that builds each
     configuration that checks it, such as a round of --v4.
 
@@ -1727,14 +1733,20 @@ def kept_reduce_words(
     built: Collection[str],
     head: str,
     vessel: Configuration | None = None,
+    known_vessel: Configuration | None = None,
 ) -> tuple[list[str], str]:
     """Return the words after `guard write` of the reduce of one plugin rule in a round, or no words and the reason.
 
     The words read the build of each configuration of `built` that checks the rule, and the kept counts file of each
     other configuration that checks it (the kept counts).  A kept file counts only when the commit of its folder is in
-    the history of `head`, the base of the candidate.  The write keeps the counts of each build that it reads in the
-    folder RUN_COUNTS of the logs of the run, so a landing can keep them.  The caller adds that folder.  Complexity:
-    one test of the history for each configuration that the round did not build.
+    the history of `head`, the base of the candidate (landed_counts()).  The write keeps the counts of each build that
+    it reads in the folder RUN_COUNTS of the logs of the run, so a landing can keep them.  The caller adds that folder.
+
+    `known_vessel` is the vessel configuration of the gate, and `vessel` is that configuration when the round built
+    the vessel with no problem.  A rule of VESSEL_COUNTED_RULES reads the vessel targets in the vessel build of the
+    round, or else the kept counts of the vessel configuration.  A header under include/ can give a finding only
+    through a unit of the vessel targets, so with neither the rule gets no reduce, and its rows stay.  Complexity: one
+    test of the history for each configuration that the round did not build.
     """
     words = ["write", "--rule", rule_id]
     read = 0
@@ -1745,14 +1757,8 @@ def kept_reduce_words(
             words += ["--build-dir", str(build_directory(tree, configuration))]
             read += 1
             continue
-        folder = work / KEPT_COUNTS / configuration.configuration_name
-        kept = counts_file.path_of(folder, rule_id)
-        commit = kept_commit(folder)
-        try:
-            is_landed = bool(commit) and kept.is_file() and git.is_ancestor(root, commit, head)
-        except git.GitError:
-            is_landed = False
-        if not is_landed:
+        kept = landed_counts(root, work, configuration, rule_id, head)
+        if kept is None:
             return [], (
                 f"the round did not build {configuration.name}, and the gate keeps no counts of {rule_id} in it from "
                 f"a commit of main"
@@ -1760,10 +1766,34 @@ def kept_reduce_words(
         words += ["--counts", str(kept)]
     if not read:
         return [], f"the round built no configuration that checks {rule_id}"
-    if vessel is not None and rule_id in VESSEL_COUNTED_RULES:
+    if rule_id in VESSEL_COUNTED_RULES and vessel is not None:
         words += ["--build-dir", str(build_directory(tree, vessel))]
         words += [word for target in VESSEL_TARGETS for word in ("--target", target)]
+    elif rule_id in VESSEL_COUNTED_RULES and known_vessel is not None:
+        kept = landed_counts(root, work, known_vessel, rule_id, head)
+        if kept is None:
+            return [], (
+                f"the round did not build the vessel, and the gate keeps no counts of {rule_id} in it from a commit of "
+                f"main, so a row that only a vessel unit gives keeps its value"
+            )
+        words += ["--counts", str(kept)]
     return words, ""
+
+
+def landed_counts(root: Path, work: Path, configuration: Configuration, rule_id: str, head: str) -> Path | None:
+    """Return the kept counts file of a rule in a configuration, or None when the gate keeps none of a landed commit.
+
+    A kept file counts only when the commit of its folder is in the history of `head` (the kept counts).  Complexity:
+    one test of the history.
+    """
+    folder = work / KEPT_COUNTS / configuration.configuration_name
+    kept = counts_file.path_of(folder, rule_id)
+    commit = kept_commit(folder)
+    try:
+        is_landed = bool(commit) and kept.is_file() and git.is_ancestor(root, commit, head)
+    except git.GitError:
+        is_landed = False
+    return kept if is_landed else None
 
 
 def keep_counts(root: Path, work: Path, logs: Path, final: str) -> None:
@@ -2977,7 +3007,14 @@ class Step:
         for rule in counted:
             if rule in plugin:
                 words, reason = kept_reduce_words(
-                    self.gate.root, self.gate.tree, self.gate.work, rule, built, self.candidate.head, vessel
+                    self.gate.root,
+                    self.gate.tree,
+                    self.gate.work,
+                    rule,
+                    built,
+                    self.candidate.head,
+                    vessel,
+                    self.gate.vessel,
                 )
                 if words:
                     words = [*words, "--counts-out", str(self.gate.logs / RUN_COUNTS)]

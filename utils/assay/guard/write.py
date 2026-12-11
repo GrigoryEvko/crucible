@@ -89,9 +89,10 @@ Builds
     read that build.  A row of a unit that only such a configuration
     compiles keeps its value, as a row of a build that the write does not
     read does.  --counts-out DIR writes the counts file of each build that
-    the write reads with the target all into DIR/CONFIGURATION/RULE.json,
-    for a plugin rule with no --path.  The landing gate keeps these files,
-    and the reduce of a later round reads them with --counts.
+    the write reads, with its targets, into DIR/CONFIGURATION/RULE.json,
+    for a plugin rule with no --path.  The vessel build of the landing gate
+    gives the counts of the vessel targets.  The landing gate keeps these
+    files, and the reduce of a later round reads them with --counts.
     --written-since FILE gives the ledger of the base of a change to a
     reduce of a plugin rule.  The reduce then refuses each row that the
     change writes and that no build and no counts file gives, such as an

@@ -96,8 +96,10 @@ Stored counts
     WriteRequest.stored as the counts of one more build, after the counts of
     its builds (counts_of_builds()).  A write with such a file is no partial
     write.  A write with WriteRequest.counts_out also writes the counts file
-    of each build that it reads with the target all, into the folder of the
-    configuration of the build: COUNTS_OUT/CONFIGURATION/RULE.json.  It
+    of each build that it reads, with the targets of the build, into the
+    folder of the configuration of the build:
+    COUNTS_OUT/CONFIGURATION/RULE.json.  So the vessel build of the landing
+    gate, which reads only the vessel targets, keeps its counts too.  It
     writes the files only after it read each build, and a file that it
     cannot write makes the write write nothing.  The landing gate keeps
     these files for the next reduce (assay.loop.gate, the reduce).
@@ -253,7 +255,7 @@ class WriteRequest:
     landing gate, and each other build reads the target all (targets).  `known_builds` holds the configured builds
     of the presets of the tree, whose units a reduce must read to lower a row (the unread units).  `stored` holds the
     counts files of more builds of a reduce, whose counts the write reads with no build (the stored counts).
-    `counts_out` is the folder that gets the counts file of each build that the write reads with the target all, or
+    `counts_out` is the folder that gets the counts file of each build that the write reads, with its targets, or
     None.  `written_since` is the ledger of the base of a change, or None (the written rows).
     """
 
@@ -715,10 +717,9 @@ def counts_of_builds(
         read_builds = found[len(request.stored) :]
         try:
             for build, build_counts in zip(request.builds, read_builds, strict=True):
-                if request.targets_of(build) == ALL_TARGETS:
-                    configuration = build_config.read_configuration(build).name
-                    path = counts_file.path_of(request.counts_out / configuration, rule_id)
-                    counts_file.written(path, counts_file.StoredCounts(rule_id, configuration, build_counts))
+                configuration = build_config.read_configuration(build).name
+                path = counts_file.path_of(request.counts_out / configuration, rule_id)
+                counts_file.written(path, counts_file.StoredCounts(rule_id, configuration, build_counts))
         except (build_config.ConfigurationError, OSError) as problem:
             check_report.write_line(
                 f"guard write: the ledger of {rule_id} is not written: a counts file of --counts-out cannot be "
