@@ -34,6 +34,8 @@
 // Calls
 //   commit(range)          mprotect to read and write.  The pages fault in
 //                          at their first touch, and each reads zero
+//   part_of(range, start, bytes)
+//                          a part of a committed range, with no call
 //   decommit(range, kind)  MADV_DONTNEED or MADV_FREE, and
 //                          MADV_DONTNEED_LOCKED for a range that a lock
 //                          holds.  The range keeps its access, and a page of
@@ -43,6 +45,11 @@
 //   advise_huge(range)     MADV_HUGEPAGE
 //   collapse(range)        MADV_COLLAPSE of each whole huge page
 //   populate(range)        MADV_POPULATE_WRITE
+//   populate_by_kernel(range)
+//                          MADV_POPULATE_WRITE with no fallback that writes:
+//                          a kernel below 5.14 leaves the pages to fault in
+//                          at their first touch, and each other refusal
+//                          gives its Errno
 //   node_of_first_page(range)
 //                          move_pages with no target node: the census of the
 //                          node of the first page
@@ -447,6 +454,15 @@ public:
     // Gives the range read and write access (the calls).
     [[nodiscard]] core::Result<CommittedRange, Errno> commit(ReservedRange const& range) noexcept;
 
+    // The part of bytes at start of a committed range, which has the access of
+    // the range, so the door issues no call.  It gives none when start or
+    // bytes is not a whole count of pages, when bytes is zero, or when the part
+    // does not lie inside the range.  start counts from the first byte of the
+    // reservation, as for range().  A range of a different reservation ends
+    // the process.  Complexity: O(1).
+    [[nodiscard]] core::Option<CommittedRange> part_of(CommittedRange const& range, RangeStart start,
+                                                       ByteCount bytes) const noexcept;
+
     // Gives the frames of the range back to the kernel, and gives the kind
     // that ran, or the refusal of the kernel (the fallbacks).  The kind
     // dont_need_locked asks for dont_need.
@@ -467,6 +483,22 @@ public:
 
     // Faults in each page of the range for a write, and changes no byte.
     [[nodiscard]] PopulateKind populate(CommittedRange const& range) noexcept;
+
+    // The same fault in with MADV_POPULATE_WRITE only, and the door writes no
+    // page.  Another thread can then write the range with plain stores at the
+    // same time, because only the kernel touches the pages, and it writes no
+    // byte that the process wrote.  The populate above touches each page with
+    // an atomic or below 5.14, and such a touch races a plain store of
+    // another thread.  The answers:
+    //   kernel     the kernel faulted in each page
+    //   deferred   the kernel is older than 5.14, so it does not know the
+    //              advice and gives einval.  The pages fault in at their
+    //              first touch
+    //   an Errno   each other refusal, such as enomem, efault, or einval of a
+    //              kernel that knows the advice, as for a range that the
+    //              process cannot write.  The caller counts it apart from the
+    //              kernel floor
+    [[nodiscard]] core::Result<PopulateKind, Errno> populate_by_kernel(CommittedRange const& range) noexcept;
 
     // The node of the first page of the range, by move_pages with no target
     // node, which moves no page.  A page with no frame gives the error of the

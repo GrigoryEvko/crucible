@@ -3787,6 +3787,23 @@ crucible_test_reads_emulator(test_alloc_chunk_map)
 # each chunk has one claim.  The tsan preset runs it with no suppression.
 foundation_test(test_alloc_chunk_source)
 target_link_libraries(test_alloc_chunk_source PRIVATE fixy)
+# The ring of foundation/alloc/ReservedRing.h: a run and a wrap, a window, the
+# populate of each segment, and a populate thread beside a writer thread that
+# wraps the ring.  The tsan preset runs it with no suppression.
+foundation_test(test_alloc_reserved_ring)
+target_link_libraries(test_alloc_reserved_ring PRIVATE fixy)
+crucible_test_reads_emulator(test_alloc_reserved_ring)
+# The mint of a ring takes only a mutable record with no destructor, and only
+# the Owner of a ring reads its slots.
+foundation_neg_compile_test(neg_alloc_reserved_ring_of_const_records
+  "no matching function for call to .mint_reserved_ring<const uint64_t"
+  "required for the satisfaction of .ReservedRingElement<T>. \\[with T = const long unsigned int\\]")
+foundation_neg_compile_test(neg_alloc_reserved_ring_of_records_with_destructor
+  "no matching function for call to .mint_reserved_ring<.anonymous.::Counted"
+  "required for the satisfaction of .ReservedRingElement<T>. \\[with T = <unnamed>::Counted\\]")
+foundation_neg_compile_test(neg_alloc_reserved_ring_window_outside_the_owner
+  "is private within this context"
+  "ReservedRing<.*>::window")
 # One window has one set of the commit words: a source takes its window by
 # move, it does not copy, and a window alone has no door that claims a chunk.
 foundation_neg_compile_test(neg_alloc_chunk_source_of_a_borrowed_window
@@ -8351,6 +8368,7 @@ foundation_test(test_os_x86_level)
 # needs the THP door of fixy/os/Pages.h.
 foundation_test(test_os_page_source)
 target_link_libraries(test_os_page_source PRIVATE fixy)
+crucible_test_reads_emulator(test_os_page_source)
 
 # The fixed map of the guarded memory door: an ended range maps again at its
 # address, a live range gives eexist, and the refusals of a bad address and

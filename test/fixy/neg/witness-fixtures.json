@@ -57,6 +57,11 @@
       "constructor": "(?<!~)\\bMetadataLayout\\("
     },
     {
+      "name": "neg_witness_alloc_reservedring_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bReservedRing\\("
+    },
+    {
       "name": "neg_witness_alloc_slabrecords_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSlabRecords\\("
@@ -955,6 +960,11 @@
       "name": "neg_witness_core_refmut_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bRefMut\\("
+    },
+    {
+      "name": "neg_witness_core_reservedringdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bReservedRingDoor\\("
     },
     {
       "name": "neg_witness_core_rowcount_direct_construction",
@@ -2353,6 +2363,10 @@
       "header": "foundation/alloc/Window.h"
     },
     {
+      "type": "foundation::alloc::ReservedRing<int, int>",
+      "header": "foundation/alloc/ReservedRing.h"
+    },
+    {
       "type": "foundation::alloc::SlabRecords",
       "header": "foundation/alloc/SlabHeap.h"
     },
@@ -2971,6 +2985,10 @@
     {
       "type": "foundation::core::CommittedRangeDoor",
       "header": "foundation/os/PageSource.h"
+    },
+    {
+      "type": "foundation::core::ReservedRingDoor",
+      "header": "foundation/alloc/ReservedRing.h"
     },
     {
       "type": "foundation::core::SortRunDoor",

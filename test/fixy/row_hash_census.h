@@ -1011,6 +1011,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::ArenaArrayDoor, "a door of BumpArena to a View: static members only, never a value"},
     {^^::foundation::core::CommittedRangeDoor, "a door of a reservation to a View: static members only, never a value"},
     {^^::foundation::core::SortRunDoor, "a door of the stable sort to a View: static members only, never a value"},
+    {^^::foundation::core::ReservedRingDoor, "a door of a reserved ring to a View: static members only, never a value"},
     {^^::foundation::core::StaticTextDoor, "a door of StaticText to a TextView: static members only, never a value"},
     {^^::foundation::core::GrowTextDoor,
      "a door of HeapText and GrowText to a TextView: static members only, never a value"},

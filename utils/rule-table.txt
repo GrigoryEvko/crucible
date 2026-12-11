@@ -505,6 +505,7 @@ home owner foundation::core::RunSetLayoutDoor include/foundation/core/RunSet.h |
 home owner foundation::core::TestedWindowDoor include/foundation/AlignedBytes.h | the door of a tested window of a block to the raw constructors of a View: View befriends it, and its one definition starts and gives the elements of a window that passed its tests only to the tested window and the door of the list of windows
 home owner foundation::core::ArenaArrayDoor include/foundation/core/BumpArena.h | the door of an arena to the raw constructors of a View and of an ArenaRun: View befriends it, and its one definition gives the elements that array() built in new bytes of the arena only to the core of the arenas
 home owner foundation::core::CommittedRangeDoor include/foundation/os/PageSource.h | the door of a Reservation to the raw constructors of a View: View befriends it, and its one definition gives the bytes of a committed range only to Reservation
+home owner foundation::core::ReservedRingDoor include/foundation/alloc/ReservedRing.h | the door of a ring to the raw constructors of a View: View befriends it, and its one definition gives the written records of a ring only to ReservedRing, whose window is a door of its Owner alone
 home owner foundation::core::SortRunDoor include/foundation/core/Sort.h | the door of the stable sort to the raw constructors of a View: View befriends it, and its one definition gives the runs of the elements and of the scratch only to StableSort and radix_sort_
 home owner foundation::core::detail::ViewCursorDoor include/foundation/core/Region.h | the door of View and ViewMut to the key of a cursor: the key befriends it, and its one definition builds the key only for View and ViewMut, so a unit that includes Cursor.h or Text.h alone cannot define a door that builds a cursor over any run
 home owner foundation::core::detail::TextCursorDoor include/foundation/core/Text.h | the door of TextView to the key of a cursor: the key befriends it, and its one definition builds the key only for TextView, so a unit that includes Cursor.h alone cannot define a door that builds a cursor over any characters
@@ -799,6 +800,10 @@ witness <foundation/alloc/Metadata.h> private | foundation::alloc::MetadataLayou
 # A window owns the reservation of a window and of its region, which the
 # ladder of the window door gave.
 witness <foundation/alloc/Window.h> private | foundation::alloc::Window | foundation::alloc::Window{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::alloc::MetadataLayout>(), forge::rvalue<foundation::alloc::WindowRecord>()}
+# A reserved ring owns the reservation of its slots, which its mint reserved
+# and committed whole.  Only mint_reserved_ring builds one, so the count of
+# its slots and of its segments are powers of two.
+witness <foundation/alloc/ReservedRing.h> private | foundation::alloc::ReservedRing<int, int> | foundation::alloc::ReservedRing<int, int>{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange>(), std::uint64_t{1024}, std::uint64_t{256}}
 # The slab records of a window name the first record of the slab records of
 # the window door.  Only SlabRecords::of builds them, from the address that
 # the window door gives.
@@ -1114,6 +1119,7 @@ witness <foundation/core/ArenaFrame.h> private | foundation::core::ArenaFrame<fo
 witness <foundation/core/ArenaFrame.h> deleted | foundation::core::ArenaFrameDoor | foundation::core::ArenaFrameDoor{}
 witness <foundation/core/ArenaFrame.h> private | foundation::core::ArenaParcel<forge::arena, int> | foundation::core::ArenaParcel<forge::arena, int>{forge::rvalue<foundation::core::Box<foundation::core::BumpArena<forge::arena>>>(), forge::lvalue<foundation::core::Record<foundation::core::ArenaRun<int, forge::arena>>>()}
 witness <foundation/os/PageSource.h> deleted | foundation::core::CommittedRangeDoor | foundation::core::CommittedRangeDoor{}
+witness <foundation/alloc/ReservedRing.h> deleted | foundation::core::ReservedRingDoor | foundation::core::ReservedRingDoor{}
 witness <foundation/core/Sort.h> deleted | foundation::core::SortRunDoor | foundation::core::SortRunDoor{}
 witness <foundation/core/Region.h> deleted | foundation::core::ForeignTextDoor | foundation::core::ForeignTextDoor{}
 witness <foundation/core/Text.h> deleted | foundation::core::detail::TextPartsDoor | foundation::core::detail::TextPartsDoor{}

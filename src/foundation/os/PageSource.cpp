@@ -307,6 +307,35 @@ PopulateKind Reservation::populate(CommittedRange const& range) noexcept {
     return PopulateKind::touched;
 }
 
+core::Option<CommittedRange> Reservation::part_of(CommittedRange const& range, RangeStart start,
+                                                  ByteCount bytes) const noexcept {
+    static_cast<void>(first_of_(range));
+    std::size_t const offset = start.value().raw();
+    std::size_t const count = bytes.raw();
+    RangeStart const outer_start = range.start();
+    std::size_t const outer_offset = outer_start.value().raw();
+    std::size_t const outer_bytes = range.size().raw();
+    bool const is_whole_pages = offset % page_bytes_ == 0 && count % page_bytes_ == 0;
+    bool const is_inside = count != 0 && offset >= outer_offset && offset - outer_offset <= outer_bytes
+                        && count <= outer_bytes - (offset - outer_offset);
+    if (!is_whole_pages || !is_inside) return core::none;
+    return core::Option<CommittedRange>::some(detail::PageSourceDoor::committed(range_at_(offset, count)));
+}
+
+core::Result<PopulateKind, Errno> Reservation::populate_by_kernel(CommittedRange const& range) noexcept {
+    std::uint8_t* const first = first_of_(range);
+    std::size_t const bytes = range.size().raw();
+    core::Result<core::Unit, Errno> const populated =
+        unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdvisePopulateWrite));
+    if (populated.is_ok()) return PopulateKind::kernel;
+    Errno const refusal = populated.err().value_or(Errno::einval);
+    // Only a kernel that does not know the advice is the floor.  A kernel of
+    // 5.14 or later that gives einval refuses this range.
+    constexpr KernelVersion kFirstPopulateKernel{.major = 5, .minor = 14, .patch = 0};
+    if (refusal == Errno::einval && running_kernel() < kFirstPopulateKernel) return PopulateKind::deferred;
+    return core::err(refusal);
+}
+
 // move_pages of the calling process with no target nodes writes the node of
 // each page, or the negative error of a page with no frame, into its status.
 core::Result<NumaNodeId, Errno> Reservation::node_of_first_page(CommittedRange const& range) noexcept {

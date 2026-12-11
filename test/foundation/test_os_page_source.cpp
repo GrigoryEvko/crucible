@@ -235,6 +235,87 @@ void test_populate_changes_no_byte(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a populate faults in the pages and changes no byte\n");
 }
 
+// The populate of the kernel alone changes no byte either.  The host runs a
+// kernel of 5.14 or later, so the kernel populates.  A kernel below 5.14
+// gives deferred and writes no page.
+void test_populate_by_kernel_changes_no_byte(::fixy::TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    *reservation.bytes_of(committed).get(0).expect("the first byte lies in the range") = 0x22;
+    ::fixy::Result<os::PopulateKind, os::Errno> const answer = reservation.populate_by_kernel(committed);
+    CRUCIBLE_TEST_ASSERT(test, answer.is_ok_and([](os::PopulateKind kind) noexcept {
+        return kind != os::PopulateKind::touched;
+    }) && "the kernel refused a populate of a range that the process can write");
+    ::fixy::View<std::uint8_t> const bytes = reservation.bytes_of(committed);
+    CRUCIBLE_TEST_ASSERT(test, *bytes.get(0).expect("the first byte lies in the range") == 0x22);
+    CRUCIBLE_TEST_ASSERT(test, *bytes.get(kMebibyte - 1).expect("the last byte lies in the range") == 0);
+    ::fixy::check::pass(test, "a populate of the kernel faults in the pages, touches none, and changes no byte\n");
+}
+
+}  // namespace
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test takes the write access of a committed range away")
+#include <sys/mman.h>
+
+namespace {
+
+// Gives the bytes of the range read access only, with mprotect, or gives
+// false.
+[[nodiscard]] bool make_read_only(::fixy::View<std::uint8_t> bytes) noexcept {
+    std::uint8_t* const first = __builtin_addressof(*bytes.get(0).expect("a committed range holds a byte"));
+    return ::mprotect(first, bytes.size(), PROT_READ) == 0;
+}
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+namespace {
+
+// A populate of the kernel that the kernel refuses gives the Errno, not the
+// answer of the kernel floor.  A kernel of 5.14 or later refuses
+// MADV_POPULATE_WRITE of a range that the process cannot write with einval.
+// An older kernel does not know the advice, so it gives deferred.  qemu user
+// mode takes the advice and faults in no page, so the test reads no answer
+// under the emulator.
+void test_refused_populate_gives_its_errno(::fixy::TestRunnerCtx const& test) {
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR != 0) return;
+    os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    CRUCIBLE_TEST_ASSERT(test, make_read_only(reservation.bytes_of(committed)));
+    ::fixy::Result<os::PopulateKind, os::Errno> const answer = reservation.populate_by_kernel(committed);
+    constexpr os::KernelVersion kFirstPopulateKernel{.major = 5, .minor = 14, .patch = 0};
+    bool const knows_the_advice = !(os::running_kernel() < kFirstPopulateKernel);
+    bool const is_right_answer = answer.match(
+        [knows_the_advice](os::PopulateKind kind) noexcept {
+            return !knows_the_advice && kind == os::PopulateKind::deferred;
+        },
+        [knows_the_advice](os::Errno refusal) noexcept { return knows_the_advice && refusal == os::Errno::einval; });
+    CRUCIBLE_TEST_ASSERT(test, is_right_answer && "a refused populate gave the answer of the kernel floor");
+    ::fixy::check::pass(test, "a populate that the kernel refuses gives its Errno, and only an old kernel defers\n");
+}
+
+// A part of a committed range gives the bytes at its start, and a part that
+// is not whole pages, is empty, or passes the range gives none.
+void test_part_of_a_committed_range(::fixy::TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
+    std::size_t const page = reservation.page_size().raw();
+    os::CommittedRange const outer =
+        reservation.commit(reservation.range(start_at(page), ByteCount{4 * page}).expect("four pages are a range"))
+            .expect("the host commits four pages");
+    os::CommittedRange const part =
+        reservation.part_of(outer, start_at(2 * page), ByteCount{2 * page}).expect("the last two pages are a part");
+    os::RangeStart const part_start = part.start();
+    CRUCIBLE_TEST_ASSERT(test, part_start.value().raw() == 2 * page && part.size().raw() == 2 * page);
+    *reservation.bytes_of(part).get(0).expect("the first byte lies in the part") = 0x33;
+    CRUCIBLE_TEST_ASSERT(test, *reservation.bytes_of(outer).get(page).expect("the byte lies in the range") == 0x33);
+    CRUCIBLE_TEST_ASSERT(test, reservation.part_of(outer, start_at(0), ByteCount{page}).is_none());
+    CRUCIBLE_TEST_ASSERT(test, reservation.part_of(outer, start_at(4 * page), ByteCount{2 * page}).is_none());
+    CRUCIBLE_TEST_ASSERT(test, reservation.part_of(outer, start_at(kMebibyte), ByteCount{page}).is_none());
+    CRUCIBLE_TEST_ASSERT(test, reservation.part_of(outer, start_at(page), ByteCount{0}).is_none());
+    CRUCIBLE_TEST_ASSERT(test, reservation.part_of(outer, start_at(page), ByteCount{page + 1}).is_none());
+    ::fixy::check::pass(test, "a part of a committed range lies inside it, in whole pages\n");
+}
+
 void test_huge_pages_change_no_byte(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
     os::HugePageAdvice const advice = reservation.advise_huge(reservation.whole());
@@ -615,6 +696,9 @@ int main() {
     test_decommit_of_a_locked_range(test);
     test_step_after_a_refused_decommit(test);
     test_populate_changes_no_byte(test);
+    test_populate_by_kernel_changes_no_byte(test);
+    test_refused_populate_gives_its_errno(test);
+    test_part_of_a_committed_range(test);
     test_huge_pages_change_no_byte(test);
     test_refused_collapse_gives_base_pages(test);
     test_bind_falls_back(test);

@@ -795,6 +795,7 @@ class TestedWindowDoor;
 class ArenaArrayDoor;
 class CommittedRangeDoor;
 class SortRunDoor;
+class ReservedRingDoor;
 
 // The bytes of a run of unsigned chars, as a View of std::byte (byte_view
 // below).
@@ -885,6 +886,7 @@ class[[= ::foundation::transfer::refers{^^T}]] View {
     friend class ArenaArrayDoor;
     friend class CommittedRangeDoor;
     friend class SortRunDoor;
+    friend class ReservedRingDoor;
 
     // The typed doors and the doors over a run that a View proves.
     template <class U, std::size_t Count>
