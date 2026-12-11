@@ -415,6 +415,20 @@ using LockedForeignMint = ::foundation::core::Result<
 //   a private anonymous page.  So on 7.2 the fault stays possible whenever the
 //   pool holds surplus pages, and no floor of the kernel closes it.
 //
+//   A probe on Linux 7.2.15 measured three facts:
+//   - Private map: with vm.nr_hugepages=0 and vm.nr_overcommit_hugepages=1,
+//     the discard frees the one surplus page.  A second private map takes it,
+//     and the next read of the first map ends the process with SIGBUS.  With
+//     vm.nr_hugepages=1 and no surplus, the kernel keeps the reserve, and the
+//     second map is refused.
+//   - Shared map: the discard unmaps the page, but it frees no frame, because
+//     the page stays in the page cache of the file.  The map reads its old
+//     byte again in each pool.  A release door on such a lock would claim
+//     memory that it does not free.
+//   - MAP_LOCKED does nothing on a map of hugetlb.  mlock_fixup of
+//     mm/mlock.c skips each hugetlb VMA, so the map never gets VM_LOCKED, and
+//     a locked map of hugetlb was never locked.
+//
 //   The lock adds little to a map of hugetlb.  The kernel never swaps or
 //   reclaims a page of hugetlb, so an OwnedMmap with HugeTLB and Populate keeps
 //   the same pages, and it has no door that discards them.
