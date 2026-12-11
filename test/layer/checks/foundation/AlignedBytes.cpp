@@ -2,12 +2,16 @@
 
 #include <foundation/AlignedBytes.h>
 
+#include <foundation/Transfer.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Heap.h>
 #include <foundation/core/Region.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 
 namespace foundation {
@@ -67,6 +71,58 @@ concept fills_moved = requires(Block& block) {
     { static_cast<Block&&>(block).fill(std::uint8_t{0}) } -> std::same_as<AlignedBytes>;
 };
 static_assert(sizeof(UnwrittenBytes) == sizeof(AlignedBytes));
+
+// The reasons of the mark sendable{} of AlignedBytes and UnwrittenBytes.  If
+// one of them fails, the mark is wrong, and the fix is the type.
+//
+// 1. Each block is move-only.  So its bytes have one owner, and a move hands
+//    them to the receiver.
+static_assert(!std::is_copy_constructible_v<AlignedBytes> && !std::is_copy_assignable_v<AlignedBytes>
+              && std::is_nothrow_move_constructible_v<AlignedBytes>);
+static_assert(!std::is_copy_constructible_v<UnwrittenBytes> && !std::is_copy_assignable_v<UnwrittenBytes>
+              && std::is_nothrow_move_constructible_v<UnwrittenBytes>);
+
+// 2. A block holds its state and nothing else: the first byte of the storage,
+//    the count and the alignment.  So it holds no thread brand and no borrow,
+//    and its one pointer is the storage that it owns.
+using BlockState = ::foundation::core::detail::owner::AlignedBytesState;
+
+// The reflection of a type with no alias, through a template parameter.
+template <class T>
+inline constexpr std::meta::info plain_type = ^^T;
+
+// The members of the state, public, as a constant array, so the loop reads no
+// container.
+template <std::meta::info Type>
+inline constexpr std::meta::info state_members_ = std::meta::reflect_constant_array(
+    std::meta::nonstatic_data_members_of(Type, std::meta::access_context::unprivileged()));
+
+[[nodiscard]] consteval bool holds_only_its_storage() {
+    std::size_t index = 0;
+    for (std::meta::info const member : [:state_members_<^^BlockState>:]) {
+        std::meta::info const expected = index == 0 ? plain_type<std::uint8_t*> : plain_type<std::size_t>;
+        if (index >= 3 || std::meta::dealias(std::meta::type_of(member)) != expected) return false;
+        ++index;
+    }
+    return index == 3;
+}
+static_assert(holds_only_its_storage());
+static_assert(sizeof(AlignedBytes) == sizeof(BlockState) && sizeof(UnwrittenBytes) == sizeof(BlockState));
+static_assert(std::is_base_of_v<::foundation::core::OwnerCore<BlockState, AlignedBytes>, AlignedBytes>
+              && std::is_base_of_v<::foundation::core::OwnerCore<BlockState, UnwrittenBytes>, UnwrittenBytes>);
+
+// 3. The release takes only the state, and it gives the storage to
+//    heap_release_ of foundation/core/Heap.h, the free of the C library,
+//    which takes a block from each thread.  No parameter names a thread.
+static_assert(std::is_same_v<decltype(&BlockState::release), void (*)(BlockState const&) noexcept>);
+static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_),
+                             void (*)(void*, ::foundation::alloc::Layout) noexcept>);
+
+// The mark gives the two blocks and an Option of a block Send, as the
+// statement by_arguments gives a HeapArray of the same bytes.
+static_assert(::foundation::transfer::Sendable<AlignedBytes> && ::foundation::transfer::Sendable<UnwrittenBytes>);
+static_assert(::foundation::transfer::Sendable<::foundation::core::Option<UnwrittenBytes>>);
+static_assert(::foundation::transfer::Sendable<::foundation::core::HeapArray<std::uint8_t>>);
 static_assert(!std::is_copy_constructible_v<UnwrittenBytes> && !std::is_copy_assignable_v<UnwrittenBytes>);
 static_assert(std::is_nothrow_move_constructible_v<UnwrittenBytes>);
 static_assert(!lends_view<UnwrittenBytes> && !lends_view<UnwrittenBytes const> && lends_view<AlignedBytes>);

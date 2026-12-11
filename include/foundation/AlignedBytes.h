@@ -98,6 +98,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
@@ -299,7 +300,9 @@ try_allocate_block_state_(::foundation::alloc::Layout layout, ::foundation::deta
 
 // A block whose bytes each hold a value.  The core of foundation/core/Owner.h
 // gives the moves and the end of a block.
-class [[nodiscard]] AlignedBytes final : public core::OwnerCore<core::detail::owner::AlignedBytesState, AlignedBytes> {
+// sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]] AlignedBytes final
+    : public core::OwnerCore<core::detail::owner::AlignedBytesState, AlignedBytes> {
     using State = core::detail::owner::AlignedBytesState;
     using Core = core::OwnerCore<State, AlignedBytes>;
 
@@ -366,7 +369,8 @@ public:
 // A block whose bytes hold no value.  It has no view and no read, so no code
 // reads a byte before its write.  The core of foundation/core/Owner.h gives
 // the moves and the end of a block.
-class [[nodiscard]] UnwrittenBytes final
+// sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]] UnwrittenBytes final
     : public core::OwnerCore<core::detail::owner::AlignedBytesState, UnwrittenBytes> {
     using State = core::detail::owner::AlignedBytesState;
     using Core = core::OwnerCore<State, UnwrittenBytes>;

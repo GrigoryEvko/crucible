@@ -137,6 +137,7 @@ fixy/session/Network.cpp | 0.0 | ::fixy::session::combinators
 fixy/session/Protocol.cpp | 0.3 | ::fixy::session::combinators
 fixy/session/VigilMode.cpp | 0.0 | ::fixy::session::combinators
 fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::permissions::permission_rows
+foundation/AlignedBytes.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/ChannelBinding.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Closure.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Transfer.cpp | 5.2 | ::foundation::transfer::door_probe_contexts, unknown
