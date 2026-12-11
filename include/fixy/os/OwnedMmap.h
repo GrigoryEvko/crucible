@@ -315,8 +315,9 @@ map_file_copy_(FileCopyKeys keys, std::size_t length, int protection, int flags,
                                                                                            int descriptor) noexcept;
 
 // Unmaps the length bytes at address, which a call of map_region_ gave.  The
-// kernel refuses an unmap only for an address or a length that no map
-// gave, so the door reports no error.
+// kernel refuses an unmap only for an address or a length that no map gave,
+// so a refusal is a defect of the door, and it ends the process, as the
+// unmaps of foundation/os/PageSource.h and GuardedRegion.h do.
 void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept;
 
 // Gives the kernel the advice, a MADV_* word, for the length bytes at

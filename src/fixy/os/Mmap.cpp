@@ -8,6 +8,7 @@
 
 #include <fixy/os/Fs.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Report.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/MapWords.h>
@@ -139,7 +140,13 @@ core::Result<void*, os::Errno> map_file_copy_(FileCopyKeys keys, std::size_t len
 }
 
 void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept {
-    static_cast<void>(os::raw_syscall(::fixy::granted_call(key), address, length));
+    os::result_of(os::raw_syscall(::fixy::granted_call(key), address, length))
+        .match([](std::uint64_t) noexcept {},
+               [length](os::Errno error) noexcept {
+                   core::fatal("OwnedMmap: the unmap of {} bytes that a door mapped failed with the error {}.  The "
+                               "kernel refuses an unmap only for an address or a length that no map gave",
+                               length, os::error_number(error));
+               });
 }
 
 core::Result<core::Unit, os::Errno> advise_region_(AdviseKey key, void* address, std::size_t length,
