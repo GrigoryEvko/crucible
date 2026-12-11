@@ -45,7 +45,7 @@ static_assert(std::is_trivially_copyable_v<::foundation::algebra::lattices::Affi
               "the door copies the bytes of an affinity mask into a set of CPUs");
 
 // The error of a call of <pthread.h> that did not give 0.
-[[nodiscard]] ::foundation::os::Errno error_of(int code) noexcept { return static_cast<::foundation::os::Errno>(code); }
+[[nodiscard]] ::foundation::os::Errno error_of(int code) noexcept { return ::foundation::os::error_of_code(code); }
 
 // The set of CPUs of the C library that holds each CPU of the mask (the set
 // of CPUs).

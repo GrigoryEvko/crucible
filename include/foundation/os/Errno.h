@@ -14,6 +14,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
 
 #include <cstdint>
@@ -167,10 +168,27 @@ enum class[[= ::foundation::core::open_values{}]] Errno : std::uint16_t {
 // -kLargestErrno to -1 is an error, and each other word is a value.
 inline constexpr long kLargestErrno = 4095;
 
+// The error of a word of the kernel that is an error: a word from
+// -kLargestErrno to -1, as raw_syscall and the floor doors of
+// src/foundation/os/Intercepted.cpp give it.  The one cast of such a word.
+[[nodiscard]] constexpr Errno error_of_word(long word) noexcept {
+    CRUCIBLE_PRE(word < 0 && word >= -kLargestErrno);
+    return static_cast<Errno>(-word);
+}
+
+// The error of a code that a function of the C library gives as its result,
+// such as a call of <pthread.h>: a number from 1 to kLargestErrno.  The
+// numbers of the C library are the asm-generic numbers of Errno on x86_64 and
+// aarch64.
+[[nodiscard]] constexpr Errno error_of_code(int code) noexcept {
+    CRUCIBLE_PRE(code > 0 && code <= kLargestErrno);
+    return static_cast<Errno>(code);
+}
+
 // The value or the error of a word that raw_syscall returned.
 [[nodiscard]] constexpr core::Result<std::uint64_t, Errno> result_of(long word) noexcept {
     if (word < 0 && word >= -kLargestErrno) {
-        return core::err(static_cast<Errno>(-word));
+        return core::err(error_of_word(word));
     }
     return static_cast<std::uint64_t>(word);
 }

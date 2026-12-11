@@ -37,6 +37,12 @@ static_assert(result_of(-1).is_err());
 static_assert(result_of(-kLargestErrno).is_err());
 static_assert(result_of(-kLargestErrno - 1).is_ok());
 
+// error_of_word gives the error of a negative word of the kernel, and
+// error_of_code gives the error of a positive code of the C library.  The two
+// meet at each number.
+static_assert(error_of_word(-1) == Errno::eperm && error_of_word(-kLargestErrno) == core::enum_from<Errno>(4095));
+static_assert(error_of_code(22) == Errno::einval && error_of_code(22) == error_of_word(-22));
+
 // unit_of keeps the error of a word and drops its value.
 static_assert(unit_of(0L).is_ok());
 static_assert(unit_of(7L).is_ok());

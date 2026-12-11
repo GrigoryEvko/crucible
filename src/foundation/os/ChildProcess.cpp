@@ -118,18 +118,11 @@ constexpr std::uint64_t kStatusUnitBytes = 1024;
 // limit, which the read of the limit gives.
 [[nodiscard]] core::Result<core::Unit, Errno> set_soft_limit(core::ByteCount wanted) noexcept {
     KernelLimit limit{};
-    long const read_limit = raw_syscall(ChildProcessKey::make_<Syscall::getrlimit>(), kLimitOfAddressSpace,
-                                        static_cast<void const*>(&limit));
-    if (read_limit < 0) {
-        return core::err(static_cast<Errno>(-read_limit));
-    }
+    CRUCIBLE_TRY(_, unit_of(raw_syscall(ChildProcessKey::make_<Syscall::getrlimit>(), kLimitOfAddressSpace,
+                                        static_cast<void const*>(&limit))));
     limit.soft = wanted.raw() < limit.hard ? wanted.raw() : limit.hard;
-    long const set_limit = raw_syscall(ChildProcessKey::make_<Syscall::setrlimit>(), kLimitOfAddressSpace,
-                                       static_cast<void const*>(&limit));
-    if (set_limit < 0) {
-        return core::err(static_cast<Errno>(-set_limit));
-    }
-    return core::Unit{};
+    return unit_of(raw_syscall(ChildProcessKey::make_<Syscall::setrlimit>(), kLimitOfAddressSpace,
+                               static_cast<void const*>(&limit)));
 }
 
 // The descriptor of the standard input and of the standard output of a
@@ -171,21 +164,32 @@ void close_program_pipes(ProgramStartKeys const& keys, ProgramPipes const& pipes
 // program).  Each descriptor is at 3 or above, else the open gives ebadf and
 // keeps no descriptor.
 [[nodiscard]] core::Result<ProgramPipes, Errno> open_program_pipes(ProgramStartKeys const& keys) noexcept {
+    using Opened = core::Result<ProgramPipes, Errno>;
     ProgramPipes pipes{};
-    long result = raw_syscall(keys.pipe, static_cast<void const*>(&pipes.status), kOpenCloseOnExec);
-    if (result >= 0) result = raw_syscall(keys.pipe, static_cast<void const*>(&pipes.output), kOpenCloseOnExec);
-    if (result >= 0) {
-        result = raw_syscall(keys.open, kAtCurrentDirectory, "/dev/null", kOpenReadOnly | kOpenCloseOnExec);
-        if (result >= 0) pipes.null_input = core::wrapping_narrow<std::int32_t>(result);
-    }
+    core::Result<std::uint64_t, Errno> const opened =
+        result_of(raw_syscall(keys.pipe, static_cast<void const*>(&pipes.status), kOpenCloseOnExec))
+            .and_then([&keys, &pipes](std::uint64_t) noexcept {
+                return result_of(raw_syscall(keys.pipe, static_cast<void const*>(&pipes.output), kOpenCloseOnExec));
+            })
+            .and_then([&keys](std::uint64_t) noexcept {
+                return result_of(
+                    raw_syscall(keys.open, kAtCurrentDirectory, "/dev/null", kOpenReadOnly | kOpenCloseOnExec));
+            });
+    opened.match(
+        [&pipes](std::uint64_t descriptor) noexcept {
+            pipes.null_input = core::wrapping_narrow<std::int32_t>(descriptor);
+        },
+        [](Errno) noexcept {});
     bool const is_standard =
-        result >= 0
+        opened.is_ok()
         && (pipes.status.read_end < kFirstOwnDescriptor || pipes.status.write_end < kFirstOwnDescriptor
             || pipes.output.read_end < kFirstOwnDescriptor || pipes.output.write_end < kFirstOwnDescriptor
             || pipes.null_input < kFirstOwnDescriptor);
-    if (result < 0 || is_standard) {
+    if (opened.is_err() || is_standard) {
         close_program_pipes(keys, pipes);
-        return core::err(is_standard ? Errno::ebadf : static_cast<Errno>(-result));
+        // An open that gave each descriptor refuses only a standard one.
+        return opened.match([](std::uint64_t) noexcept -> Opened { return core::err(Errno::ebadf); },
+                            [](Errno error) noexcept -> Opened { return core::err(error); });
     }
     return pipes;
 }
@@ -293,7 +297,7 @@ core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys co
     long const child = fork_process();
     if (child < 0) {
         close_program_pipes(keys, pipes);
-        return core::err(ProgramStartError{.step = ProgramStartStep::fork, .error = static_cast<Errno>(-child)});
+        return core::err(ProgramStartError{.step = ProgramStartStep::fork, .error = error_of_word(child)});
     }
     if (child == 0) {
         run_program_child(keys, pipes, program, first_of_(core::detail::BaseLayerRead{}, argument_pointers.view()),
@@ -303,27 +307,26 @@ core::Result<ProgramStart, ProgramStartError> start_program_(ProgramStartKeys co
     static_cast<void>(raw_syscall(keys.close, pipes.output.write_end));
     static_cast<void>(raw_syscall(keys.close, pipes.null_input));
     StatusRecord record{};
-    long taken = raw_syscall(keys.read, pipes.status.read_end, static_cast<void const*>(&record), sizeof(record));
-    while (taken == -static_cast<long>(Errno::eintr)) {
-        taken = raw_syscall(keys.read, pipes.status.read_end, static_cast<void const*>(&record), sizeof(record));
-    }
+    core::Result<std::uint64_t, Errno> const taken = result_of_restarted([&keys, &pipes, &record]() noexcept {
+        return raw_syscall(keys.read, pipes.status.read_end, static_cast<void const*>(&record), sizeof(record));
+    });
     static_cast<void>(raw_syscall(keys.close, pipes.status.read_end));
-    if (taken == 0) {
+    if (taken.is_ok_and([](std::uint64_t count) noexcept { return count == 0; })) {
         return ProgramStart{core::wrapping_narrow<std::int32_t>(child), pipes.output.read_end};
     }
     // The child wrote its record in one write of 8 bytes to an empty pipe,
     // so the read gives the whole record, and no other result can come.  The
     // read end is a blocking pipe of this call, and the record is a local
-    // object, so the read gives no error other than eintr, which the loop
-    // above takes.  An error as a value would leave a child that can run its
-    // program with no wait, so the door ends the process.
-    if (taken != static_cast<long>(sizeof(record))) {
+    // object, so the read gives no error other than eintr, which
+    // result_of_restarted takes.  An error as a value would leave a child that
+    // can run its program with no wait, so the door ends the process.
+    if (!taken.is_ok_and([](std::uint64_t count) noexcept { return count == sizeof(StatusRecord); })) {
         core::fatal("the read of the status pipe of the start of a program gave no whole record");
     }
     static_cast<void>(wait_child_(core::wrapping_narrow<std::int32_t>(child)).is_ok());
     static_cast<void>(raw_syscall(keys.close, pipes.output.read_end));
     return core::err(ProgramStartError{.step = static_cast<ProgramStartStep>(record.step),
-                                       .error = static_cast<Errno>(record.error)});
+                                       .error = error_of_code(core::wrapping_narrow<int>(record.error))});
 }
 
 core::Result<ChildStart, Errno> start_child_() noexcept {
@@ -331,13 +334,13 @@ core::Result<ChildStart, Errno> start_child_() noexcept {
     long const opened =
         raw_syscall(ChildProcessKey::make_<Syscall::pipe2>(), static_cast<void const*>(&ends), kOpenCloseOnExec);
     if (opened < 0) {
-        return core::err(static_cast<Errno>(-opened));
+        return core::err(error_of_word(opened));
     }
     long const child = fork_process();
     if (child < 0) {
         close_descriptor(ends.read_end);
         close_descriptor(ends.write_end);
-        return core::err(static_cast<Errno>(-child));
+        return core::err(error_of_word(child));
     }
     if (child == 0) {
         // dup3 with no flag clears O_CLOEXEC on the copy, so the standard
@@ -366,13 +369,10 @@ void make_child_dumpable_() noexcept {
 // that bound with one compare.
 core::Result<core::View<char>, Errno> read_child_output_(std::int32_t error_output, core::View<char> bytes) noexcept {
     char* const first = first_of_(core::detail::BaseLayerRead{}, bytes);
-    long taken = raw_syscall(ChildProcessKey::make_<Syscall::read>(), error_output, first, bytes.size());
-    while (taken == -static_cast<long>(Errno::eintr)) {
-        taken = raw_syscall(ChildProcessKey::make_<Syscall::read>(), error_output, first, bytes.size());
-    }
-    if (taken < 0) {
-        return core::err(static_cast<Errno>(-taken));
-    }
+    std::size_t const count = bytes.size();
+    CRUCIBLE_TRY(taken, result_of_restarted([error_output, first, count]() noexcept {
+                     return raw_syscall(ChildProcessKey::make_<Syscall::read>(), error_output, first, count);
+                 }));
     return bytes.prefix_up_to(static_cast<std::size_t>(taken));
 }
 
@@ -380,26 +380,15 @@ void close_child_output_(std::int32_t error_output) noexcept { close_descriptor(
 
 core::Result<ChildEnd, Errno> wait_child_(std::int32_t child) noexcept {
     ProcessStatus status{};
-    long waited = wait_process(child, status);
-    while (waited == -static_cast<long>(Errno::eintr)) {
-        waited = wait_process(child, status);
-    }
-    if (waited < 0) {
-        return core::err(static_cast<Errno>(-waited));
-    }
+    CRUCIBLE_TRY(_, result_of_restarted([child, &status]() noexcept { return wait_process(child, status); }));
     return child_end_of(status);
 }
 
 core::Result<ChildEvent, Errno> wait_child_event_(std::int32_t child, ChildWait mode) noexcept {
     ProcessWait const wait = mode == ChildWait::poll ? ProcessWait::poll : ProcessWait::block;
     ProcessEvent event{};
-    long waited = wait_process_event(child, wait, event);
-    while (waited == -static_cast<long>(Errno::eintr)) {
-        waited = wait_process_event(child, wait, event);
-    }
-    if (waited < 0) {
-        return core::err(static_cast<Errno>(-waited));
-    }
+    CRUCIBLE_TRY(
+        _, result_of_restarted([child, wait, &event]() noexcept { return wait_process_event(child, wait, event); }));
     if (event.change == ProcessChange::ended) {
         return ChildEvent{ChildChange::ended, child_end_of(event.end), 0};
     }

@@ -206,7 +206,7 @@ struct OutputRing {
     ::ptrace_syscall_info info{};
     long const read = issue_ptrace(key, PTRACE_GET_SYSCALL_INFO, child, sizeof info, static_cast<void const*>(&info));
     if (read < 0) {
-        return core::err(static_cast<os::Errno>(-read));
+        return core::err(os::error_of_word(read));
     }
     if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
         core::FixedArray<std::uint64_t, kSyscallArguments> arguments{};
@@ -309,7 +309,7 @@ core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ClockWaitKeys
     if (set < 0) {
         static_cast<void>(end_child(parts.child));
         os::detail::close_child_output_(parts.error_output);
-        return core::err(static_cast<os::Errno>(-set));
+        return core::err(os::error_of_word(set));
     }
     return ChildDoor::make_traced(parts.child, parts.error_output, key, clocks);
 }
@@ -332,7 +332,7 @@ core::Result<std::uint64_t, os::Errno> peek_child_word_(PtraceKey key, std::int3
     long const read =
         issue_ptrace(key, PTRACE_PEEKDATA, child, static_cast<std::uint64_t>(address), static_cast<void const*>(&word));
     if (read < 0) {
-        return core::err(static_cast<os::Errno>(-read));
+        return core::err(os::error_of_word(read));
     }
     return word;
 }
@@ -352,7 +352,7 @@ core::Option<SyscallStop> next_syscall_stop_(TraceRun& run) noexcept {
         long const resumed = issue_ptrace(run.key, request, run.parts.child, os::Word{}, run.pending_signal);
         run.pending_signal = 0;
         if (resumed < 0) {
-            fail_run(run, static_cast<os::Errno>(-resumed));
+            fail_run(run, os::error_of_word(resumed));
             break;
         }
         core::Result<os::detail::ChildEvent, os::Errno> event = wait_until(run.clocks, run.parts.child, run.deadline);
