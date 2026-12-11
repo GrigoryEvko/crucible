@@ -484,6 +484,16 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     region, which the foreground owns.  The read runs under the claim of the
 //     calling thread.  Each is 0 when the Vigil has no active region, and the
 //     pool is 0 when the region has no plan.
+//   - ring_drops: the ops that a full trace ring refused.  The foreground
+//     counts them, and the read is an acquire load
+//   - metalog_capacity, metalog_refused_ops and metalog_refused_records: the
+//     records that the metadata log holds, which its budget gives, and the
+//     ops and records that the log refused at that capacity.  The foreground
+//     counts the refusals, and each read is an acquire load
+//   - metalog_late_segments and metalog_populate_refusals: the background
+//     makes the segments of the log resident ahead of the head.  It counts
+//     each segment that the foreground reached first, and each populate that
+//     the kernel refused.  Each read is an acquire load.
 // The block is no atomic snapshot: the entry reads each field of the
 // background thread one at a time, so two of them can come from two moments,
 // and they need not agree with the foreground fields of the same block.  So a
@@ -494,6 +504,12 @@ typedef struct {
     uint64_t diverged_count;
     uint64_t active_content_hash;
     uint64_t active_pool_bytes;
+    uint64_t ring_drops;
+    uint64_t metalog_capacity;
+    uint64_t metalog_refused_ops;
+    uint64_t metalog_refused_records;
+    uint64_t metalog_late_segments;
+    uint64_t metalog_populate_refusals;
     uint32_t bg_iterations;
     uint32_t ring_size;
     uint32_t metalog_size;

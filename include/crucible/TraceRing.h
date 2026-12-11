@@ -437,14 +437,16 @@ struct alignas(crucible::warden::kHugePageBytes) CRUCIBLE_OWNER TraceRing {
     static constexpr uint32_t MASK = CAPACITY - 1;
     static_assert((CAPACITY & MASK) == 0, "CAPACITY must be a power of two");
 
-    // The writers of the two counters (the writer of a counter of
-    // fixy/Mutation.h): the producer end writes head, and the consumer end
-    // writes tail.  The ring is the owner of each proof, so only the side
-    // doors of the ring publish a counter.
+    // The writers of the three counters (the writer of a counter of
+    // fixy/Mutation.h): the producer end writes head and the count of drops,
+    // and the consumer end writes tail.  The ring is the owner of each proof,
+    // so only the side doors of the ring publish a counter.
     struct HeadWriter final {};
     struct TailWriter final {};
+    struct DropWriter final {};
     using head_writer = ::fixy::SoleWriterProof<TraceRing, HeadWriter>;
     using tail_writer = ::fixy::SoleWriterProof<TraceRing, TailWriter>;
+    using drop_writer = ::fixy::SoleWriterProof<TraceRing, DropWriter>;
 
     // The state of each side lives in the end of that side
     // (fixy/concurrent/SpscEnds.h), on a cache line of its own.  So the line
@@ -489,6 +491,13 @@ private:
 
     alignas(64)::fixy::AtomicMonotonic<uint64_t, tail_writer> tail_ =
         ::fixy::mint_atomic_monotonic<uint64_t, tail_writer>(0);
+
+    // The count of the entries that a full ring refused (try_reserve_).  The
+    // producer is the one writer, on the cold path of a full ring, and a
+    // report reads it (drops).  The count has one writer, so a drop stores
+    // with no locked instruction.
+    alignas(64)::fixy::AtomicMonotonic<uint64_t, drop_writer> drops_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, drop_writer>(0);
 
     // The five parallel arrays of the slots.  The producer end writes a slot,
     // and the consumer end copies it out after the publish of the head.  The
@@ -727,7 +736,20 @@ public:
     // consumer that counts only its own entries.
     [[nodiscard]] uint64_t total_consumed() const noexcept CRUCIBLE_NO_THREAD_SAFETY { return tail_.get(); }
 
+    // The count of the entries that a full ring refused, from the start of
+    // the ring.  A reset keeps it.
+    [[nodiscard]] uint64_t drops() const noexcept { return drops_.get(); }
+
 private:
+    // Counts one entry that a full ring refused.  Cold: only a full ring
+    // reaches it.  Only try_reserve_ of the producer end calls it, so the
+    // producer is the one writer, and the count steps from its own value with
+    // a release store.
+    CRUCIBLE_COLD static void count_drop_(TraceRing& ring) noexcept {
+        uint64_t const drops = ring.drops_.peek_relaxed(prove_drop_writer_());
+        ring.drops_.advance_sole_writer_by_proof_from(prove_drop_writer_(), drops, drops + 1);
+    }
+
     // A free slot of the ring, which try_reserve_ found.  The token holds the
     // head at the reservation.  Only commit_ moves the head, so a token that
     // the producer drops leaves the ring as it was.  The token has no
@@ -774,8 +796,10 @@ private:
         // once the private view says the ring is full.
         if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]] {
             state.cached_tail.advance(ring.tail_.get());
-            if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]]
+            if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]] {
+                count_drop_(ring);
                 return ::fixy::none;
+            }
         }
         return ::fixy::Option<Reservation>::some(Reservation{h});
     }
@@ -820,6 +844,9 @@ private:
     [[nodiscard]] static constexpr head_writer prove_head_writer_() noexcept { return {}; }
 
     [[nodiscard]] static constexpr tail_writer prove_tail_writer_() noexcept { return {}; }
+
+    // Only count_drop_ makes the proof of the count of drops.
+    [[nodiscard]] static constexpr drop_writer prove_drop_writer_() noexcept { return {}; }
 
     // The run of a frame on the erased identity (erase_brand of
     // foundation/core/Region.h).  Each drain erases each of its runs at its

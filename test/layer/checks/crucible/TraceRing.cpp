@@ -27,7 +27,7 @@ static_assert(sizeof(TraceRing) >= (5u * 1024u * 1024u) && sizeof(TraceRing) <= 
 // Each counter owns its cache line and the arrays follow in order, so a
 // wrapper change that moves a field shows here and not as a slowdown.  The
 // members are private, so the check reads their offsets through reflection,
-// in the order of their declaration: head_, tail_, entries_ and
+// in the order of their declaration: head_, tail_, drops_, entries_ and
 // meta_starts_.  The members come as a constant array, so the loop reads no
 // container.
 static_assert(std::is_standard_layout_v<TraceRing>);
@@ -45,8 +45,8 @@ inline constexpr std::meta::info ring_members_ = std::meta::reflect_constant_arr
     return ~std::size_t{0};
 }
 
-static_assert(ring_offset_at(0) == 0 && ring_offset_at(1) == 64 && ring_offset_at(2) == 128
-                  && ring_offset_at(3) == 128 + sizeof(TraceRing::Entry) * TraceRing::CAPACITY,
+static_assert(ring_offset_at(0) == 0 && ring_offset_at(1) == 64 && ring_offset_at(2) == 128 && ring_offset_at(3) == 192
+                  && ring_offset_at(4) == 192 + sizeof(TraceRing::Entry) * TraceRing::CAPACITY,
               "the counters sit on separate cache lines ahead of the arrays");
 
 // The state of each side lives in its end, on a cache line of its own.  An

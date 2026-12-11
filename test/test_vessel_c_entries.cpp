@@ -6,6 +6,7 @@
 // calls the entries through the C header, as a ctypes caller does.
 #include "../vessel/torch/vessel_api.h"
 
+#include <crucible/MetaLog.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceLoader.h>
@@ -637,6 +638,10 @@ void test_stale_handles() {
                && status.compiled_iterations == 0 && status.diverged_count == 0 && status.active_num_ops == 0
                && status.pad2 == 0,
            "a query of the live handle writes each field of the block, its pad words too");
+    EXPECT(status.metalog_capacity == crucible::MetaLog::DEFAULT_CAPACITY && status.metalog_refused_ops == 0
+               && status.metalog_refused_records == 0 && status.metalog_populate_refusals == 0
+               && status.ring_drops == 0,
+           "a new Vigil holds a log of the default budget, and the block counts no refusal and no drop");
     EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the first destroy ends the Vigil");
 
     const CrucibleHandle forged = handle + (uint64_t{1} << 32);

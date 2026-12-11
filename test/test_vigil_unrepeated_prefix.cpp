@@ -157,6 +157,13 @@ void test_log_that_fills_is_released_again() {
         if ((i & 0x3fff) == 0) wait_for_pipeline(vigil);
     }
     CRUCIBLE_TEST_ASSERT(kTest, refused_ops > 0 && "the prefix did not fill the metadata log");
+    // An op that the test saw refused is an op that the log refused or that
+    // the trace ring dropped, and the log counts the records of each of its
+    // refusals.
+    const Vigil::MetaLogFigures figures = vigil.meta_log_figures();
+    CRUCIBLE_TEST_ASSERT(kTest, figures.refused_ops + vigil.ring_drops() == refused_ops
+                                    && figures.refused_records == figures.refused_ops * kWideRecords
+                                    && "the counts of the refusals disagree with the ops that the log refused");
     const uint32_t iterations = iterations_of_loop_to_region(vigil);
     CRUCIBLE_TEST_ASSERT(kTest, iterations != 0 && "the loop after a full metadata log published no region");
     CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_size().peek() < MetaLog::DEFAULT_CAPACITY / 2
@@ -201,7 +208,31 @@ void test_detect_stage_holds_a_bounded_trace() {
 
 }  // namespace
 
+namespace {
+
+// The budget of the configuration gives the capacity of the metadata log.  A
+// log of the smallest budget fills after a short prefix, it counts each op
+// that it refuses, and a loop after the prefix still publishes its region.
+void test_budget_gives_the_capacity_of_the_log() {
+    Vigil::Config config{};
+    config.meta_log_budget = ::fixy::ByteCount{MetaLog::MIN_CAPACITY * sizeof(crucible::TensorMeta)};
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, std::move(config));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.meta_log_figures().capacity == MetaLog::MIN_CAPACITY);
+    uint64_t refused_ops = 0;
+    for (uint64_t i = 0; i < 2 * MetaLog::MIN_CAPACITY / kWideRecords; ++i)
+        if (record_wide(vigil, 0x7000000 + i, 0x8000000 + i, 0x20000000 + i * 0x200)) ++refused_ops;
+    CRUCIBLE_TEST_ASSERT(kTest, refused_ops > 0 && "two capacities of records did not fill the log");
+    const Vigil::MetaLogFigures figures = vigil.meta_log_figures();
+    CRUCIBLE_TEST_ASSERT(kTest, figures.refused_ops + vigil.ring_drops() == refused_ops
+                                    && figures.refused_records == figures.refused_ops * kWideRecords);
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_loop_to_region(vigil) != 0
+                                    && "the loop after a full log of a small budget published no region");
+}
+
+}  // namespace
+
 int main() {
+    test_budget_gives_the_capacity_of_the_log();
     test_prefix_that_never_recurs_publishes_a_region();
     test_prefix_of_more_records_than_the_log_publishes_a_region();
     test_log_that_fills_is_released_again();

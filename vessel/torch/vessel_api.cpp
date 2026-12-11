@@ -689,6 +689,13 @@ uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
         status.bg_iterations = vigil.bg_iterations_completed();
         status.ring_size = vigil.ring_size().peek();
         status.metalog_size = vigil.meta_log_size().peek();
+        status.ring_drops = vigil.ring_drops();
+        const crucible::Vigil::MetaLogFigures log_figures = vigil.meta_log_figures();
+        status.metalog_capacity = log_figures.capacity;
+        status.metalog_refused_ops = log_figures.refused_ops;
+        status.metalog_refused_records = log_figures.refused_records;
+        status.metalog_late_segments = log_figures.late_segments;
+        status.metalog_populate_refusals = log_figures.populate_refusals;
         const ActiveRegionFigures region_figures =
             vigil
                 .with_active_region(vigil.mint_producer_context(),

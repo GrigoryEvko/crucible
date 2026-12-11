@@ -503,12 +503,15 @@ void pure_edge_cases() {
                 CRUCIBLE_TEST_ASSERT(kTest, ok && "ring should accept CAPACITY entries");
             }
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
+            const uint64_t drops_before = ring.drops();
 
             crucible::TraceRing::Entry overflow_e{};
             overflow_e.schema_hash = SchemaHash{0xDEADBEEF};
             bool ok_overflow = ring.try_append_pure(kPure, overflow_e);
             CRUCIBLE_TEST_ASSERT(kTest, !ok_overflow);
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
+            // The ring counts the entry that it refused.
+            CRUCIBLE_TEST_ASSERT(kTest, ring.drops() == drops_before + 1);
 
             // A buffer of the whole ring is too large for the stack.
             auto full_drain =

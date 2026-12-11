@@ -355,6 +355,9 @@ public:
     [[nodiscard]] uint64_t total_produced() const noexcept {
         return local_.with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
     }
+    [[nodiscard]] uint64_t drops() const noexcept {
+        return local_.with_owner([](TraceRing const& ring) noexcept { return ring.drops(); });
+    }
 
 private:
     // The run on the erased identity with a dynamic extent.
@@ -415,6 +418,12 @@ public:
     // The trim of the log, on the side of the producer.
     [[nodiscard]] uint64_t trim() noexcept {
         return local_.with_producer([](MetaLog::Producer& end) noexcept { return MetaLog::trim(end); });
+    }
+    [[nodiscard]] uint64_t refused_ops() const noexcept {
+        return local_.with_owner([](MetaLog const& log) noexcept { return log.refused_ops(); });
+    }
+    [[nodiscard]] uint64_t refused_records() const noexcept {
+        return local_.with_owner([](MetaLog const& log) noexcept { return log.refused_records(); });
     }
     [[nodiscard]] uint64_t populate_refusals() const noexcept {
         return local_.with_owner([](MetaLog const& log) noexcept { return log.populate_refusals(); });

@@ -261,19 +261,21 @@ struct CRUCIBLE_OWNER MetaLog {
     static constexpr uint32_t TAIL_CAPACITY = 1u << 14;
     static constexpr uint32_t TAIL_MASK = TAIL_CAPACITY - 1;
 
-    // The writers of the four counters (the writer of a counter of
-    // fixy/Mutation.h): the producer end writes head and the head of the
-    // tails, and the consumer end writes tail and the release of the tails.
-    // The log is the owner of each proof, so only the side doors of the log
-    // publish a counter.
+    // The writers of the five counters (the writer of a counter of
+    // fixy/Mutation.h): the producer end writes head, the head of the tails
+    // and the two counts of refusals, and the consumer end writes tail and
+    // the release of the tails.  The log is the owner of each proof, so only
+    // the side doors of the log publish a counter.
     struct HeadWriter final {};
     struct TailWriter final {};
     struct TailHeadWriter final {};
     struct TailReleaseWriter final {};
+    struct RefusalWriter final {};
     using head_writer = ::fixy::SoleWriterProof<MetaLog, HeadWriter>;
     using tail_writer = ::fixy::SoleWriterProof<MetaLog, TailWriter>;
     using tail_head_writer = ::fixy::SoleWriterProof<MetaLog, TailHeadWriter>;
     using tail_release_writer = ::fixy::SoleWriterProof<MetaLog, TailReleaseWriter>;
+    using refusal_writer = ::fixy::SoleWriterProof<MetaLog, RefusalWriter>;
 
     // The state of the producer lives in its end (fixy/concurrent/SpscEnds.h),
     // on a cache line of its own.  So the line of the producer is never the
@@ -450,6 +452,16 @@ private:
     // constructor and then the consumer thread write it.
     ::fixy::AtomicMonotonic<uint64_t> populate_refusals_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
+    // The count of the appends that the log refused at its capacity, and of
+    // their records.  The producer is the one writer, on the cold path of a
+    // full log, and a report reads them.  A refusal follows from the budget
+    // alone, so the counts tell how much the budget was too small.  Each
+    // count has one writer, so a refusal stores with no locked instruction.
+    alignas(64)::fixy::AtomicMonotonic<uint64_t, refusal_writer> refused_ops_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, refusal_writer>(0);
+    ::fixy::AtomicMonotonic<uint64_t, refusal_writer> refused_records_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, refusal_writer>(0);
+
     // The count of the trims, and the first segment that the newest trim
     // took, as a count of segments from the first record that the log held.
     // The producer thread is the one writer of the two (trim), and the
@@ -522,6 +534,11 @@ public:
     // kernel below 5.14 refuses none: its segments fault in at their first
     // touch, and late_segments counts them.
     [[nodiscard]] uint64_t populate_refusals() const noexcept { return populate_refusals_.get(); }
+
+    // The count of the appends that the log refused at its capacity, and of
+    // their records, from the start of the log.  A reset keeps them.
+    [[nodiscard]] uint64_t refused_ops() const noexcept { return refused_ops_.get(); }
+    [[nodiscard]] uint64_t refused_records() const noexcept { return refused_records_.get(); }
 
     // The provisioner: makes resident each segment from the segment of the
     // tail up to PROVISION_LEAD past the segment of the head, each segment
@@ -944,10 +961,10 @@ public:
     [[nodiscard]] MetaIndex total_released() const noexcept CRUCIBLE_NO_THREAD_SAFETY { return MetaIndex{tail_.get()}; }
 
 private:
-    // The proofs of the writers of the two counters.  The doors of a side
-    // make the proof of its side, and the end of the side that each door
-    // takes proves the one writer.  Only the two writes of TailCell make the
-    // proof of the tail, and each takes the consumer end.
+    // The proofs of the writers of the counters.  The doors of a side make
+    // the proof of its side, and the end of the side that each door takes
+    // proves the one writer.  Only the two writes of TailCell make the proof
+    // of the tail, and each takes the consumer end.
     [[nodiscard]] static constexpr head_writer prove_head_writer_() noexcept { return {}; }
 
     [[nodiscard]] static constexpr tail_writer prove_tail_writer_() noexcept { return {}; }
@@ -955,6 +972,10 @@ private:
     [[nodiscard]] static constexpr tail_head_writer prove_tail_head_writer_() noexcept { return {}; }
 
     [[nodiscard]] static constexpr tail_release_writer prove_tail_release_writer_() noexcept { return {}; }
+
+    // Only count_refusal_ makes the proof of the counts of refusals, and only
+    // fill_run_ of the producer end calls it.
+    [[nodiscard]] static constexpr refusal_writer prove_refusal_writer_() noexcept { return {}; }
 
     // The record of the tail ring of a tail index: the index masked by
     // TAIL_MASK.  The mask keeps the record below TAIL_CAPACITY, so the check
@@ -1018,6 +1039,7 @@ private:
         if (h - state.cached_tail.get() + n > capacity_) [[unlikely]] {
             state.cached_tail.advance(tail_.get());
             if (h - state.cached_tail.get() + n > capacity_) [[unlikely]] {
+                count_refusal_(n);
                 return ::fixy::none;
             }
         }
@@ -1054,6 +1076,18 @@ private:
     [[nodiscard]] uint64_t first_part_(uint64_t start, uint64_t count) const noexcept {
         const uint64_t room = capacity_ - (start & (capacity_ - 1));
         return count <= room ? count : room;
+    }
+
+    // Counts one append of records records that the log refused at its
+    // capacity.  Cold: only a full log reaches it.  The producer is the one
+    // writer, so each count steps from its own value with a release store.
+    // records is at least one (the test of zero in fill_run_), so each step
+    // moves forward.
+    CRUCIBLE_COLD void count_refusal_(uint64_t records) noexcept {
+        uint64_t const ops = refused_ops_.peek_relaxed(prove_refusal_writer_());
+        refused_ops_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), ops, ops + 1);
+        uint64_t const refused = refused_records_.peek_relaxed(prove_refusal_writer_());
+        refused_records_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), refused, refused + records);
     }
 
     // Makes the segment resident, as a count of segments from the first

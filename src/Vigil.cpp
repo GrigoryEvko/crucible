@@ -24,8 +24,8 @@ static_assert(Vigil::Config::CIPHER_PATH_MAX == Cipher::MAX_ROOT_PATH_BYTES,
 Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept
     : cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(startup.cap().alloc)},
-      meta_log_{
-          ::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(startup.cap().alloc, startup.cap().alloc)},
+      meta_log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(
+          startup.cap().alloc, startup.cap().alloc, ::fixy::WideStart::zero(), cfg_.meta_log_budget)},
       tx_log_{},
       held_regions_{startup.cap().alloc},
       replay_{startup.cap().alloc, held_regions_, compute_numerics_hash(cfg_.numerics, cfg_.eager)},

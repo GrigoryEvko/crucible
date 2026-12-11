@@ -150,6 +150,12 @@ public:
         // store and the regions of the uncompiled queue.  PipelineLimits
         // states what each limit refuses.
         PipelineLimits limits{};
+
+        // The bytes of the records of the metadata log.  The log holds the
+        // largest power of two of records that fits them (MetaLog::
+        // capacity_of), and it refuses each op past that capacity.
+        // meta_log_figures counts the refusals.
+        ::fixy::ByteCount meta_log_budget = MetaLog::DEFAULT_BUDGET;
     };
 
     // Consecutive op matches required to confirm an iteration boundary
@@ -902,6 +908,28 @@ public:
     // metadata log.
     [[nodiscard]] MetaIndex meta_log_total_produced() const noexcept {
         return meta_log_.with_owner([](MetaLog const& log) noexcept { return log.total_produced(); });
+    }
+    // The entries that a full trace ring refused.
+    [[nodiscard]] uint64_t ring_drops() const noexcept {
+        return ring_.with_owner([](TraceRing const& ring) noexcept { return ring.drops(); });
+    }
+    // The capacity of the metadata log, and the counts of its refusals and of
+    // its provisioner (MetaLog).
+    struct MetaLogFigures {
+        uint64_t capacity = 0;
+        uint64_t refused_ops = 0;
+        uint64_t refused_records = 0;
+        uint64_t late_segments = 0;
+        uint64_t populate_refusals = 0;
+    };
+    [[nodiscard]] MetaLogFigures meta_log_figures() const noexcept {
+        return meta_log_.with_owner([](MetaLog const& log) noexcept {
+            return MetaLogFigures{.capacity = log.capacity(),
+                                  .refused_ops = log.refused_ops(),
+                                  .refused_records = log.refused_records(),
+                                  .late_segments = log.late_segments(),
+                                  .populate_refusals = log.populate_refusals()};
+        });
     }
 
     [[nodiscard]] uint32_t bg_iterations_completed() const { return bg_.shared().iterations_completed.get(); }

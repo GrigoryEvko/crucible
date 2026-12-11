@@ -470,8 +470,11 @@ static void test_late_provisioner_refuses_only_at_the_budget() {
 
     // The log takes records up to its capacity, and refuses the next.
     append_to(kCapacity);
+    CRUCIBLE_TEST_ASSERT(kTest, log.refused_ops() == 0 && log.refused_records() == 0);
     const ::fixy::FixedArray<TensorMeta, kProvisionBatch> past = batch_at(kCapacity);
     CRUCIBLE_TEST_ASSERT(kTest, !log.try_append(mint_meta_run(past.view())).is_valid());
+    // The log counts the refused append and its records.
+    CRUCIBLE_TEST_ASSERT(kTest, log.refused_ops() == 1 && log.refused_records() == kProvisionBatch);
     log.provision();
     CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 1);
     for (uint64_t position = 0; position < kCapacity; position += 7)
