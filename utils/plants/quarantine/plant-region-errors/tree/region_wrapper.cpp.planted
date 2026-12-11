@@ -6,7 +6,7 @@
 
 #include <foundation/Quarantine.h>
 
-#define WRAPPER_OPEN CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a region that a macro opens")
+#define WRAPPER_OPEN CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[region-macro-opens]: a region that a macro opens")
 inline int* before_use_pointer = nullptr;
 WRAPPER_OPEN
 inline int* wrapper_pointer = nullptr;

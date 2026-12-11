@@ -29,7 +29,9 @@ quarantine language_region.cpp
 quarantine opt_out.cpp
 quarantine own_region_macro.cpp
 quarantine raw_pragma.cpp
+quarantine reason_with_bad_tag.cpp
 quarantine reason_without_class.cpp
+quarantine reason_without_tag.cpp
 quarantine reason_without_word.cpp
 quarantine region_end_wrapper.cpp
 quarantine region_macro_reason.cpp

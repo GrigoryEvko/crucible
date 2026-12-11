@@ -26,7 +26,7 @@ struct PureTag {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges row_cell_at of an IO tag with a copy of a pure cell")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-row-cell]: the fixture forges row_cell_at of an IO tag with a copy of a pure cell")
 template <>
 inline constexpr ::foundation::permissions::detail::row_cell foundation::permissions::detail::row_cell_at<
     ^^IoTag,

@@ -108,7 +108,7 @@ constexpr std::uint64_t kXcr0Hi16Zmm = std::uint64_t{1} << 7;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: GCC <cpuid.h> and __builtin_cpu_supports give the x86-64 features")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[gcc-cpuid-builtin]: GCC <cpuid.h> and __builtin_cpu_supports give the x86-64 features")
 #include <cpuid.h>
 
 namespace {

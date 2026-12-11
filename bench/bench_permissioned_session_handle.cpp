@@ -294,7 +294,7 @@ constexpr std::size_t kClockBatch = 256;
 constexpr std::uint32_t kChainSends = 16;
 constexpr double kLocalFloorCycles = 1.0;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a chain of dependent adds gives the clock of the core")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[bench-permissioned-session]: a chain of dependent adds gives the clock of the core")
 // kClockAdds dependent adds to the value in one block of code, which the
 // compiler cannot fold.
 [[gnu::always_inline]] inline void add_chain(std::uint64_t& value) noexcept {

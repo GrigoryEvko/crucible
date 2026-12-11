@@ -145,7 +145,7 @@ using Steps = ::foundation::core::FixedList<Step, kMaxSteps>;
 
 [[nodiscard]] Slot slot_at(std::size_t raw) noexcept { return Slot::check(raw).expect("the draw is below the count"); }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the std types that the Choice family replaces give the state of each step")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-types-choice]: the std types that the Choice family replaces give the state of each step")
 
 using MaybeOracle = std::optional<std::uint64_t>;
 using OutcomeOracle = std::expected<std::uint32_t, Refusal>;

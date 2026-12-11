@@ -18,7 +18,7 @@
 namespace crucible::vessel {
 namespace {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the CPU allocator of PyTorch is a class with virtual functions")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[cpu-allocator-pytorch]: the CPU allocator of PyTorch is a class with virtual functions")
 
 class GenerationAllocator final : public c10::Allocator {
 public:
@@ -181,7 +181,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the deleter and the doors take and give the allocators and the data of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[deleter-doors-take]: the deleter and the doors take and give the allocators and the data of PyTorch")
 
 void delete_generation_allocation(void* data) noexcept {
     if (data == nullptr) return;

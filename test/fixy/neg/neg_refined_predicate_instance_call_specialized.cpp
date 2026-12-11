@@ -8,7 +8,7 @@
 #include <fixy/Refined.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the call operator of InRange<1, 9> for int")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-call-operator]: the fixture forges the call operator of InRange<1, 9> for int")
 template <>
 template <>
 constexpr bool fixy::InRange<1, 9>::operator()<int>(int const&) const noexcept {

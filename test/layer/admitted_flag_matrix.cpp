@@ -35,7 +35,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the flag matrix checks each audited name of the standard library")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[flag-matrix-checks]: the flag matrix checks each audited name of the standard library")
 
 #include <bit>
 #include <compare>

@@ -83,7 +83,7 @@ template <std::size_t Count>
 }  // namespace
 
 // The raw floor of scenario A: the same descriptors in a C array.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a C array of descriptors is the raw floor of the zeroing of scenario A")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[array-descriptors-raw]: a C array of descriptors is the raw floor of the zeroing of scenario A")
 namespace {
 
 template <std::size_t Count>

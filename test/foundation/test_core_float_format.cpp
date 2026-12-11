@@ -64,7 +64,7 @@ template <class Float>
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::to_chars and std::from_chars give the text that the Report family writes")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-chars]: std::to_chars and std::from_chars give the text that the Report family writes")
 #include <charconv>
 
 namespace {

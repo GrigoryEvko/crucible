@@ -206,7 +206,7 @@ template <class Cell>
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: libatomic is the reference of each atomic operation of 16 bytes")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[libatomic-reference-atomic]: libatomic is the reference of each atomic operation of 16 bytes")
 namespace {
 
 // The cell of the reference: a value of 16 bytes that each operation reaches

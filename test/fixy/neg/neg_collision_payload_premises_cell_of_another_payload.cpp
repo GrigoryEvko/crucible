@@ -14,7 +14,7 @@ struct plain_error final {};
 using Fails = ::foundation::core::Result<int, plain_error>;
 }  // namespace fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives the premises cell of a payload the cell of another payload")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[premises-cell-payload]: the fixture gives the premises cell of a payload the cell of another payload")
 template <>
 inline constexpr fixy::collision::detail::payload_premises_cell
     fixy::collision::detail::payload_premises_cell_v<fixy::collision::verdict_key<fixture::Fails>> =

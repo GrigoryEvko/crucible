@@ -76,7 +76,7 @@ void print_row(fixy::TextView name, bench::Report const& measured, bench::Report
 
 // ── The raw loops and the ranges ────────────────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw loop and the ranges form are the references of each walk")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-loop-ranges]: the raw loop and the ranges form are the references of each walk")
 
 // The raw loops read the pointer of the first element of a run of 4096
 // elements, so the read through the cursor never meets the end.

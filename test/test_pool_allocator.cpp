@@ -697,7 +697,7 @@ static void test_slot_views() {
 
 // A pool of static storage.  A body reaches it by a second name, which no type
 // gate of the body door sees.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a static owner is the second name of a change in the body of its lend")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-owner-second]: a static owner is the second name of a change in the body of its lend")
 static constinit PoolAllocator g_lent_pool{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

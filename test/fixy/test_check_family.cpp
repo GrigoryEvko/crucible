@@ -113,7 +113,7 @@ void read_a_page_with_no_access() noexcept {
     ::foundation::os::Reservation page =
         ::foundation::os::reserve(::fixy::ByteCount{4096}, ::foundation::os::ReserveAlignment::page)
             .expect("the host gives a reservation of one page");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a read of a page with no access ends the process by a fault")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-page-access]: a read of a page with no access ends the process by a fault")
     std::uintptr_t const address = page.address_of(page.whole());
     std::uint8_t const value = *__builtin_bit_cast(std::uint8_t const volatile*, address);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

@@ -24,7 +24,7 @@
 
 #include <utility>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test sets the current directory, the modes and the links of a root")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sets-current-directory]: the test sets the current directory, the modes and the links of a root")
 #include <sys/stat.h>
 #include <unistd.h>
 

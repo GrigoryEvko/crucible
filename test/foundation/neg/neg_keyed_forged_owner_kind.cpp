@@ -11,7 +11,7 @@
 
 struct Stranger {};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the kind of a keyed owner, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-kind-keyed]: the fixture forges the kind of a keyed owner, and the compiler refuses it")
 template <>
 inline constexpr foundation::core::detail::KeyedOwnerKind foundation::core::detail::keyed_owner_kind_v<Stranger> =
     foundation::core::detail::KeyedOwnerKind::heap_array;

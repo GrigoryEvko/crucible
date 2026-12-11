@@ -78,7 +78,7 @@ int check_assignment_builds_again(TestRunnerCtx const& test) {
 
     // A self assignment keeps the flag, so the read after it does not abort.
     assign_from(holder.machine, holder.machine);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[move-object-itself]: a move of an object into itself through two names keeps the object")
     bool const is_kept = holder.machine.data().value == 1;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return is_kept ? 0 : 23;

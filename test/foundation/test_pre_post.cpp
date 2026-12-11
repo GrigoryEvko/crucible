@@ -54,7 +54,7 @@ struct R {
 }
 
 // Shape 5: struct through a const pointer.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a precondition reads a struct through a raw pointer and tests it for null")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[precondition-reads-struct]: a precondition reads a struct through a raw pointer and tests it for null")
 [[nodiscard]] constexpr std::uint64_t pre_struct_cptr(S const* s) noexcept {
     CRUCIBLE_PRE(s != nullptr && s->nz());
     return s->lo;

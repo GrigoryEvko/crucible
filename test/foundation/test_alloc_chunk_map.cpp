@@ -119,7 +119,7 @@ constinit ::foundation::core::FixedText<kMapsBytes> maps_text{};
 // Reads the first byte of a chunk of the window.
 [[nodiscard]] std::uint8_t read_first_byte(alloc::WindowRecord record, alloc::ChunkIndex chunk) noexcept {
     std::uint64_t const address = static_cast<std::uint64_t>(record.address_of(chunk));
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a read of a byte of the window shows the access of its page")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-byte-window]: a read of a byte of the window shows the access of its page")
     std::uint8_t const value = *__builtin_bit_cast(std::uint8_t const volatile*, address);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return value;

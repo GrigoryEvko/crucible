@@ -256,6 +256,7 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
     )
     if spec.is_gone is not None:
         written = without_gone_rows(spec, written, counts, request.root, is_kept)
+    written = rule_ledger.renamed_rows(written, ledger, request.renames, is_kept)
     if spec.comment:
         written = dataclasses.replace(written, comment=spec.comment)
     rule_ledger.store(written, request.root)

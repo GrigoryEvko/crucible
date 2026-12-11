@@ -28,7 +28,7 @@
 
 namespace crucible::perf::detail {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf gives its objects, maps, programs, links and names as raw pointers of C")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bpf-map]: libbpf gives its objects, maps, programs, links and names as raw pointers of C")
 
 namespace source {
 struct BpfMap {};

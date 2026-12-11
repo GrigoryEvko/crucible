@@ -13,7 +13,7 @@ struct Twice {
 };
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[twice]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::permissions::permission_rows {
 inline constexpr ::foundation::fail_closed::edge<Twice, ::foundation::effects::Row<>> twice{};
 }  // namespace foundation::permissions::permission_rows

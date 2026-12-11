@@ -81,7 +81,7 @@ void deposit_after_a_try_that_took_the_lease() {
     auto lease = pool.try_upgrade(test).expect("an idle pool gives its exclusive");
     if (!try_give_back(pool, std::move(lease))) {
         auto second = pool.try_upgrade(test).expect("the pool took its exclusive back");
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a second deposit of a lease that a try_ function took ends the process")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-deposit-lease]: a second deposit of a lease that a try_ function took ends the process")
         pool.deposit_exclusive(std::move(lease));
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         pool.deposit_exclusive(std::move(second));

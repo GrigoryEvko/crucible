@@ -118,7 +118,7 @@ enum class TableState : std::uint8_t {
 // clear of each input opens it again.  No thread of the Vigil reads a schema
 // table.
 [[nodiscard]] inline Vigil& harness_vigil() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the harness keeps one Vigil of its thread for each input, as the vessel does")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[harness-keeps-vigil]: the harness keeps one Vigil of its thread for each input, as the vessel does")
     thread_local Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, Vigil::Config{});
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return vigil;
@@ -127,7 +127,7 @@ enum class TableState : std::uint8_t {
 // The fields of a CrucibleMeta in the order of the C struct, as the writer of
 // the seeds puts them.  A CrucibleMeta holds C arrays and a pointer, so the
 // reads and the writes of its fields are in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the harness reads and writes the fields of a CrucibleMeta of a C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[harness-reads-writes]: the harness reads and writes the fields of a CrucibleMeta of a C caller")
 
 [[nodiscard]] inline CrucibleMeta take_record(InputCursor& cursor) noexcept {
     CrucibleMeta record{};
@@ -486,7 +486,7 @@ inline void check_release() noexcept {
 }
 
 // Writes one command of each kind into seed.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the harness reads and writes the fields of a CrucibleMeta of a C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[append-commands]: the harness reads and writes the fields of a CrucibleMeta of a C caller")
 inline void append_commands(SeedWriter& seed) noexcept {
     CrucibleMeta held{};
     held.sizes[0] = 3;

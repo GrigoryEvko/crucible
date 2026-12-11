@@ -70,7 +70,7 @@ void prefix(Input const&&, Rest&&...) = delete("the View borrows the input, and 
                                                "expression");
 
 #if defined(CRUCIBLE_BENCH_BLAKE3)
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the bytes of a row go to the door of the pinned official BLAKE3")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[bytes-row-go]: the bytes of a row go to the door of the pinned official BLAKE3")
 
 // The output of the official keyed hash of the first size bytes of the input.
 [[nodiscard]] fc::FixedArray<std::byte, 32> official_keyed_hash(fc::FixedArray<std::byte, 32> const& key,

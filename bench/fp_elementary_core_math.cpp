@@ -7,7 +7,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: CORE-MATH is a C library, a reference of the bench of fixy/fp")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[core-math-library]: CORE-MATH is a C library, a reference of the bench of fixy/fp")
 
 extern "C" {
 float cr_expf(float);

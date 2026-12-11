@@ -23,7 +23,7 @@ void foreign_entry() noexcept {}
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fixture gives the foreign door the address of a foreign entry")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[foreign-door-address]: the fixture gives the foreign door the address of a foreign entry")
 int main() {
     auto region = ::fixy::mint_foreign_owned_region(&foreign_entry, ::foundation::core::ElementCount{1},
                                                     ::foundation::permissions::mint_permission_root<ForeignRun>());

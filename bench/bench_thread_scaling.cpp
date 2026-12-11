@@ -208,7 +208,7 @@ constexpr std::uint32_t kSlowPauses = 64;
 // the rows of that reference.
 
 #if defined(CRUCIBLE_BENCH_RIGTORP_SPSC)
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the pinned SPSCQueue of Erik Rigtorp is the reference of the SPSC ring")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-spscqueue-erik]: the pinned SPSCQueue of Erik Rigtorp is the reference of the SPSC ring")
 
 #include <rigtorp/SPSCQueue.h>
 
@@ -247,7 +247,7 @@ struct SpscReference {
 #endif
 
 #if defined(CRUCIBLE_BENCH_RIGTORP_MPMC)
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the pinned MPMCQueue of Erik Rigtorp is the reference of the MPSC ring")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-mpmcqueue-erik]: the pinned MPMCQueue of Erik Rigtorp is the reference of the MPSC ring")
 
 #include <rigtorp/MPMCQueue.h>
 
@@ -899,7 +899,7 @@ template <OpKind Kind>
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the rows of the bare rings run their workers on std::jthread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[rows-bare-rings]: the rows of the bare rings run their workers on std::jthread")
 namespace {
 
 // The workers of one row, one std::jthread for each slot from slot 1 on (the

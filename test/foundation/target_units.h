@@ -36,7 +36,7 @@ struct TargetProbeBrand final {};
     return ::foundation::core::KeyedHashKeyBytes{bytes.view()};
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body or an object tells which unit of the link holds it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[target-unit-bodies]: the address of a body or an object tells which unit of the link holds it")
 
 // The addresses that one unit gives:
 //   - sum_by_tree_body, sum_scan_body, fixed_copy_body: three bodies whose source

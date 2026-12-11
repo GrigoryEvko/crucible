@@ -40,7 +40,7 @@ void count_the_signal(int) noexcept { static_cast<void>(timer_signals.fetch_add_
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a timer signal with no SA_RESTART interrupts an open of a FIFO with no writer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[timer-signal-sa]: a timer signal with no SA_RESTART interrupts an open of a FIFO with no writer")
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>

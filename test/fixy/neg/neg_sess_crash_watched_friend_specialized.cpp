@@ -22,7 +22,7 @@ struct Wire {
 };
 }  // namespace neg_sess_crash_watched_friend_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a CrashWatched that builds a decorator around a plain handle")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-crashwatched-builds]: the fixture forges a CrashWatched that builds a decorator around a plain handle")
 namespace fixy::session {
 template <>
 class CrashWatched<neg_sess_crash_watched_friend_specialized_types::Tag,

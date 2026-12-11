@@ -203,7 +203,7 @@ using PieceTable = ::fixy::FixedArray<std::uint32_t, kPieces>;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the kernels index their runs as the memory hierarchy sees them, with no check")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[kernels-index-runs]: the kernels index their runs as the memory hierarchy sees them, with no check")
 namespace {
 
 void run_l1_sum(WorkloadRuns const& inputs, Range range, Sink& sink) noexcept {
@@ -384,7 +384,7 @@ using ForcedWorkers = ::fixy::Id<ForcedWorkersTag, std::size_t>;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the forced arm is the naive baseline of one std::jthread for each worker")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[forced-arm-naive]: the forced arm is the naive baseline of one std::jthread for each worker")
 namespace {
 
 // On a claim of loop bench of at least two cores, the worker k pins itself to

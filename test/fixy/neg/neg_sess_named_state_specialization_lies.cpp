@@ -21,7 +21,7 @@ struct Rest {
 };
 }  // namespace named_lie_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a specialization of a base template, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[specialization-base-template]: the fixture plants a specialization of a base template, and a check refuses it")
 template <>
 struct fixy::session::Named<named_lie_types::Rest> : ::fixy::session::Send<long, ::fixy::session::End> {
     using name = named_lie_types::Rest;

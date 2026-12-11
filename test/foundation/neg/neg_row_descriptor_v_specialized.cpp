@@ -7,7 +7,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Row.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[row-descriptor-specialized]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 inline constexpr foundation::effects::EffectRowLattice::element_type
     foundation::effects::row_descriptor_v<foundation::effects::Row<foundation::effects::Effect::IO>> = 0;

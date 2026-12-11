@@ -6,7 +6,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/diag/Tag.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[looks-like-acatalog-tag]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::diag {
 struct LooksLikeACatalogTag : tag_base {};
 }  // namespace foundation::diag

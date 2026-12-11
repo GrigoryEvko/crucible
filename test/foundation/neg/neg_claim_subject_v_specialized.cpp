@@ -17,7 +17,7 @@ struct AboutTheBytes {
 };
 }  // namespace forged_claim
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[specializes-trait-base-compiler]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 inline constexpr foundation::algebra::ClaimSubject foundation::algebra::claim_subject_v<forged_claim::AboutTheBytes> =
     foundation::algebra::ClaimSubject::slot;

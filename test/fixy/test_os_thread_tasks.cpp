@@ -42,7 +42,7 @@ struct ThreadFacts {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the C library reports the attributes of the calling thread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[read-calling-thread-facts]: the C library reports the attributes of the calling thread")
 #include <pthread.h>
 
 namespace {
@@ -76,7 +76,7 @@ ThreadFacts read_calling_thread_facts() noexcept {
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: a limit of the address space makes the C library refuse a thread start")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[limit-address-space]: a limit of the address space makes the C library refuse a thread start")
 #include <sys/resource.h>
 
 #include <cstdio>

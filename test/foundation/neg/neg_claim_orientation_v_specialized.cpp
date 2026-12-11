@@ -19,7 +19,7 @@ struct Stronger {
 };
 }  // namespace forged_claim
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[specializes-trait-base]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 inline constexpr foundation::algebra::ClaimOrientation
     foundation::algebra::claim_orientation_v<forged_claim::Stronger> =

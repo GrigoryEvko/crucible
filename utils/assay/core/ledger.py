@@ -209,6 +209,11 @@ FORMAT = "1"
 LEDGER_DIRECTORY = "utils/ledgers"
 ADMIT_VALUE = "admit"
 COUNT_MAXIMUM = 10**9
+# The note that joins the reason of each new row of a kept row that a rename splits (the renames).
+SPLIT_NOTE = (
+    "The count is the bound of the row before the split of its key, and the first write that reads each unit of the "
+    "row lowers it"
+)
 # The head comment of a ledger that write() makes.
 NEW_COMMENT = (
     "# The ledger of the rule {rule}.  `python3 utils/bin/guard explain {rule}` tells the rule and its "
@@ -732,6 +737,82 @@ def write_counts(
         if key not in written or int(entry.value) > int(written[key].value):
             written[key] = entry
     return needed_reasons(replace(ledger, base={**written, **kept_admits}))
+
+
+@dataclass(frozen=True, slots=True)
+class Rename:
+    """One renamed key: the new key, the old key, a count for a kept row of a split or None, and a note (the renames)."""
+
+    new: Key
+    old: Key
+    count: int | None = None
+    note: str = ""
+
+
+def renamed_rows(
+    written: Ledger, before: Ledger, renames: Sequence[Rename], is_kept: Callable[[str], bool] | None = None
+) -> Ledger:
+    """Return the written ledger with each renamed row on its new key (the renames).
+
+    `renames` maps each new key to its old key, such as a region of the rule quarantine whose entity became a tag.  A
+    row that a build of the write measured keeps its measured count.  A new such row, whose key the ledger before the
+    write does not hold, takes the reason of the row of its old key.
+
+    `is_kept` tells the path of a row that the write keeps because no build of the write read each of its units (the
+    unread units of assay.guard.engines.plugin.runner).  No build can then measure the new keys of such an old row, so
+    the row moves.  With one new key, the new row gets the count and the reason of the old row.  With more than one,
+    a split whose measured new rows sum to the old count keeps the measured counts and the old reason: the builds read
+    each of its units.  Else each new row gets the count of its Rename, or else the old count as a bound, and the note
+    of its Rename or else SPLIT_NOTE joins the old reason.  A measured count above that count stays.  The old row
+    goes.  A partial write
+    keeps each row, so it gets no `is_kept`, and its renames carry only the reasons.  Complexity: linear in the rows
+    and the renames.
+    """
+    by_old: dict[Key, list[Rename]] = {}
+    for rename in renames:
+        by_old.setdefault(rename.old, []).append(rename)
+    base = dict(written.base)
+    for old, group in by_old.items():
+        old_entry = before.base.get(old)
+        if old_entry is None:
+            continue
+        is_moved = is_kept is not None and is_kept(old.path) and isinstance(old_entry.value, int)
+        measured_of = {
+            rename.new: entry.value
+            for rename in group
+            if (entry := base.get(rename.new)) is not None and isinstance(entry.value, int)
+        }
+        # A split whose measured new rows hold the whole old count needs no bound: the builds read each of its units.
+        is_measured_split = (
+            is_moved
+            and len(group) > 1
+            and all(rename.count is None for rename in group)
+            and len(measured_of) == len(group)
+            and sum(measured_of.values()) == old_entry.value
+        )
+        if is_measured_split:
+            for rename in group:
+                base[rename.new] = Entry(
+                    rename.new, measured_of[rename.new], joined_reason(old_entry.reason, rename.note)
+                )
+            base.pop(old, None)
+            continue
+        for rename in group:
+            entry = base.get(rename.new)
+            if not is_moved:
+                if entry is not None and rename.new not in before.base and old_entry.reason:
+                    base[rename.new] = replace(entry, reason=joined_reason(old_entry.reason, rename.note))
+                continue
+            measured = entry.value if entry is not None and isinstance(entry.value, int) else 0
+            if len(group) == 1 and rename.count is None:
+                count, reason = int(old_entry.value), joined_reason(old_entry.reason, rename.note)
+            else:
+                bound = int(old_entry.value) if rename.count is None else rename.count
+                count, reason = bound, joined_reason(old_entry.reason, rename.note or SPLIT_NOTE)
+            base[rename.new] = Entry(rename.new, max(count, measured), reason)
+        if is_moved:
+            base.pop(old, None)
+    return replace(written, base=base)
 
 
 def rows_of_paths(ledger: Ledger, paths: Collection[str]) -> Ledger:

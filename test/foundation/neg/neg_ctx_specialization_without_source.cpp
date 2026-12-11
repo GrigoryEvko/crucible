@@ -15,7 +15,7 @@ namespace fe = ::foundation::effects;
 using UnusedRow = fe::Row<fe::Effect::IO, fe::Effect::Bg, fe::Effect::IO>;
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges Ctx with no capability source")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-ctx-capability]: the fixture forges Ctx with no capability source")
 template <>
 class foundation::effects::Ctx<fe::Bg, UnusedRow> {
 public:

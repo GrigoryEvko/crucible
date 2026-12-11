@@ -59,7 +59,7 @@ keyed_hash_of_this_unit(::foundation::core::View<std::byte const> message) noexc
 // The record of this unit, as a constant.  Each address comes from the compile
 // of this unit, so two units that share one body give one address.
 [[nodiscard]] consteval TargetUnitBodies bodies_of_this_unit() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body or an object tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[address-body-object]: the address of a body or an object tells which unit of the link holds it")
     return TargetUnitBodies{
         .sum_by_tree_body = &::foundation::core::sum_by_tree,
         .sum_scan_body =

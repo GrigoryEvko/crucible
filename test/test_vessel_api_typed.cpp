@@ -115,7 +115,7 @@ int g_failures = 0;
 
 // The typed records of a pair that the door admits.  Each case that calls it
 // gives an aligned array of count records, so the door gives a value.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case gives the records of a C caller as a pointer and a count")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[case-records-caller]: the case gives the records of a C caller as a pointer and a count")
 [[nodiscard]] TypedMeta typed_records(const CrucibleMeta* metas, std::size_t count) noexcept {
     return crucible::vessel::as_meta_typed(metas, count).expect("the case gives an aligned array of count records");
 }
@@ -131,7 +131,7 @@ void test_meta_roundtrip() {
     meta.strides[0] = 128;
     meta.strides[1] = 16;
     meta.strides[2] = 1;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[case-writes-data]: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
     meta.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xCAFEBABE));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     meta.ndim = 3;
@@ -187,7 +187,7 @@ void test_meta_roundtrip() {
 
     // The typed view must hold exactly the bytes of the pointer it
     // wraps.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the case compares the bytes of a typed meta with the bytes of its pointer")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[case-compares-bytes]: the case compares the bytes of a typed meta with the bytes of its pointer")
     const CrucibleMeta* const raw_ptr = &first;
     EXPECT(std::memcmp(&typed_multi, &raw_ptr, sizeof(raw_ptr)) == 0,
            "TypedMeta layout must be byte-identical to const CrucibleMeta*");
@@ -204,7 +204,7 @@ void test_meta_encode_inverts_the_decode() {
     record.sizes[1] = 5;
     record.strides[0] = 10;
     record.strides[1] = 2;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[meta-encode-inverts-decode]: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
     void* const data = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xBEEF00));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     record.data_ptr = data;
@@ -226,7 +226,7 @@ void test_meta_encode_inverts_the_decode() {
     CrucibleMeta encoded{};
     encoded.pad0 = 0xFFFFFFFFU;
     crucible::vessel::encode_ffi_meta(meta, data, encoded);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the case compares the bytes of two records of the C ABI")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[meta-encode-inverts-decode-case]: the case compares the bytes of two records of the C ABI")
     EXPECT(std::memcmp(&encoded, &record, sizeof(record)) == 0, "the encode of a decoded meta gives its record");
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     const bool is_same_meta = crucible::vessel::decode_ffi_meta(encoded).match(
@@ -259,7 +259,7 @@ void test_array_door_judges_each_pair() {
     // one byte past an aligned record, which does not have the alignment of
     // a CrucibleMeta, and the out arrays of the two entries that write.  The
     // door reads no byte through a pointer.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the case gives the door the pointer and count pairs of a C caller")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[case-door-pointer]: the case gives the door the pointer and count pairs of a C caller")
     const auto* const misaligned = std::bit_cast<const CrucibleMeta*>(std::bit_cast<std::uintptr_t>(&first) + 1U);
     EXPECT(crucible::vessel::as_meta_typed(nullptr, 2).is_none(), "a null array with a count above 0 is refused");
     EXPECT(crucible::vessel::as_meta_typed(&first, 2).is_some(), "an aligned array with a count above 0 is admitted");
@@ -292,7 +292,7 @@ void test_data_ptr_typed() {
     const CrucibleMeta& first = arr.at(::fixy::index<0>());
     const CrucibleMeta& second = arr.at(::fixy::index<1>());
     const CrucibleMeta& third = arr.at(::fixy::index<2>());
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case writes the data pointers of the CrucibleMeta records of vessel_api.h")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[data-ptr-typed]: the case writes the data pointers of the CrucibleMeta records of vessel_api.h")
     arr.update(::fixy::index<0>(), [](CrucibleMeta& record) noexcept {
         record.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xAAAA0000));
     });
@@ -319,7 +319,7 @@ void test_data_ptr_typed() {
     EXPECT(!(p1 == p2), "distinct meta data_ptrs must yield distinct typed values");
 
     // The key holds exactly the bits of the bare pointer.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the case compares the bytes of a typed data pointer with the C pointer")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[data-ptr-typed-case-compares]: the case compares the bytes of a typed data pointer with the C pointer")
     EXPECT(std::memcmp(&p0, &first.data_ptr, sizeof(first.data_ptr)) == 0,
            "the key of a data pointer must hold the bits of the void*");
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -375,7 +375,7 @@ void test_ffi_records_read_the_c_records() {
     CrucibleMeta written{};
     written.sizes[0] = 12;
     written.strides[0] = 1;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[ffi-records-read]: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
     written.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0x2000U));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     written.ndim = 1;
@@ -558,7 +558,7 @@ void test_ffi_records_reuse_the_slots_of_the_producer() {
     const TypedMeta outer_typed = typed_at(first, 3);
     const TypedMeta nested_typed = typed_at(fourth, 2);
     const TypedMeta past_typed = typed_at(first, 3);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the arm of an outer frame reaches the record stack, as in the vessel")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arm-outer-frame]: the arm of an outer frame reaches the record stack, as in the vessel")
     const bool is_nested_kept = stack.with_foreign_frame(
         ::foundation::core::WindowCount{3},
         [&stack, outer_typed, nested_typed, past_typed](auto outer) noexcept {

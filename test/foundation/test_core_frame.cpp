@@ -670,7 +670,7 @@ template <auto Door>
 void check_old_name() {
     HeapArray<int> run = ::foundation::core::mint_heap_array(allocation(), ::foundation::core::ElementCount{10}, 1);
     run = with_mut(std::move(run), [](auto whole) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-unique]: two parameters get one unique view to read its old name")
         Door(whole, whole);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -684,7 +684,7 @@ void check_old_name_of_a_fixed_extent() {
     run = with_mut(std::move(run), [](auto whole) noexcept {
         View<int const> const elements = whole.view();
         auto part = ::foundation::core::take_window<6>(std::move(whole), 2).expect("six elements fit");
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[check-old-name-fixed-extent]: two parameters get one unique view to read its old name")
         Door(elements, part, part);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -719,7 +719,7 @@ void test_old_name_of_a_dynamic_extent() {
             target = std::move(source);
             CRUCIBLE_TEST_ASSERT(kTest, target.size() == 6 && source_name.size() == 0);
         };
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-dynamic-extent]: two parameters get one unique view to read its old name")
         move_into(low, high, high);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }>();
@@ -804,7 +804,7 @@ void test_old_name_of_a_dynamic_extent() {
             auto const storage = ::foundation::core::byte_view(std::move(view));
             CRUCIBLE_TEST_ASSERT(kTest, storage.size() == 5 && old_name.size() == 0);
         };
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[core-frame-parameters-get-unique]: two parameters get one unique view to read its old name")
         view_the_bytes(whole, whole);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -888,7 +888,7 @@ void expect_given_up() {
                     static_cast<void>(moved);
                     Door(old_name);
                 };
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[expect-given-up]: two parameters get one unique view to read its old name")
                 give_up_and_read(part, part);
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });

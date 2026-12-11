@@ -5,7 +5,7 @@
 # error.
 compile report region.cpp
 exit report pass
-finding report quarantine region region.cpp:12:1 | ABI: the plant opens a region around a lifetime claim
+finding report quarantine region region.cpp:12:1 | ABI[opens-region-around]
 finding report lifetime-twin missing-twin region.cpp:13:18 | quarantined::plant(quarantined::Arena&) parameter 1
 compile error region.cpp mode=error findings=report
 exit error fail

@@ -60,6 +60,8 @@ KERNEL_FORMAT = (
 # The classes of an opt-out region, each with its colon, and the error of a region row that does not obey the format
 # of its words.  plugin.h (kRegionClasses) and rule_table.cpp give the same classes and the same text.
 REGION_CLASSES = ("ABI:", "C-HEADER:", "PROBE:", "ORACLE:", "MEASURE:")
+# The most bytes of the tag of a region.  regions.cpp of the plugin (kMostTagBytes) gives the same bound.
+MOST_TAG_BYTES = 32
 REGION_FORMAT = (
     "a region row is 'region CLASS PATH... | REASON', with a CLASS of an opt-out region (ABI:, C-HEADER:, PROBE:, "
     "ORACLE: or MEASURE:) and each PATH relative to the source root, and the reason is necessary"
@@ -634,6 +636,23 @@ def seal_namespace(prefix: str) -> tuple[str, ...]:
         return ()
     parts = tuple(prefix[len(INCLUDE_PREFIX) : -1].split("/"))
     return parts if all(part.isascii() and part.isidentifier() for part in parts) else ()
+
+
+def is_region_key(text: str) -> bool:
+    """Tell if a text is the key CLASS[tag] of an opt-out region, as regions.cpp of the plugin reads it.
+
+    The class is a class of REGION_CLASSES with no colon.  The tag is words of lowercase letters and digits, joined by
+    single hyphens, in at most MOST_TAG_BYTES bytes.  Complexity: linear in the text.
+    """
+    for region_class in REGION_CLASSES:
+        name = region_class.removesuffix(":")
+        if not (text.startswith(f"{name}[") and text.endswith("]")):
+            continue
+        tag = text[len(name) + 1 : -1]
+        letters = tag.replace("-", "")
+        is_word_bytes = all(character.isascii() and (character.islower() or character.isdigit()) for character in letters)
+        return 0 < len(tag) <= MOST_TAG_BYTES and all(tag.split("-")) and is_word_bytes
+    return False
 
 
 def is_plain_path(path: str) -> bool:

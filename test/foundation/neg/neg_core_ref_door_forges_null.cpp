@@ -11,7 +11,7 @@
 
 struct ForgeBrand {};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the probe specializes the Ref door to show that it cannot write the pointer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[specializes-ref-door]: the probe specializes the Ref door to show that it cannot write the pointer")
 template <>
 constexpr foundation::core::Ref<int, ForgeBrand>
 foundation::core::detail::RefDoor::lend<ForgeBrand, int>(int& object) noexcept {

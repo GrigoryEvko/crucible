@@ -90,7 +90,7 @@
 //     with "quarantine: ", so the driver of the negative fixtures keeps it, and
 //     a regex of a fixture can read it.  A test of this refusal is a fixture
 //     that must not compile.  The rule quarantine counts an opted-out finding
-//     with the reason of its region.
+//     with the key of its region.
 //
 // Activation
 //     The argument base-namespace=on turns on the rule (plugin.cpp), and

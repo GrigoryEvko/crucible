@@ -1032,7 +1032,7 @@ constinit fixy::Atomic<std::uint64_t> released_words{std::uint64_t{0}};
 // door.  So the probe declares its own owner in a namespace of the base,
 // inside a PROBE region.  The namespace is no detail namespace, so the probe
 // names no private name of the base.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the probe measures the moves of the core state of an owner through registers")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[measures-moves-core]: the probe measures the moves of the core state of an owner through registers")
 
 namespace foundation::core::shape_probe {
 
@@ -1959,7 +1959,7 @@ using ProbeToken = ::foundation::permissions::Permission<ProbeRegion, ProbeBrand
 
 // ── The raw forms ───────────────────────────────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the raw form that the shape of each family probe is compared with")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[raw-form-shape]: the raw form that the shape of each family probe is compared with")
 
 struct RawWindow final {
     std::uint32_t const* first;

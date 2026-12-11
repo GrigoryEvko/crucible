@@ -38,7 +38,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a send or a write that raises SIGPIPE reaches a handler that marks its arrival")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[send-write-raises]: a send or a write that raises SIGPIPE reaches a handler that marks its arrival")
 #include <pthread.h>
 #include <signal.h>
 
@@ -109,7 +109,7 @@ using SharedTcp = fixy::net::ForeignSocketRef<fixy::net::socket_kind::TcpStream,
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads the state that the doors gave a socket from the kernel")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-state-doors]: the test reads the state that the doors gave a socket from the kernel")
 namespace {
 
 // True when the option of the level SOL_SOCKET of the socket of borrow holds

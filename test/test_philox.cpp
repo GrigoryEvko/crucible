@@ -245,7 +245,7 @@ static void test_pipeline() {
 // The block of the standard engine for the counter and the first word k0 of
 // the key.  The words of the standard engine come out in the sequence of the
 // calls, and the braced list keeps that sequence.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the block of std::philox4x32 is the reference of the block of the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[block-std-philox4x32]: the block of std::philox4x32 is the reference of the block of the base")
 [[nodiscard]] static Counter run_std(uint32_t k0, Counter const& counter) {
     std::philox4x32 stl;
     stl.seed(k0);

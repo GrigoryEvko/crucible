@@ -7,7 +7,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Owner.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[states-another-type]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::core::runs_code_probe {
 template <class T>
 struct StatesAnotherType {

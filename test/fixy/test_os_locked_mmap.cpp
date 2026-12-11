@@ -134,7 +134,7 @@ void a_reader_or_a_writer_refuses_the_discard() {
         });
         CRUCIBLE_TEST_ASSERT(kTest, is_read_kept == ::fixy::some(true));
 
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a body calls a door of the lock beside a writer, and the lock refuses it")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[body-calls-door]: a body calls a door of the lock beside a writer, and the lock refuses it")
         ::fixy::Option<bool> const is_write_kept = object.with_write(kCtx, [&object](auto& /*region*/) noexcept {
             return is_readers_live(object.template advise_release_aware<DontNeed>(kCtx));
         });
@@ -371,7 +371,7 @@ void an_end_gives_the_mapping_and_the_exclusive() {
 
         ::fixy::Option<bool> const is_refused_by_a_reader =
             object.with_read(kCtx, [&object](auto const& /*region*/) noexcept { return is_end_refused(object); });
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a body calls a door of the lock beside a writer, and the lock refuses it")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[end-mapping-exclusive]: a body calls a door of the lock beside a writer, and the lock refuses it")
         ::fixy::Option<bool> const is_refused_by_a_writer =
             object.with_write(kCtx, [&object](auto& /*region*/) noexcept { return is_end_refused(object); });
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

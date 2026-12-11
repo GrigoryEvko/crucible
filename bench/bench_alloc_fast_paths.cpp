@@ -113,7 +113,7 @@
 
 #include "bench_harness.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a reference allocator gives a raw address, which no type of the base holds")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[reference-allocator-raw]: a reference allocator gives a raw address, which no type of the base holds")
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
 // The calls of the pinned jemalloc with the prefix je_.  Its generated header
 // is in the build directory, so the bench declares the calls itself, as
@@ -156,7 +156,7 @@ struct JemallocCalls {
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a chain of dependent adds gives the clock of the core")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[chain-dependent-adds]: a chain of dependent adds gives the clock of the core")
 namespace {
 
 // The dependent adds of one call of the clock body (the speed of light).

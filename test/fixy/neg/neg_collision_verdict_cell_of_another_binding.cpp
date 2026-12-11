@@ -8,7 +8,7 @@
 #include <fixy/Reject.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives the verdict cell of a binding the cell of another binding")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[verdict-cell-binding]: the fixture gives the verdict cell of a binding the cell of another binding")
 template <>
 inline constexpr fixy::collision::verdict_cell
     fixy::collision::verdict_cell_v<int, fixy::atom::borrow, fixy::atom::coroutine> =

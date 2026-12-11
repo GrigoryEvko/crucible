@@ -8,7 +8,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fixture holds a tensor of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[rank]: the fixture holds a tensor of PyTorch")
 namespace {
 
 // A reader of the record path: it takes the proof.

@@ -11,7 +11,7 @@
 
 #include <cstddef>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged enumerate cursor shows that Index names it as no friend")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-enumerate-cursor]: a forged enumerate cursor shows that Index names it as no friend")
 namespace foundation::core::detail {
 
 template <class Element, std::size_t Count, class Brand>

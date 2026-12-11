@@ -4,5 +4,5 @@
 compile error names.cpp mode=error
 flag error -fcontracts
 exit error pass
-finding error quarantine region names.cpp:16:1 | PROBE: the test needs the specifier
+finding error quarantine region names.cpp:16:1 | PROBE[needs-specifier]
 finding error quarantine opted-out names.cpp:17:22 | contract-specifier pre

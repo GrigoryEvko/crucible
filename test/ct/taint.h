@@ -26,7 +26,7 @@ namespace ct_taint {
 // The client requests of valgrind.  Each request is inline asm that hands
 // the address of a C array of words to the tool, so the whole interface to
 // the tool is in one region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a client request of valgrind is inline asm over a C array of words")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[client-request-valgrind]: a client request of valgrind is inline asm over a C array of words")
 
 // True when valgrind is the host of the process.
 [[nodiscard]] inline bool is_under_valgrind() noexcept { return RUNNING_ON_VALGRIND != 0; }

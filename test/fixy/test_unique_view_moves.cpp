@@ -106,7 +106,7 @@ template <class Kernel>
 void run_kernel(Kernel kernel) noexcept {
     ::fixy::HeapArray<float> items = ones();
     items = ::fixy::with_mut(std::move(items), [kernel](auto lent) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[run-kernel]: two parameters get one unique view to read its old name")
         run_under_two_names(kernel, lent, lent);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -187,7 +187,7 @@ void adopt_under_two_names(::fixy::TestRunnerCtx const& test, Lent& lent, Lent& 
 void test_region_empties_its_run(::fixy::TestRunnerCtx const& test) {
     ::fixy::HeapArray<float> items = ones();
     items = ::fixy::with_mut(std::move(items), [&test](auto lent) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[region-empties-run]: two parameters get one unique view to read its old name")
         adopt_under_two_names(test, lent, lent);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -211,7 +211,7 @@ void test_sort_gets_no_run_two_times(::fixy::TestRunnerCtx const& test) {
     ::fixy::HeapArray<float> items =
         ::fixy::mint_heap_array_with<float>(eff::testing::test().alloc, ::fixy::ElementCount{kCount}, falling);
     items = ::fixy::with_mut(std::move(items), [&test](auto lent) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sort-gets-run-times]: two parameters get one unique view to read its old name")
         sort_into_the_old_name(test, lent, lent);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -271,7 +271,7 @@ void give_the_old_name(Door door) noexcept {
             static_cast<void>(moved);
             door(old_name);
         };
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[give-old-name]: two parameters get one unique view to read its old name")
         give_up_and_read(part, part);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });

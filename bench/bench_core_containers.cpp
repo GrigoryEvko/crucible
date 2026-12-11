@@ -552,7 +552,7 @@ template <class Log>
 
 // References.  Each one is the raw form of the state of the art for the
 // verbs of one container.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw forms of the state of the art are the references of the containers")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-forms-state]: the raw forms of the state of the art are the references of the containers")
 
 // The raw slot table: the slots of the slotmap crate of Rust.  The values,
 // the stack of the free indexes and the generations live on the heap.

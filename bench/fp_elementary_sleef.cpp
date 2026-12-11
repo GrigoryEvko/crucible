@@ -9,7 +9,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: SLEEF is a C library, a reference of the bench of fixy/fp")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[sleef-library-reference]: SLEEF is a C library, a reference of the bench of fixy/fp")
 
 extern "C" {
 double Sleef_exp_u10(double);

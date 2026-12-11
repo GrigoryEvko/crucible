@@ -254,7 +254,7 @@ void test_populate_by_kernel_changes_no_byte(::fixy::TestRunnerCtx const& test) 
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test takes the write access of a committed range away")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[make-read]: the test takes the write access of a committed range away")
 #include <sys/mman.h>
 
 namespace {
@@ -543,7 +543,7 @@ void test_grow_refusals(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the child reads a reserved page that no commit opened, which faults")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[child-reads-reserved]: the child reads a reserved page that no commit opened, which faults")
 namespace {
 
 // Reads the byte at an address of a reserved page.

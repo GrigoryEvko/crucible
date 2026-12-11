@@ -140,7 +140,7 @@ CRUCIBLE_COLD void count_tensor_refusal(TensorKind kind) noexcept;
 
 // The functionality keys and the backends of PyTorch name the kinds, so the
 // classifier is in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the classifier reads the dispatch keys and the flags of a TensorImpl of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[classifier-reads-dispatch]: the classifier reads the dispatch keys and the flags of a TensorImpl of PyTorch")
 
 // The functionality keys of a dense tensor of this build: the dense backend,
 // the conjugate and the negative views, autograd, and the autocast key of each

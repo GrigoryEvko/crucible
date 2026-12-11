@@ -905,7 +905,7 @@ public:
     // reference to one.  Each call stands in an opt-out region of the class
     // ABI, and so does this door, as the foreign frame doors of
     // ValidatedOp.h.  O(1), and the cost of body.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a foreign nest gives the result of an operator of PyTorch")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[foreign-nest-result]: a foreign nest gives the result of an operator of PyTorch")
     template <class Body>
         requires std::is_invocable_v<Body&&, OpDepth>
     decltype(auto) with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) &;
@@ -2337,7 +2337,7 @@ decltype(auto) Vigil::with_op_nest(VigilFgCtx const& fg, Body&& body) & {
     return static_cast<Body&&>(body)(nest.depth());
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a foreign nest gives the result of an operator of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[foreign-nest-result-operator]: a foreign nest gives the result of an operator of PyTorch")
 template <class Body>
     requires std::is_invocable_v<Body&&, OpDepth>
 decltype(auto) Vigil::with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) & {

@@ -284,7 +284,7 @@ struct HoldsCapability {
     fe::Capability<Effect::IO, fe::Bg> held;
 };
 struct DerivesCapability : fe::Capability<Effect::IO, fe::Bg> {};
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the walk of the extract gate reads the target of a raw pointer member")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[walk-extract-gate]: the walk of the extract gate reads the target of a raw pointer member")
 struct PointsAtCapability {
     fe::Capability<Effect::IO, fe::Bg>* held = nullptr;
 };
@@ -326,7 +326,7 @@ static_assert(!fe::detail::extract_admits_payload_v<fe::Computation<Row<>, Value
               "whose arguments name nothing");
 
 // The admitting direction for the same shapes, with no authority inside.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the walk of the extract gate reads the target of a raw pointer member")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[holds-plain]: the walk of the extract gate reads the target of a raw pointer member")
 struct HoldsPlain {
     PlainPayload inner;
     int* pointer = nullptr;

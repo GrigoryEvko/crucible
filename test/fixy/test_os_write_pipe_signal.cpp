@@ -44,7 +44,7 @@ constexpr ::fixy::process::WaitLimit kChildLimit{60000};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test makes each change of the signal mask of a child fail")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[makes-change-signal]: the test makes each change of the signal mask of a child fail")
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>

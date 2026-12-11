@@ -341,7 +341,7 @@ static_assert(fa::GradedWrapper<Cheat18_FunctionTemplateForwarder>,
 // variable template, and a variable template can be specialized.  The
 // specialization takes, and the concept reads the reflection query.
 struct Cheat19_FakeWrapper {};
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 19 forges is_graded_wrapper_v, and GradedWrapper must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-19-forges]: cheat 19 forges is_graded_wrapper_v, and GradedWrapper must refuse it")
 namespace foundation::algebra {
 template <>
 inline constexpr bool is_graded_wrapper_v<::Cheat19_FakeWrapper> = true;
@@ -361,7 +361,7 @@ struct Cheat20_FakeGraded {
     using lattice_type = fl::DetSafeLattice::At<fl::DetSafeTier::Pure>;
     static constexpr fa::ModalityKind modality = fa::ModalityKind::Absolute;
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 20 forges is_graded_v, and IsGraded and IsBand must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-20-forges]: cheat 20 forges is_graded_v, and IsGraded and IsBand must refuse it")
 namespace foundation::algebra {
 template <>
 inline constexpr bool is_graded_v<::Cheat20_FakeGraded> = true;
@@ -387,7 +387,7 @@ struct Cheat23_FakeBand {
     using lattice_type = fl::DetSafeLattice::At<fl::DetSafeTier::Pure>;
     static constexpr fa::ModalityKind modality = fa::ModalityKind::Absolute;
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 23 forges is_band_v, and IsBand must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-23-forges]: cheat 23 forges is_band_v, and IsBand must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_band_v<::Cheat23_FakeBand> = true;
@@ -436,7 +436,7 @@ static_assert(!fixy::IsRefined<Cheat26_DerivedFromRefined>,
 struct Cheat27_FakeRefined {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 27 forges is_refined_v, and IsRefined must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-27-forges]: cheat 27 forges is_refined_v, and IsRefined must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_refined_v<::Cheat27_FakeRefined> = true;
@@ -456,7 +456,7 @@ static_assert(!fixy::IsTagged<Cheat29_DerivedFromTagged>, "[CHEAT 29 ADMITTED] d
 struct Cheat30_FakeTagged {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 30 forges is_tagged_v, and IsTagged must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-30-forges]: cheat 30 forges is_tagged_v, and IsTagged must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_tagged_v<::Cheat30_FakeTagged> = true;
@@ -476,7 +476,7 @@ static_assert(!fixy::IsSecret<Cheat32_DerivedFromSecret>, "[CHEAT 32 ADMITTED] d
 struct Cheat33_FakeSecret {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 33 forges is_secret_v, and IsSecret must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-33-forges]: cheat 33 forges is_secret_v, and IsSecret must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_secret_v<::Cheat33_FakeSecret> = true;
@@ -496,7 +496,7 @@ static_assert(!fixy::IsStale<Cheat35_DerivedFromStale>, "[CHEAT 35 ADMITTED] der
 struct Cheat36_FakeStale {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 36 forges is_stale_v, and IsStale must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-36-forges]: cheat 36 forges is_stale_v, and IsStale must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_stale_v<::Cheat36_FakeStale> = true;
@@ -517,7 +517,7 @@ static_assert(!fixy::IsOwnedRegion<Cheat41_DerivedFromOwnedRegion>,
 struct Cheat42_FakeOwnedRegion {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 42 forges is_owned_region_v, and IsOwnedRegion must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-42-forges]: cheat 42 forges is_owned_region_v, and IsOwnedRegion must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_owned_region_v<::Cheat42_FakeOwnedRegion> = true;
@@ -542,7 +542,7 @@ static_assert(!fixy::is_writeonce_v<Cheat44_DerivedFromWriteOnce>,
 struct Cheat45_FakeWriteOnce {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 45 forges the is_writeonce struct, and is_writeonce_v must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-45-forges]: cheat 45 forges the is_writeonce struct, and is_writeonce_v must refuse it")
 namespace fixy {
 template <>
 struct is_writeonce<::Cheat45_FakeWriteOnce> : std::true_type {};
@@ -598,7 +598,7 @@ static_assert(!fixy::IsRecipeSpec<Cheat54_DerivedFromRecipeSpec>,
 struct Cheat55_FakeRecipeSpec {
     int payload{0};
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: cheat 55 forges is_recipe_spec_v, and IsRecipeSpec must refuse it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cheat-55-forges]: cheat 55 forges is_recipe_spec_v, and IsRecipeSpec must refuse it")
 namespace fixy {
 template <>
 inline constexpr bool is_recipe_spec_v<::Cheat55_FakeRecipeSpec> = true;

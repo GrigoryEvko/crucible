@@ -16,7 +16,7 @@ namespace fe = ::foundation::effects;
 using ForeignRow = fe::Row<fe::Effect::Alloc, fe::Effect::Init>;
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges Ctx with a row that its source does not permit")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-ctx-row]: the fixture forges Ctx with a row that its source does not permit")
 template <>
 class foundation::effects::Ctx<fe::Bg, ForeignRow> {
     fe::Bg cap_;

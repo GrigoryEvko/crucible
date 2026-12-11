@@ -264,7 +264,7 @@ void borrowed_elements(::fixy::TestRunnerCtx const& test) noexcept {
     ::fixy::StridedView<::fixy::View<int const> const, 1> const views =
         ::fixy::mint_strided_view(before.view(), sizes.view(), dense.view(), 0).expect("the input fits");
     bool is_written = false;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an element of an input views the run of out, a borrow from before the frame")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[element-input-views]: an element of an input views the run of out, a borrow from before the frame")
     out = ::fixy::with_mut(std::move(out), [&](auto whole) noexcept {
         auto target = ::fixy::mint_strided_view_mut(std::move(whole), sizes.view(), dense.view(), 1).expect("dense");
         is_written = ::foundation::core::write_pointwise(target, NextOfPrevious{}, views).is_ok();

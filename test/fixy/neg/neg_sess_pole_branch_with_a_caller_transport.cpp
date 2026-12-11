@@ -34,7 +34,7 @@ struct OfferChannel {
 };
 }  // namespace pole_branch_fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a pole table whose pole offers two branches")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sess-pole-branch-caller]: the fixture plants a pole table whose pole offers two branches")
 namespace fixy::session::pole_tables::branch_probe {
 template <class Pole>
     requires std::same_as<Pole, pole_branch_fixture::OfferChannel::ConsumerHandle>

@@ -267,7 +267,7 @@ void test_make_reads_the_list() {
 // static.  Each death runs in a child, which makes its own list, and the
 // parent makes none.
 [[nodiscard]] Live<std::uint64_t>& static_list() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-list]: an oracle of the order of an owner: its element reaches it through a static")
     static Live<std::uint64_t> list{};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return list;

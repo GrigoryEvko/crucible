@@ -18,7 +18,7 @@ struct Wire {
 };
 }  // namespace neg_sess_combinator_specialized_member_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a Loop whose body member disagrees with its argument")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-loop-body]: the fixture forges a Loop whose body member disagrees with its argument")
 template <>
 struct fixy::session::Loop<neg_sess_combinator_specialized_member_types::Receives> {
     using body = ::fixy::session::Send<int, ::fixy::session::Continue>;

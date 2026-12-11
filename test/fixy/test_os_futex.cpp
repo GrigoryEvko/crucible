@@ -38,7 +38,7 @@ void record_the_interrupt(int) noexcept { static_cast<void>(interrupt_runs.fetch
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a signal reaches a thread that waits in the futex door")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[signal-thread-waits]: a signal reaches a thread that waits in the futex door")
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>

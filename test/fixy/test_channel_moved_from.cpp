@@ -236,16 +236,16 @@ void binding_after_move() {
 void spsc_producer_moved_through_callee() {
     Spsc channel{};
     auto [producer_perm, consumer_perm] = spsc_halves();
-    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
-                 [](auto producer, auto consumer) noexcept {
-                     auto taken = take_through_reference(producer);
-                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
-                     static_cast<void>(producer.try_push(1));
-                     ::foundation::linear::drop(std::move(taken));
-                     ::foundation::linear::drop(std::move(producer));
-                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                     ::foundation::linear::drop(std::move(consumer));
-                 });
+    c::with_ends(
+        channel, std::move(producer_perm), std::move(consumer_perm), [](auto producer, auto consumer) noexcept {
+            auto taken = take_through_reference(producer);
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[use-moved-channel]: a use of a moved-from channel handle aborts")
+            static_cast<void>(producer.try_push(1));
+            ::foundation::linear::drop(std::move(taken));
+            ::foundation::linear::drop(std::move(producer));
+            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            ::foundation::linear::drop(std::move(consumer));
+        });
 }
 
 // The SPSC producer moved into a try_ call that fails, then pushed.
@@ -255,7 +255,7 @@ void spsc_producer_moved_by_failed_try() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      if (!try_end_linear(std::move(producer))) {
-                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spsc-producer-moved-failed-try]: a use of a moved-from channel handle aborts")
                          static_cast<void>(opaque_ref(producer).try_push(1));
                          CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                      }
@@ -279,7 +279,7 @@ void with_mpsc_producer(Shape shape) {
 void mpsc_producer_moved_through_callee() {
     with_mpsc_producer([](auto& producer) noexcept {
         [[maybe_unused]] auto const taken = take_through_reference(producer);
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[mpsc-producer-moved-callee]: a use of a moved-from channel handle aborts")
         static_cast<void>(producer.try_push(1));
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -288,7 +288,7 @@ void mpsc_producer_moved_through_callee() {
 void mpsc_producer_moved_by_failed_try() {
     with_mpsc_producer([](auto& producer) noexcept {
         if (!try_end_shared(std::move(producer))) {
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[mpsc-producer-moved-failed-try]: a use of a moved-from channel handle aborts")
             static_cast<void>(opaque_ref(producer).try_push(1));
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         }
@@ -306,7 +306,7 @@ void mpsc_lease_moved_through_callee() {
     Mpsc channel{std::move(producer_root)};
     auto lease = channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
                      .expect("the root comes out with no producer out");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[mpsc-lease-moved-callee]: a use of a moved-from channel handle aborts")
     auto taken = take_through_reference(lease);
     { [[maybe_unused]] Mpsc::DrainClaim const claim = opaque_ref(lease).claim_drain(); }
     std::move(taken).deposit();
@@ -326,7 +326,7 @@ void box_producer_moved_through_callee() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      auto taken = take_through_reference(producer);
-                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[box-producer-moved-callee]: a use of a moved-from channel handle aborts")
                      static_cast<void>(producer.try_push(make_boxed(1)));
                      ::foundation::linear::drop(std::move(taken));
                      ::foundation::linear::drop(std::move(producer));
@@ -341,7 +341,7 @@ void box_producer_moved_by_failed_try() {
     c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                  [](auto producer, auto consumer) noexcept {
                      if (!try_end_linear(std::move(producer))) {
-                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[box-producer-moved-failed-try]: a use of a moved-from channel handle aborts")
                          static_cast<void>(opaque_ref(producer).try_push(make_boxed(1)));
                          CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                      }
@@ -359,7 +359,7 @@ void owner_end_moved_through_callee() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     DequeOwner taken = take_through_reference(ends.owner);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-end-moved-callee]: a use of a moved-from channel handle aborts")
     static_cast<void>(ends.owner.push_bottom(1));
     ::foundation::linear::drop(std::move(taken));
     ::foundation::linear::drop(std::move(ends.owner));
@@ -371,7 +371,7 @@ void owner_end_moved_by_failed_try() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     if (!try_end_linear(std::move(ends.owner))) {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-end-moved-failed-try]: a use of a moved-from channel handle aborts")
         static_cast<void>(opaque_ref(ends.owner).pop_bottom());
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
@@ -385,7 +385,7 @@ void owner_end_second_writer_on_two_threads() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     DequeOwner moved = take_through_reference(ends.owner);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a use of a moved-from channel handle aborts")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-end-second-writer-threads]: a use of a moved-from channel handle aborts")
     auto const old_name = ::foundation::core::to(ends.owner);
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     auto values = ::fixy::thread::run_beside(

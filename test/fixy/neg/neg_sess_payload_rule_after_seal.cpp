@@ -17,7 +17,7 @@ template <class T>
 struct Opaque {};
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[opaque]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session::combinators::core {
 inline constexpr ::fixy::session::transition::payload_rule opaque{
     .shape = ^^::Opaque, .is_sendable = false, .is_label = false};

@@ -121,12 +121,13 @@
 //     (is_each_mode_kind).  A record is no finding (is_record_kind).
 //     The report of the rule quarantine has two more kinds, which are no rows:
 //     opted-out             a finding of each kind of each rule, inside a region
-//                           that CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS: reason")
+//                           that CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[tag]: reason")
 //                           opens.  Its entity is the kind and the entity of the
 //                           finding inside the region
 //     region                no finding: each region of a file under the root,
-//                           with its reason, so that the ledger of the rule
-//                           counts the regions of each file and reason
+//                           with its key CLASS[tag] as its entity, so that
+//                           the ledger of the rule counts the regions of each
+//                           directory and key
 //
 // Sentinel
 //     The argument sentinel=PATH names a header of include/, relative to the
@@ -996,6 +997,7 @@ struct Region {
     location_t begin = UNKNOWN_LOCATION;
     location_t use = UNKNOWN_LOCATION;  // the use of the begin macro in the file, at begin_line
     std::string reason;
+    std::string key;  // CLASS[tag], the part of the reason that names the region in the ledger
 };
 
 // ── The state of one unit ───────────────────────────────────────────────

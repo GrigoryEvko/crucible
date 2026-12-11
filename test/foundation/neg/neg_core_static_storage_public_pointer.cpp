@@ -7,7 +7,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/CaptureStore.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[public-text]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::core::static_storage_probe {
 class[[= ::foundation::transfer::refers_static{}]] PublicText {
 public:

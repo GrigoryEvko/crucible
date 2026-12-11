@@ -13,7 +13,7 @@ struct Forged {
 
 struct ForgeBrand {};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the probe forges a niche of a Ref to show that Ref gives a niche no friend")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-niche-ref]: the probe forges a niche of a Ref to show that Ref gives a niche no friend")
 template <>
 struct foundation::core::niche<foundation::core::Ref<Forged, ForgeBrand>> {
     [[nodiscard]] static foundation::core::Ref<Forged, ForgeBrand> forge() noexcept {

@@ -1515,12 +1515,13 @@ void report(bool can_add_dependencies) {
     }
     // Each region, for the ledger of the rule quarantine.  A region is no
     // finding.  A unit with no report gives a note for each region too, so
-    // that a census of the notes gives each opted-out finding its reason.
+    // that a census of the notes gives each opted-out finding the key of its
+    // region.
     for (const Region& region : state.regions) {
         lines.push_back(ReportLine{rule_name(Rule::quarantine), kRegionKind, region.file->relative, region.begin_line,
-                                   1, region.reason});
+                                   1, region.key});
         if (state.out_dir.empty() && !has_section) {
-            inform(region.use, "quarantine: %s %s", kRegionKind, region.reason.c_str());
+            inform(region.use, "quarantine: %s %s", kRegionKind, region.key.c_str());
         }
     }
     std::sort(lines.begin(), lines.end(), is_before);

@@ -49,7 +49,7 @@ using KeyedPick =
 inline constexpr ::fixy::session::LabelWord forged_word{7};
 }  // namespace wire_word_probe
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test forges the wire word of a keyed step and of a branch of a keyed choice")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-wire-word]: the test forges the wire word of a keyed step and of a branch of a keyed choice")
 namespace fixy::session {
 template <>
 inline constexpr LabelWord step_wire_word_v<wire_word_probe::KeyedHello> = wire_word_probe::forged_word;

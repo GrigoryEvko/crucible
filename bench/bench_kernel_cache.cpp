@@ -40,7 +40,7 @@ void make_kernel(Kernels&&) = delete("a temporary arena releases the kernel at t
 // The raw triple table is the reference of the typed cache: three
 // std::atomic words in each entry of a table from calloc, as KernelCache had
 // before its typed slot.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw triple table of calloc is the reference of the typed kernel cache")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-triple-table]: the raw triple table of calloc is the reference of the typed kernel cache")
 namespace {
 
 class RawKernelCache {

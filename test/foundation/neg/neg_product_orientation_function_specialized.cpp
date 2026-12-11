@@ -19,7 +19,7 @@ struct Stronger {
 };
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[product-orientation-function]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 consteval foundation::algebra::ClaimOrientation
 foundation::algebra::product_orientation<Stronger, Stronger>() noexcept {

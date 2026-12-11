@@ -882,7 +882,7 @@ void test_float_rule() {
 
 // ── A C array part and a pointer part ──────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the walk of the Protocol family over a C array part and a pointer part")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[walk-protocol-family]: the walk of the Protocol family over a C array part and a pointer part")
 
 // A C array part compares, orders, hashes and encodes element by element,
 // as a FixedArray part of the same elements does.

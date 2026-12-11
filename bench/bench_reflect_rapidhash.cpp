@@ -6,7 +6,7 @@
 
 #include "bench_reflect_references.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the pinned rapidhash is the reference of the hash of the Protocol family")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-rapidhash-reference]: the pinned rapidhash is the reference of the hash of the Protocol family")
 
 #include "rapidhash.h"
 

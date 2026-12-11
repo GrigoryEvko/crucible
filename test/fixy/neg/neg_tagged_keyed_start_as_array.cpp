@@ -26,7 +26,7 @@ public:
     Key(Key&&) = delete;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture starts a keyed claim over raw bytes, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[starts-keyed-claim]: the fixture starts a keyed claim over raw bytes, and the compiler refuses it")
 int main() {
     using Forged = ::fixy::Tagged<int, Checked>;
     alignas(Forged) unsigned char bytes[sizeof(Forged)]{};

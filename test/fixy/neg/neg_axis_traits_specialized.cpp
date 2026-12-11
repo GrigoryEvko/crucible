@@ -8,7 +8,7 @@
 #include <fixy/Axis.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[specializes-trait-base]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 struct fixy::axis_traits<fixy::Axis::Size> {
     static constexpr fixy::Shape shape = fixy::Shape::Lattice;

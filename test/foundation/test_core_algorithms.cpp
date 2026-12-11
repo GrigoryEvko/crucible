@@ -97,7 +97,7 @@ void test_bytes_of_a_record() {
     Record const record{0x0102030405060708u, 0x0A0B0C0Du, 0x11121314u};
     auto const image = ::foundation::core::bytes(record);
     static_assert(decltype(image)::extent == sizeof(Record));
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: memcpy is the model of the bytes of an object")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[memcpy-model-bytes]: memcpy is the model of the bytes of an object")
     unsigned char copied[sizeof(Record)];
     std::memcpy(copied, &record, sizeof(Record));
     std::size_t position = 0;
@@ -171,7 +171,7 @@ void test_is_window_of() {
 // std::string_view.
 constexpr TextView letters{"abcabbacbbcabacccababcbbaacbcabcbacabbbcaacbabcabbcaaabcbcbacbbacaabccbabacbcaabbcab"
                            "cabacbbbacaccbabcabcbaabcbcacbbaacbcbacabcaabbcbacbacbcabcaabcbcabbcaacbabcbacbaacb"};
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::string_view is the model of the text operations")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-string-view]: std::string_view is the model of the text operations")
 constexpr std::string_view model_letters =
     "abcabbacbbcabacccababcbbaacbcabcbacabbbcaacbabcabbcaaabcbcbacbbacaabccbabacbcaabbcab"
     "cabacbbbacaccbabcabcbaabcbcacbbaacbcbacabcaabbcbacbacbcabcaabcbcabbcaacbabcbacbaacb";
@@ -189,7 +189,7 @@ void test_text_operations_agree_with_std(PropertyPlan const& plan) {
         std::size_t const needle_size = draw.integer<std::size_t>(0, 4);
         TextView const text = letters.window(offset, size).expect("the window fits the letters");
         TextView const needle = letters.window(needle_offset, needle_size).expect("the needle fits the letters");
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::string_view is the model of the text operations")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[text-operations-agree-std]: std::string_view is the model of the text operations")
         std::string_view const model = model_letters.substr(offset, size);
         std::string_view const needle_model = model_letters.substr(needle_offset, needle_size);
         std::size_t const model_char = model.find('b');
@@ -251,7 +251,7 @@ void test_view_scans_agree_with_std(PropertyPlan const& plan) {
         return run.with_view([&is_small, size](auto elements) noexcept {
             auto const window = ::foundation::core::View<std::uint32_t const>{elements}.window(0, size).expect(
                 "the size is at most 64");
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the std algorithms are the model of the scans")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-algorithms-model]: the std algorithms are the model of the scans")
             std::uint32_t model[64];
             std::size_t position = 0;
             for (std::uint32_t const value : elements) {

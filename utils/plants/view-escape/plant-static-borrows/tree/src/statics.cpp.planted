@@ -43,7 +43,7 @@ int read_local_static() noexcept {
     return local.is_some() ? 1 : 0;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test keeps a view in a global")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[keeps-view-global]: the test keeps a view in a global")
 IntView probe_view{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

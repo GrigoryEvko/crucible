@@ -14,7 +14,7 @@ concept LongWeakensToInt = std::is_same_v<T, long> && std::is_same_v<U, int>;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[long-int]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session::payload_axioms::core {
 inline constexpr ::fixy::session::transition::subsort_axiom long_to_int{.weakens = ^^::LongWeakensToInt};
 }  // namespace fixy::session::payload_axioms::core

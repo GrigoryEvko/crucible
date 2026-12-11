@@ -16,7 +16,7 @@
 namespace fc = ::foundation::core;
 
 int main() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture reaches an owner through a static that its rule refuses")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main]: the fixture reaches an owner through a static that its rule refuses")
     static fc::Box<int> box = fc::mint_box<int>(::foundation::effects::testing::test().alloc, 41);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     int const seen = fc::with_view(box, [](int const& object) noexcept {

@@ -45,7 +45,7 @@
 
 #include "../door_keys.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: sched_getcpu of the C library is the oracle of the current CPU")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[sched-getcpu-library]: sched_getcpu of the C library is the oracle of the current CPU")
 namespace {
 
 // The CPU of the calling thread from the C library, the oracle of the door of

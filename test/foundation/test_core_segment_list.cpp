@@ -653,7 +653,7 @@ Reentrant::Reentrant(Reentrant&& other) noexcept : home{other.home}, action{Move
 // static.  Each death runs in a child, which makes its own list, and the
 // parent makes none.
 [[nodiscard]] SegmentList<std::uint64_t>& static_list() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-list-order-owner-element]: an oracle of the order of an owner: its element reaches it through a static")
     static SegmentList<std::uint64_t> list{};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return list;

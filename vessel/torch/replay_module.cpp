@@ -64,7 +64,7 @@
 #include <span>
 #include <vector>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay module gives the replay entries to CPython")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-module]: the replay module gives the replay entries to CPython")
 
 namespace crucible::vessel::replay_module {
 

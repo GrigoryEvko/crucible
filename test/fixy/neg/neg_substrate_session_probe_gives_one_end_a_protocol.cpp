@@ -27,7 +27,7 @@ inline auto channel_root() noexcept {
 using Channel = c::channel_t<int, 8, decltype(channel_root())>;
 }  // namespace substrate_one_end_fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the protocol of one end of a channel")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-protocol-end]: the fixture forges the protocol of one end of a channel")
 namespace fixy::channels {
 template <>
 struct default_proto_for<substrate_one_end_fixture::Channel, Direction::Producer> {

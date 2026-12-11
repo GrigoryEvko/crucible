@@ -122,7 +122,7 @@ constexpr ::foundation::core::TextView kForgedTag{
 [[nodiscard]] Reading forge_reading() noexcept {
     Reading forged = read_word(9u);
     ForgedBytes const bytes{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a copy of bytes writes a tag that names no alternative of a OneOf")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forge-reading]: a copy of bytes writes a tag that names no alternative of a OneOf")
     __builtin_memcpy(static_cast<void*>(&forged), &bytes, sizeof(Reading));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return forged;
@@ -277,7 +277,7 @@ void replace_reading(BoxedReading& target) noexcept { target = BoxedReading{Refu
 // captures a writer of its sum, so the arm reaches the OneOf through a static.
 // The death runs in a child, which makes its own OneOf.
 [[nodiscard]] BoxedReading& static_reading() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-reading]: an oracle of the order of an owner: its element reaches it through a static")
     static BoxedReading held = box_handle(81);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
@@ -334,7 +334,7 @@ void test_linear_alternative() {
 // ends a OneOf that no consumer took.  The rule must-consume refuses each such
 // end at compile time, and the drop door refuses a class that holds such a
 // OneOf, so only this region reaches the run-time end.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test ends a linear sum that no consumer took")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[end-owed-linear-alternative]: the test ends a linear sum that no consumer took")
 // A OneOf whose active alternative is a linear value.  Only a test build
 // keeps the mark that ends the process.
 [[maybe_unused]] void end_owed_linear_alternative() noexcept {

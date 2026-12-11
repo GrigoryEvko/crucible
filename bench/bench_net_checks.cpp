@@ -255,7 +255,7 @@ inline constexpr RingSystem ring_of_1000 = build_ring();
 
 // ── The references ──────────────────────────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the plain loops over the nets and the ring are the references")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[plain-loops-nets]: the plain loops over the nets and the ring are the references")
 
 // The form of a reference.  The bare form reads its input with no check.
 // The checked form also runs the checks of the input that the plain form of

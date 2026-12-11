@@ -66,7 +66,7 @@ void arm_crash_file(::fixy::TextView path) noexcept;
 // runner sets it before each input, and its storage lives until the next one.
 // The death callback of the sanitizer takes no argument, so the input is a
 // global, and the rule view-escape refuses a borrow in a global.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the death callback of the sanitizer reads the input in flight")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[death-callback-sanitizer]: the death callback of the sanitizer reads the input in flight")
 inline ::fixy::View<std::byte const> current_input{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

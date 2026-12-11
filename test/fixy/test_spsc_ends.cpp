@@ -598,7 +598,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
                 auto taken = take_token_through_reference(producer);
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the old name of a moved token opens no side")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-moved]: the old name of a moved token opens no side")
                 BorrowsProducer{}(split, producer);
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                 static_cast<void>(taken);
@@ -610,7 +610,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
                 if (!try_end_token(std::move(producer))) {
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the old name of a moved token opens no side")
+                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-moved-token-ends]: the old name of a moved token opens no side")
                     BorrowsProducer{}(split, producer);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                 }
@@ -621,7 +621,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one token, and the door ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-token]: two parameters get one token, and the door ends the process")
                 move_under_the_old_name(split, producer, producer, OpensProducer{});
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });
@@ -631,7 +631,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto&, auto& consumer) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one token, and the door ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spsc-ends-parameters-get-token]: two parameters get one token, and the door ends the process")
                 move_under_the_old_name(split, consumer, consumer, OpensConsumer{});
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });
@@ -641,7 +641,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one token, and the door ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-token-2]: two parameters get one token, and the door ends the process")
                 open_under_the_old_name(split, producer, producer, BorrowsProducer{});
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });
@@ -651,7 +651,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto&, auto& consumer) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one token, and the door ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-token-3]: two parameters get one token, and the door ends the process")
                 open_under_the_old_name(split, consumer, consumer, BorrowsConsumer{});
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });
@@ -661,7 +661,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto& producer, auto&) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one token, and the door ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-token-4]: two parameters get one token, and the door ends the process")
                 open_on_two_threads(split, producer, producer, OpensProducer{});
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });
@@ -671,7 +671,7 @@ void old_name_of_a_moved_token_ends_the_process(::fixy::TestRunnerCtx const& tes
         test,
         [] noexcept {
             with_split([](auto& split, auto&, auto& consumer) noexcept {
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one token, and the door ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-token-5]: two parameters get one token, and the door ends the process")
                 open_on_two_threads(split, consumer, consumer, OpensConsumer{});
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             });

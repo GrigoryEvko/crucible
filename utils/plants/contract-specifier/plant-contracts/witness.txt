@@ -30,7 +30,7 @@ finding report contract-specifier contract-specifier contracts.cpp:50:31 | pre
 finding report contract-specifier contract-specifier contracts.cpp:55:36 | pre
 finding report contract-specifier contract-specifier contracts.cpp:57:30 | pre
 finding report proof-routes function-specialization contracts.cpp:55:5 | function-specialization: probe::template_pre
-finding report quarantine region contracts.cpp:72:1 | PROBE: the test needs the specifier
+finding report quarantine region contracts.cpp:72:1 | PROBE[needs-specifier]
 finding report quarantine opted-out contracts.cpp:73:22 | contract-specifier pre
 
 compile error contracts.cpp mode=error out=no errors=report

@@ -15,7 +15,7 @@
 
 #include "bench_core_sort_references.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the pinned fluxsort is the stable reference of the sorts of the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[pinned-fluxsort-stable]: the pinned fluxsort is the stable reference of the sorts of the base")
 
 namespace {
 

@@ -32,7 +32,7 @@ int main() {
             struct Holder {
                 std::remove_cvref_t<decltype(head)> kept;
             };
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture reaches an owner through a static that its rule refuses")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-static-rule]: the fixture reaches an owner through a static that its rule refuses")
             static Holder holder{std::move(head)};
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         });

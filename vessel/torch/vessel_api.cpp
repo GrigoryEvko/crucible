@@ -210,7 +210,7 @@ template <class Body>
 // crucible_destroy, and it gives the texts, the arrays and the out values as
 // raw pointers.  The functions up to crucible_hash_string take these pointers
 // in an opt-out region of the class ABI.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[answer]: a C entry takes and gives the raw pointers of the C caller")
 
 // The status of an entry that writes one value of the Vigil of a handle to
 // out: the value that read gives on the live Vigil that the calling thread
@@ -447,7 +447,7 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
     const crucible::EntryMarks op_entry_marks = vigil.take_entry_marks(fg);
     // The arm dispatches to the Vigil, which the store check of a frame door
     // refuses as a capture, so the frame is a foreign frame of the C entry.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the frame of a C entry lends its slots to the decode and the dispatch")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[frame-entry-lends]: the frame of a C entry lends its slots to the decode and the dispatch")
     return record_stack.with_foreign_frame(
         count,
         [&] [[gnu::always_inline]] (auto slots) noexcept {
@@ -485,7 +485,7 @@ dispatch_records(crucible::Vigil& vigil, Fill const& fill, GiveTail const& give_
 // pushes into the scalars of the caller, so the scalars and their tail are
 // never copied.  A tag that names no ScalarType2, or a role that names no
 // ScalarRole, gives false, and the caller then refuses the op.  O(count).
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fold reads the three scalar arrays of a C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-three]: the fold reads the three scalar arrays of a C caller")
 [[nodiscard]] static bool fold_ffi_scalars(crucible::vessel::TypedArray<const int64_t> values,
                                            crucible::vessel::TypedArray<const uint8_t> tags,
                                            crucible::vessel::TypedArray<const uint8_t> roles, uint16_t count,
@@ -518,7 +518,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fold reads the three scalar arrays of a 
 // pointer, and the caller gives each position below the count of the records.
 // No value when the decode refuses a record.  An op with more inputs than the
 // kept records is rare, so the fold is cold.  O(end - first).
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fold reads the records of a C caller past the kept records")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-records]: the fold reads the records of a C caller past the kept records")
 [[nodiscard]] CRUCIBLE_COLD static ::fixy::Option<crucible::vessel::InputOverflow>
 fold_ffi_input_overflow(crucible::vessel::TypedMeta metas, uint32_t first, uint32_t end) noexcept {
     crucible::vessel::InputOverflow overflow{};
@@ -537,7 +537,7 @@ constexpr uint16_t kKeptRecords = static_cast<uint16_t>(crucible::vessel::MAX_IN
 
 extern "C" {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-dispatch-op]: a C entry takes and gives the raw pointers of the C caller")
 CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_inputs,
                                             uint16_t num_outputs, const CrucibleMeta* metas,
                                             uint32_t n_metas) noexcept {
@@ -564,7 +564,7 @@ CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle handle, uint64_t sche
 // The dispatch of the fields of one argument block (crucible_dispatch_op_ex).
 // It stays out of line, so the entry that reads the block stays small, and
 // GCC inlines the same doors into this body as into an entry of its own.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fields of an argument block hold the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fields-argument-block]: the fields of an argument block hold the raw pointers of the C caller")
 CRUCIBLE_NOINLINE static CrucibleDispatchResult
 dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_inputs, uint16_t num_outputs,
                       const CrucibleMeta* metas, uint32_t n_metas, const int64_t* scalar_values,
@@ -634,7 +634,7 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
     });
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-dispatch-op-ex]: a C entry takes and gives the raw pointers of the C caller")
 CrucibleDispatchResult crucible_dispatch_op_ex(const CrucibleDispatchArgs* args) noexcept {
     // The entry reads each field of the block one time, so a field that the
     // caller writes during the call changes nothing that the entry reads.
@@ -657,7 +657,7 @@ int crucible_is_structural_scalar(uint64_t schema_hash, uint32_t position) noexc
     return 0;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-flush]: a C entry takes and gives the raw pointers of the C caller")
 
 // The flush waits on a thread of the caller, outside the hot path, and it
 // parks in the kernel after its spin.  The door of the init context gives the
@@ -763,7 +763,7 @@ uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpAddresses* io) noexce
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-register-schema-name]: a C entry takes and gives the raw pointers of the C caller")
 uint32_t crucible_register_schema_name(CrucibleHandle h, uint64_t schema_hash, const char* name,
                                        uint32_t* out) noexcept {
     // The C caller gives a C text.  A null name is refused here.  strnlen
@@ -779,7 +779,7 @@ uint32_t crucible_register_schema_name(CrucibleHandle h, uint64_t schema_hash, c
     // name (register_outside_schema_name of vessel_api_typed.h), which runs
     // sanitize_schema_name, the sanitizer of the boundary.  A sealed global
     // table sends the name to the late table, so no seal drops it.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the C caller gives the name as a pointer, and strnlen gave its length")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[caller-name-pointer]: the C caller gives the name as a pointer, and strnlen gave its length")
     const auto name_text = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
         ::fixy::mint_foreign_text(name, ::fixy::ElementCount{len}));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -801,7 +801,7 @@ uint32_t crucible_register_schema_name(CrucibleHandle h, uint64_t schema_hash, c
 // (structural_positions_of), with the answer of crucible_is_structural_scalar
 // at each position.  The entry writes the block only after the registration
 // gives LIVE.  Linear in the length of the name and in the rows of the list.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-plan-schema]: a C entry takes and gives the raw pointers of the C caller")
 uint32_t crucible_plan_schema(CrucibleHandle h, CrucibleSchemaPlan* io) noexcept {
     CRUCIBLE_LET_ELSE(checked_io, crucible::vessel::as_array_typed(io, 1), CRUCIBLE_HANDLE_REFUSED);
     CrucibleSchemaPlan& plan = *checked_io.value();
@@ -822,7 +822,7 @@ const char* crucible_schema_name(uint64_t schema_hash) noexcept {
     // which one accepted the registration, and should not have to.  An
     // unknown hash gives NULL.
     for (const crucible::InternedSchemaName& name : crucible::schema_name(crucible::SchemaHash{schema_hash})) {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: ctypes reads the name as a C text up to its zero")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[ctypes-reads-name-text-up-zero]: ctypes reads the name as a C text up to its zero")
         return ::foundation::core::foreign_c_str(name.value());
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
@@ -836,7 +836,7 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
 // The export of crucible_export_crtrace on the Vigil that the calling thread
 // holds, after the flush of the entry: 1 when it wrote the file, and 0 when it
 // wrote nothing.  The C entry gives the init context of the file.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[export-trace]: a C entry takes and gives the raw pointers of the C caller")
 [[nodiscard]] static uint32_t export_trace_of(crucible::Vigil& held, const char* path,
                                               const ::fixy::InitLoadCtx& io) noexcept {
     // FFI boundary: path validation before the read of the path and the open.
@@ -1058,7 +1058,7 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
         ::fixy::mint_heap_array_written<std::byte>(alloc, ::fixy::ElementCount{file_bytes}, write_image));
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-export-crtrace]: a C entry takes and gives the raw pointers of the C caller")
 
 // The export runs on a thread of the caller, outside the hot path.  The flush
 // parks, and the open and the write wait on the disk.  The door of the init

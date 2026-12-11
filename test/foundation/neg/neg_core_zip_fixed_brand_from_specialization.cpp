@@ -37,7 +37,7 @@ using Root = StageOf<FixedWalk>::type;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged zip of one fixed extent shows that a declared type sets no brand")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-zip-fixed]: a forged zip of one fixed extent shows that a declared type sets no brand")
 template <>
 template <>
 constexpr foundation::core::Walk<foundation::core::detail::ZipStage<Root, Root, Held>>

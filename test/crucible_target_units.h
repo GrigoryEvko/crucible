@@ -26,7 +26,7 @@ inline constexpr std::uint64_t fountain_home_bit = std::uint64_t{1} << 3;
 // test name this one class, so the two bodies have one type.
 struct TargetUnitBrand {};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body tells which unit of the link holds it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[crucible-target-unit]: the address of a body tells which unit of the link holds it")
 
 // The record of one unit:
 //   - homes: the home bits of the headers whose probed names are in the

@@ -7,7 +7,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the reference rows call exp, log and erf of the C library of the host")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[reference-rows-call]: the reference rows call exp, log and erf of the C library of the host")
 
 #include <cmath>
 

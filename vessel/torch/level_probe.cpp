@@ -50,7 +50,7 @@ constexpr std::uint64_t kLevelProbeAbiVersion = 1;
 }  // namespace
 }  // namespace crucible::vessel
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[entry-takes-raw]: a C entry takes and gives the raw pointers of the C caller")
 extern "C" {
 
 [[gnu::visibility("default")]] uint64_t crucible_level_abi_version(void) noexcept;

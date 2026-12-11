@@ -44,7 +44,7 @@ void witness_unary_int(int) noexcept {}
 void witness_unary_int_ref(int&) noexcept {}
 void witness_unary_int_rref(int&&) noexcept {}
 void witness_unary_int_cref(int const&) noexcept {}
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the signature reflection reads a raw pointer parameter")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[signature-reflection-reads]: the signature reflection reads a raw pointer parameter")
 void witness_unary_int_ptr(int*) noexcept {}
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

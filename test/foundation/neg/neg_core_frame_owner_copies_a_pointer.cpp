@@ -13,7 +13,7 @@
 #include <cstddef>
 #include <utility>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[shared-words]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::core::frame_owner_probe {
 template <class T>
 class SharedWords final {

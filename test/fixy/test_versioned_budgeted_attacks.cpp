@@ -319,14 +319,14 @@ struct Reaching {
 };
 
 [[nodiscard]] EpochVersioned<Reaching<Holder::Version>>& version_holder() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[version-holder]: an oracle of the order of an owner: its element reaches it through a static")
     static EpochVersioned<Reaching<Holder::Version>> held{Reaching<Holder::Version>{1}, stamp_at(5, 5)};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
 }
 
 [[nodiscard]] Budgeted<Reaching<Holder::Budget>>& budget_holder() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[budget-holder]: an oracle of the order of an owner: its element reaches it through a static")
     static Budgeted<Reaching<Holder::Budget>> held{Reaching<Holder::Budget>{1}, grant(8, 64)};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;

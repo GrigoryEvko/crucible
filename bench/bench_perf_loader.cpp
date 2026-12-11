@@ -137,7 +137,7 @@ void print_coverage(const crucible::perf::CoverageReport& cov) {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the BPF programs of the perf facades write the timeline rings that the bench reads")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bpf-programs-perf]: the BPF programs of the perf facades write the timeline rings that the bench reads")
 namespace {
 
 using ::fixy::mmap::RingTicket;

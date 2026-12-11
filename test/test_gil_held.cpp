@@ -38,7 +38,7 @@ static_assert(!::foundation::transfer::Sendable<GilHeld>, "the proof stays on th
 static_assert(std::is_same_v<decltype(crucible::vessel::mint_gil_held()), ::fixy::Option<GilHeld>>);
 
 void test_no_interpreter(TestRunnerCtx const& test) {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the test reads the address of the weak symbol of the interpreter")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[reads-address-weak]: the test reads the address of the weak symbol of the interpreter")
     const bool is_symbol_null = PyGILState_Check == nullptr;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     CRUCIBLE_FATAL_INVARIANT(is_symbol_null);

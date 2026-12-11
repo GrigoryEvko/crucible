@@ -261,7 +261,7 @@ public:
     // stands in an opt-out region of the class ABI, and so do these doors: they
     // give the result of an operator of PyTorch, such as a std::vector of
     // tensors.  O(1), and the cost of the arm.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a foreign frame gives the result of an operator of PyTorch")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[foreign-frame-result]: a foreign frame gives the result of an operator of PyTorch")
     template <class OnOpen, class OnClosed>
     constexpr decltype(auto) with_foreign_frame(
         ::foundation::core::WindowCount count, OnOpen&& on_open,

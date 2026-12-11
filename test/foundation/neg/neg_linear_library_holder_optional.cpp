@@ -20,7 +20,7 @@ struct[[= ::foundation::linear::linear{}]] Token {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture holds a token in a class of the library, and the trait refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[holds-token-class]: the fixture holds a token in a class of the library, and the trait refuses it")
 static_assert(::foundation::linear::is_linear_v<std::optional<Token>>);
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

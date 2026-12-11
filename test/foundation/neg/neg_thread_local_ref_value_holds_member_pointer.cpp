@@ -6,7 +6,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/ThreadLocalRef.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a value of a cell holds a pointer to a member, which is not zero bytes")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[holder]: a value of a cell holds a pointer to a member, which is not zero bytes")
 namespace thread_local_ref_member_fixture {
 struct Holder {
     int field;

@@ -37,7 +37,7 @@ struct SmBudget {
 
 // The rule specialization-home of the quarantine plugin makes each forged
 // specialization a compile error outside an opt-out region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test forges SmBudget with an axis, a budget or a name of a different tag")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-smbudget-axis]: the test forges SmBudget with an axis, a budget or a name of a different tag")
 template <>
 struct foundation::effects::resource::SmBudget<7> {
     static constexpr ResourceKind kind = ResourceKind::NicQp;

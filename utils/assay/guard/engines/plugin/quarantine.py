@@ -32,16 +32,22 @@ Key
 Opt-out regions
     A finding in an opt-out region has the kind opted-out (misc/GUIDE.md section
     XXII, R7).  A line of the kind region gives the file, the first line and
-    the reason of each region of a unit.  The plugin refuses a region that
-    opens in a different region, and a region that a different file closes.
-    The region of an opted-out finding is then the region of its file with
-    the last first line at or before its line.
+    the key of each region of a unit.  The key is the class and the tag that
+    start the reason of the region, CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[tag]:
+    reason"), such as PROBE[moved-handle-use].  The plugin refuses a region
+    that opens in a different region, and a region that a different file
+    closes.  The region of an opted-out finding is then the region of its file
+    with the last first line at or before its line.
 
-    Each region is a reviewed exception, so its rows keep its reason as the
-    entity of the key.  A row of the kind region counts the regions of a
-    directory with one reason.  A row of the kind opted-out counts the
-    findings that those regions cover.  A region that covers more increases a
-    count of opted-out, and a new region increases a count of region.  The
+    Each region is a reviewed exception, so its rows keep its key as the
+    entity.  A change of the words of the reason keeps the rows.  A row of the
+    kind region counts the regions of a directory with one key.  A key names
+    one region of a directory: two regions of one directory with one key are
+    an error (duplicate_keys()).  The build directory @build/ is the one
+    exception, because a generator there writes one region into many files.
+    A row of the kind opted-out counts the findings that the region covers.
+    A region that covers more increases a count of opted-out, and a new
+    region increases a count of region.  The
     rule refuses each one until `guard write --admit` writes it.  The rule
     counts only the regions that a build compiles, or that the census of a
     fixture holds.  A region in a file or a preprocessor arm that no build of
@@ -148,6 +154,7 @@ from pathlib import Path
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
+from assay.core import ruletable
 from assay.guard.engines.plugin import counted, fixtures, runner
 from assay.readers import census as build_census
 from assay.readers import sections as quarantine_sections
@@ -162,6 +169,8 @@ ADMITTED_KINDS = frozenset((OPTED_OUT, REGION, *fixtures.PROBE_KINDS))
 ROOT_DIRECTORY = "./"
 # The highest character, which sorts after each reason of a region.
 LAST_CHARACTER = chr(0x10FFFF)
+# The prefix of a directory of the build directory (the key).
+BUILD_PREFIX = ruletable.BUILD_PREFIX
 # The advice of a write that refuses a count above its row.
 REFUSAL = (
     "Remove the new findings.  Give --admit only for a region that must cover more or a new region, and --raise only "
@@ -203,12 +212,13 @@ LEDGER_COMMENT = (
     "#                                  kinds.\n"
     "#\n"
     "# Opt-out regions\n"
-    "#   DIRECTORY | region | COUNT | REASON | -\n"
-    "#   DIRECTORY | opted-out | COUNT | REASON | -\n"
-    "#   Each region is a reviewed exception, so its rows keep its reason.  A row of the kind region\n"
-    "#   counts the regions of the directory with the reason REASON.  A row of the kind opted-out counts\n"
-    "#   the findings that those regions cover.  A region that covers more, and a new region, fail the\n"
-    "#   rule until\n"
+    "#   DIRECTORY | region | COUNT | CLASS[TAG] | -\n"
+    "#   DIRECTORY | opted-out | COUNT | CLASS[TAG] | -\n"
+    "#   Each region is a reviewed exception, so its rows keep its key: the class and the tag that\n"
+    '#   start its reason, CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[TAG]: reason").  A row of the kind\n'
+    "#   region counts the regions of the directory with the key, and a key names one region of a\n"
+    "#   directory.  A row of the kind opted-out counts the findings that the region covers.  A region\n"
+    "#   that covers more, and a new region, fail the rule until\n"
     "#       python3 utils/bin/guard write --rule quarantine --build-dir build --admit\n"
     "#   writes the new count.  Use --admit only for a region of a reason class of misc/GUIDE.md\n"
     "#   section XXII, and give the reason in the commit.  Only a region that a build compiles, or\n"
@@ -265,7 +275,7 @@ def directory_of(path: str) -> str:
 def reasons_of(
     lines: Sequence[quarantine_sections.Finding], regions: Mapping[str, Sequence[tuple[int, str]]]
 ) -> tuple[dict[quarantine_sections.Finding, str], list[check_report.Finding]]:
-    """Give each opted-out line the reason of its region, and an error to each one with no region.
+    """Give each opted-out line the key of its region, and an error to each one with no region.
 
     Complexity: O(f log r) for f opted-out lines and r regions of a file.
     """
@@ -293,13 +303,45 @@ def reasons_of(
 
 
 def reason_at(starts: Sequence[tuple[int, str]], line: int) -> str | None:
-    """Return the reason of the region with the last first line at or before `line`, or None with no such region.
+    """Return the key of the region with the last first line at or before `line`, or None with no such region.
 
-    `starts` holds the first line and the reason of each region of one file, in sorted sequence (the opt-out
+    `starts` holds the first line and the key of each region of one file, in sorted sequence (the opt-out
     regions).  Complexity: O(log r) for r regions.
     """
     index = bisect.bisect_right(starts, (line, LAST_CHARACTER)) - 1
     return starts[index][1] if index >= 0 else None
+
+
+def duplicate_keys(regions: Mapping[str, Sequence[tuple[int, str]]]) -> list[check_report.Finding]:
+    """Give one error for each key that names more than one region of a directory (the opt-out regions).
+
+    A directory of the build, with the prefix BUILD_PREFIX, gives no error: a generator writes one region into many
+    files there.  Complexity: O(r log r) for r regions.
+    """
+    places: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    for file, starts in regions.items():
+        directory = directory_of(file)
+        if directory.startswith(BUILD_PREFIX):
+            continue
+        for line, key in starts:
+            places.setdefault((directory, key), []).append((file, line))
+    problems: list[check_report.Finding] = []
+    for (directory, key), sites in sorted(places.items()):
+        if len(sites) < 2:
+            continue
+        first, *others = sorted(sites)
+        shown = ", ".join(f"{file}:{line}" for file, line in others)
+        problems.append(
+            check_report.Finding(
+                "error",
+                first[0],
+                first[1],
+                RULE,
+                f"the key {key} names {len(sites)} regions of {directory}: this one and {shown}.  The key names one "
+                f"region of a directory in the ledger: give each region its own tag",
+            )
+        )
+    return problems
 
 
 def merged_regions(*parts: Mapping[str, Sequence[tuple[int, str]]]) -> dict[str, tuple[tuple[int, str], ...]]:
@@ -317,8 +359,8 @@ def merged_regions(*parts: Mapping[str, Sequence[tuple[int, str]]]) -> dict[str,
 def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     """Give one error for each finding line and each region of the build and its fixtures, keyed by its row.
 
-    The path of a finding is the directory of its file, and its entity is the reason of its region for the kinds
-    region and opted-out (the key).  The message keeps the file, the line and the entity of the line.  A problem has
+    The path of a finding is the directory of its file, and its entity is the key of its region for the kinds region
+    and opted-out (the key).  The message keeps the file, the line and the entity of the line.  A problem has
     no kind.  An opted-out finding with no region gives a problem and no count.  The lines of the census of the
     fixtures count with the lines of the objects (the findings).
 
@@ -337,7 +379,13 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     lines = sorted({*census.of_rule(RULE), *part_lines})
     regions = merged_regions(census.regions, part_regions)
     reasons, problems = reasons_of(lines, regions)
-    found = [*census.errors(RULE), *part.problems, *fixture_context.file_problems(), *problems]
+    found = [
+        *census.errors(RULE),
+        *part.problems,
+        *fixture_context.file_problems(),
+        *problems,
+        *duplicate_keys(regions),
+    ]
     for item in lines:
         if item.kind != OPTED_OUT:
             found.append(
@@ -396,21 +444,21 @@ def evaluate(
     shown = rule_ledger.shown_path(RULE)
     command = f"python3 utils/bin/guard write --rule {RULE} --build-dir {build_shown}"
     for key in sorted(set(counts) | set(expected)):
-        directory, kind, reason = key.path, key.kind, key.entity
+        directory, kind, region_key = key.path, key.kind, key.entity
         measured, admitted = counts.get(key, 0), expected.get(key, 0)
         if measured <= admitted:
             continue
         listing = f"`python3 utils/bin/guard list --build-dir {build_shown} --path {directory} --kind {kind}`"
         if kind == OPTED_OUT:
             message = (
-                f"{directory} has {measured} findings in opt-out regions with the reason {reason!r}, and the ledger "
+                f"{directory} has {measured} findings in the opt-out region {region_key}, and the ledger "
                 f"admits {admitted}.  A region can only shrink.  List them with {listing}, and move the code out of "
                 f"the region.  If the reason class of the region (misc/GUIDE.md section XXII) makes the code necessary, "
                 f"write the ledger with `{command} --admit` and give the reason in the commit"
             )
         elif kind == REGION:
             message = (
-                f"{directory} has {measured} opt-out regions with the reason {reason!r}, and the ledger admits "
+                f"{directory} has {measured} opt-out regions with the key {region_key}, and the ledger admits "
                 f"{admitted}.  The number of regions can only fall: use a type of fixy or foundation, and remove the "
                 f"region.  If the reason class of the region (misc/GUIDE.md section XXII) makes the region necessary, "
                 f"write the ledger with `{command} --admit` and give the reason in the commit"

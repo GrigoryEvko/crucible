@@ -91,7 +91,7 @@ constexpr fp::ProcessId kNegativeId{0x80000000U};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads the dumpable flag and the system call numbers of the child")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-dumpable-flag]: the test reads the dumpable flag and the system call numbers of the child")
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 

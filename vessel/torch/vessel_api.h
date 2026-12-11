@@ -96,7 +96,7 @@ extern "C" {
 #endif
 
 #ifdef __cplusplus
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("C-HEADER: a C caller and ctypes read these declarations, so they hold only C types")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("C-HEADER[caller-ctypes-read]: a C caller and ctypes read these declarations, so they hold only C types")
 #endif
 
 // The handle of a Vigil: a word that crucible_create gives, and no address.

@@ -14,7 +14,7 @@
 
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a tag template of the base with no alias")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[tag-template-base]: the fixture plants a tag template of the base with no alias")
 namespace foundation::effects::resource {
 template <std::uint64_t N>
 struct UnaliasedBudget {};

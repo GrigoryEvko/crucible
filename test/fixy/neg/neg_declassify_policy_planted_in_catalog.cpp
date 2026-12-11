@@ -9,7 +9,7 @@
 #include <fixy/Atom.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[planted-release]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::tags::secret_policy {
 struct PlantedRelease final : secret_policy_base {};
 }  // namespace fixy::tags::secret_policy

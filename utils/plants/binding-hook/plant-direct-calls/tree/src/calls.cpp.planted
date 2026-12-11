@@ -59,7 +59,7 @@ constexpr int namespace_value = get<0>(constant_pair);
 
 int opted() {
     Pair pair{11, 12};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test calls the hook")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[calls-hook]: the test calls the hook")
     int value = get<0>(pair);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return value;

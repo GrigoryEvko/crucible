@@ -20,7 +20,7 @@
 #include <cstdint>
 #include <utility>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the C library reports the attributes of the calling thread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[library-reports-attributes]: the C library reports the attributes of the calling thread")
 #include <pthread.h>
 
 namespace {

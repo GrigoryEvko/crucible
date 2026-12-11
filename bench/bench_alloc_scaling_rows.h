@@ -582,7 +582,7 @@ struct BaseAdapter {
 
 // ── The reference adapters ─────────────────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a reference allocator gives a raw address, which no type of the base holds")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[je-malloc-reference-allocator]: a reference allocator gives a raw address, which no type of the base holds")
 
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
 // The calls of the pinned jemalloc with the prefix je_ (the generated
@@ -966,7 +966,7 @@ private:
 
 }  // namespace bench_alloc
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the Mailbox moves an owner of a block from one thread to another")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[mailbox-moves-owner]: the Mailbox moves an owner of a block from one thread to another")
 namespace bench_alloc {
 
 // The ring of one producer thread and one consumer thread that moves owners
@@ -2045,7 +2045,7 @@ template <class W, class Op>
 
 }  // namespace bench_alloc
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the rows of the allocators run their workers on std::jthread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[rows-allocators-run]: the rows of the allocators run their workers on std::jthread")
 namespace bench_alloc {
 
 // The workers of one row, one std::jthread for each slot from slot 1 on (the
@@ -2484,7 +2484,7 @@ struct RoundWorkload {
 
 }  // namespace bench_alloc
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: each round of mstress and mleak starts and joins its workers on std::jthread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[round-mstress-mleak]: each round of mstress and mleak starts and joins its workers on std::jthread")
 namespace bench_alloc {
 
 // One round: a std::jthread for each slot from slot 1 on, pinned to the CPU

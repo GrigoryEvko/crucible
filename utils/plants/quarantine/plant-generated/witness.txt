@@ -19,7 +19,7 @@ error error generated_unit.cpp:3 | quarantine: raw-pointer-object generated_expa
 compile report generated_unit.cpp build=planted-build
 flag report -fcontracts
 exit report fail
-finding report quarantine region @build/Generated.h:2:1 | PROBE: a generated header that the test needs
+finding report quarantine region @build/Generated.h:2:1 | PROBE[generated-header-needs]
 finding report quarantine opted-out @build/Generated.h:3:32 | contract-specifier pre
 finding report contract-specifier contract-specifier @build/Generated.h:5:32 | pre
 finding report quarantine raw-pointer-object @build/Generated.h:6:14 | generated_pointer
@@ -40,7 +40,7 @@ error unclosed-report {repo}/include/foundation/Quarantine.h:* | this 'CRUCIBLE_
 compile outside outside_generated_unit.cpp build=../outside-build
 flag outside -fcontracts -iquote ..
 exit outside fail
-finding outside quarantine region @build/Generated.h:2:1 | PROBE: a generated header that the test needs
+finding outside quarantine region @build/Generated.h:2:1 | PROBE[generated-header-needs]
 finding outside quarantine opted-out @build/Generated.h:3:32 | contract-specifier pre
 finding outside contract-specifier contract-specifier @build/Generated.h:5:32 | pre
 finding outside quarantine raw-pointer-object @build/Generated.h:6:14 | generated_pointer

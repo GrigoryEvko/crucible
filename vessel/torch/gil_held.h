@@ -40,7 +40,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/Transfer.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the interpreter of Python gives the check of its GIL as a weak C symbol")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[interpreter-python-check]: the interpreter of Python gives the check of its GIL as a weak C symbol")
 extern "C" {
 [[gnu::weak]] int PyGILState_Check();
 }
@@ -67,7 +67,7 @@ private:
 // and none when the process has no interpreter or the thread does not hold
 // the GIL.  One load of the symbol, and one call of the interpreter.
 [[nodiscard]] inline auto mint_gil_held() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the interpreter of Python gives the check of its GIL as a weak C symbol")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[mint-gil-held]: the interpreter of Python gives the check of its GIL as a weak C symbol")
     const bool is_held = PyGILState_Check != nullptr && PyGILState_Check() != 0;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     if (!is_held) return ::fixy::Option<GilHeld>{::fixy::none};
@@ -80,7 +80,7 @@ private:
 // read, so the storage stays alive and keeps its data during the read.  The
 // address names a live StorageImpl and is not null.  crucible_fallback.cpp
 // holds the body, beside the C entry.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the read takes the address of a StorageImpl that the C caller gives")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[storage-generation]: the read takes the address of a StorageImpl that the C caller gives")
 [[nodiscard]] crucible::StorageGeneration storage_generation_at(const GilHeld& gil, void* storage) noexcept;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -96,7 +96,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The data_ptr of the record is an opaque key of the storage of the tensor.
 // No code reads through it, and the record does not keep the tensor alive,
 // so a reader must not take it for a live borrow.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fill takes the address of a TensorImpl that a C caller gives")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-ffi-meta]: the fill takes the address of a TensorImpl that a C caller gives")
 [[nodiscard]] CrucibleMeta fill_ffi_meta_at(const GilHeld& gil, void* tensor);
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

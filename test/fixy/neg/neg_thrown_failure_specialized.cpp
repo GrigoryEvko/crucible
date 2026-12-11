@@ -8,7 +8,7 @@
 #include <fixy/Collision.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[thrown-failure]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 struct fixy::collision::detail::thrown_failure_<fixy::atom::ctrl::throws<>> {
     static constexpr bool fails = false;

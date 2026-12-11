@@ -23,7 +23,7 @@ struct RegionBrand {};
 using RegionToken = ::foundation::permissions::Permission<Region, RegionBrand>;
 }  // namespace neg_sess_hold_friend_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a PermHold that reads the tokens of a real hold")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-permhold-reads]: the fixture forges a PermHold that reads the tokens of a real hold")
 namespace fixy::session {
 template <>
 class PermHold<::foundation::permissions::PermSet<neg_sess_hold_friend_specialized_types::ForgeTag>> {

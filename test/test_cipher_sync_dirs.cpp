@@ -27,7 +27,7 @@
 
 #include "scratch_dir.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the trace shows the directory of each sync of the Cipher store")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[trace-directory-sync]: the trace shows the directory of each sync of the Cipher store")
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>

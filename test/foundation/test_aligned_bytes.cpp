@@ -359,7 +359,7 @@ void test_nested_windows_find_no_block() {
     FixedList<ByteWindow, 2> const windows = make_windows(kFirst16, kAt64Of32);
     ::foundation::core::View<std::uint8_t const> const before = block.view();
     int inner_runs = 0;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the body reads the bytes of its block through a View from before the frame")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[body-reads-bytes]: the body reads the bytes of its block through a View from before the frame")
     auto [outer, back] = with_mut_windows<float>(
         std::move(block), windows, [&block, &windows, &inner_runs, before](auto& views) noexcept {
             auto [inner, inner_back] =

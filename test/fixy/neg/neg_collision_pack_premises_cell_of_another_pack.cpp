@@ -8,7 +8,7 @@
 #include <fixy/Reject.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives the premises cell of a pack the cell of another pack")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[premises-cell-pack]: the fixture gives the premises cell of a pack the cell of another pack")
 template <>
 inline constexpr fixy::collision::detail::pack_premises_cell fixy::collision::detail::pack_premises_cell_v<
     fixy::collision::pack_key<fixy::atom::borrow, fixy::atom::coroutine>> =

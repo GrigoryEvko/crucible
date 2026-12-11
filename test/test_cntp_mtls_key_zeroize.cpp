@@ -60,7 +60,7 @@ using PemBytes = ::fixy::FixedArray<std::byte, cntp::MtlsPrivateKeyBytes::max_by
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the private key of mTLS leaves no byte of the key in its buffer after its end")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[private-key-mtls]: the private key of mTLS leaves no byte of the key in its buffer after its end")
 namespace {
 
 // The storage of a key after its end: 1 when each byte is zero, 0 when a byte

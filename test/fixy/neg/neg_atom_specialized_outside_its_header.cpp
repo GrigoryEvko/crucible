@@ -16,7 +16,7 @@ namespace user_code {
 struct private_stream final {};
 }  // namespace user_code
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges stdio::write with the axis Usage for a private stream")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-stdio-write]: the fixture forges stdio::write with the axis Usage for a private stream")
 template <>
 struct fixy::atom::stdio::write<user_code::private_stream> final : ::fixy::atom::atom_of<::fixy::Axis::Usage> {};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

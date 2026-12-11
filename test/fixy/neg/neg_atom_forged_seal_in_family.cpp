@@ -9,7 +9,7 @@
 #include <fixy/Fn.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[atom-namespace-seal]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::atom::spawn {
 inline constexpr atom_seal atom_namespace_seal{};
 struct forged_spawn final : atom_of<Axis::Protocol> {};

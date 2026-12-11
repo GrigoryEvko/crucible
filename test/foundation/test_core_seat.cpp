@@ -126,7 +126,7 @@ struct Nesting final {
 };
 
 [[nodiscard]] core::Seat<Nesting>& nesting_seat() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[nesting-seat]: an oracle of the order of an owner: its element reaches it through a static")
     static core::Seat<Nesting> seat = core::mint_seat(Nesting{1});
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return seat;

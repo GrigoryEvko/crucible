@@ -138,7 +138,7 @@ template <class Row>
 // try_append against memcpy isolates the SPSC overhead.  The rows copy
 // with the memcpy of the C library into raw storage, as the hardware sees
 // it, so they stay raw.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a raw memcpy of TensorMeta is the floor reference of try_append")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-memcpy-tensormeta]: a raw memcpy of TensorMeta is the floor reference of try_append")
 namespace {
 
 [[nodiscard]] bench::Report memcpy_one_to_advancing_dst() {

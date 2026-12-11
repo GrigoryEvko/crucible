@@ -8,7 +8,7 @@
 #include <fixy/Corpus.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forgotten-entry]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::corpus {
 
 struct forgotten_entry final : ::foundation::diag::tag_base {

@@ -8,7 +8,7 @@
 #include <fixy/Refined.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges InRange<1, 4096> with a call operator that admits each value")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-inrange-4096]: the fixture forges InRange<1, 4096> with a call operator that admits each value")
 template <>
 struct fixy::InRange<1, 4096> {
     template <class V>

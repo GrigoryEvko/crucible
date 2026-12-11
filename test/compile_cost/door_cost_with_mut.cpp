@@ -42,7 +42,7 @@ struct Sum final {
     std::uint64_t count = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a C array of 16 words is the raw floor of the compile cost of one door call")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[array-16-words]: a C array of 16 words is the raw floor of the compile cost of one door call")
 
 struct RawWords final {
     std::uint64_t words[16]{};

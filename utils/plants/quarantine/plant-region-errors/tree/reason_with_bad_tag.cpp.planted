@@ -1,0 +1,7 @@
+// A region whose tag holds an uppercase letter and two hyphens together is an
+// error: a tag is words of lowercase letters and digits, joined by single
+// hyphens.
+#include <foundation/Quarantine.h>
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[Bad--Tag]: a reason with a tag of a wrong form")
+int bad_tag_value = 0;
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

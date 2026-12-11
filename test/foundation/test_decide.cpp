@@ -558,7 +558,7 @@ static_assert(dc::valid_span(std::size_t{4096}, &valid_span_witness_storage));
 static_assert(dc::valid_span(::fixy::max_of<std::uint32_t>, &valid_span_witness_storage));
 static_assert(!dc::valid_span(::fixy::max_of<std::uint32_t>, nullptr));
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: valid_span judges a raw pointer with a count, the form of a drain")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[valid-span-judges]: valid_span judges a raw pointer with a count, the form of a drain")
 [[nodiscard]] constexpr std::uint32_t safe_drain(int const* out, std::uint32_t max_count) noexcept {
     CRUCIBLE_PRE(dc::valid_span(max_count, out));
     return max_count == 0u ? 0u : max_count;
@@ -941,7 +941,7 @@ int main() {
 
     {
         int storage_vs = 42;
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: valid_span judges a raw pointer with a count, the form of a drain")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main-valid-span-judges-raw]: valid_span judges a raw pointer with a count, the form of a drain")
         int* volatile real_ptr_vs = &storage_vs;
         int* volatile null_ptr_vs = nullptr;
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

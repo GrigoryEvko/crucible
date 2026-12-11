@@ -22,7 +22,7 @@ struct ForgeTag {
 };
 }  // namespace neg_sess_hold_loan_by_specialization_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a PermHold that takes the read loan out of a Borrowed")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-permhold-takes]: the fixture forges a PermHold that takes the read loan out of a Borrowed")
 namespace fixy::session {
 template <>
 class PermHold<::foundation::permissions::PermSet<neg_sess_hold_loan_by_specialization_types::ForgeTag>> {

@@ -105,7 +105,7 @@ int element_of_an_array() noexcept {
 unsigned long opted_out() noexcept {
     return shared.match(
         [](Items const& items) noexcept {
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test ends the sum in a callee of the arm")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[ends-sum-callee]: the test ends the sum in a callee of the arm")
             clear(shared);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return items.size();

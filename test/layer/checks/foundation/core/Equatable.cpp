@@ -95,7 +95,7 @@ struct HoldsBrainHalf {
 
 // A long double member, and the same members under the mark ieee_equality:
 // a PartialEquatable class.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the float rule of Equatable reads a long double member")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[float-rule-equatable]: the float rule of Equatable reads a long double member")
 struct HoldsLongDouble {
     long double value = 0.0L;
     friend constexpr bool operator==(HoldsLongDouble const&, HoldsLongDouble const&) noexcept = default;

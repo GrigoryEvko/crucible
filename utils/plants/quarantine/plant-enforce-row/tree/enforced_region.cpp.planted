@@ -3,6 +3,6 @@
 // a note.  The region gives a note at the use of its begin macro.
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test needs a raw pointer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[needs-raw-pointer]: the test needs a raw pointer")
 int* opted_pointer = nullptr;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

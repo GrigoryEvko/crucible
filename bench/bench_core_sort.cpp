@@ -343,7 +343,7 @@ private:
 
 // ── The references ───────────────────────────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the sorts of libstdc++ are the floor references of the sorts of the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[sorts-libstdc-floor]: the sorts of libstdc++ are the floor references of the sorts of the base")
 
 // A raw run of the heap, for the reference rows.
 template <class T>

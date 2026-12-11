@@ -94,7 +94,7 @@ struct ProbeInput final {
 // The three bodies whose source reads the vector width, and the out-of-line
 // exact form of fp::fma, are different functions in the two units.
 void test_each_unit_keeps_its_bodies() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body or an object tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[unit-keeps-bodies]: the address of a body or an object tells which unit of the link holds it")
     bool const is_sum_by_tree_shared = baseline_unit_bodies.sum_by_tree_body == wide_unit_bodies.sum_by_tree_body;
     bool const is_sum_scan_shared = baseline_unit_bodies.sum_scan_body == wide_unit_bodies.sum_scan_body;
     bool const is_fixed_copy_shared = baseline_unit_bodies.fixed_copy_body == wide_unit_bodies.fixed_copy_body;
@@ -116,7 +116,7 @@ void test_each_unit_keeps_its_bodies() {
 // Each unit reads the vector width of its own target: 16 bytes for x86-64,
 // and 64 bytes for x86-64-v4.
 void test_each_unit_keeps_its_constants() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body or an object tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[unit-keeps-constants]: the address of a body or an object tells which unit of the link holds it")
     std::size_t const baseline_vector = *baseline_unit_bodies.vector_bytes;
     std::size_t const wide_vector = *wide_unit_bodies.vector_bytes;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -133,7 +133,7 @@ void test_each_unit_keeps_its_constants() {
 
 // The sum of each unit has the same bits.
 void test_the_sums_agree(WideUnit wide) {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body or an object tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sums-agree]: the address of a body or an object tells which unit of the link holds it")
     std::uint32_t const baseline_bits = baseline_unit_bodies.sum_bits_body();
     std::uint32_t const wide_bits = wide == WideUnit::runs ? wide_unit_bodies.sum_bits_body() : baseline_bits;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

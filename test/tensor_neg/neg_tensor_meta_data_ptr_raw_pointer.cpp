@@ -12,7 +12,7 @@
 
 int main() {
     crucible::TensorMeta meta{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives a raw pointer to a typed door, and the door refuses it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-pointer-typed]: the fixture gives a raw pointer to a typed door, and the door refuses it")
     void* raw = nullptr;
     meta.data_ptr = raw;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

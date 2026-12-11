@@ -237,4 +237,8 @@ AttributeMacros:
   - CRUCIBLE_UNSAFE_BUFFER_USAGE
 StatementMacros:
   - CRUCIBLE_SPIN_PAUSE
+# The plugin reads the begin macro of an opt-out region only as one plain call on one line, so clang-format must not
+# break the call or its reason, even past the column limit.
+WhitespaceSensitiveMacros:
+  - CRUCIBLE_I_KNOW_WHAT_IM_DOING
 ...

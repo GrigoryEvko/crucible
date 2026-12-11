@@ -176,7 +176,7 @@ void refuses_a_map_past_the_end(perm::Permission<FrozenRegion, Brand> const& own
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test makes memory files and seals with raw calls, and enables fs-verity")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[makes-memory-files]: the test makes memory files and seals with raw calls, and enables fs-verity")
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fsverity.h>

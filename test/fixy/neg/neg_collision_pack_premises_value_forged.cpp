@@ -7,7 +7,7 @@
 #include <fixy/Reject.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the premises of a pack that L002 refuses")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-premises-pack]: the fixture forges the premises of a pack that L002 refuses")
 template <>
 inline constexpr fixy::collision::detail::pack_premises_cell fixy::collision::detail::pack_premises_cell_v<
     fixy::collision::pack_key<fixy::atom::borrow, fixy::atom::coroutine>> = {};

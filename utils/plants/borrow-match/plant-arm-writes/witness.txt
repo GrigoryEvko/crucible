@@ -26,7 +26,7 @@ finding writes borrow-match borrow-match src/writes.cpp:53:51 | assignment held
 finding writes borrow-match borrow-match src/writes.cpp:61:67 | assignment kept
 finding writes borrow-match borrow-match src/writes.cpp:69:71 | move shared_result
 finding writes borrow-match borrow-match src/writes.cpp:77:46 | assignment shared_one_of
-finding writes quarantine region src/writes.cpp:82:1 | PROBE: the test writes the sum in an arm
+finding writes quarantine region src/writes.cpp:82:1 | PROBE[writes-sum-arm]
 finding writes quarantine opted-out src/writes.cpp:83:62 | borrow-match assignment shared
 finding writes borrow-match borrow-match src/writes.cpp:89:46 | assignment shared
 finding writes borrow-match borrow-match src/writes.cpp:94:48 | assignment shared

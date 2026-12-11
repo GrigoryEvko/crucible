@@ -91,7 +91,7 @@ struct CallerBytes {
 // The C entries take and give the raw pointers of the C interface, and a
 // CrucibleMeta holds C arrays and a pointer, so each call of an entry and each
 // write of a record is in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the case calls the C entries of the vessel library with raw pointers")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[case-calls-entries]: the case calls the C entries of the vessel library with raw pointers")
 
 // One call of crucible_dispatch_op_ex with an argument block that holds these
 // arguments (CrucibleDispatchArgs), with the pad words zero.

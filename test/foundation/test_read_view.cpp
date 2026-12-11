@@ -397,7 +397,7 @@ void test_old_names_of_a_moved_loan_end_the_process(::fixy::TestRunnerCtx const&
         test,
         [] noexcept {
             auto [loan, lent] = mint_read_loan(mint_permission_root<ConfigData>());
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one linear token, and the door ends the process")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-linear]: two parameters get one linear token, and the door ends the process")
             end_the_loan_twice(loan, loan, lent, lent);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },
@@ -406,7 +406,7 @@ void test_old_names_of_a_moved_loan_end_the_process(::fixy::TestRunnerCtx const&
         test,
         [] noexcept {
             auto [loan, lent] = mint_read_loan(mint_permission_root<ConfigData>());
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one linear token, and the door ends the process")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-names-moved-loan-end-process]: two parameters get one linear token, and the door ends the process")
             end_the_old_lent(loan, lent, lent);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },
@@ -416,7 +416,7 @@ void test_old_names_of_a_moved_loan_end_the_process(::fixy::TestRunnerCtx const&
         [] noexcept {
             auto [loan, lent] = mint_read_loan(mint_permission_root<ConfigData>());
             static_cast<void>(lent);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one linear token, and the door ends the process")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-view-parameters-get-linear]: two parameters get one linear token, and the door ends the process")
             open_a_view_of_the_old_loan(loan, loan);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },

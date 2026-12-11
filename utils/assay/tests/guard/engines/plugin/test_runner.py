@@ -86,7 +86,7 @@ sys.stdout.write((directory / "tests.json").read_text())
 HEAD = "# a planted ledger\n"
 EMPTY_LEDGER = f"{HEAD}format 1\nrule {RULE}\n"
 STAMP_VALUE = "0123abcd"
-PROBE_REASON = "PROBE: a planted region"
+PROBE_REASON = "PROBE[planted-region]"
 BASE_NAME = "x86_64-debug-asan"
 RELEASE_NAME = "x86_64-release"
 SOURCES = (
@@ -548,11 +548,9 @@ def region_cases(expect: testing.Expect, scratch: Scratch) -> None:
     scratch.add("a", [*lines_a, "quarantine opted-out test/fixy/test_a.cpp:10:1 c-library-call memset"])
     opted_row = ("test/fixy/", "opted-out", PROBE_REASON)
     expect(
-        "a region that covers one more finding fails, with the reason of the region in the key",
+        "a region that covers one more finding fails, with the key of the region in the key of the row",
         scratch.errors()
-        == [
-            (f"test/fixy/ has 2 findings in opt-out regions with the reason {PROBE_REASON!r}, and the ledger admits 1")
-        ],
+        == [f"test/fixy/ has 2 findings in the opt-out region {PROBE_REASON}, and the ledger admits 1"],
     )
     status, text = scratch.write()
     expect("the write refuses the growth of a region", status == 1 and "--admit" in text)
@@ -588,16 +586,15 @@ def region_cases(expect: testing.Expect, scratch: Scratch) -> None:
         ],
     )
     expect("a region that moves with its code keeps its rows", scratch.errors() == [])
-    other = "ABI: a planted boundary"
+    other = "ABI[planted-boundary]"
     scratch.add("a", [*lines_a[:3], f"quarantine region test/fixy/test_a.cpp:8:1 {other}", lines_a[4]])
     expect(
-        "a region of a different reason fails: each row holds the reason of its region, and the rows of the earlier "
-        "reason pass",
+        "a region of a different key fails: each row holds the key of its region, and the rows of the earlier key pass",
         scratch.errors()
         == sorted(
             [
-                f"test/fixy/ has 1 findings in opt-out regions with the reason {other!r}, and the ledger admits 0",
-                f"test/fixy/ has 1 opt-out regions with the reason {other!r}, and the ledger admits 0",
+                f"test/fixy/ has 1 findings in the opt-out region {other}, and the ledger admits 0",
+                f"test/fixy/ has 1 opt-out regions with the key {other}, and the ledger admits 0",
             ]
         ),
     )
@@ -613,19 +610,25 @@ def region_cases(expect: testing.Expect, scratch: Scratch) -> None:
         )
         and scratch.write()[0] == 1,
     )
-    second = "quarantine region test/fixy/test_a.cpp:20:1 PROBE: a planted region"
-    scratch.add("a", [*lines_a, second])
+    twin = f"quarantine region test/fixy/test_b.cpp:20:1 {PROBE_REASON}"
+    scratch.add("a", [*lines_a, twin])
     expect(
-        "a second region of a reason is a new region, which the rule refuses",
-        scratch.errors()
-        == [(f"test/fixy/ has 2 opt-out regions with the reason {PROBE_REASON!r}, and the ledger admits 1")],
+        "a second region of a directory with the same key is an error, because a key names one region of a directory",
+        f"the key {PROBE_REASON} names 2 regions of test/fixy/: this one and test/fixy/test_b.cpp:20"
+        in scratch.errors(),
+    )
+    second_key = "PROBE[planted-second]"
+    scratch.add("a", [*lines_a, f"quarantine region test/fixy/test_a.cpp:20:1 {second_key}"])
+    expect(
+        "a second region with a key of its own is a new region, which the rule refuses",
+        scratch.errors() == [f"test/fixy/ has 1 opt-out regions with the key {second_key}, and the ledger admits 0"],
     )
     status, text = scratch.write()
     expect("the write refuses a new region", status == 1 and "--admit" in text)
-    status, _ = scratch.write(rule_ledger.WriteMode.ADMIT, reason="PROBE: a planted reason")
+    status, _ = scratch.write(rule_ledger.WriteMode.ADMIT, reason="a planted reason of the second region")
     expect(
         "--admit writes a new region",
-        status == 0 and scratch.base().get(("test/fixy/", "region", PROBE_REASON)) == 2,
+        status == 0 and scratch.base().get(("test/fixy/", "region", second_key)) == 1,
     )
     scratch.add("a", lines_a)
     expect(
@@ -1295,6 +1298,44 @@ def contract_cases(expect: testing.Expect) -> None:
         )
 
 
+def rename_cases(expect: testing.Expect, scratch: Scratch) -> None:
+    """Hold the renames: a raise with a table of renames gives each new row the reason of the row of its old key."""
+    rule = RULES[RULE]
+    ledger = rule_ledger.read(rule, scratch.root)
+    kinds = (quarantine.REGION, quarantine.OPTED_OUT)
+    new_keys = [rule_ledger.Key("test/fixy/", kind, PROBE_REASON) for kind in kinds]
+    old_keys = [rule_ledger.Key("test/fixy/", kind, "PROBE: a planted region with no tag") for kind in kinds]
+    if not all(key in ledger.base for key in new_keys):
+        expect("the planted ledger holds the rows of the planted region", False)
+        return
+    renamed = {key: entry for key, entry in ledger.base.items() if key not in new_keys}
+    for new, old in zip(new_keys, old_keys, strict=True):
+        renamed[old] = rule_ledger.Entry(old, ledger.base[new].value, f"the reviewed reason of the {old.kind} row")
+    rule_ledger.store(replace(ledger, base=renamed), scratch.root)
+    request = runner.WriteRequest(
+        scratch.root,
+        scratch.build,
+        rule_ledger.WriteMode.RAISE,
+        "a generic reason of the tags",
+        renames=tuple(rule_ledger.Rename(new, old) for new, old in zip(new_keys, old_keys, strict=True)),
+    )
+    with (
+        check_report.github_actions(False),
+        contextlib.redirect_stderr(io.StringIO()),
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        status = runner.write(rule, request)
+    written = rule_ledger.read(rule, scratch.root).base
+    reasons = [written[key].reason if key in written else None for key in new_keys]
+    expect(
+        f"a raise with a table of renames gives each new row the reason of the row of its old key: {reasons}",
+        status == 0
+        and reasons == [f"the reviewed reason of the {kind} row" for kind in kinds]
+        and all(written[new].value == ledger.base[new].value for new in new_keys),
+    )
+    rule_ledger.store(ledger, scratch.root)
+
+
 def written_cases(expect: testing.Expect, scratch: Scratch, work: Path, same: Path, key: rule_ledger.Key) -> None:
     """Hold the written rows: a reduce refuses a row that the change writes and no build gives, and takes a row that
     the change writes and a build gives.
@@ -1428,6 +1469,7 @@ def stored_cases(expect: testing.Expect) -> None:
             and counts_file.read(targeted_file, RULE).counts == {key: build_count + 5},
         )
         written_cases(expect, scratch, work, planted(build_count, "same"), key)
+        rename_cases(expect, scratch)
         before = scratch.ledger.read_text(encoding="utf-8")
         wrong = work / "wrong.json"
         counts_file.written(wrong, counts_file.StoredCounts("heavy-include", "planted", {}))

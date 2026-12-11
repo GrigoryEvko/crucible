@@ -80,7 +80,7 @@ struct LoadSpec {
 // the facades publish the bound as bounded_above of an int literal.  libbpf
 // gives the object and each link as a raw pointer of C, so the class stands
 // in an opt-out region of the class ABI.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf gives its objects, maps, programs, links and names as raw pointers of C")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-objects-maps]: libbpf gives its objects, maps, programs, links and names as raw pointers of C")
 template <int MaxLinks>
 class BpfObject : ::foundation::NonMovable<BpfObject<MaxLinks>> {
     static_assert(MaxLinks > 0, "A BPF facade needs at least one link slot.");
@@ -315,7 +315,7 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     using Owner = ::foundation::permissions::ErasedPermission<bpf_map_region<Tag>>;
     auto const map_with = [&ctx, &map_descriptor, length](Owner&& owner) noexcept {
         // The map door refuses a negative descriptor with ebadf.
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf opened the descriptor of the BPF map, and the map door maps it")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-opened-descriptor]: libbpf opened the descriptor of the BPF map, and the map door maps it")
         ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> map = ReadOnlyMapping<Tag>::map_foreign_region(
             ctx, owner, ::fixy::mmap::ForeignDescriptor{map_descriptor.value()}, ::fixy::ByteCount{length},
             ::fixy::fs::FileOffset{0});

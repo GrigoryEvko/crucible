@@ -511,7 +511,7 @@ OPS_PER_PART = 128
 # The reason of the opt-out region around the part macros.  Each entry names
 # an operator struct of at::_ops, which the PyTorch ABI fixes, so the region
 # has the class ABI (section 16 of misc/01_10_2026_quarantine.md).
-OP_REGION_REASON = "ABI: each entry names an operator struct of at::_ops of PyTorch"
+OP_REGION_REASON = "ABI[entry-names-operator]: each entry names an operator struct of at::_ops of PyTorch"
 
 HEADER_TEMPLATE = '''#pragma once
 

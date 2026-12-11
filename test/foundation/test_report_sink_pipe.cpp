@@ -23,7 +23,7 @@
 #include <fixy/os/Process.h>
 #include <foundation/effects/Effect.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a report to a stream with no reader raises no SIGPIPE in its thread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[report-stream-reader]: a report to a stream with no reader raises no SIGPIPE in its thread")
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>

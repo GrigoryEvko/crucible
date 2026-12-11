@@ -67,7 +67,7 @@ Phase use_templates(int raw) { return in_pattern(raw) == in_instance<Phase>(raw)
 Phase through_base_door(unsigned char raw) { return ::fixy::field::read_checked<Phase>(raw); }
 
 Phase probe(unsigned char raw) {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test forges a phase")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-phase]: the test forges a phase")
     Phase const forged = static_cast<Phase>(raw);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return forged;

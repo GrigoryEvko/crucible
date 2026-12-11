@@ -8,7 +8,7 @@
 #include <fixy/Refined.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a partial specialization of BoundedAbove")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-partial-specialization]: the fixture forges a partial specialization of BoundedAbove")
 template <auto Max>
     requires(Max > 1000)
 struct fixy::BoundedAbove<Max> {

@@ -5,7 +5,7 @@
 # an error.
 compile report src/region.cpp
 exit report pass
-finding report quarantine region src/region.cpp:8:1 | ABI: the plant opens a region around a static object
+finding report quarantine region src/region.cpp:8:1 | ABI[opens-region-around]
 finding report process-wide-state unmarked-static src/region.cpp:9:5 | quarantined::counter
 compile error src/region.cpp mode=error findings=report
 exit error fail

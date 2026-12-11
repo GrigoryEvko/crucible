@@ -127,7 +127,7 @@ struct CodeAndPhase {
     std::uint8_t count = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: decode walks a C array of enumerations, the array form of a quarantined type")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[decode-walks-array]: decode walks a C array of enumerations, the array form of a quarantined type")
 struct Lanes {
     Contiguous lanes[4];
 };

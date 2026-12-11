@@ -72,7 +72,7 @@ static void register_through_a_moved_section() noexcept {
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](crucible::WriteSection<crucible::CKernelTable> section) noexcept {
             take_section_away(section);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a writer door refuses a section that a move emptied")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[writer-door-refuses]: a writer door refuses a section that a move emptied")
             table.register_op(section, view, crucible::SchemaHash{0x61}, crucible::CKernelId::GEMM_MM);
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return true;

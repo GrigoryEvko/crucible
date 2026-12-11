@@ -27,7 +27,7 @@ struct Region {
 };
 using View = fp::ReadView<Region>;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an attack carries a view out of its door in a std type or a raw address")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[attack-carries-view]: an attack carries a view out of its door in a std type or a raw address")
 struct HoldsUntyped {
     void const* address;
 };
@@ -51,7 +51,7 @@ struct Plain {
 // Type erasure keeps a view behind an untyped address, so a result that
 // holds one is refused: std::function, std::move_only_function, std::any,
 // a coroutine handle, a pointer to void, and a class with such a member.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an attack carries a view out of its door in a std type or a raw address")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[attack-carries-view-out-door-std]: an attack carries a view out of its door in a std type or a raw address")
 static_assert(!fp::ReadViewResultStaysInside<std::function<void()>>);
 static_assert(!fp::ReadViewResultStaysInside<std::move_only_function<void()>>);
 static_assert(!fp::ReadViewResultStaysInside<std::any>);
@@ -109,7 +109,7 @@ int main() {
     // The ledger entry reproduces: the address escapes through an object of
     // static storage duration, which the body does not capture.  It is never
     // used after the door returns.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an attack carries a view out of its door in a std type or a raw address")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main-attack-carries-view-out]: an attack carries a view out of its door in a std type or a raw address")
     static void const* leaked = nullptr;
     auto back = fp::with_read_view(std::move(source), [](auto const& view) noexcept { leaked = &view; });
     expect(leaked != nullptr,

@@ -258,7 +258,7 @@ static void test_for_each_register_run() {
             CRUCIBLE_TEST_ASSERT(kTest,
                                  ::fixy::offset_of(bytes, ::fixy::View<std::byte const>{old_name.view()}).is_none());
         };
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-unique]: two parameters get one unique view to read its old name")
         store_and_read(run, run);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }));

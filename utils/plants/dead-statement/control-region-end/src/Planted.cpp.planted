@@ -1,7 +1,7 @@
 #include <foundation/Quarantine.h>
 
 int region_end(int value) {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a read of raw behavior")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-raw-behavior]: a read of raw behavior")
     return value;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }

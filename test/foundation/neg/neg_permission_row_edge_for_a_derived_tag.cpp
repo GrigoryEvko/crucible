@@ -21,7 +21,7 @@ struct shard {
 };
 }  // namespace user_code
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[laundered-shard]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::permissions::permission_rows {
 inline constexpr ::foundation::fail_closed::edge<user_code::shard, ::foundation::effects::Row<>> laundered_shard{};
 }  // namespace foundation::permissions::permission_rows

@@ -10,7 +10,7 @@
 
 namespace hw = fixy::atom::hw;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[hw-above]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 struct fixy::collision::detail::is_hw_at_or_above_<hw::HwInstruction::NonDeterministicTsc, hw::non_deterministic_tsc> {
     static constexpr bool value = false;

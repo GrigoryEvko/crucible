@@ -185,7 +185,7 @@ CRUCIBLE_PROCESS_WIDE inline ::fixy::Atomic<uint64_t> g_generation_check_key{};
     return ::foundation::reflect::fmix64(data_address ^ ::foundation::reflect::fmix64(size ^ key));
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the generation allocator gives PyTorch a deleter and a header of c10 types")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[generation-allocator-pytorch]: the generation allocator gives PyTorch a deleter and a header of c10 types")
 
 // The deleter of each allocation of the generation allocator, and its raw
 // deleter.  The data is the first byte of the inner allocation, so the raw

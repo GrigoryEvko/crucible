@@ -27,7 +27,7 @@ inline auto channel_root() noexcept {
 using Channel = c::channel_t<int, 8, decltype(channel_root())>;
 }  // namespace borrowed_table_fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture registers a pole table outside the file of its template")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[registers-pole-table]: the fixture registers a pole table outside the file of its template")
 namespace fixy::session::pole_tables::borrowed {
 inline constexpr ::fixy::session::pole_table borrowed_table{.table = ^^::fixy::channels::bridged_pole_protocols};
 inline constexpr ::fixy::session::transition::seal table_seal{.kind = ^^::fixy::session::pole_table, .count = 1};

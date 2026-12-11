@@ -18,7 +18,7 @@ struct Honest {
 };
 }  // namespace forged_member
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[member-pointer-class-specialized]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 inline constexpr std::meta::info foundation::reflect::detail::member_pointer_class_<int forged_member::Forged::*> =
     ^^forged_member::Honest;

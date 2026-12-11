@@ -38,7 +38,7 @@ struct Scratch {
 int main() {
     Scratch scratch{};
 
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a value of an epoch leaves the epoch as a number")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[address-value-epoch]: the address of a value of an epoch leaves the epoch as a number")
     std::uintptr_t const address = scratch.arena.with_epoch(
         [](::foundation::core::Epoch<::foundation::core::EpochOf<Scratch::Arena>>& epoch) noexcept {
             auto const value =

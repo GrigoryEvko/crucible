@@ -16,7 +16,7 @@ namespace mimic = crucible::mimic;
 
 int main() {
     const ::fixy::FixedArray<std::byte, sizeof(mimic::CogMimic<cog::CogKind::Gpu>)> image{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges an object from bytes with std::bit_cast")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-object-bytes]: the fixture forges an object from bytes with std::bit_cast")
     const auto forged = std::bit_cast<mimic::CogMimic<cog::CogKind::Gpu>>(image);
     (void)forged;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

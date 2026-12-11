@@ -99,7 +99,7 @@ struct AdviceAnswer final {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test maps the raw descriptor of an object, and the oracle discards its page")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[maps-raw-descriptor]: the test maps the raw descriptor of an object, and the oracle discards its page")
 #include <linux/bpf.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>

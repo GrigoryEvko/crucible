@@ -11,7 +11,7 @@ struct ForgeBrand {};
 
 using ForgedRef = foundation::core::Ref<int, ForgeBrand>;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged address_of shows that Address has no constructor from an integer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-address]: a forged address_of shows that Address has no constructor from an integer")
 template <>
 foundation::core::Address foundation::core::address_of<int, ForgeBrand>(ForgedRef /*ref*/) noexcept {
     return foundation::core::Address{0x1001UL};

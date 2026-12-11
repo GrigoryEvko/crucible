@@ -79,7 +79,7 @@ int one_of_static() {
 }
 
 int opted() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test writes the sum in an arm")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[writes-sum-arm]: the test writes the sum in an arm")
     int value = shared.match([](int const& payload) { shared = none; return payload; }, [] { return 0; });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return value;

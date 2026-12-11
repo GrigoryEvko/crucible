@@ -46,7 +46,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a signal interrupts a thread that sleeps in the bounded sleeper")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[signal-interrupts-thread]: a signal interrupts a thread that sleeps in the bounded sleeper")
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>

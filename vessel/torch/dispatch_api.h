@@ -25,7 +25,7 @@
 
 extern "C" {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: ctypes binds these entries by name, so they take and give only C types")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[ctypes-binds-entries]: ctypes binds these entries by name, so they take and give only C types")
 
 CRUCIBLE_API uint64_t crucible_dispatch_layout_digest() noexcept;
 CRUCIBLE_API uint32_t crucible_dispatch_mode_entry(uint32_t i, uint8_t* out_value, const char** out_name) noexcept;

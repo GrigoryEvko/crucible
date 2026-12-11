@@ -12,7 +12,7 @@ struct plain_error final {};
 using Fails = ::foundation::core::Result<int, plain_error>;
 }  // namespace fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the premises of a payload that I002 refuses")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-premises-payload]: the fixture forges the premises of a payload that I002 refuses")
 template <>
 inline constexpr fixy::collision::detail::payload_premises_cell
     fixy::collision::detail::payload_premises_cell_v<fixy::collision::verdict_key<fixture::Fails>> = {};

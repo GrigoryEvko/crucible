@@ -80,7 +80,7 @@ struct RefResult {
 
 // The overflow builtins of GCC are the reference.  They stand apart from
 // the saturating forms of the base that the test checks.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the overflow builtins of GCC are the model of the saturating operations")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[overflow-builtins-gcc]: the overflow builtins of GCC are the model of the saturating operations")
 template <typename T>
 [[nodiscard]] constexpr RefResult<T> ref_add(T a, T b) noexcept {
     T r{};

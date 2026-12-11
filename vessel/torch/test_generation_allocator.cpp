@@ -30,7 +30,7 @@
 #include <cstdlib>
 #include <string_view>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the test gives the generation allocator inner allocators of c10")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[generation-allocator-inner]: the test gives the generation allocator inner allocators of c10")
 
 namespace {
 

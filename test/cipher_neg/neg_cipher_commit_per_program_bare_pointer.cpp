@@ -16,7 +16,7 @@ int main() {
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
 
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives a raw pointer to a typed door, and the door refuses it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-pointer-typed]: the fixture gives a raw pointer to a typed door, and the door refuses it")
     const ::crucible::RegionNode* bare = nullptr;
     auto result = cipher.commit_per_program(store_ctx, view, bare);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

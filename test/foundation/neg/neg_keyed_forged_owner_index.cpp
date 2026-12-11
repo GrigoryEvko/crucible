@@ -9,7 +9,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Keyed.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the index of a keyed owner, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-index-keyed]: the fixture forges the index of a keyed owner, and the compiler refuses it")
 template <>
 struct foundation::core::detail::keyed_owner_index_<foundation::core::HeapArray<int>> {
     using type = foundation::core::Index<64>;

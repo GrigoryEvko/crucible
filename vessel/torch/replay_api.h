@@ -43,7 +43,7 @@ struct ReplayStatus {
     crucible::SchemaHash refused_op{};
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The plan of the active region of the Vigil of handle for the parameters
 // and the buffers bound and the tensor arguments args.  The plan keeps a

@@ -104,6 +104,18 @@ Stored counts
     cannot write makes the write write nothing.  The landing gate keeps
     these files for the next reduce (assay.loop.gate, the reduce).
 
+Renames
+    WriteRequest.renames maps each new key to an old key, such as a region
+    of the rule quarantine whose entity became a tag (renamed_rows() of
+    assay.core.ledger).  A row that a build of the write measured keeps its
+    measured count, and a new such row takes the reason of the row of its
+    old key.  A row that the write keeps because no build read its units
+    moves to its new key with its count and its reason.  When it splits into
+    more new keys, each one gets the count of its rename or the old count as
+    a bound, with a note in its reason.  The plain write and the write of
+    assay.guard.engines.plugin.counted apply the renames.  A module with a
+    different write of its own refuses a request with renames.
+
 Written rows
     A reduce with WriteRequest.written_since gets the ledger of the base of
     a change.  It refuses each row that the change writes and that no build
@@ -155,6 +167,9 @@ ALL_TARGETS = (build_census.ALL_TARGET,)
 SKIPPED = meta_runner.SKIPPED
 # The policies of a rule whose counts a check writes into a counts file (the stored counts).
 COUNTED_POLICIES = (rule_registry.Policy.COUNT, rule_registry.Policy.ADMIT)
+# The name of the spec of a module that writes its ledger through assay.guard.engines.plugin.counted, whose write
+# carries the reasons of renamed rows (the renames).
+COUNTED_SPEC = "SPEC"
 NotApplicable = meta_runner.NotApplicable
 
 
@@ -270,6 +285,7 @@ class WriteRequest:
     stored: tuple[Path, ...] = ()
     counts_out: Path | None = None
     written_since: Path | None = None
+    renames: tuple[rule_ledger.Rename, ...] = ()
 
     def targets_of(self, build: Path) -> tuple[str, ...]:
         """Return the targets whose objects the write reads in a build: its targets, or all."""
@@ -889,11 +905,19 @@ def write(rule: rule_registry.Rule, request: WriteRequest) -> int:
         0 when the ledger is written.  1 when the mode refuses a finding or a build cannot be read.  2 for the paths
         of a rule whose module writes its ledger.  SKIPPED when the rule does not apply to a build
     """
-    own_write = getattr(meta_runner.rule_module(rule), "write", None)
+    module = meta_runner.rule_module(rule)
+    own_write = getattr(module, "write", None)
     if own_write is not None:
         if request.paths:
             check_report.write_line(
                 f"guard write: --path does not apply to the rule {rule.id}, whose module writes its ledger itself",
+                is_error=True,
+            )
+            return 2
+        if request.renames and not hasattr(module, COUNTED_SPEC):
+            check_report.write_line(
+                f"guard write: --renames does not apply to the rule {rule.id}, whose module writes its ledger with "
+                f"no table of renames",
                 is_error=True,
             )
             return 2
@@ -907,6 +931,7 @@ def write(rule: rule_registry.Rule, request: WriteRequest) -> int:
         counts = {
             key: count for key, count in rule_ledger.largest_counts(per_build).items() if not named or key.path in named
         }
+        is_kept = kept_test(request)
         written = rule_ledger.write_counts(
             rule,
             rule_ledger.rows_of_paths(ledger, named),
@@ -914,9 +939,10 @@ def write(rule: rule_registry.Rule, request: WriteRequest) -> int:
             mode=request.mode,
             reason=request.reason,
             is_partial=request.is_partial,
-            is_kept=kept_test(request),
+            is_kept=is_kept,
         )
         written = rule_ledger.merged_paths(ledger, written, named, request.mode, request.reason)
+        written = rule_ledger.renamed_rows(written, ledger, request.renames, is_kept)
     except (rule_ledger.LedgerError, rows_grammar.RowsError, OSError, BuildError) as problem:
         check_report.write_line(f"guard write: the ledger of {rule.id} is not written: {problem}", is_error=True)
         return 1

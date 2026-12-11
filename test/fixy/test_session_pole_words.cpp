@@ -67,7 +67,7 @@ inline constexpr bool is_word_log_pole_v =
 
 }  // namespace pole_words_test
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test plants a pole table that moves the label words of its channel")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[pole-table-moves]: the test plants a pole table that moves the label words of its channel")
 namespace fixy::session::pole_tables::pole_words_probe {
 template <class Pole>
     requires pole_words_test::is_word_log_pole_v<Pole>

@@ -29,8 +29,8 @@ Refusals
         reason tells what crosses the boundary and why.
       * a count of a different kind under a path that rises: a finding
         outside an opted-out region, which no row admits.  Remove it.
-      * a row whose entity, the reason of its region in the code, does not
-        start with a class of REGION_CLASSES of assay.core.ruletable.  The
+      * a row whose entity is no key CLASS[tag] of a region, with a class of
+        REGION_CLASSES of assay.core.ruletable (is_region_key()).  The
         plugin refuses such a region, so this is a confidence check.
     A path with no rise writes nothing, and it exits 0.
 
@@ -87,12 +87,12 @@ def is_under(path: str, paths: Collection[str]) -> bool:
 
 
 def class_problem(key: rule_ledger.Key) -> str:
-    """Return why the entity of a row has no class of REGION_CLASSES, or ""."""
-    if any(key.entity.startswith(f"{name} ") for name in ruletable.REGION_CLASSES):
+    """Return why the entity of a row is no key CLASS[tag] of a region with a class of REGION_CLASSES, or ""."""
+    if ruletable.is_region_key(key.entity):
         return ""
     return (
-        f"the row {key.path} | {key.kind} names the region {key.entity!r}, whose reason starts with no class of "
-        f"{', '.join(ruletable.REGION_CLASSES)}"
+        f"the row {key.path} | {key.kind} names the region {key.entity!r}, which is no key CLASS[tag] of a region "
+        f"with a class of {', '.join(ruletable.REGION_CLASSES)}"
     )
 
 

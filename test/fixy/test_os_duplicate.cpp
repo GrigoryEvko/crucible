@@ -162,7 +162,7 @@ void test_a_borrow_that_is_not_open_gives_ebadf() {
     TcpSocket const later = handle_of(fixy::net::mint_socket<fixy::net::socket_kind::TcpStream>(ctx));
     CRUCIBLE_TEST_ASSERT(kTest, later.is_open());
     CRUCIBLE_TEST_ASSERT(kTest, fixy::net::share_socket(later.ref()).identity() == closed_identity);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[borrow-end-descriptor]: a borrow from before the end of the descriptor reads its stale generation")
     CRUCIBLE_TEST_ASSERT(kTest,
                          error_of(fixy::os::mint_duplicate<RightSet::ioctl_socket>(ctx, borrow)) == Errno::ebadf);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

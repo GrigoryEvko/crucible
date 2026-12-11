@@ -102,7 +102,7 @@
 
 #include "bench_harness.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a reference allocator gives a raw address, which no type of the base holds")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[je-malloc]: a reference allocator gives a raw address, which no type of the base holds")
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
 // The calls of the pinned jemalloc with the prefix je_.  Its generated header
 // is in the build directory, so the bench declares the calls itself, as
@@ -438,7 +438,7 @@ constexpr double kL1LoadCycles = 4.0 + kScaledIndexCycles;
 constexpr double kL2LoadCycles = 14.0 + kScaledIndexCycles;
 constexpr double kL3LoadCycles = 50.0 + kScaledIndexCycles;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a chain of dependent adds gives the clock of the core")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[add-chain]: a chain of dependent adds gives the clock of the core")
 // kClockAdds dependent adds to the value in one block of code, which the
 // compiler cannot fold.  A loop of one add in C++ stays a loop of an add, a
 // decrement and a taken branch, and its exit and the step of the batch then

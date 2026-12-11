@@ -21,7 +21,7 @@ int main() {
     ::foundation::core::SegmentList<std::uint64_t> list;
     list.append(alloc, 0x5EED);
     list.append(alloc, 0x5EEE);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a raw read past the count tests the poison under AddressSanitizer")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main]: a raw read past the count tests the poison under AddressSanitizer")
     std::uint64_t const* const first = &*list.begin();
 
     // The count is two, so this read must not return.

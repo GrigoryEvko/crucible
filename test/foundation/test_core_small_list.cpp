@@ -40,7 +40,7 @@ std::size_t allocator_gives = 0;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the linker wrap of the allocator of the C library counts the calls of the door")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[real-malloc]: the linker wrap of the allocator of the C library counts the calls of the door")
 extern "C" {
 void* __real_malloc(std::size_t bytes);
 void* __real_aligned_alloc(std::size_t alignment, std::size_t bytes);
@@ -283,7 +283,7 @@ constexpr ::foundation::core::TextView kLentChange{
 // captures a writer of the list, so the body reaches it through a static.
 // The death runs in a child, which makes its own list.
 [[nodiscard]] SmallList<std::uint64_t, 4>& static_list() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[list]: an oracle of the order of an owner: its element reaches it through a static")
     static SmallList<std::uint64_t, 4> list = list_of_two();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return list;

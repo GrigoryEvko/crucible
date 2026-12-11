@@ -36,7 +36,7 @@ crucible::fuzz::boundary::SeedList crucible::fuzz::boundary::harness_seeds() noe
     return CRUCIBLE_FUZZ_ENTRY_SEEDS(CRUCIBLE_FUZZ_HARNESS_NAME)();
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fuzzer gives its input as a pointer to raw bytes and a count")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fuzzer-input-pointer]: the fuzzer gives its input as a pointer to raw bytes and a count")
 
 #ifdef __AFL_HAVE_MANUAL_CONTROL
 #pragma GCC diagnostic push
@@ -94,7 +94,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The death path calls only functions of the C library that are safe in a
 // signal handler.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the death path runs in a signal handler and in the death callback of the sanitizer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[death-path-runs]: the death path runs in a signal handler and in the death callback of the sanitizer")
 
 // The calls of the C library and of the sanitizer that the death path makes.
 #include <fcntl.h>

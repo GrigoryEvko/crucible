@@ -138,7 +138,7 @@ template <typename T>
     if (!target.is_open() || !other.is_open()) return answered(route, "nothing: an open under /tmp failed");
     FileRef const borrow = target.ref();
     target = std::move(other);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[move-assignment-refuses]: a borrow from before the end of the descriptor reads its stale generation")
     if (!refuses_with(fs::write_full(ctx, borrow, fixy::TextView{"x"}), Errno::ebadf)) {
         return answered(route, "write_full");
     }
@@ -158,7 +158,7 @@ template <typename T>
     if (!is_open) return answered(route, "nothing: the open of a file under /tmp failed");
     FileRef const borrow = owner->ref();
     owner = fixy::mint_box<fs::TemporaryFile>(alloc, temporary_file(ctx, directory));
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[box-end-refuses]: a borrow from before the end of the descriptor reads its stale generation")
     return refuses_each_door(ctx, borrow, route);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
@@ -174,7 +174,7 @@ template <typename T>
     slot = fs::TemporaryFile{};
     slot = temporary_file(ctx, directory);
     if (!slot.is_open()) return answered(route, "nothing: the second open of a file under /tmp failed");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reused-number-refuses]: a borrow from before the end of the descriptor reads its stale generation")
     if (!refuses_with(fs::write_full(ctx, borrow, fixy::TextView{"x"}), Errno::ebadf)) {
         return answered(route, "write_full");
     }

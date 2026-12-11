@@ -15,7 +15,7 @@ struct Forged {};
 struct Honest {};
 }  // namespace forged_identity
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives canonical_id_cell_of of a type the cell of another type")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[canonical-id-cell]: the fixture gives canonical_id_cell_of of a type the cell of another type")
 template <>
 inline constexpr foundation::diag::detail::canonical_id_cell
     foundation::diag::canonical_id_cell_of<forged_identity::Forged> = foundation::diag::detail::build_canonical_id_cell(

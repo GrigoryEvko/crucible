@@ -194,7 +194,7 @@ static void test_same_name_registers_once() {
     reg(t, mv, S(H(0x42), "first"));
     CRUCIBLE_TEST_ASSERT(kTest, t.count() == 1);
     const InternedSchemaName again = t.lookup(H(0x42)).expect("the hash is registered");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads a name of a lookup after a registration, which keeps the name")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-name-lookup]: the test reads a name of a lookup after a registration, which keeps the name")
     CRUCIBLE_TEST_ASSERT(kTest, held.value().view() == ::fixy::TextView{"first"});
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::foreign_c_str(again.value())
                                     == ::foundation::core::foreign_c_str(held.value()));
@@ -597,7 +597,7 @@ static void register_through_a_moved_section() noexcept {
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](WriteSection<SchemaTable> section) noexcept {
             take_section_away(section);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a writer door refuses a section that a move emptied")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[register-moved-section]: a writer door refuses a section that a move emptied")
             bool const is_registered =
                 table.register_name(section, test_ctx().alloc, view, S(H(0x61), "aten::moved")).is_ok();
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -748,7 +748,7 @@ static void test_late_table_holds_many_names() {
         if (i == 0) first = late.lookup(hash_at(0));
     }
     CRUCIBLE_TEST_ASSERT(kTest, late.count() == kNames);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads a name of a lookup after a registration, which keeps the name")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[late-table-holds-many-names]: the test reads a name of a lookup after a registration, which keeps the name")
     CRUCIBLE_TEST_ASSERT(kTest, eq(first, "op_0"));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     for (uint32_t i = 0; i < kNames; ++i) {

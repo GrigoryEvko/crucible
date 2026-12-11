@@ -22,7 +22,7 @@
 
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the kernel lists the threads of the process and their names in /proc")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[kernel-lists-threads]: the kernel lists the threads of the process and their names in /proc")
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>

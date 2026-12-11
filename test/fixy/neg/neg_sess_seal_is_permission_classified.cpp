@@ -19,7 +19,7 @@ struct Evil {
 };
 }  // namespace neg_sess_seal_is_permission_classified_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sess-seal-permission-classified]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session {
 template <>
 inline constexpr bool is_permission_classified_v<neg_sess_seal_is_permission_classified_types::Evil> = true;

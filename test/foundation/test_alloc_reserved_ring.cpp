@@ -153,7 +153,7 @@ void test_populate_in_parts_changes_no_record() {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test takes the write access of the slots of a ring away")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[takes-write-access]: the test takes the write access of the slots of a ring away")
 #include <sys/mman.h>
 
 namespace {

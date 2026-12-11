@@ -26,7 +26,7 @@
 
 #include <cstddef>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the linker gives the bounds of a section as the C symbols __start_ and __stop_")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[linker-bounds-section]: the linker gives the bounds of a section as the C symbols __start_ and __stop_")
 extern "C" {
 
 // Declared because `-Werror=missing-declarations` demands it.  The

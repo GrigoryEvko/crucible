@@ -258,7 +258,7 @@ uint64_t reference_hash_wide_batch(WideBatch const& batch) noexcept {
 // ── The reference: the pinned rapidhash ───────────────────────────────
 
 #if defined(CRUCIBLE_BENCH_RAPIDHASH)
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the bytes of a batch go to the door of the pinned rapidhash")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[bytes-batch-go]: the bytes of a batch go to the door of the pinned rapidhash")
 
 static_assert(sizeof(Small) == 16 && sizeof(Wide) == 88, "the bytes of a record are its image, with no padding byte");
 

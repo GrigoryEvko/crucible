@@ -631,7 +631,7 @@ template <class Proof>
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test unmaps a page and binds one page of two with raw calls")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[unmaps-page-binds]: the test unmaps a page and binds one page of two with raw calls")
 #include <linux/mempolicy.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>

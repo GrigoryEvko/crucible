@@ -89,7 +89,7 @@ auto with_line(Body body) noexcept {
 template <class Left, class Right>
     requires(sizeof(Left) == sizeof(Right))
 [[nodiscard]] bool holds_same_bytes(Left const& left, Right const& right) noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the case compares the bytes of two objects, such as two slots of an Option")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[case-compares-bytes]: the case compares the bytes of two objects, such as two slots of an Option")
     bool const is_same = __builtin_memcmp(__builtin_addressof(left), __builtin_addressof(right), sizeof(Left)) == 0;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return is_same;

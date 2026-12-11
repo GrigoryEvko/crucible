@@ -33,7 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the entry hook of -finstrument-functions counts the calls that a loop runs")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[entry-hook-finstrument]: the entry hook of -finstrument-functions counts the calls that a loop runs")
 
 namespace {
 

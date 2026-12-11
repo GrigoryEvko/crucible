@@ -79,7 +79,7 @@ finding returns view-escape escaped-borrow src/returns.cpp:59:37 | borrow of the
 finding returns view-escape escaped-borrow src/returns.cpp:66:41 | borrow of the local list
 finding returns view-escape escaped-borrow src/returns.cpp:68:96 | borrow of the parameter list
 finding returns view-escape escaped-borrow src/returns.cpp:69:63 | borrow of the capture captured
-finding returns quarantine region src/returns.cpp:52:1 | PROBE: the test returns the view of a local list
+finding returns quarantine region src/returns.cpp:52:1 | PROBE[returns-view-local]
 finding returns quarantine opted-out src/returns.cpp:53:37 | escaped-borrow borrow of the local list
 error returns src/returns.cpp:22 | this function gives back a borrow of the local value, and that object ends with the frame of the function
 error returns src/returns.cpp:27 | this function gives back a borrow of the local value, and that object ends with the frame of the function

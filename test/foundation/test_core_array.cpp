@@ -515,7 +515,7 @@ private:
     std::size_t place_ = kIdentities;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[order-owner-element]: an oracle of the order of an owner: its element reaches it through a static")
 constinit FixedArray<Watched, 3> watched_array{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -824,7 +824,7 @@ void test_fixed_array_agrees_with_std_array(PropertyPlan const& plan) {
                          return Write{raw, inner.word()};
                      });
                  auto array = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<std::uint64_t, 64>);
-                 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::array is the model of the writes of a FixedArray")
+                 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-array-model]: std::array is the model of the writes of a FixedArray")
                  std::array<std::uint64_t, 64> model{};
                  for (Write const& write : writes) {
                      for (Index<64> const position : Index<64>::check(write.raw)) {

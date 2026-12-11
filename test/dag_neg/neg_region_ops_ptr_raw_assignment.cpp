@@ -25,7 +25,7 @@ int main() {
     using OpsPtr = ::fixy::Tagged<const crucible::FakeTraceEntry*, ::fixy::tags::source::RegionOps>;
 
     crucible::FakeTraceEntry entry{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives a raw pointer to a typed door, and the door refuses it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-pointer-typed]: the fixture gives a raw pointer to a typed door, and the door refuses it")
     const crucible::FakeTraceEntry* raw_ops = &entry;
 
     OpsPtr field = raw_ops;

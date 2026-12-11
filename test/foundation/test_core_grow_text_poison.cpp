@@ -25,7 +25,7 @@ int main() {
     auto text = ::foundation::core::mint_grow_text(256);
     text.append(alloc, ::foundation::core::TextView{"poisoned"}).expect("the text has room");
     std::size_t total = 0;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a raw read past the count tests the poison under AddressSanitizer")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-read-past]: a raw read past the count tests the poison under AddressSanitizer")
     std::uintptr_t first_address = 0;
     text.with_view([&first_address](::foundation::core::TextView characters) noexcept {
         first_address = __builtin_bit_cast(std::uintptr_t, &*characters.begin());

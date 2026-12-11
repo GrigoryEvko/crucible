@@ -421,7 +421,7 @@ template <bool IsAssignable>
 using WatchedList = FixedList<Watched<IsAssignable>, 4>;
 
 // The list that the destructor of an element reads, and whether it reads it.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[watched-list]: an oracle of the order of an owner: its element reaches it through a static")
 template <bool IsAssignable>
 constinit WatchedList<IsAssignable> watched_list{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -514,7 +514,7 @@ struct Clearing final {
     ~Clearing();
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cleared-list]: an oracle of the order of an owner: its element reaches it through a static")
 constinit FixedList<Clearing, 4> cleared_list{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 constinit bool is_clear_at_end = false;
@@ -554,7 +554,7 @@ struct Growing final {
     ~Growing();
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[growing-list]: an oracle of the order of an owner: its element reaches it through a static")
 constinit FixedList<Growing, 4> growing_list{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 constinit bool is_append_at_end = false;

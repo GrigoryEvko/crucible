@@ -8,7 +8,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Text.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged niche key shows that Text.h declares no niche key of its own")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-niche-key]: a forged niche key shows that Text.h declares no niche key of its own")
 template <class T>
 class foundation::core::niche_key {
 public:

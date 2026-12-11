@@ -691,7 +691,7 @@ struct FramePlaces {
     ::fixy::FixedList<std::uint64_t, 8> offsets{};
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads the addresses of stack frames and of a home of a row")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-addresses-stack]: the test reads the addresses of stack frames and of a home of a row")
 
 // The page offset of an address.
 [[nodiscard]] std::uint64_t page_offset_of(void const* address) noexcept {

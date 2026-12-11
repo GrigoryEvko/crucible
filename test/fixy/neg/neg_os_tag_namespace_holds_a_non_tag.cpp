@@ -14,7 +14,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[drifted-namespace]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::io::engine {
 
 // Neither empty nor final: not the shape of a tag.

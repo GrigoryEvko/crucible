@@ -19,7 +19,7 @@ int main() {
     ::fixy::View<const std::byte> bytes{};
 
     // Must fail: the region of the Result is a LoadedRegionNode.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture reads a typed result into a raw pointer")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-typed-result]: the fixture reads a typed result into a raw pointer")
     crucible::RegionNode* raw = crucible::deserialize_region(::foundation::effects::testing::test().alloc, bytes, arena)
                                     .expect("the fixture names the type of a loaded region");
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

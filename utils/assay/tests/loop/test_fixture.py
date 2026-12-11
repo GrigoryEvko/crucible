@@ -107,7 +107,7 @@ GCC_ICE_EXIT_CODE = 4
 OWN = ("static assertion failed", "the fixture fails for its own reason")
 OWN_REASON = 'static_assert(sizeof(char) == 2, "the fixture fails for its own reason");\n'
 REGION_BODY = ("int read_value() {\n"
-               '    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a raw array inside a region")\n'
+               '    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-array]: a raw array inside a region")\n'
                "    int raw_values[2] = {};\n"
                "    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING\n"
                "    return raw_values[0];\n"

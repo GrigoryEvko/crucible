@@ -93,7 +93,7 @@ extern "C" {
 // process (report_kernel_fallbacks_once of foundation/os/KernelFloor.h).  The
 // second opens the init door, which writes the report of the running kernel
 // through the same cell.  dlsym of the test finds each one by its C name.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: dlsym finds each entry point of a test library by its C name")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dlsym-finds-entry]: dlsym finds each entry point of a test library by its C name")
 [[gnu::visibility("default")]] void process_wide_report_floor_fallbacks() noexcept;
 [[gnu::visibility("default")]] void process_wide_open_init_door() noexcept;
 

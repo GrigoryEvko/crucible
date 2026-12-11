@@ -8,7 +8,7 @@
 
 #include "x86simdsort-static-incl.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the pinned x86-simd-sort is the speed roof of the sorts of the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[sort-simd-avx2]: the pinned x86-simd-sort is the speed roof of the sorts of the base")
 
 namespace bench_sort_references {
 

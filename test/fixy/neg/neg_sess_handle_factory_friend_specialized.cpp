@@ -21,7 +21,7 @@ struct Region {
 };
 }  // namespace neg_sess_handle_factory_friend_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a DelegatedSession that calls a builder of the factory")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-delegatedsession-calls]: the fixture forges a DelegatedSession that calls a builder of the factory")
 namespace fixy::session {
 template <>
 class DelegatedSession<neg_sess_handle_factory_friend_specialized_types::ForgeTag, int, check::Enforced,

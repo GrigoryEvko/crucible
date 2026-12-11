@@ -63,7 +63,7 @@ struct TorchRoundRow final {
     std::uint8_t e5m2 = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the PyTorch tables, and the F16C instructions under each MXCSR state")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[pytorch-tables-f16c]: the PyTorch tables, and the F16C instructions under each MXCSR state")
 
 constexpr unsigned char torch_widen_bytes[] = {
 #embed "storage_float/torch_widen.bin"

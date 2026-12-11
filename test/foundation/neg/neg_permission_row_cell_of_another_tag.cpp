@@ -31,7 +31,7 @@ struct PureTag {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges row_cell_at of an IO tag with the walk of a pure tag")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-row-cell-io-tag-walk-pure]: the fixture forges row_cell_at of an IO tag with the walk of a pure tag")
 template <>
 inline constexpr ::foundation::permissions::detail::row_cell foundation::permissions::detail::row_cell_at<
     ^^IoTag,

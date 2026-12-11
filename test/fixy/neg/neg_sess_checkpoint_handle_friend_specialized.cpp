@@ -20,7 +20,7 @@ struct Wire {
 };
 }  // namespace neg_sess_checkpoint_handle_friend_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a CheckpointHandle that builds a handle around a plain one")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-checkpointhandle-builds]: the fixture forges a CheckpointHandle that builds a handle around a plain one")
 namespace fixy::session {
 template <>
 class CheckpointHandle<neg_sess_checkpoint_handle_friend_specialized_types::Tag,

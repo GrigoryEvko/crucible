@@ -13,7 +13,7 @@ struct Fake final {};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[declaration-base-namespace]: the fixture plants a declaration in a base namespace, and a check refuses it")
 template <>
 inline constexpr bool foundation::effects::IsCapability<Fake> = true;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

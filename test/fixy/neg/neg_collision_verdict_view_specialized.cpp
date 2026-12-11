@@ -7,7 +7,7 @@
 #include <fixy/Fn.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the view of a verdict, and the gate still refuses the binding")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-view-verdict]: the fixture forges the view of a verdict, and the gate still refuses the binding")
 template <>
 inline constexpr fixy::collision::binding_verdict
     fixy::collision::binding_verdict_v<int, fixy::atom::borrow, fixy::atom::coroutine> =

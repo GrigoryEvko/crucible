@@ -22,7 +22,7 @@ using LocalToken = fp::Permission<fed::LocalCipherTag, LocalCipherBrand>;
 
 [[maybe_unused]] void attempt(Admission& admission, LocalToken&& local_cipher,
                               fed::FederationHandshake const& handshake) {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture takes the address of a member mint with a target type")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[takes-address-member]: the fixture takes the address of a member mint with a target type")
     using Held = decltype(admission.mint_federation_admittance(std::move(local_cipher), handshake));
     [[maybe_unused]] Held (Admission::*mint)(LocalToken&&, fed::FederationHandshake const&) noexcept =
         &Admission::mint_federation_admittance;

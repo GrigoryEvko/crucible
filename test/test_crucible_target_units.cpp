@@ -42,7 +42,7 @@ void test_each_header_is_in_the_target_namespace() {
 
 // The kernel of the codec is a different function in the two units.
 void test_each_unit_keeps_its_kernel() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[unit-keeps-kernel]: the address of a body tells which unit of the link holds it")
     bool const is_mul_xor_shared = baseline_crucible_unit.mul_xor_body == wide_crucible_unit.mul_xor_body;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     CRUCIBLE_TEST_ASSERT(kTest, !is_mul_xor_shared);
@@ -51,7 +51,7 @@ void test_each_unit_keeps_its_kernel() {
 // The kernels of each unit give the same bits.  The wide unit runs only on a
 // processor of x86-64-v4.
 [[nodiscard]] bool test_the_kernels_agree() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[kernels-agree]: the address of a body tells which unit of the link holds it")
     std::uint64_t const baseline_bits = baseline_crucible_unit.kernel_bits_body();
     bool const is_wide_host = __builtin_cpu_supports("x86-64-v4");
     std::uint64_t const wide_bits = is_wide_host ? wide_crucible_unit.kernel_bits_body() : baseline_bits;

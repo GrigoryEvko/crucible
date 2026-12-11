@@ -142,7 +142,7 @@ void emptied_token_at_the_door() {
         expect_lent(c::with_producer(kNondet, std::move(token), [](auto /*held*/) noexcept {}));
     };
     open_through(first);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a producer door that takes a token that a move emptied ends the process")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[producer-door-takes]: a producer door that takes a token that a move emptied ends the process")
     open_through(first);
     ::foundation::linear::drop(std::move(first));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

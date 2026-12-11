@@ -12,7 +12,7 @@
 #include <bit>
 
 int main() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges an object from bytes with std::bit_cast")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-object-bytes]: the fixture forges an object from bytes with std::bit_cast")
     const auto forged = std::bit_cast<crucible::BackgroundThread::PublishStage>(char{0});
     (void)forged;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

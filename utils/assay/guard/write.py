@@ -1,7 +1,7 @@
 """guard write — write the ledger of one rule through assay.core.ledger, with the checks of its policy.
 
 usage: guard write --rule ID [--raise | --admit] [--reason TEXT] [--root DIR] [--build-dir DIR [--target TARGET]...]...
-                   [--path PATH]... [--counts FILE]... [--counts-out DIR] [--written-since FILE]
+                   [--path PATH]... [--counts FILE]... [--counts-out DIR] [--written-since FILE] [--renames FILE]
        guard write --rule ID --row ITEM... [--kind KIND] --reason TEXT [--root DIR]
        guard write --rule ID --row ITEM... [--kind KIND] --lower --reason TEXT [--root DIR] --build-dir DIR...
        guard write --rule ID --row ITEM... --reason TEXT [--root DIR] --build-dir DIR
@@ -97,7 +97,15 @@ Builds
     reduce of a plugin rule.  The reduce then refuses each row that the
     change writes and that no build and no counts file gives, such as an
     admit of an entity that is not there (the written rows of the runner).
-    A missing FILE is an empty ledger.  A rule of
+    A missing FILE is an empty ledger.  --renames FILE gives a table of
+    rows 'PATH | KIND | NEW ENTITY | OLD ENTITY' to a write of a plugin
+    rule, such as a region of the rule quarantine whose entity became a
+    tag (read_renames()).  A row that a build of the write measures keeps
+    its count, and a new such row takes the reason of its old row.  A row
+    that the write keeps because no build read its units moves to its new
+    key with its count and reason.  When such a row splits, each new row
+    gets the count of its table row, ' | COUNT | NOTE', or the old count as a
+    bound, with a note (the renames of the runner).  A rule of
     VESSEL_COUNTED_RULES of
     the gate also takes the vessel build.  The write then lowers each row to
     the largest count over the builds.  A row of a path with a unit that a
@@ -143,6 +151,9 @@ PARTIAL_POLICIES = (rule_registry.Policy.COUNT, rule_registry.Policy.ADMIT)
 OWN_WRITE_ENGINES = (rule_registry.Engine.PLUGIN, rule_registry.Engine.ELF)
 # The policies of a rule that judges its ledger itself.  The module of such a rule writes the ledger.
 JUDGED_POLICIES = (rule_registry.Policy.MAX, rule_registry.Policy.BASELINE)
+# The cells of a row of a table of renames: the path, the kind, the new entity and the old entity, and then the count
+# and the note of a split, which a row can leave out (the renames).
+RENAME_CELLS = (4, 6)
 
 
 class BuildTarget(argparse.Action):
@@ -207,6 +218,38 @@ def reduce_refusal(rule_id: str, root: Path, builds: Sequence[Path], stored: Seq
             f"rule of the vessel.  The builds have the configurations {', '.join(sorted(names))}"
         )
     return ""
+
+
+def read_renames(path: Path) -> tuple[rule_ledger.Rename, ...]:
+    """Read a table of renames: one row for each renamed key (the renames).
+
+    A row is 'PATH | KIND | NEW ENTITY | OLD ENTITY', or 'PATH | KIND | NEW ENTITY | OLD ENTITY | COUNT | NOTE' with
+    the count of the new row of a kept row that splits, or '-' for none, and a note that joins its reason.  A blank
+    line and a line that starts with '#' are no row.  Complexity: linear in the lines.
+
+    Raises:
+        OSError: If the file cannot be read
+        ValueError: If a row has not four or six cells, has a count that is not a number, or names one new key two
+            times
+    """
+    renames: dict[rule_ledger.Key, rule_ledger.Rename] = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cells = [cell.strip() for cell in line.split(" | ")]
+        if len(cells) not in RENAME_CELLS or not all(cells):
+            raise ValueError(
+                f"{path}:{number}: a row is 'PATH | KIND | NEW ENTITY | OLD ENTITY', with or with no ' | COUNT | NOTE'"
+            )
+        count_text, note = (cells[4], cells[5]) if len(cells) == max(RENAME_CELLS) else ("-", "")
+        if count_text != "-" and not count_text.isdigit():
+            raise ValueError(f"{path}:{number}: the count {count_text!r} is no number and no '-'")
+        new = rule_ledger.Key(cells[0], cells[1], cells[2])
+        if new in renames:
+            raise ValueError(f"{path}:{number}: the new key {cells[0]} | {cells[1]} | {cells[2]} has a second row")
+        count = None if count_text == "-" else int(count_text)
+        renames[new] = rule_ledger.Rename(new, rule_ledger.Key(cells[0], cells[1], cells[3]), count, note)
+    return tuple(renames[key] for key in sorted(renames))
 
 
 def known_builds(root: Path) -> tuple[Path, ...]:
@@ -409,6 +452,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--counts", dest="counts_files", action="append", default=[], type=Path, metavar="FILE")
     parser.add_argument("--counts-out", type=Path, default=None, metavar="DIR")
     parser.add_argument("--written-since", type=Path, default=None, metavar="FILE")
+    parser.add_argument("--renames", type=Path, default=None, metavar="FILE")
     parser.add_argument("--row", dest="rows", action="append", default=[], metavar="ITEM")
     parser.add_argument("--kind", default="", metavar="KIND")
     parser.add_argument("--lower", dest="is_lower", action="store_true")
@@ -507,6 +551,16 @@ def main(argv: list[str]) -> int:
             is_error=True,
         )
         return 2
+    renames: tuple[rule_ledger.Rename, ...] = ()
+    if options.renames is not None:
+        if rule.engine != rule_registry.Engine.PLUGIN:
+            check_report.write_line("guard write: --renames applies only to a rule of the engine plugin", is_error=True)
+            return 2
+        try:
+            renames = read_renames(options.renames)
+        except (OSError, ValueError) as problem:
+            check_report.write_line(f"guard write: the table of renames does not read: {problem}", is_error=True)
+            return 2
     try:
         stored_names = [counts_file.read(path, rule.id).configuration for path in stored]
     except counts_file.CountsError as problem:
@@ -554,6 +608,7 @@ def main(argv: list[str]) -> int:
             tuple(stored),
             counts_out,
             written_since,
+            renames,
         )
         return plugin_runner.write(rule, request)
     context = check.rule_context(rule, root, build_dir, options.paths)

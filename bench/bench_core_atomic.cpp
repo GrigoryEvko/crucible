@@ -55,7 +55,7 @@ void print_pair(fixy::TextView name, bench::Report const& measured, fixy::TextVi
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: std::atomic is the reference of the weak swap, the xor and the count")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[std-atomic-reference]: std::atomic is the reference of the weak swap, the xor and the count")
 namespace {
 
 using Cell = fixy::Atomic<std::uint64_t>;

@@ -827,7 +827,7 @@ void check_old_name(Door door) noexcept {
         ::fixy::View<std::size_t const, Extent> const shape{sizes.view()};
         ::fixy::View<std::size_t const, Extent> const steps{strides.view()};
         auto unique = ::fixy::mint_strided_view_mut(std::move(run), shape, steps, 0).expect("the matrix fits");
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[check-old-name]: two parameters get one unique view to read its old name")
         door(unique, unique);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }));
@@ -854,7 +854,7 @@ void old_name_of_a_unique_view(::fixy::TestRunnerCtx const& test) noexcept {
             target = std::move(same);
             CRUCIBLE_TEST_ASSERT(test, target.count() == 12);
         };
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-unique-view]: two parameters get one unique view to read its old name")
         move_into(old_name, moved, moved);
         move_into_itself(old_name, old_name);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -886,7 +886,7 @@ void old_name_of_a_unique_view(::fixy::TestRunnerCtx const& test) noexcept {
             CRUCIBLE_TEST_ASSERT(test, unique.count() == 12);
             CRUCIBLE_TEST_ASSERT(test, ::fixy::offset_of(elements, ::fixy::View<int const>{old_name.view()}).is_none());
         };
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-unique-view-parameters]: two parameters get one unique view to read its old name")
         mint_and_read(run, run);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }));

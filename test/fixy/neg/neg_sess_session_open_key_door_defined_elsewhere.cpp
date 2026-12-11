@@ -21,7 +21,7 @@ struct Region {
 };
 }  // namespace neg_sess_session_open_key_door_defined_elsewhere_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[async-channel-door]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session {
 class AsyncChannelDoor {
 public:

@@ -15,7 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the door of the pinned reference of the keyed hash of the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[door-pinned-reference]: the door of the pinned reference of the keyed hash of the base")
 
 namespace bench_keyed_hash_references {
 

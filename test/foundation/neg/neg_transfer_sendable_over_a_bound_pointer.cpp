@@ -16,7 +16,7 @@ struct[[= ::foundation::transfer::thread_bound{}]] Sink {
     int handle = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the check of a statement of sendable{} reads the target of a raw pointer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[check-statement-sendable]: the check of a statement of sendable{} reads the target of a raw pointer")
 struct[[= ::foundation::transfer::sendable{}]] Courier {
     Sink* sink = nullptr;
 };

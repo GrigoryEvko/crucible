@@ -5,7 +5,7 @@
 
 #include "fp_sweep_oracles.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: CORE-MATH and MPFR are C libraries, the oracles of the sweep of fixy/fp")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[core-math-mpfr]: CORE-MATH and MPFR are C libraries, the oracles of the sweep of fixy/fp")
 
 #include <mpfr.h>
 

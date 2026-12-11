@@ -10,7 +10,7 @@
 #include <fixy/Collision.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a reader of the base with no cell")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reader-base-cell]: the fixture plants a reader of the base with no cell")
 namespace fixy::collision::detail {
 template <class G>
 concept HasPlantedReading = requires { G::planted; };

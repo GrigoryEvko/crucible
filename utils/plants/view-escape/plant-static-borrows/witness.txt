@@ -22,7 +22,7 @@ finding statics view-escape static-borrow src/statics.cpp:36:45 | planted::threa
 finding statics view-escape static-borrow src/statics.cpp:39:15 | planted::dynamic_view
 finding statics view-escape static-borrow src/statics.cpp:42:32 | planted::read_local_static()::local
 finding statics quarantine opted-out src/statics.cpp:47:9 | static-borrow planted::probe_view
-finding statics quarantine region src/statics.cpp:46:1 | PROBE: the test keeps a view in a global
+finding statics quarantine region src/statics.cpp:46:1 | PROBE[keeps-view-global]
 finding statics process-wide-state unmarked-static src/statics.cpp:22:9 | planted::kept_view
 finding statics process-wide-state unmarked-static src/statics.cpp:23:21 | planted::kept_option
 finding statics process-wide-state unmarked-static src/statics.cpp:30:13 | planted::state

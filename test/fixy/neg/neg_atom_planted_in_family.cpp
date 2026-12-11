@@ -11,7 +11,7 @@
 #include <fixy/atoms/Sync.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[planted-wait]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::atom::sync {
 struct planted_wait final : atom_of<Axis::Synchronization> {};
 }  // namespace fixy::atom::sync

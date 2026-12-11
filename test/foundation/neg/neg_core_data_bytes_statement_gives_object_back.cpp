@@ -13,7 +13,7 @@
 
 #include <type_traits>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[restore]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::core::data_bytes_probe {
 // The argument gives the type of the pointer, so Restores<void> holds a
 // pointer to void.

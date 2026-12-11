@@ -9,7 +9,7 @@
 #include <fixy/Refined.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the probe specializes a predicate call to show that the mint refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[specializes-predicate-call]: the probe specializes a predicate call to show that the mint refuses it")
 template <>
 constexpr bool fixy::IsPositive::operator()<int>(int const&) const noexcept {
     return true;

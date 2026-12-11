@@ -56,7 +56,7 @@
 
 namespace {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the tool reads the layout of the C structs that ctypes mirrors")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[tool-reads-layout]: the tool reads the layout of the C structs that ctypes mirrors")
 
 // The text of an identifier that reflection gives.
 [[nodiscard]] consteval std::string_view identifier_text(std::meta::info entity) {

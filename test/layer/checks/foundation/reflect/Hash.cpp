@@ -356,7 +356,7 @@ struct Shapes {
 
 // The shapes that hold a raw pointer or a C array, and two entries with C
 // linkage: the digest reads the layout of each of them.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the layout digest reads a raw pointer, a C array and an entry with C linkage")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[layout-digest-reads]: the layout digest reads a raw pointer, a C array and an entry with C linkage")
 struct RawShapes {
     struct {
         Inner* link;

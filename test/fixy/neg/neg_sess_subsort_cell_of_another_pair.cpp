@@ -13,7 +13,7 @@
 struct Forged {};
 struct Honest {};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives subsort_cell_at of a pair the cell of another pair")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[subsort-cell-pair]: the fixture gives subsort_cell_at of a pair the cell of another pair")
 template <>
 inline constexpr fixy::session::transition::detail::subsort_cell
     fixy::session::transition::subsort_cell_at<^^fixy::session::payload_axioms, ^^Forged, ^^Honest> =

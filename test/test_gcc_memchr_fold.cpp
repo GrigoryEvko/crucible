@@ -52,7 +52,7 @@ bool agrees(::fixy::TextView route, FoldedAnswer const& folded, RuntimeAnswer co
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test probes the fold of the search builtins and the std routes on raw text")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[fold-search-builtins]: the test probes the fold of the search builtins and the std routes on raw text")
 namespace {
 
 // The offset of the first ',' in [text, text + count), or count.

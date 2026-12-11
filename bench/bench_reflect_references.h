@@ -15,7 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the doors of the pinned reference of the hash of the Protocol family")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[doors-pinned-reference]: the doors of the pinned reference of the hash of the Protocol family")
 
 namespace bench_reflect_references {
 

@@ -8,7 +8,7 @@
 
 #include <crucible/CrucibleContext.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a static owner is the second name of a change in the body of its lend")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-owner-second]: a static owner is the second name of a change in the body of its lend")
 static crucible::HeldRegions g_table{::foundation::effects::testing::test().alloc};
 static crucible::CrucibleContext g_context{::foundation::effects::testing::test().alloc, g_table};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

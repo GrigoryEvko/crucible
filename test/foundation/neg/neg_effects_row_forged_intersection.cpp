@@ -11,7 +11,7 @@
 using foundation::effects::Effect;
 using foundation::effects::Row;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a template of the row algebra, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[row-intersection-impl]: the fixture forges a template of the row algebra, and the compiler refuses it")
 template <>
 struct foundation::effects::detail::row_intersection_impl<Row<Effect::IO>, Row<Effect::IO>> {
     using type = Row<>;

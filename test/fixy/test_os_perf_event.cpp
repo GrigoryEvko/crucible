@@ -81,7 +81,7 @@ static_assert(offsetof(perf::detail::EventAttributes, wakeup_events) == offsetof
 static_assert(offsetof(perf::detail::EventAttributes, breakpoint_type) == offsetof(::perf_event_attr, bp_type));
 static_assert(offsetof(perf::detail::EventAttributes, config1) == offsetof(::perf_event_attr, config1));
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the kernel header and the C library are the models of the perf event door")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[kernel-header-library]: the kernel header and the C library are the models of the perf event door")
 // The bytes of the attributes of the door are the first bytes of a kernel
 // struct with the same fields.  The compare reads the bit-fields, so a wrong
 // bit of inherit, of exclude_kernel or of exclude_hv fails it.

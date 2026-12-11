@@ -14,7 +14,7 @@
 
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: probe of the run-time check of a thread-bound object")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[run-time-check]: probe of the run-time check of a thread-bound object")
 namespace crucible::test {
 
 // The address of the object as a plain integer.

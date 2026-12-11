@@ -245,7 +245,7 @@ unsigned long opted_out() noexcept {
     Items items{};
     auto const view = items.view();
     items = Items{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test reads a view after the end of its array")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-view-end]: the test reads a view after the end of its array")
     return view.size();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }

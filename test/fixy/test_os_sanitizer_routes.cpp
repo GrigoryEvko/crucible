@@ -57,7 +57,7 @@
 #include <cstdint>
 #include <utility>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two threads with no happens-before edge, and a close of the C library")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[threads-happens-edge]: two threads with no happens-before edge, and a close of the C library")
 #include <unistd.h>
 
 namespace {

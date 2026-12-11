@@ -20,7 +20,7 @@
 
 #include <tuple>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[wrong-atom-samples]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::atom::detail {
 using probe_wrong_atom_samples = sync_atom_roster;
 using probe_ok_atom_samples = std::tuple<int>;

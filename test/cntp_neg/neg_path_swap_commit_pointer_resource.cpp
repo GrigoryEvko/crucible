@@ -16,7 +16,7 @@ struct Wire {
     int id = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture gives the swap a resource that holds a raw pointer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[swap-resource-holds]: the fixture gives the swap a resource that holds a raw pointer")
 struct PointerWire {
     int* peer = nullptr;
 };

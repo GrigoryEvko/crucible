@@ -159,7 +159,7 @@ void check_assignment() noexcept {
     expect(is_zero(payload_of(std::move(through(source)))), "the source of a move assignment holds zero bytes");
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a secret carrier leaves no byte of its secret in its buffer after its end")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[secret-carrier-leaves]: a secret carrier leaves no byte of its secret in its buffer after its end")
 // The storage of a carrier after its end: 1 when each byte is zero, 0 when
 // a byte of the secret stays, and 2 when the buffer did not hold the secret
 // before the end.  The reads are volatile, so the optimizer reads each byte
@@ -240,7 +240,7 @@ struct TransformFacts {
     int derived = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the callable of a transform reads the payload in the buffer of the Secret")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[callable-transform-reads]: the callable of a transform reads the payload in the buffer of the Secret")
 // Transforms a Secret in a buffer of bytes with a callable that takes the
 // payload as Param.  The callable gives where its parameter lives as its
 // result, because a callable of transform writes no object outside it, and

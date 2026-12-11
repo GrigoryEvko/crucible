@@ -12,7 +12,7 @@ struct Owner {
     ~Owner() {}
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged OneOf shows that a sum slot names no OneOf as a friend")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-oneof-sum]: a forged OneOf shows that a sum slot names no OneOf as a friend")
 namespace foundation::core {
 template <class... Ts>
     requires OneOfAlternatives<Ts...>

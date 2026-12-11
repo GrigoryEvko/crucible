@@ -27,7 +27,7 @@ finding report quarantine raw-pointer-object src/pairs.cpp:39:10 | slot
 finding report quarantine std-object src/pairs.cpp:40:10 | std::strong_ordering
 finding report quarantine std-entity src/pairs.cpp:42:76 | std::operator<
 finding report quarantine opted-out src/pairs.cpp:50:38 | pointer-pair - of int*
-finding report quarantine region src/pairs.cpp:49:1 | PROBE: the test reads the layout of a pair
+finding report quarantine region src/pairs.cpp:49:1 | PROBE[reads-layout-pair]
 
 compile error src/pairs.cpp mode=error out=no errors=report
 exit error fail

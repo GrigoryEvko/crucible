@@ -139,7 +139,7 @@ void test_a_split_divides_the_directions_and_joins() {
     bool is_each_direction_whole = false;
     bool is_joined_whole = false;
     bool is_half_borrow_stale = false;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[split-divides-directions-joins]: a borrow from before the end of the descriptor reads its stale generation")
     bool const is_joined =
         net::with_stream_halves(ctx, std::move(mine),
                                 [&ctx, &peer, &ping, &pong, before, &is_old_borrow_stale,
@@ -250,7 +250,7 @@ void test_a_half_that_departs_makes_its_borrow_stale() {
     Four const next{std::byte{'n'}, std::byte{'e'}, std::byte{'x'}, std::byte{'t'}};
     bool is_stale = false;
     bool is_read_after_arrive = false;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[half-departs-makes-borrow-stale]: a borrow from before the end of the descriptor reads its stale generation")
     bool const is_joined =
         net::with_stream_halves(
             ctx, std::move(mine),

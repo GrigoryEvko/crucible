@@ -254,7 +254,7 @@ function(crucible_bpf_program name source)
 
 namespace crucible::perf::detail {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"ABI: bpf_object__open_mem of libbpf reads the bytes of a BPF object in place, as a pointer and a length\")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"ABI[bpf-object-open]: bpf_object__open_mem of libbpf reads the bytes of a BPF object in place, as a pointer and a length\")
 
 namespace {
 

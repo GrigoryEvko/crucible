@@ -28,7 +28,7 @@ inline auto channel_root() noexcept {
 using Channel = c::channel_t<int, 8, decltype(channel_root())>;
 }  // namespace second_table_fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a second pole table for one pole of a bridged channel")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-second-pole]: the fixture forges a second pole table for one pole of a bridged channel")
 namespace fixy::session::pole_tables::forged {
 template <class Pole>
     requires ::fixy::concurrent::ProducerPoleOf<Pole, second_table_fixture::Channel>

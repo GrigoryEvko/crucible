@@ -19,7 +19,7 @@ finding plain quarantine std-entity src/forge.cpp:18:89 | std::bit_cast
 finding plain quarantine forged-tag src/forge.cpp:18:89 | foundation::core::OneOf<bool, unsigned int>
 finding plain quarantine replace-pending:std::bit_cast src/forge.cpp:21:47 | std::bit_cast
 finding plain quarantine forged-tag include/fixy/Forge.h:27:31 | foundation::core::OneOf<unsigned int, short unsigned int>
-finding plain quarantine region src/forge.cpp:25:1 | PROBE: the test forges the tag of a sum
+finding plain quarantine region src/forge.cpp:25:1 | PROBE[forges-tag-sum]
 finding plain quarantine opted-out src/forge.cpp:26:75 | std-entity std::bit_cast
 finding plain quarantine opted-out src/forge.cpp:26:75 | forged-tag foundation::core::OneOf<unsigned int, short unsigned int>
 error plain src/forge.cpp:15 | this bit copy makes a 'foundation::core::OneOf
@@ -40,7 +40,7 @@ finding sentinel quarantine forged-tag src/forge.cpp:15:49 | foundation::core::O
 finding sentinel quarantine std-entity src/forge.cpp:18:89 | std::bit_cast
 finding sentinel quarantine forged-tag src/forge.cpp:18:89 | foundation::core::OneOf<bool, unsigned int>
 finding sentinel quarantine replace-pending:std::bit_cast src/forge.cpp:21:47 | std::bit_cast
-finding sentinel quarantine region src/forge.cpp:25:1 | PROBE: the test forges the tag of a sum
+finding sentinel quarantine region src/forge.cpp:25:1 | PROBE[forges-tag-sum]
 finding sentinel quarantine opted-out src/forge.cpp:26:75 | std-entity std::bit_cast
 finding sentinel quarantine opted-out src/forge.cpp:26:75 | forged-tag foundation::core::OneOf<unsigned int, short unsigned int>
 error sentinel include/fixy/Forge.h:21 | this bit copy makes a 'fixy::forge::Reading'

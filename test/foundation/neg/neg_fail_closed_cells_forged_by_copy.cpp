@@ -30,7 +30,7 @@ namespace forged {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges relation_cells_at of ingest with a copy of other cells")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-relation-cells]: the fixture forges relation_cells_at of ingest with a copy of other cells")
 template <>
 inline constexpr ::foundation::fail_closed::detail::relation_cells<1>
     foundation::fail_closed::detail::relation_cells_at<^^ingest, 1> =

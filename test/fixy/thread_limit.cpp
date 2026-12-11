@@ -4,7 +4,7 @@
 
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: a limit of the threads of the user makes the C library refuse a thread start")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[limit-threads-user]: a limit of the threads of the user makes the C library refuse a thread start")
 #include <sys/resource.h>
 
 namespace test_thread_limit {

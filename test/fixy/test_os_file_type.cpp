@@ -39,7 +39,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a FIFO, a link and a terminal that the base does not make, and the type bits")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[fifo-link-terminal]: a FIFO, a link and a terminal that the base does not make, and the type bits")
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/stat.h>

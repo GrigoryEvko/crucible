@@ -790,7 +790,7 @@ int main() {
     // the op a schema hash that no other body gives, so the Vigil stays in the
     // RECORD mode, and the run stays below the room of the ring.
     bench::add_report(reports, [&] {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the bench calls the C entries of the vessel with the arrays of a caller")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bench-calls-entries]: the bench calls the C entries of the vessel with the arrays of a caller")
         CrucibleHandle handle = 0;
         // The Vigil of the handle starts its pipeline on the core of slot 1, as make_vigil does.
         CRUCIBLE_BENCH_CHECK(bench::run_on_cores(pipeline_cores, [&handle] { return crucible_create(0, &handle); })

@@ -45,7 +45,7 @@ struct TokenB final {};
     return std::is_lt(order) ? -1 : (std::is_gt(order) ? 1 : 0);
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the differential test of Record and Pack against std::tuple and std::pair")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[differential-record-pack]: the differential test of Record and Pack against std::tuple and std::pair")
 
 using TupleOfThree = std::tuple<std::uint32_t, std::uint8_t, std::int64_t>;
 

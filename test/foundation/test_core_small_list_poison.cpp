@@ -30,7 +30,7 @@ int main() {
         list.append(alloc, value).expect("the list holds less than its maximum");
     }
     std::uint64_t total = 0;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a raw read past the count tests the poison under AddressSanitizer")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main-raw-read-past-count-poison]: a raw read past the count tests the poison under AddressSanitizer")
     std::uintptr_t first_address = 0;
     list.with_view([&first_address](::foundation::core::View<std::uint64_t const> elements) noexcept {
         first_address = __builtin_bit_cast(std::uintptr_t, &*elements.begin());

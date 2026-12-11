@@ -31,7 +31,7 @@ std::size_t allocator_gives = 0;
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the linker wrap of the allocator of the C library counts the calls of the door")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[linker-wrap-allocator]: the linker wrap of the allocator of the C library counts the calls of the door")
 extern "C" {
 void* __real_malloc(std::size_t bytes);
 void* __real_aligned_alloc(std::size_t alignment, std::size_t bytes);
@@ -227,7 +227,7 @@ void test_spend_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
             CountedHole hole =
                 mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
             consume_two_times(hole);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a second spend of a moved-from Hole aborts")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-spend-moved]: a second spend of a moved-from Hole aborts")
             std::move(hole).consume();
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },
@@ -239,7 +239,7 @@ void test_spend_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
             CountedHole hole =
                 mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
             build_in_spent_hole(hole);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a second spend of a moved-from Hole aborts")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spend-moved-aborts]: a second spend of a moved-from Hole aborts")
             std::move(hole).consume();
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },

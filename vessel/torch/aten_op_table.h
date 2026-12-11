@@ -9829,7 +9829,7 @@ using AtenOpIndex = ::fixy::Index<kAtenOpCount>;
 // 128 entries. The parser of the guard tools reads one long macro
 // body slowly, and it reads each part quickly. Each entry names a struct of
 // PyTorch, so the parts are in an opt-out region of the class ABI.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: each entry names an operator struct of at::_ops of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[entry-names-operator]: each entry names an operator struct of at::_ops of PyTorch")
 #define CRUCIBLE_ATEN_OP_LIST_0(X) \
     X(0, _adaptive_avg_pool2d_backward) \
     X(1, _adaptive_avg_pool2d_backward_out) \

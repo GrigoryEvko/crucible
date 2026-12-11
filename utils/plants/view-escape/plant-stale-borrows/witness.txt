@@ -369,7 +369,7 @@ finding stale view-escape stale-borrow src/stale.cpp:211:12 | borrow of items in
 finding stale view-escape stale-borrow src/stale.cpp:219:16 | borrow of items in view after an assignment of items
 finding stale view-escape stale-borrow src/stale.cpp:228:18 | borrow of items in view after an assignment of items
 finding stale view-escape stale-borrow src/stale.cpp:239:28 | borrow of list in items after a call of foundation::core::FixedList::clear with list
-finding stale quarantine region src/stale.cpp:248:1 | PROBE: the test reads a view after the end of its array
+finding stale quarantine region src/stale.cpp:248:1 | PROBE[reads-view-end]
 finding stale quarantine opted-out src/stale.cpp:249:12 | stale-borrow borrow of items in view after an assignment of items
 error stale src/stale.cpp:49 | this use reads a borrow of items in view after the end of the scope of items
 error stale src/stale.cpp:56 | this use reads a borrow of items in view after an assignment of items

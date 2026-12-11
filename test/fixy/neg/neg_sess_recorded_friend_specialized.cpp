@@ -20,7 +20,7 @@ struct Wire {
 };
 }  // namespace neg_sess_recorded_friend_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a Recorded that takes the inner handle of a live recorder")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-recorded-takes]: the fixture forges a Recorded that takes the inner handle of a live recorder")
 namespace fixy::session {
 template <>
 class Recorded<neg_sess_recorded_friend_specialized_types::Tag> {

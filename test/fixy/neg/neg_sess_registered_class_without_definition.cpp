@@ -15,7 +15,7 @@ namespace {
 struct Halt;
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sess-registered-class-without]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session::combinators::declared {
 inline constexpr ::fixy::session::transition::combinator halt{
     .shape = ^^::Halt, .kind = ::fixy::session::transition::shape_kind::terminal, .dual = ^^::Halt};

@@ -1,5 +1,5 @@
 #include <foundation/Quarantine.h>
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a generated header that the test needs")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[generated-header-needs]: a generated header that the test needs")
 int generated_opted(int value) pre(value > 0);
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 int generated_plain(int value) pre(value > 0);

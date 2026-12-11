@@ -16,7 +16,7 @@ struct Forged {};
 struct Honest {};
 }  // namespace forged_identity
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[lattice-canonical-id]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 struct foundation::diag::lattice_canonical_id<forged_identity::Forged> {
     static constexpr std::uint64_t value = ::foundation::reflect::stable_type_id(^^forged_identity::Honest);

@@ -137,7 +137,7 @@ static_assert(offsetof(CrucibleMeta, grad_fn_hash) == 168);
 
 // The helpers from here to decode_ffi_records take the meta array of the C
 // ABI as raw pointers, give them a type, and read the records.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the helpers give a type to the meta array of the C caller")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[helpers-give-type]: the helpers give a type to the meta array of the C caller")
 
 // ── The arrays of a C caller ───────────────────────────────────────
 //

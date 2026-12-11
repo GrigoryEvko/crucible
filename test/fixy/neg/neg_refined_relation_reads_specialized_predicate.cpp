@@ -8,7 +8,7 @@
 #include <fixy/PredicateImplies.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges InRange<1, 4096> to admit zero")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[range]: the fixture forges InRange<1, 4096> to admit zero")
 template <>
 struct fixy::InRange<1, 4096> {
     template <class V>

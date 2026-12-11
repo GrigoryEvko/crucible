@@ -57,7 +57,7 @@ void write_ranks(Slots& slots, uint8_t first_rank) noexcept {
 // Vigil in foreign frames, and so do the outer frames here.
 void test_a_nested_frame_keeps_the_records_of_the_outer_frame() {
     crucible::OpRecordStack stack{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the arms of nested frames reach the record stack, as in the vessel")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arms-nested-frames]: the arms of nested frames reach the record stack, as in the vessel")
     const bool is_kept = stack.with_foreign_frame(
         WindowCount{3},
         [&stack](auto outer) noexcept {
@@ -123,7 +123,7 @@ void test_a_frame_that_does_not_fit_holds_no_slot() {
         WindowCount{crucible::kMaxOpRecords + 1}, [](auto) noexcept { return false; }, [] noexcept { return true; });
     CRUCIBLE_TEST_ASSERT(kTest, is_refused && "a frame past the slots of the stack does not open");
     CRUCIBLE_TEST_ASSERT(kTest, stack.held() == 0 && "a frame that is not open holds no slot");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the arm of a full frame reaches the record stack, as in the vessel")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arm-full-frame]: the arm of a full frame reaches the record stack, as in the vessel")
     const bool is_whole = stack.with_foreign_frame<crucible::kMaxOpRecords>(
         [&stack](auto whole) noexcept {
             const bool is_one_refused =

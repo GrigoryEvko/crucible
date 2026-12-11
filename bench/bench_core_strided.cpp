@@ -170,7 +170,7 @@ template <class Out, class First, class Second>
 // clone of the function for the constant strides of a call.  The caller
 // gives a View of the left run that holds each element that the strides
 // reach.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw loops over runs and strides are the baselines of the strided walks")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-loops-runs]: the raw loops over runs and strides are the baselines of the strided walks")
 template <class Brand, std::size_t Extent>
 [[gnu::noipa, gnu::hot]] void add_raw_strided(::fixy::ViewMut<float, Brand, Extent>& out,
                                               ::fixy::View<float const> left_run, ::fixy::View<float const> right,

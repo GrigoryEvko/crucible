@@ -146,7 +146,7 @@ enum class TensorDescription : unsigned char {
     return false;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor through the API of PyTorch")
 // The body of fill_meta, for a meta that holds zero in each byte: it writes
 // the fields of a tensor of a supported kind, and gives false for a tensor
 // that a meta cannot describe.  Each read goes through SupportedTensor, so no
@@ -564,7 +564,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // Everything below DispatchKey::Crucible, which is the backend that computes
 // the operation. The constructor is constexpr, so this costs no initializer.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the dispatch keys of PyTorch name the backends below the recorder")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dispatch-keys-pytorch]: the dispatch keys of PyTorch name the backends below the recorder")
 inline constexpr c10::DispatchKeySet kAfterCrucibleKeyset =
     c10::DispatchKeySet(c10::DispatchKeySet::FULL_AFTER, c10::DispatchKey::Crucible);
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -617,7 +617,7 @@ public:
     }
 
     // The name as the C text that Library::impl of PyTorch takes.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: Library::impl of PyTorch takes the operator name as a C text")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[library-impl-pytorch]: Library::impl of PyTorch takes the operator name as a C text")
     [[nodiscard]] const char* c_str() const noexcept { return ::foundation::core::foreign_c_str(c_text()); }
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -677,7 +677,7 @@ enum class ArgumentKind : uint8_t {
 
 // The optional types and the parameter types below are the types that the
 // operators of PyTorch declare, so the classification is in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the classification names the parameter types of the operators of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[classification-names-parameter]: the classification names the parameter types of the operators of PyTorch")
 template <class T>
 inline constexpr bool is_std_optional_v = false;
 template <class T>
@@ -854,7 +854,7 @@ template <std::size_t Position, class T>
 // type is a type of PyTorch, std::array<bool, 3> too, so the block is in an
 // ABI region.
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the witnesses name the parameter types of the operators of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[witnesses-name-parameter]: the witnesses name the parameter types of the operators of PyTorch")
 namespace detail::argument_kind_witnesses {
 
 static_assert(argument_kind_of<const at::Tensor&>() == ArgumentKind::Tensor);
@@ -956,7 +956,7 @@ inline constexpr bool call_agrees_with_codegen_v = std::is_same_v<call_signature
 // and each other result that is not a tensor fills none.  The result types
 // are the types that the operators of PyTorch declare, a std::vector and a
 // std::tuple too, so the bounds are in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the bounds name the result types of the operators of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bounds-name-result]: the bounds name the result types of the operators of PyTorch")
 template <class T>
 inline constexpr uint32_t result_meta_bound_v = is_scalar_kind_v<T> ? 1 : 0;
 template <>
@@ -1077,7 +1077,7 @@ struct Recording {
     // refused when fill_meta refuses the tensor.  A lent slot is an element of
     // the ViewMut of a window, and fill_meta writes it through
     // with_frame_slot.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a Recording takes the tensors of an operator of PyTorch")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[recording-takes-tensors]: a Recording takes the tensors of an operator of PyTorch")
     void add_input(const at::Tensor& tensor) {
         if (tensor.defined() && counts.inputs < Capacity) {
             if (!with_frame_slot(metas, slot_at(counts.inputs),
@@ -1129,7 +1129,7 @@ struct Recording {
 // Optional recurses once into its payload, which the payload witnesses prove
 // terminates.  Role is the role of each slot of the argument (argument_role),
 // and an absent optional fills a structural slot.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the record reads the arguments and the results of an operator of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-reads-arguments]: the record reads the arguments and the results of an operator of PyTorch")
 template <crucible::ScalarRole Role, uint32_t Capacity, bool MayOverflow, class Home, class T>
 void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T& value) {
     constexpr ArgumentKind kind = argument_kind_of<T>();
@@ -1292,7 +1292,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The Vigil of the handle of the TLS state, when the calling thread holds it.
 // The fast path is one load of the context, the load of the table, and two
 // loads and two compares of the slot.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the TLS state of PyTorch holds the handle as the bits of its context")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[tls-state-pytorch]: the TLS state of PyTorch holds the handle as the bits of its context")
 [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::Ref<crucible::Vigil>>
 held_tls_vigil(c10::CrucibleState const& state) noexcept {
     const VigilHandle handle{std::bit_cast<std::uint64_t>(state.context())};
@@ -1301,7 +1301,7 @@ held_tls_vigil(c10::CrucibleState const& state) noexcept {
 }
 
 [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::Ref<crucible::Vigil>> recording_vigil() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the gate reads the recording state that PyTorch keeps for each thread")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[gate-reads-recording]: the gate reads the recording state that PyTorch keeps for each thread")
     auto& state = c10::CrucibleState::get_tls_state();
     if (state.mode() == c10::CrucibleMode::INACTIVE) [[likely]]
         return ::fixy::none;
@@ -1316,7 +1316,7 @@ held_tls_vigil(c10::CrucibleState const& state) noexcept {
 // reads the gradient mode for no flag of its own and so has no value to
 // share.  `is_foreach` is a property of the operator, which the unboxed path
 // knows at compile time and the boxed path caches beside the schema hash.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the flags read the modes and the dispatch keys of PyTorch for an operation")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[flags-read-modes]: the flags read the modes and the dispatch keys of PyTorch for an operation")
 [[nodiscard]] inline crucible::TrainingPhase training_phase_now(bool is_foreach) noexcept {
     return derive_training_phase(is_foreach, c10::GradMode::is_enabled());
 }
@@ -1630,7 +1630,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     //
     // The functions from here to call take the arguments of an operator of
     // PyTorch and its dispatch keys, so they are in an ABI region.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the kernel takes the arguments of an operator of PyTorch and runs it again")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[kernel-takes-arguments]: the kernel takes the arguments of an operator of PyTorch and runs it again")
     [[gnu::noinline]] static Ret call_recording(crucible::Vigil& vigil, c10::DispatchKeySet dispatch_keys,
                                                 Args... args) {
         if (!schema_name_registered.load_acquire()) [[unlikely]]

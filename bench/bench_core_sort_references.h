@@ -13,7 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the doors of the pinned references of the sorts of the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[doors-pinned-references]: the doors of the pinned references of the sorts of the base")
 
 namespace bench_sort_references {
 

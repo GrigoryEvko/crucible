@@ -16,7 +16,7 @@ finding calls binding-hook binding-hook src/calls.cpp:43:58 | foundation::core::
 finding calls binding-hook binding-hook src/calls.cpp:49:18 | foundation::core::get
 finding calls binding-hook binding-hook src/calls.cpp:58:39 | foundation::core::get
 finding calls binding-hook binding-hook src/calls.cpp:70:18 | foundation::core::get
-finding calls quarantine region src/calls.cpp:62:1 | PROBE: the test calls the hook
+finding calls quarantine region src/calls.cpp:62:1 | PROBE[calls-hook]
 finding calls quarantine opted-out src/calls.cpp:63:23 | binding-hook foundation::core::get
 error calls src/calls.cpp:27 | this call names the hook 'foundation::core::get' of a structured binding
 error calls src/calls.cpp:32 | this call names the hook 'foundation::core::get' of a structured binding

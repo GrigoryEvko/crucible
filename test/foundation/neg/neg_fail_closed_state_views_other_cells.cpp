@@ -30,7 +30,7 @@ inline constexpr ffc::edge<Checked, Raw> checked_to_raw{};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges relation_state_at of ingest with a view of other cells")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-relation-state-ingest]: the fixture forges relation_state_at of ingest with a view of other cells")
 template <>
 inline constexpr ::foundation::fail_closed::detail::relation_state
     foundation::fail_closed::detail::relation_state_at<^^ingest, 1> =

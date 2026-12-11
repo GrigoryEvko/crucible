@@ -534,7 +534,7 @@ private:
 // The door of the front end.  The front end gives the data pointer of a
 // tensor as a C pointer, and the door gives the key of its address, or no
 // value for the null pointer.  No pointer comes back from the key.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the front end gave the data pointer of the tensor at the record of the op")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[front-end-gave]: the front end gave the data pointer of the tensor at the record of the op")
 [[nodiscard]] inline ::fixy::Option<TensorDataKey> external_data_ptr(void* ptr) noexcept {
     return ::fixy::mint_foreign_run_address(ptr).match(
         [](::fixy::RunAddress address) noexcept {

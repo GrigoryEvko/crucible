@@ -38,7 +38,7 @@ struct TokenChannel {
 };
 }  // namespace factory_pole_token_send_fixture
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a pole table whose pole receives a token and sends it on")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[token-protocols]: the fixture plants a pole table whose pole receives a token and sends it on")
 namespace fixy::session::pole_tables::factory_token_send_probe {
 template <class Pole>
     requires std::same_as<Pole, factory_pole_token_send_fixture::TokenChannel::ProducerHandle>

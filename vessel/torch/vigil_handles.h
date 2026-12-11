@@ -274,7 +274,7 @@ public:
         // cell as bits that no type ties to the Vigil, and the protocol of the
         // slot (live, holder, generation and the end of a Vigil above) is the
         // one rule of each use of them.
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the C caller owns the Vigil, so a static slot keeps its BoxWord as bits")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[caller-owns-vigil]: the C caller owns the Vigil, so a static slot keeps its BoxWord as bits")
         return Owner{std::bit_cast<std::uint64_t>(cell)};
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
@@ -289,7 +289,7 @@ public:
         // its store of 0 into live, so no other owner, no copy in a slot and
         // no Ref of a borrow holds them (the end of a Vigil above).  So this
         // open is the one open of the cell that gives the word to a claim.
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the bits of an owner are the bits of a BoxWord of the slot")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bits-owner]: the bits of an owner are the bits of a BoxWord of the slot")
         auto cell = std::bit_cast<::fixy::BoxCell<Vigil, VigilSlot>>(bits);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         const ::fixy::box_word_key<VigilSlot> key{};
@@ -430,7 +430,7 @@ private:
         // The caller holds a live slot, so the bits are the bits of the cell
         // that publish wrote, and only withdraw on this thread takes them back
         // (the threads and the end of a Vigil above).
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the holder of a live slot borrows the Vigil of its owner bits")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[holder-live-slot]: the holder of a live slot borrows the Vigil of its owner bits")
         const auto cell = std::bit_cast<::fixy::BoxCell<Vigil, VigilSlot>>(owner_.load_acquire());
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         return ::fixy::erase_brand(cell.borrow_unchecked(

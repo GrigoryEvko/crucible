@@ -127,7 +127,7 @@ namespace detail {
 // before the start read is not in the TSC reader of fixy/os/Time.h, and the
 // timed loop must keep each instruction that it had.
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the fenced reads of the TSC and the compiler barrier bracket each sample")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[fenced-reads-tsc]: the fenced reads of the TSC and the compiler barrier bracket each sample")
 
 [[nodiscard, gnu::always_inline]] inline uint64_t rdtsc_start() noexcept {
 #if defined(__x86_64__) || defined(__i386__)
@@ -269,7 +269,7 @@ public:
 // "+m,r" and "r,m", lose the value or its earlier stores when GCC picks the
 // register (GCC PR124958, PR109057 and PR105519).
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: an empty asm statement holds each value of a timed body, with no call")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[empty-asm-statement]: an empty asm statement holds each value of a timed body, with no call")
 
 // The place of the operand of the sink for a type (the sink).
 enum class SinkOperand : std::uint8_t {
@@ -1806,7 +1806,7 @@ struct OffCpuTop {
 
 }  // namespace detail
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the BPF program of SchedSwitch writes the timeline that the harness reads")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bpf-program-schedswitch]: the BPF program of SchedSwitch writes the timeline that the harness reads")
 namespace detail {
 
 // The longest off-CPU spikes of the events from pre to post of the timeline

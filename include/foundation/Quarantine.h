@@ -2,13 +2,13 @@
 
 // The opt-out region of the quarantine rule (misc/GUIDE.md section XXII, R7).
 //
-// CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS: reason") opens a region, and
+// CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[tag]: reason") opens a region, and
 // CRUCIBLE_END_I_KNOW_WHAT_IM_DOING closes it.  A finding of the quarantine
 // plugin inside a region is reported as opted-out and is not an error.  The
-// reason starts with its class: ABI:, C-HEADER:, PROBE:, ORACLE: or MEASURE:.
+// reason starts with its class (ABI, C-HEADER, PROBE, ORACLE or MEASURE) and a
+// tag of at most 32 bytes of lowercase words and hyphens, unique in the folder.
 // The rows of the kind region of utils/ledgers/quarantine.txt count the
-// regions of each file and reason, and the number of regions can only
-// decrease.
+// regions of each folder and key CLASS[tag], and that count only decreases.
 //
 // The build defines CRUCIBLE_QUARANTINE_ACTIVE when it loads the quarantine
 // plugin (utils/tools/quarantine/Quarantine.cmake), and the macros then

@@ -493,6 +493,94 @@ def reduce_cases(expect: Expect, table: dict[str, rule_registry.Rule]) -> None:
     )
 
 
+def rename_cases(expect: Expect, table: dict[str, rule_registry.Rule]) -> None:
+    """Check the renames: a new row takes the reason of the row of its old key, and no count moves."""
+    count = table["count-rule"]
+    key = rule_ledger.Key
+    text = (
+        "format 1\nrule count-rule\n"
+        "src/ | region | 2 | PROBE: an old reason | the reviewed reason of the region\n"
+        "src/ | region | 1 | ABI: a second old reason | -\n"
+    )
+    before = rule_ledger.parse(text, "ledger.txt", "count-rule", rule_registry.Policy.COUNT)
+    counts = {key("src/", "region", "PROBE[old-reason]"): 1, key("src/", "region", "ABI[second]"): 1}
+    written = rule_ledger.write_counts(count, before, counts, rule_ledger.WriteMode.RAISE, "a generic reason")
+    rename = rule_ledger.Rename
+    renames = (
+        rename(key("src/", "region", "PROBE[old-reason]"), key("src/", "region", "PROBE: an old reason")),
+        rename(key("src/", "region", "ABI[second]"), key("src/", "region", "ABI: a second old reason")),
+    )
+    carried = rule_ledger.renamed_rows(written, before, renames)
+    reasons = {entry.key.entity: entry.reason for entry in carried.base.values()}
+    expect(
+        f"a measured new row takes the reason of the row of its old key, a new row whose old row has no reason keeps "
+        f"the reason of the write, and the measured counts stay: {reasons}",
+        reasons.get("PROBE[old-reason]") == "the reviewed reason of the region"
+        and reasons.get("ABI[second]") == "a generic reason"
+        and carried.expected() == written.expected(),
+    )
+    expect(
+        "with no renames, the write stays as it is",
+        rule_ledger.renamed_rows(written, before, ()) == written,
+    )
+    kept_text = (
+        "format 1\nrule count-rule\n"
+        "vessel/ | opted-out | 87 | ABI: one region | the reviewed reason\n"
+        "vessel/ | opted-out | 45 | ABI: a shared reason | the shared reason\n"
+        "fixtures/ | region | 2 | ABI: two fixtures | -\n"
+    )
+    kept_before = rule_ledger.parse(kept_text, "ledger.txt", "count-rule", rule_registry.Policy.COUNT)
+    kept_written = rule_ledger.write_counts(
+        count,
+        kept_before,
+        {key("vessel/", "opted-out", "ABI[split-b]"): 50},
+        rule_ledger.WriteMode.RAISE,
+        is_kept=lambda _path: True,
+    )
+    kept_renames = (
+        rename(key("vessel/", "opted-out", "ABI[one]"), key("vessel/", "opted-out", "ABI: one region")),
+        rename(key("vessel/", "opted-out", "ABI[split-a]"), key("vessel/", "opted-out", "ABI: a shared reason")),
+        rename(key("vessel/", "opted-out", "ABI[split-b]"), key("vessel/", "opted-out", "ABI: a shared reason")),
+        rename(key("fixtures/", "region", "ABI[first]"), key("fixtures/", "region", "ABI: two fixtures"), 1, "one"),
+        rename(key("fixtures/", "region", "ABI[second]"), key("fixtures/", "region", "ABI: two fixtures"), 1, "one"),
+    )
+    moved = rule_ledger.renamed_rows(kept_written, kept_before, kept_renames, lambda _path: True)
+    rows = {entry.key.entity: (entry.value, entry.reason) for entry in moved.base.values()}
+    expect(
+        f"a kept row moves to its one new key with its count and reason, a kept row that splits gives each new key "
+        f"the old count as a bound with the split note, or the count and the note of its rename, a measured count "
+        f"above the bound stays, and the old rows go: {rows}",
+        rows
+        == {
+            "ABI[one]": (87, "the reviewed reason"),
+            "ABI[split-a]": (45, rule_ledger.joined_reason("the shared reason", rule_ledger.SPLIT_NOTE)),
+            "ABI[split-b]": (50, rule_ledger.joined_reason("the shared reason", rule_ledger.SPLIT_NOTE)),
+            "ABI[first]": (1, "one"),
+            "ABI[second]": (1, "one"),
+        },
+    )
+    whole_text = "format 1\nrule count-rule\ntest/ | region | 2 | PROBE: two regions | the reviewed reason\n"
+    whole_before = rule_ledger.parse(whole_text, "ledger.txt", "count-rule", rule_registry.Policy.COUNT)
+    measured = {key("test/", "region", "PROBE[first]"): 1, key("test/", "region", "PROBE[second]"): 1}
+    whole_written = rule_ledger.write_counts(
+        count, whole_before, measured, rule_ledger.WriteMode.RAISE, is_kept=lambda _path: True
+    )
+    whole_renames = tuple(rename(new, key("test/", "region", "PROBE: two regions")) for new in measured)
+    whole = rule_ledger.renamed_rows(whole_written, whole_before, whole_renames, lambda _path: True)
+    whole_rows = {entry.key.entity: (entry.value, entry.reason) for entry in whole.base.values()}
+    expect(
+        f"a kept row that splits into measured rows whose counts sum to the old count keeps the measured counts and "
+        f"the old reason, with no bound: {whole_rows}",
+        whole_rows == {"PROBE[first]": (1, "the reviewed reason"), "PROBE[second]": (1, "the reviewed reason")},
+    )
+    partial = rule_ledger.renamed_rows(kept_written, kept_before, kept_renames, None)
+    expect(
+        "a write with no kept test, as a partial write, moves no count and keeps the old rows",
+        partial.expected().get(key("vessel/", "opted-out", "ABI: one region")) == 87
+        and key("vessel/", "opted-out", "ABI[one]") not in partial.base,
+    )
+
+
 def admit_row_cases(expect: Expect, table: dict[str, rule_registry.Rule]) -> None:
     """Check the rows with the value admit of a count ledger (an admit row of a count ledger)."""
     count = table["count-rule"]
@@ -732,6 +820,7 @@ def main(argv: list[str]) -> int:
     reason_cases(expect, table)
     partial_cases(expect, table)
     reduce_cases(expect, table)
+    rename_cases(expect, table)
     admit_row_cases(expect, table)
     merge_cases(expect, table)
     if failures:

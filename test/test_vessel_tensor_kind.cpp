@@ -34,7 +34,7 @@ using crucible::vessel::TensorKind;
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the test builds tensors of PyTorch through the C++ API of ATen")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[builds-tensors-pytorch]: the test builds tensors of PyTorch through the C++ API of ATen")
 
 // The kind that the classifier gives to the tensor.
 [[nodiscard]] TensorKind kind_of(at::Tensor const& tensor) noexcept {

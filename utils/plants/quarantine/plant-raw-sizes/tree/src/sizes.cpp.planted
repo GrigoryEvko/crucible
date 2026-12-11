@@ -44,7 +44,7 @@ Count use_pattern_doors(::fixy::Table const& table, Count first) { return patter
 }
 
 ::fixy::Room probe(Count rows, Count columns) {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test wraps a count")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[wraps-count]: the test wraps a count")
     ::fixy::Room const room = ::fixy::mint_room<int>(0, rows * columns);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return room;

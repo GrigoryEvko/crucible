@@ -38,7 +38,7 @@ using FixedWalk = ResultOf<decltype(&::foundation::core::View<int const, 4>::wal
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged zip of a dynamic extent shows that a declared type sets no brand")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-zip-dynamic]: a forged zip of a dynamic extent shows that a declared type sets no brand")
 template <>
 template <>
 constexpr foundation::core::Result<

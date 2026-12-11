@@ -60,7 +60,7 @@ namespace seal = test_session_payload_seal_types;
 // specialization of a template of the tree outside its home a compile
 // error, so the forged specializations stand in one opt-out region.
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the seal test forges each payload view, gate and cell for a refused payload")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[seal-forges-payload]: the seal test forges each payload view, gate and cell for a refused payload")
 template <>
 struct fixy::session::is_permission_classified<seal::Evil> : std::true_type {};
 

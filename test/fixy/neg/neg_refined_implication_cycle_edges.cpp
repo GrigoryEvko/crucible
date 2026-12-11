@@ -20,7 +20,7 @@ inline constexpr auto second_name = [](auto x) constexpr noexcept { return x >= 
 
 }  // namespace planted
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[refined-implication-cycle-edges]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::refined::admitted_implications {
 
 inline constexpr ::foundation::fail_closed::edge<std::remove_cv_t<decltype(planted::first_name)>,

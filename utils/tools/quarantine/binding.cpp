@@ -51,7 +51,7 @@
 //     message does not start with "quarantine: ", so the driver of the
 //     negative fixtures keeps it.  A test of this refusal is a fixture that
 //     must not compile.  The rule quarantine counts an opted-out finding with
-//     the reason of its region.
+//     the key of its region.
 
 #include "plugin.h"
 

@@ -24,7 +24,7 @@ using Handed = ::fixy::session::DelegatedSession<TalksToBob, Wire, ::fixy::sessi
 using HandsToBob = ::fixy::session::Send<::fixy::session::PeerMsg<Bob, Hand, Handed>, ::fixy::session::End>;
 }  // namespace neg_sess_seal_delegates_to_own_peer_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sess-seal-delegates-peer]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session {
 template <>
 inline constexpr bool delegates_to_own_peer_v<neg_sess_seal_delegates_to_own_peer_types::HandsToBob> = false;

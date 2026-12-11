@@ -181,7 +181,7 @@ constexpr std::array kTargets{
 // The reads of the time stamp counter around one timed call.  A fence
 // before and after the first read keeps the call after it, and the second
 // read waits for the call to end.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the harness reads the time stamp counter around each timed call")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[harness-reads-time]: the harness reads the time stamp counter around each timed call")
 
 [[gnu::always_inline]] inline std::uint64_t read_cycles_before_call() noexcept {
     _mm_lfence();

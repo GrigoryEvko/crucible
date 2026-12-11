@@ -14,7 +14,7 @@
 
 int main() {
     using Stage = crucible::BackgroundThread::PublishStage;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture starts the lifetime of an object in raw bytes")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[starts-lifetime-object]: the fixture starts the lifetime of an object in raw bytes")
     alignas(Stage) unsigned char storage[1]{};
     auto forged = ::foundation::lifetime::start_as_array<Stage>(storage, 1);
     (void)forged;

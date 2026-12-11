@@ -22,7 +22,7 @@ namespace {
 
 using PtrBuffer = ::foundation::SwissTableBuffer<const int*>;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the layout test reads the address of the first element of each array of a buffer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[layout-reads-address]: the layout test reads the address of the first element of each array of a buffer")
 // The address of the first element of a view, as an integer.
 template <class T>
 [[nodiscard]] std::uintptr_t address_of_first(::fixy::View<T> view) noexcept {

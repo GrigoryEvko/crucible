@@ -216,7 +216,7 @@ namespace {
             }
         }
 
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf gives the program of an object by its C name as a raw pointer")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-program-object]: libbpf gives the program of an object by its C name as a raw pointer")
         bpf_program* const prog = loaded.object.find_program(event.prog_name.abi);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         if (prog == nullptr) {
@@ -258,7 +258,7 @@ namespace {
         // destroys the link, also when settle() refuses the link.  The handle
         // then gives the descriptor up.  The handle of a failed attach closes
         // the descriptor at the end of the iteration.
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf attaches a program to the raw descriptor of a perf event")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-attaches-program]: libbpf attaches a program to the raw descriptor of a perf event")
         bpf_link* const link = bpf_program__attach_perf_event(prog, descriptor.ref().abi_descriptor());
         const int error = detail::libbpf_errno(link);
         if (link != nullptr && error == 0) {

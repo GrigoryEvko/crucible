@@ -79,7 +79,7 @@ namespace {
 // base (has_enumerator_named of foundation/core/Text.h).
 // =====================================================================
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the checks read the dispatch keys that the PyTorch fork declares")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[checks-read-dispatch]: the checks read the dispatch keys that the PyTorch fork declares")
 static_assert(std::to_underlying(c10::DispatchKey::Crucible) + 1
                   == std::to_underlying(c10::DispatchKey::EndOfFunctionalityKeys),
               "DispatchKey::Crucible is not the last functionality key: upstream added a key after it, so the "
@@ -113,7 +113,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // PyTorch, so it is in an ABI region.
 // =====================================================================
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: ctypes reads the name and the value of each mode of the TLS state of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[ctypes-reads-name]: ctypes reads the name and the value of each mode of the TLS state of PyTorch")
 
 // One enumerator of c10::CrucibleMode: its name with a terminating zero, and
 // its value.
@@ -161,7 +161,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // enumerators by reflection, so a new kind reaches Python with no edit here.
 // =====================================================================
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: ctypes reads the name of each tensor kind as a C text")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[names]: ctypes reads the name of each tensor kind as a C text")
 static_assert(std::meta::enumerators_of(^^crucible::vessel::TensorKind).size() == crucible::vessel::kTensorKindCount,
               "kTensorKindCount counts each enumerator of TensorKind, and OtherKeys is the last one");
 
@@ -298,7 +298,7 @@ static_assert(generated_name_bytes() <= crucible::LateSchemaTable::kInternalRoom
 // cache stays in the first-level cache.
 
 // The key of an operator: the address of its operator name.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the address of the operator name of PyTorch keys the cache")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[address-operator-name]: the address of the operator name of PyTorch keys the cache")
 [[nodiscard]] static ::fixy::AddressKey operator_key_of(const c10::OperatorName& name) noexcept {
     return ::fixy::mint_address_key(&name);
 }
@@ -541,7 +541,7 @@ CRUCIBLE_COLD static ::fixy::Option<SchemaInfo> record_schema_miss(crucible::Vig
 // role from the C++ types of the arguments (role_of_kind of
 // record_kernel.h).  The types are of PyTorch, so the read is in an ABI
 // region.  O(arguments), once for each schema.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the role reads the argument types of the schema of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[role-reads-argument]: the role reads the argument types of the schema of PyTorch")
 [[nodiscard]] static DataArguments data_arguments_of(const c10::FunctionSchema& schema) {
     DataArguments data{};
     const auto& arguments = schema.arguments();
@@ -565,7 +565,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // handle and the schema are of PyTorch, so the reads of them are in ABI
 // regions.  An operator whose name the door of an outside name refused gives
 // no facts (record_schema_miss).
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the lookup takes the operator handle and the schema of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[lookup-takes-operator]: the lookup takes the operator handle and the schema of PyTorch")
 [[nodiscard, gnu::noinline]] static ::fixy::Option<SchemaInfo>
 get_schema_info(crucible::Vigil& vigil, const c10::OperatorHandle& op, const c10::FunctionSchema& schema) {
     // The address of the operator name is the cache key.
@@ -596,7 +596,7 @@ get_schema_info(crucible::Vigil& vigil, const c10::OperatorHandle& op, const c10
     // Catches both in-place ops (add_.Tensor: self(a!)) and out= variants
     // (add.out: out(a!)). FunctionSchema::is_mutable() checks if any
     // argument has AliasInfo with isWrite() == true.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: PyTorch gives the operator name in two std::string parts")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[pytorch-operator-name]: PyTorch gives the operator name in two std::string parts")
     const OperatorNamePart base_name = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
         ::fixy::mint_foreign_text(name.name.data(), ::fixy::ElementCount{name.name.size()}));
     const OperatorNamePart overload = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
@@ -636,7 +636,7 @@ static void retire_schema_slots(::fixy::AddressKey const& key) noexcept {
 // at the address of the same operator name gets its facts computed again.
 // The dispatcher holds its lock during each call, so the calls of the
 // listener run one at a time.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the dispatcher of PyTorch calls a listener through its virtual functions")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dispatcher-pytorch-calls]: the dispatcher of PyTorch calls a listener through its virtual functions")
 class SchemaCacheListener final : public c10::OpRegistrationListener {
 public:
     void onOperatorRegistered(const c10::OperatorHandle&) override {}
@@ -659,7 +659,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // the boxed value of PyTorch, so the read is in an ABI region.
 // =====================================================================
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the read takes one boxed value of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[read-takes-boxed]: the read takes one boxed value of PyTorch")
 [[nodiscard]] static int64_t scalar_to_int64(const c10::IValue& iv) {
     if (iv.isInt()) return iv.toInt();
     if (iv.isBool()) return iv.toBool() ? 1 : 0;
@@ -729,7 +729,7 @@ struct ExtractionResult {
 
     // One defined input tensor: a meta of the slots while they have room, and
     // a fold of the overflow digest after that.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the extraction takes one tensor of PyTorch")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[extraction-takes-tensor]: the extraction takes one tensor of PyTorch")
     template <class Brand>
     void add_input(const at::Tensor& tensor, MetaSlots<Brand>& metas) {
         if (counts.inputs < MAX_INLINE_METAS) {
@@ -749,7 +749,7 @@ struct ExtractionResult {
 
 // The two extractions below read the boxed stack of PyTorch, so they are in
 // an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the extraction reads the boxed stack of an operator of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[extraction-reads-boxed]: the extraction reads the boxed stack of an operator of PyTorch")
 template <class Brand>
 [[nodiscard]] static ExtractionResult extract_inputs(const torch::jit::Stack& stack, size_t args_begin, size_t num_args,
                                                      DataArguments data_arguments, MetaSlots<Brand>& metas) {
@@ -885,7 +885,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // operations in between.  So each caller gives slots that no such operation
 // writes: a frame of the record stack of the Vigil, or a list on the stack of
 // the cold path.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the boxed fallback takes the operator handle and the stack of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[boxed-fallback-takes]: the boxed fallback takes the operator handle and the stack of PyTorch")
 template <class Brand>
 static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet dispatch_keys, torch::jit::Stack& stack,
                             c10::CrucibleState& state, crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
@@ -1126,7 +1126,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // blocks are the registration macro of PyTorch, so they are in an ABI region.
 // =====================================================================
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the blocks of PyTorch register the fallback and the passthrough kernels")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[blocks-pytorch-register]: the blocks of PyTorch register the fallback and the passthrough kernels")
 TORCH_LIBRARY_IMPL(_, Crucible, m) { m.fallback(torch::CppFunction::makeFromBoxedFunction<&crucibleFallback>()); }
 
 // Profiler ops: passthrough (do not record).
@@ -1289,7 +1289,7 @@ void crucible::vessel::count_tensor_refusal(TensorKind kind) noexcept {
 // UntypedStorage._cdata, which Python gives under the GIL.  The caller holds
 // the GIL during the read, so no Python thread drops the storage or gives the
 // tensor a new storage until the read ends.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the read takes the address of a StorageImpl that the C caller gives")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[read-takes-address]: the read takes the address of a StorageImpl that the C caller gives")
 crucible::StorageGeneration crucible::vessel::storage_generation_at(const GilHeld& /*gil*/, void* storage) noexcept {
     CRUCIBLE_PRE(storage != nullptr);
     return generation_of(*static_cast<const c10::StorageImpl*>(storage));
@@ -1309,7 +1309,7 @@ constexpr uint8_t kRefusedRecordRank = 255;
 // check of the precondition, before the cast.  The check holds under each
 // contract semantic, so no build reads through a null address, and the
 // compiler sees no path with one.  Linear in kMaxTensorNDim.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fill takes the address of a TensorImpl that a C caller gives")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-takes-address]: the fill takes the address of a TensorImpl that a C caller gives")
 CrucibleMeta crucible::vessel::fill_ffi_meta_at(const GilHeld& /*gil*/, void* tensor) {
     CRUCIBLE_FATAL_INVARIANT(tensor != nullptr);
     const at::Tensor held{c10::intrusive_ptr<c10::TensorImpl, c10::UndefinedTensorImpl>::unsafe_reclaim_from_nonowning(
@@ -1332,7 +1332,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The engine gives the id of the graph task of the calling thread, or -1 when
 // the thread runs no graph task.  The read takes no lock and no reference.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the autograd engine of PyTorch keeps the graph task of each thread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[autograd-engine-pytorch]: the autograd engine of PyTorch keeps the graph task of each thread")
 bool crucible::vessel::is_in_backward_pass() noexcept { return torch::autograd::get_current_graph_task_id() != -1; }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -1347,7 +1347,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // CRUCIBLE_HANDLE_FOREIGN_ERROR, and crucible_dispatch_last_error gives the
 // text to the caller.  The record paths of an op run under the dispatcher of
 // PyTorch, which catches the errors of PyTorch itself, so they need no catch.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: PyTorch reports an error with a C++ exception, and a C entry gives a status")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[pytorch-reports-error]: PyTorch reports an error with a C++ exception, and a C entry gives a status")
 namespace crucible::vessel {
 
 // The most bytes of the text of the slot.  The slot lives in the static TLS
@@ -1688,7 +1688,7 @@ struct TensorBinding {
     uint32_t slot = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
 // and the buffers of the bound module, then the tensor arguments of the
@@ -2694,7 +2694,7 @@ extern "C" {
 
 // The C entries take and give the raw pointers of ctypes, and they read and
 // write the TLS state of PyTorch, so the block is in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the C entries give ctypes the TLS state of PyTorch and the names of the schemas")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[entries-give-ctypes]: the C entries give ctypes the TLS state of PyTorch and the names of the schemas")
 
 namespace {
 

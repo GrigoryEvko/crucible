@@ -31,7 +31,7 @@ template <int& Reference>
 struct HoldsReference {};
 template <std::meta::info Named>
 struct HoldsReflection {};
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the identity walk reads a pointer, a member pointer and a bfloat16 value")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[identity-walk-reads]: the identity walk reads a pointer, a member pointer and a bfloat16 value")
 struct Address {
     int const* pointer;
 };
@@ -88,7 +88,7 @@ static_assert(!HasStableIdentity<HoldsBoundReference<named_bound>>);
 struct Member {
     int field;
 };
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the identity walk reads a pointer, a member pointer and a bfloat16 value")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[null-member]: the identity walk reads a pointer, a member pointer and a bfloat16 value")
 using NullMember = int Member::*;
 inline constexpr NullMember null_member = nullptr;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -191,7 +191,7 @@ int main() {
            "a char16_t and an unsigned char of one value share an id");
     expect(stable_type_id(^^Holds<null_member>) != stable_type_id(^^Holds<-1>),
            "a null member pointer and the int -1 share an id");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the identity walk reads a pointer, a member pointer and a bfloat16 value")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main-identity-walk-reads-pointer]: the identity walk reads a pointer, a member pointer and a bfloat16 value")
     expect(stable_type_id(^^Holds<static_cast<std::bfloat16_t>(1.5)>) != stable_type_id(^^Holds<1.5>),
            "a bfloat16 and a double of one value share an id");
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

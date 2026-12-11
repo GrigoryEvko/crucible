@@ -106,7 +106,7 @@ void test_self_move_keeps() {
     Identity const identity = mint_identity();
     UniqueIdentity right{identity};
     assign_under_two_names(right, right);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[self-move-keeps]: a move of an object into itself through two names keeps the object")
     CRUCIBLE_FATAL_INVARIANT(right.names(identity));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }

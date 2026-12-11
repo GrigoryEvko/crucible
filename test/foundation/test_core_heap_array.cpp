@@ -249,7 +249,7 @@ void test_destruction_counts() {
 
         move_into(third, third);
         CRUCIBLE_FATAL_INVARIANT(live_copies == 6);
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a move of an object into itself through two names keeps the object")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[destruction-counts]: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(third.size() == 5);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }

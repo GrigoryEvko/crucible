@@ -76,7 +76,7 @@ template <auto const* Function>
     return ::fixy::os::with_library(
                ctx, "libc.so.6", ::foundation::core::to(diagnostic),
                [&ctx, &diagnostic]<class Brand>(::fixy::os::Library<Brand> const& library) noexcept {
-                   CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a static function of the library escapes to the template")
+                   CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[calls-close]: a static function of the library escapes to the template")
                    static auto const read_id = ::fixy::os::find_function<int() noexcept>(
                                                    ctx, library, "getpid", ::foundation::core::to(diagnostic))
                                                    .expect("the C library has getpid");

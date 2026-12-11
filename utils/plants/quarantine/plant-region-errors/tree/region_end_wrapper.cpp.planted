@@ -7,6 +7,6 @@
 
 #define WRAPPER_CLOSE CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a region that a macro closes")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[region-macro-closes]: a region that a macro closes")
 inline int* inside_pointer = nullptr;
 WRAPPER_CLOSE

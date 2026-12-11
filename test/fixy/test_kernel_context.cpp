@@ -223,7 +223,7 @@ void a_context_under_an_inner_scope() {
     });
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a write of the FP register from the C library, outside the base")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[write-fp-register]: a write of the FP register from the C library, outside the base")
 
 // A write of the register from outside the base under a live scope leaves
 // the epoch of the scope innermost.  So the door that runs base code after

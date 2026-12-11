@@ -17,7 +17,7 @@ struct Region {
 struct RegionBrand {};
 }  // namespace neg_sess_seal_plain_tag_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sess-seal-plain-tag-declaration]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::session::detail {
 template <>
 inline constexpr bool PlainTag<

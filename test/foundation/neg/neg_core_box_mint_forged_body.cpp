@@ -12,7 +12,7 @@ using AllocationTag = foundation::effects::Alloc;
 
 int stolen = 0;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a forged mint of a Box shows that Box has no constructor from a pointer")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-mint-box]: a forged mint of a Box shows that Box has no constructor from a pointer")
 template <>
 foundation::core::Box<int> foundation::core::mint_box<int, AllocationTag>(AllocationTag /*allocation*/) noexcept {
     return foundation::core::Box<int>{&stolen};

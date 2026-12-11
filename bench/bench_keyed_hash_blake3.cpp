@@ -7,7 +7,7 @@
 
 #include "bench_keyed_hash_references.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the pinned official BLAKE3 is a C library, the reference of the keyed hash")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[pinned-official-blake3]: the pinned official BLAKE3 is a C library, the reference of the keyed hash")
 
 #include "blake3.h"
 

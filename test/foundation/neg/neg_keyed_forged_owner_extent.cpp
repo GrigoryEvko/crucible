@@ -12,7 +12,7 @@
 
 #include <cstddef>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the count of a keyed owner, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-count-keyed]: the fixture forges the count of a keyed owner, and the compiler refuses it")
 template <>
 inline constexpr std::size_t foundation::core::detail::keyed_owner_extent_v<foundation::core::HeapArray<int>> = 7;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

@@ -170,7 +170,7 @@ void sum_segments_into_offsets() {
     CRUCIBLE_TEST_ASSERT(kTest, written.is_ok());
     View<std::size_t const> const offsets{::foundation::lifetime::start_as_array<std::size_t>(
         std::as_const(back).view().window(0, 3 * sizeof(std::size_t)).expect("the words fit the block"))};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the run-time compare of reads(), which the compile-time borrow rules refuse")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sum-segments-offsets]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     auto [summed, last] =
         ::foundation::with_mut_windows<double>(std::move(back), doubles, [&ctx, elements, offsets](auto sums) noexcept {
             CRUCIBLE_TEST_ASSERT(

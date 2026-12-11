@@ -7,7 +7,7 @@
 #include <fixy/Reject.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges the record of a pack that tier 4 refuses")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-record-pack]: the fixture forges the record of a pack that tier 4 refuses")
 template <>
 inline constexpr fixy::collision::detail::pack_record_cell
     fixy::collision::detail::pack_record_cell_v<fixy::collision::pack_key<fixy::atom::copy, fixy::atom::affine>> = {};

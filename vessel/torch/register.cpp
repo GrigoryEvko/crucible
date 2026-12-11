@@ -193,7 +193,7 @@ static_assert(every_row_is_aten(),
 }
 
 // The two functions take the library of PyTorch and give it a kernel.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: Library::impl of PyTorch registers the kernel of one operator")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[register-kernel]: Library::impl of PyTorch registers the kernel of one operator")
 template <uint32_t TableIndex, class Op>
 void register_kernel(torch::Library& library) {
     using Kernel = RecordKernelFor<TableIndex, Op>;
@@ -221,7 +221,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The block is the registration macro of PyTorch, and the expansion of the
 // list names each operator struct of at::_ops.  So the block is in an opt-out
 // region of the class ABI.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the block of PyTorch registers the kernel of each operator struct of at::_ops")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[block-pytorch-registers]: the block of PyTorch registers the kernel of each operator struct of at::_ops")
 TORCH_LIBRARY_IMPL(aten, Crucible, m) {
     if constexpr (crucible::vessel::kShard == 0)
         crucible::publish_static_ckernel_table<crucible::vessel::kStaticCKernelTable>();

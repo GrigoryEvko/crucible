@@ -91,7 +91,7 @@ struct SaturationCase {
 // between two buffers.  Round-trip = 2 memcpys (push + pop direction).
 // The reference moves plain arrays with the memcpy of the C library, as
 // the hardware sees it, so it stays raw.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a raw memcpy of plain arrays is the floor reference of the ring")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-memcpy-plain]: a raw memcpy of plain arrays is the floor reference of the ring")
 namespace {
 
 template <std::size_t N>

@@ -11,7 +11,7 @@
 
 #include <meta>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[refined-rule-header-declaration]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::refined::admitted_implications {
 
 consteval rule_verdict late_rule(std::meta::info premise, std::meta::info conclusion) {

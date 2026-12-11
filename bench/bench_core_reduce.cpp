@@ -119,7 +119,7 @@ template <typename Body>
     return sum;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw tree is the reference of reduce_by_tree with a combine")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-tree-reference]: the raw tree is the reference of reduce_by_tree with a combine")
 
 // The largest count of the leaf of the raw tree: a power of two.
 constexpr std::size_t kRawLeaf = 256;
@@ -209,7 +209,7 @@ template <std::size_t Width>
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the raw loops of the products are the references of the tree products")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[raw-loops-products]: the raw loops of the products are the references of the tree products")
 
 // A product of two floats commutes, so the two runs of each raw dot below can
 // swap with no change of a bit.

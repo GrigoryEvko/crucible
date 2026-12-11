@@ -20,7 +20,7 @@ constexpr uint64_t kAtomicInitialValue = 0;  // seed for relaxed-load body
 
 // The third row measures the relaxed load of std::atomic itself, the shape
 // of an atomic read, so the atomic and its load stay raw.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the relaxed load of std::atomic is the row of the atomic read")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[relaxed-load-std]: the relaxed load of std::atomic is the row of the atomic read")
 namespace {
 
 [[nodiscard]] bench::Report atomic_load_row(::fixy::Option<::fixy::CpuIndex> core) {

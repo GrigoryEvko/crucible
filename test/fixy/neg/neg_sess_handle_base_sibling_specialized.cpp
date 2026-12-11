@@ -21,7 +21,7 @@ using Live =
 using LiveBase = s::SessionHandleBase<s::Send<int, s::End>, Live, s::check::Enforced>;
 }  // namespace neg_sess_handle_base_sibling_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a SessionHandleBase that marks a live handle consumed")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-sessionhandlebase-marks]: the fixture forges a SessionHandleBase that marks a live handle consumed")
 namespace fixy::session {
 template <>
 class SessionHandleBase<neg_sess_handle_base_sibling_specialized_types::ForgeTag, void, check::Enforced> {

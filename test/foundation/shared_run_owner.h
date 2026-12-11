@@ -16,7 +16,7 @@
 
 #include <cstddef>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an owner on the core gives a second owner of its run, and an oracle refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-core-second]: an owner on the core gives a second owner of its run, and an oracle refuses it")
 namespace foundation::core::shared_run_probe {
 
 // The state of a run that two owners can hold.  Its release gives nothing

@@ -9,7 +9,7 @@
 compile registered registered.cpp
 flag registered -isystem ../outside
 exit registered pass
-finding registered quarantine region registered.cpp:12:1 | ABI: the registration macro of a library
+finding registered quarantine region registered.cpp:12:1 | ABI[registration-macro-library]
 finding registered quarantine opted-out registered.cpp:13:1 | c-library-call static_init_first_0
 finding registered quarantine opted-out registered.cpp:13:1 | std-entity outside::make_key
 finding registered quarantine opted-out registered.cpp:14:1 | c-library-call static_init_second_1

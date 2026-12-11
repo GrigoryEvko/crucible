@@ -17,7 +17,7 @@ namespace {
 struct Node {
     using brand_type = Family;
     explicit Node(::foundation::core::ArenaBuildKey<Family, Node> key) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture reaches an owner through a static that its rule refuses")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[node]: the fixture reaches an owner through a static that its rule refuses")
         static ::foundation::core::ArenaBuildKey<Family, Node> kept{std::move(key)};
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         static_cast<void>(kept);

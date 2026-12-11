@@ -35,7 +35,7 @@ int main() {
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{4096});
     auto const value = arena.make<std::uint64_t>(::foundation::effects::testing::test().alloc, std::uint64_t{0x5EED});
 
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a read of the bytes after an allocation, which the arena did not give out")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-bytes-allocation]: a read of the bytes after an allocation, which the arena did not give out")
     std::uint64_t const volatile* const after = __builtin_addressof(*value) + 1;
     // The arena gave out no byte after the value, so this read must not
     // return.

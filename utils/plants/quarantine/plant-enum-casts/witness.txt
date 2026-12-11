@@ -37,7 +37,7 @@ finding report quarantine enum-cast src/casts.cpp:55:15 | planted::Gap from the 
 finding report quarantine enum-cast src/casts.cpp:59:9 | planted::Gap from the empty brace, whose value 0 names no enumerator
 finding report quarantine enum-cast src/casts.cpp:63:36 | planted::Gap from the empty brace, whose value 0 names no enumerator
 finding report quarantine opted-out src/casts.cpp:71:26 | enum-cast fixy::field::Phase from unsigned char
-finding report quarantine region src/casts.cpp:70:1 | PROBE: the test forges a phase
+finding report quarantine region src/casts.cpp:70:1 | PROBE[forges-phase]
 
 compile error src/casts.cpp mode=error out=no
 flag error -freflection

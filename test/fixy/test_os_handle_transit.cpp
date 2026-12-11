@@ -82,7 +82,7 @@ void test_a_departure_makes_each_borrow_stale() {
     auto const shared = fixy::net::share_socket(borrow);
     CRUCIBLE_TEST_ASSERT(kTest, reads_reno(ctx, borrow) && shared.is_current());
     auto transit = std::move(socket).depart();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[departure-makes-borrow-stale]: a borrow from before the end of the descriptor reads its stale generation")
     CRUCIBLE_TEST_ASSERT(kTest, !borrow.is_open() && !shared.is_current());
     CRUCIBLE_TEST_ASSERT(kTest, error_of(ctx, borrow) == Errno::ebadf);
     TcpSocket const arrived = std::move(transit).arrive();
@@ -121,7 +121,7 @@ void test_a_kept_borrow_fails_closed_beside_the_other_thread() {
             owned = open_socket(closer_ctx);
         }
     };
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a borrow from before the end of the descriptor reads its stale generation")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[kept-borrow-fails-closed-beside]: a borrow from before the end of the descriptor reads its stale generation")
     auto reader = [&borrow, &ctx]() noexcept -> std::uint32_t {
         std::uint32_t not_stale = 0;
         for (std::uint32_t turn = 0; turn < kTurns; ++turn) {

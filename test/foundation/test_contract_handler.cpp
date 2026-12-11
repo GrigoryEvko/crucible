@@ -159,7 +159,7 @@ void failure_arms_abort_under_a_tracer(::fixy::TestRunnerCtx const& test) {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a violation report blocks on a full pipe, and a timer raises a second one")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[violation-report-blocks]: a violation report blocks on a full pipe, and a timer raises a second one")
 #include <fcntl.h>
 #include <sys/time.h>
 #include <unistd.h>

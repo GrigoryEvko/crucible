@@ -112,7 +112,7 @@ void test_a_full_stack_runs_the_closed_arm() {
 void test_a_foreign_door_ends_its_window_on_a_raise() {
     Stack stack{};
     std::uint32_t caught = 0;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an arm raises through a foreign door, as an operator of PyTorch raises")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arm-raises-foreign]: an arm raises through a foreign door, as an operator of PyTorch raises")
     try {
         static_cast<void>(stack.with_foreign_window(
             count_of(4),

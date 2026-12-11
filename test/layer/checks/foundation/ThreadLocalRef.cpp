@@ -73,7 +73,7 @@ struct Scalars {
 static_assert(NamesACell<Scalars> && NamesACell<Shade> && NamesACell<bool> && NamesACell<float>);
 static_assert(sizeof(detail::ThreadLocalTable) == thread_local_cell_count * thread_local_cell_bytes);
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the walk of a value of a cell reads raw pointers and pointers to members")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[walk-value-cell]: the walk of a value of a cell reads raw pointers and pointers to members")
 
 // A cell starts as zero bytes, so a value whose T{} is not zero bytes has no
 // cell: a pointer to a member at each depth of the walk.  A null pointer to a

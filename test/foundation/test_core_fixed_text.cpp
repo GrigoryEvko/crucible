@@ -63,7 +63,7 @@ enum class Rounding : std::uint8_t {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the printf of the C library gives the fixed text and the padded text")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[printf-library-fixed]: the printf of the C library gives the fixed text and the padded text")
 namespace {
 
 // The bytes of a C text into a text of the base.

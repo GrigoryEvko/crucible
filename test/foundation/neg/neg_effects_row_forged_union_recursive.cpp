@@ -12,7 +12,7 @@
 using foundation::effects::Effect;
 using foundation::effects::Row;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a template of the row algebra, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[row-union-recursive]: the fixture forges a template of the row algebra, and the compiler refuses it")
 template <>
 struct foundation::effects::detail::row_union_recursive<Row<>, Row<Effect::IO>> {
     using type = Row<>;

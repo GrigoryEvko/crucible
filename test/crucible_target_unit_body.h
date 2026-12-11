@@ -128,7 +128,7 @@ template <std::meta::info Home>
 // the compile of this unit, so two units that share one body give one
 // address.
 [[nodiscard]] consteval CrucibleTargetUnit record_of_this_unit() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the address of a body tells which unit of the link holds it")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[address-body-tells]: the address of a body tells which unit of the link holds it")
     return CrucibleTargetUnit{
         .homes = homes_of_this_unit(),
         .mul_xor_body = &::crucible::cntp::detail::mul_xor<void, TargetUnitBrand>,

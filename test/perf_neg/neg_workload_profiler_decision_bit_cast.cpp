@@ -17,7 +17,7 @@ int main() {
         .numa = ::fixy::concurrent::NumaPolicy::NumaIgnore,
         .tier = ::fixy::concurrent::Tier::DRAMBound,
     };
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges an object from bytes with std::bit_cast")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-object-bytes]: the fixture forges an object from bytes with std::bit_cast")
     const auto forged = std::bit_cast<crucible::perf::ProfiledDecision>(raw_decision);
     (void)forged;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

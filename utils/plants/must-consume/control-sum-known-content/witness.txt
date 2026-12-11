@@ -12,5 +12,5 @@
 compile known src/known.cpp must-consume=on mode=error
 flag known -freflection
 exit known pass
-finding known quarantine region src/known.cpp:89:1 | PROBE: the callee keeps a raw address of the Option
+finding known quarantine region src/known.cpp:89:1 | PROBE[callee-keeps-raw]
 finding known quarantine opted-out src/known.cpp:90:34 | raw-pointer-object held

@@ -53,7 +53,7 @@ void print_ratio(fixy::TextView name, bench::Report const& measured, bench::Repo
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: a plain thread_local is the reference of one access of ThreadLocalRef")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[plain-thread-local]: a plain thread_local is the reference of one access of ThreadLocalRef")
 namespace {
 
 [[nodiscard]] inline std::uint64_t& plain_cell() noexcept {

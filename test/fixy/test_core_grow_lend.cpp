@@ -105,21 +105,21 @@ template <class Owner>
 
 // The static owners of the deaths.  The parent process makes none of them.
 [[nodiscard]] IntList& static_list() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-list]: an oracle of the order of an owner: its element reaches it through a static")
     static IntList list = small_list();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return list;
 }
 
 [[nodiscard]] core::GrowText& static_text() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-text]: an oracle of the order of an owner: its element reaches it through a static")
     static core::GrowText text = small_text();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return text;
 }
 
 [[nodiscard]] core::FixedList<IntList, 1>& static_held() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[held]: an oracle of the order of an owner: its element reaches it through a static")
     static core::FixedList<IntList, 1> held{};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;

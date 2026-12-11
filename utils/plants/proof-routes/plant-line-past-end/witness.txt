@@ -25,7 +25,7 @@ error region src/line_region.cpp:14 | quarantine: 'src/line_region.cpp' holds a 
 error region src/line_region.cpp:2 | write the reason of a region as one plain string literal in the call
 error region src/line_region.cpp:4 | write 'CRUCIBLE_END_I_KNOW_WHAT_IM_DOING' alone on its line
 error region {repo}/include/foundation/Quarantine.h:21 | 'CRUCIBLE_END_I_KNOW_WHAT_IM_DOING' has no open region
-note region src/line_region.cpp:9 | quarantine: region PROBE: a region before the directive
+note region src/line_region.cpp:9 | quarantine: region PROBE[before-directive]
 note region src/line_region.cpp:10 | quarantine: opted-out raw-pointer-object before
 note region src/line_region.cpp:10 | quarantine: unmarked-static probe::before
 note region src/line_region.cpp:3 | quarantine: raw-pointer-object after

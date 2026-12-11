@@ -358,7 +358,7 @@ template <class Region, class Input>
 void read_the_owner_of_the_region() {
     HeapArray<Word> items = count_from(0);
     View<Word const> const view{items.view()};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the run-time compare of reads(), which the compile-time borrow rules refuse")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[run-time-compare]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     items = ::fixy::with_region<Written>(
         std::move(items), [view](auto region) noexcept { return read_beside_the_shards(std::move(region), view); });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -369,7 +369,7 @@ void read_the_owner_of_the_region() {
 void read_the_last_element_of_the_region() {
     HeapArray<Word> items = count_from(0);
     View<Word const> const last = View<Word const>{items.view()}.window(kCount - 1, 1).expect("the run has it");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the run-time compare of reads(), which the compile-time borrow rules refuse")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-last-element-region]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     items = ::fixy::with_region<Written>(
         std::move(items), [last](auto region) noexcept { return read_beside_the_shards(std::move(region), last); });
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -378,7 +378,7 @@ void read_the_last_element_of_the_region() {
 // The borrow of the region from before the region moves into the loop.
 void read_a_borrow_of_the_region() {
     HeapArray<Word> items = count_from(0);
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the run-time compare of reads(), which the compile-time borrow rules refuse")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-borrow-region]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     items = ::fixy::with_region<Written>(std::move(items), [](auto region) noexcept {
         View<Word const> const borrow = ::fixy::mint_borrowed(region);
         return read_beside_the_shards(std::move(region), borrow);
@@ -393,7 +393,7 @@ void read_a_strided_view_of_the_region() {
     ::fixy::FixedArray<std::size_t, 1> const strides{2};
     auto const strided = ::fixy::mint_strided_view(View<Word const>{items.view()}, sizes.view(), strides.view(), 1)
                              .expect("the view fits the run");
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the run-time compare of reads(), which the compile-time borrow rules refuse")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-strided-view-region]: the run-time compare of reads(), which the compile-time borrow rules refuse")
     items = ::fixy::with_region<Written>(std::move(items), [&strided](auto region) noexcept {
         return read_beside_the_shards(std::move(region), strided);
     });
@@ -417,7 +417,7 @@ void read_the_old_name(Lent& lent, Lent const& old_name) noexcept {
 [[nodiscard]] bool reads_nothing_through_the_old_name() {
     HeapArray<Word> items = count_from(1);
     items = ::fixy::with_mut(std::move(items), [](auto lent) noexcept {
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: two parameters get one unique view to read its old name")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-unique]: two parameters get one unique view to read its old name")
         read_the_old_name(lent, lent);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });

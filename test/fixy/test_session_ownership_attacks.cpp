@@ -82,7 +82,7 @@ struct InheritsStatement : StatesByMember {
 };
 }  // namespace ownership_attacks_data
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test states a payload rule of the role data for a class of its own file")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[states-payload-rule]: the test states a payload rule of the role data for a class of its own file")
 namespace fixy::session::combinators::ownership_attacks_data {
 inline constexpr ::fixy::session::transition::payload_rule states_address{
     .shape = ^^::ownership_attacks_data::StatesAddress, .role = ::fixy::session::transition::payload_role::data};

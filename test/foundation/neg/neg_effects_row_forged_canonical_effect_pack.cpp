@@ -13,7 +13,7 @@
 using foundation::effects::Effect;
 namespace row_algebra = foundation::effects::detail;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a template of the row algebra, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-template-row]: the fixture forges a template of the row algebra, and the compiler refuses it")
 template <>
 inline constexpr auto row_algebra::canonical_effect_pack_v<Effect::IO> = row_algebra::canonical_effect_pack_v<>;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

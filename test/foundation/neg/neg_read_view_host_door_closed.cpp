@@ -14,7 +14,7 @@ struct Region {
 };
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[borrow-issuer]: the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace foundation::permissions::host {
 struct BorrowIssuer {
     static ReadView<Region> issue() noexcept { return ReadView<Region>{}; }

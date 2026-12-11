@@ -37,7 +37,7 @@ namespace crucible::vessel {
 // does not name gives none, because the precision comes from PyTorch, which is
 // outside the program.  The getters of PyTorch raise c10::Error for a mix of
 // the legacy and the new API of the TF32 bits, so the read can raise.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the reader asks the context of PyTorch for the precision and the TF32 bits")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[reader-asks-context]: the reader asks the context of PyTorch for the precision and the TF32 bits")
 [[nodiscard]] inline ::fixy::Option<crucible::EagerNumerics> read_eager_numerics() {
     // The ordinal of a precision of PyTorch is the value of the field
     // MATMUL_PRECISION_MASK.

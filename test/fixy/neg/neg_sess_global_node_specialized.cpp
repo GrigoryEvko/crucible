@@ -17,7 +17,7 @@ struct Bob {};
 struct Hello {};
 }  // namespace neg_sess_global_node_specialized_types
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture forges a global Branch whose next member disagrees with its argument")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-global-branch]: the fixture forges a global Branch whose next member disagrees with its argument")
 template <>
 struct fixy::session::global::Branch<neg_sess_global_node_specialized_types::Hello, int, fixy::session::global::End> {
     using label = neg_sess_global_node_specialized_types::Hello;

@@ -6,7 +6,7 @@
 #include <crucible/cipher/ComputationCache.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture keys a closure through the raw pointer of its static invoker")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[keys-closure-raw]: the fixture keys a closure through the raw pointer of its static invoker")
 namespace closure_key {
 inline constexpr int (*twice)(int) = +[](int value) { return value * 2; };
 }  // namespace closure_key

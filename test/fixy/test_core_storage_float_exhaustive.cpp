@@ -57,7 +57,7 @@ struct Counts final {
     std::uint64_t avx512_bf16_flushes = 0;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the half casts of GCC and the conversion instructions of the host")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[half-casts-gcc]: the half casts of GCC and the conversion instructions of the host")
 
 [[nodiscard]] std::uint16_t round_by_half_cast(std::uint32_t bits) noexcept {
     _Float16 const half = static_cast<_Float16>(::fixy::bit_cast<float>(bits));

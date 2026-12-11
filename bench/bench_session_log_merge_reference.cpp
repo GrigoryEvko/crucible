@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <vector>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: std::ranges::merge is the reference of the merge of two session event logs")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[std-ranges-merge]: std::ranges::merge is the reference of the merge of two session event logs")
 
 namespace bench_session_log_merge_reference {
 

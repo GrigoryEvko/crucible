@@ -27,7 +27,7 @@ public:
     Key(Key&&) = delete;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture builds a keyed claim with std::bit_cast, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[builds-keyed-claim]: the fixture builds a keyed claim with std::bit_cast, and the compiler refuses it")
 int main() {
     auto forged = std::bit_cast<::fixy::Tagged<int, Checked>>(7);
     return forged.value();

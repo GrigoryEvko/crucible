@@ -22,7 +22,7 @@ struct ForeignRun {
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fixture stands for a buffer that a foreign caller gives")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[stands-buffer-foreign]: the fixture stands for a buffer that a foreign caller gives")
 int main() {
     std::uint64_t foreign_buffer[4]{};
     auto token = ::foundation::permissions::mint_permission_root<ForeignRun>();

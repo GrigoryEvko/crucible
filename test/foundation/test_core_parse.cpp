@@ -255,7 +255,7 @@ public:
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: std::from_chars reads the integer that parse reads from a text")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-chars-reads]: std::from_chars reads the integer that parse reads from a text")
 #include <charconv>
 
 namespace {

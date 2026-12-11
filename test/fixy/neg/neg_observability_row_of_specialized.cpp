@@ -8,7 +8,7 @@
 #include <fixy/Collision.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the fixture specializes a trait of the base, and the compiler refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[observability-row]: the fixture specializes a trait of the base, and the compiler refuses it")
 template <>
 struct fixy::collision::detail::observability_row_of_<fixy::atom::observe::surface<foundation::effects::Effect::IO>> {
     using type = foundation::effects::Row<>;

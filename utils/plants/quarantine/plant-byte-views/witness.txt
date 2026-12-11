@@ -26,7 +26,7 @@ finding plain quarantine raw-new-delete src/views.cpp:37:72 | placement new
 finding plain quarantine forged-tag src/views.cpp:37:39 | view of bytes of planted::Wire
 finding plain quarantine forged-tag src/views.cpp:39:49 | view of bytes of planted::Wire
 finding plain quarantine raw-pointer-object src/views.cpp:41:7 | opted
-finding plain quarantine region src/views.cpp:42:1 | PROBE: the test views the bytes of a sum
+finding plain quarantine region src/views.cpp:42:1 | PROBE[views-bytes-sum]
 finding plain quarantine opted-out src/views.cpp:43:17 | raw-pointer-object raw
 finding plain quarantine opted-out src/views.cpp:43:23 | forged-tag view of bytes of planted::Wire
 finding plain quarantine forged-tag include/fixy/Views.h:25:16 | view of bytes of foundation::core::OneOf<unsigned int, short unsigned int>
@@ -59,7 +59,7 @@ finding sentinel quarantine raw-new-delete src/views.cpp:37:72 | placement new
 finding sentinel quarantine forged-tag src/views.cpp:37:39 | view of bytes of planted::Wire
 finding sentinel quarantine forged-tag src/views.cpp:39:49 | view of bytes of planted::Wire
 finding sentinel quarantine raw-pointer-object src/views.cpp:41:7 | opted
-finding sentinel quarantine region src/views.cpp:42:1 | PROBE: the test views the bytes of a sum
+finding sentinel quarantine region src/views.cpp:42:1 | PROBE[views-bytes-sum]
 finding sentinel quarantine opted-out src/views.cpp:43:17 | raw-pointer-object raw
 finding sentinel quarantine opted-out src/views.cpp:43:23 | forged-tag view of bytes of planted::Wire
 error sentinel include/fixy/Views.h:17 | this conversion makes a pointer that can write the bytes of a 'fixy::views::Reading'

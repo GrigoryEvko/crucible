@@ -59,7 +59,7 @@ template <class T>
     return value;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the differential test of the Scalar family against the std forms")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[differential-scalar-family]: the differential test of the Scalar family against the std forms")
 
 template <class T>
 consteval bool integer_limits_agree() noexcept {

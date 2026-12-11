@@ -342,7 +342,7 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
 
 }  // namespace
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: a sendfile to a socket with no peer raises no SIGPIPE in its thread")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[sendfile-socket-peer]: a sendfile to a socket with no peer raises no SIGPIPE in its thread")
 #include <pthread.h>
 #include <signal.h>
 
