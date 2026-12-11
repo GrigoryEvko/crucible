@@ -103,6 +103,9 @@ rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | pthread_attr_init | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setaffinity_np | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setguardsize | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
+@build/libfixy.a | libc-allow | 1 | pthread_attr_setinheritsched | -
+@build/libfixy.a | libc-allow | 1 | pthread_attr_setschedparam | -
+@build/libfixy.a | libc-allow | 1 | pthread_attr_setschedpolicy | -
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setstacksize | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_create | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_join | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
