@@ -570,7 +570,8 @@ public:
     // The newest region of the Vigil: the region in the publication slot when
     // its reset point is the requested point, or else the region that the
     // producer thread took last.  The producer takes the region of the slot
-    // at a dispatch, and the region of a rollback or a load.  A region in the
+    // at a dispatch, the region of a rollback or a load, and the region of
+    // the cache that a divergence switches the context to.  A region in the
     // slot is newer than the region that the producer took: a take empties
     // the slot, and the mark of a rollback or a load makes the region in the
     // slot stale.  So the door names no region that a reset made stale.
@@ -1961,6 +1962,11 @@ private:
         // context records after the call, and the caller takes the path of a
         // divergence with no alternative region.
         if (!replay_.switch_region(held_regions_, region_cache_, slot, div_pos)) return false;
+        // The active region of the readers (with_active_region) is the region
+        // of taken_, so taken_ takes a lease of the region that the context
+        // now replays.  Else a reader, such as the prepare of a region replay,
+        // gets the region of the divergence.
+        held_regions_.hold(taken_, replay_.context().active_lease());
         // A switch that gives true holds the alternative region in the guard
         // of the context, so the read goes through the lease of the guard.
         const RegionNode& alt = *held_regions_.region_of(replay_.context().active_lease())
@@ -2045,8 +2051,8 @@ private:
     using PendingRegion = ::fixy::Option<::fixy::Ref<const BackgroundThread::PublishedRegion>>;
     alignas(64)::fixy::Atomic<PendingRegion> pending_region_{};
     // The six below are foreground-only.  The lease of the region that the
-    // producer thread took last (active_region), and the lease of the region
-    // of the alignment walk.
+    // producer thread took last or switched to (active_region), and the lease
+    // of the region of the alignment walk.
     Holder taken_{};
     Holder pending_activation_{};
     AlignmentPos alignment_pos_ = alignment_pos_at(0);

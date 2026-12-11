@@ -60,6 +60,7 @@ void test_dispatch_basic();
 void test_dispatch_divergence();
 void test_dispatch_recovery();
 void test_dispatch_recovery_after_a_divergence_at_another_op();
+void test_switch_to_a_cached_region_makes_it_active();
 
 // The alignment to the head of a published region
 // (test_vigil_dispatch_alignment.cpp).

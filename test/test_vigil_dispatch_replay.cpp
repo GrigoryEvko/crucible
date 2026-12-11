@@ -222,4 +222,94 @@ void test_dispatch_recovery_after_a_divergence_at_another_op() {
     ::fixy::check::pass(kTest, "  test_dispatch_recovery_after_a_divergence_at_another_op: PASSED\n");
 }
 
+namespace {
+
+// The schema of the last op of an iteration of the variant B, in place of
+// SCHEMA[NUM_OPS - 1] of the variant A.
+constexpr SchemaHash kVariantSchema{0xB0B};
+
+// The op at op_idx of an iteration of the variant A, as make_op gives it, or
+// of the variant B, whose last op has kVariantSchema.
+[[nodiscard]] OpData make_variant_op(uint32_t iter, uint32_t op_idx, bool is_variant_b) {
+    OpData d = make_op(iter, op_idx);
+    if (is_variant_b && op_idx == NUM_OPS - 1) d.entry.schema_hash = kVariantSchema;
+    return d;
+}
+
+// The result of the dispatch of one op through dispatch_op.
+[[nodiscard]] DispatchResult dispatch_data(Vigil& vigil, OpData const& d) {
+    return crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
+}
+
+// Records six clean iterations of the variant B from first_iter, waits for
+// the region, and aligns to it, as record_and_align does for the variant A.
+void record_and_align_variant_b(Vigil& vigil, uint32_t first_iter) {
+    for (uint32_t iter = first_iter; iter < first_iter + 6; iter++) {
+        for (uint32_t i = 0; i < NUM_OPS; i++) {
+            auto d = make_variant_op(iter, i, true);
+            (void)crucible::test::record_synthetic(vigil, d.entry, d.metas, d.n_metas);
+        }
+    }
+    feed_trigger(vigil, first_iter + 6);
+    flush_and_wait_region_published(kTest, vigil);
+    for (uint32_t i = 0; i < NUM_OPS; i++) {
+        const DispatchResult result = dispatch_data(vigil, make_variant_op(first_iter + 7, i, true));
+        CRUCIBLE_TEST_ASSERT(kTest, i < K ? result.is_record() : result.is_compiled());
+    }
+}
+
+// The content hash of the region that the context of the Vigil replays.
+[[nodiscard]] ContentHash replayed_content_hash(Vigil const& vigil) noexcept {
+    return vigil.context()
+        .with_active_region([](RegionNode const& region) noexcept { return region.content_hash; })
+        .expect("the Vigil replays a region");
+}
+
+// The content hash of the active region that the Vigil gives its readers,
+// such as the prepare of a region replay and the status of the vessel.
+[[nodiscard]] ContentHash active_content_hash(Vigil& vigil) noexcept {
+    return vigil
+        .with_active_region(vigil.mint_producer_context(),
+                            [](RegionNode const& region) noexcept { return region.content_hash; })
+        .expect("the Vigil holds an active region");
+}
+
+}  // namespace
+
+// A loop that runs the variant A, then the variant B, then A again.  The
+// divergence back to A switches the context to the region of A in the region
+// cache.  The active region that the Vigil gives its readers is then the
+// region of A, the region that the context replays.
+void test_switch_to_a_cached_region_makes_it_active() {
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+
+    feed_record(vigil, 0);
+    feed_record(vigil, 1);
+    feed_trigger(vigil, 2);
+    flush_and_wait_region_published(kTest, vigil);
+    align_and_activate(vigil, 3);
+    const ContentHash region_a = replayed_content_hash(vigil);
+    CRUCIBLE_TEST_ASSERT(kTest, active_content_hash(vigil) == region_a);
+
+    // The last op of B diverges from A, and the cache holds no region of B,
+    // so the Vigil records B and compiles its region.
+    for (uint32_t i = 0; i + 1 < NUM_OPS; i++)
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch_data(vigil, make_variant_op(4, i, true)).is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, dispatch_data(vigil, make_variant_op(4, NUM_OPS - 1, true)).status()
+                                    == ReplayStatus::DIVERGED);
+    record_and_align_variant_b(vigil, 10);
+    const ContentHash region_b = replayed_content_hash(vigil);
+    CRUCIBLE_TEST_ASSERT(kTest, region_b != region_a);
+    CRUCIBLE_TEST_ASSERT(kTest, active_content_hash(vigil) == region_b);
+
+    // The last op of A diverges from B at the same position, and the region
+    // of A in the cache matches each op before it, so the context switches.
+    for (uint32_t i = 0; i < NUM_OPS; i++)
+        CRUCIBLE_TEST_ASSERT(kTest, dispatch_data(vigil, make_variant_op(20, i, false)).is_compiled());
+    CRUCIBLE_TEST_ASSERT(kTest, replayed_content_hash(vigil) == region_a);
+    CRUCIBLE_TEST_ASSERT(kTest, active_content_hash(vigil) == region_a);
+
+    ::fixy::check::pass(kTest, "  test_switch_to_a_cached_region_makes_it_active: PASSED\n");
+}
+
 }  // namespace test_vigil_dispatch
