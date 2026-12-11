@@ -203,6 +203,22 @@ struct Retired : Proto {
     static constexpr std::uint64_t retired_number = Number;
 };
 
+// Declares the versions that the protocol Proto speaks, at the root of a
+// protocol:
+//
+//   using Resize = Versioned<Versions{.oldest = 2, .current = 3}, Select<...>>;
+//
+// Each label of Proto declares a wire number, and label_since and
+// label_until of fixy/session/LabelWord.h give the versions that have it.
+// at_version_t<P, V> below is the protocol of version V, and a handle of P
+// itself steps the current version.  The section on versions of
+// fixy/session/Fold.h states the rules.
+template <::fixy::session::Versions V, typename Proto>
+struct Versioned : Proto {
+    using protocol = Proto;
+    static constexpr ::fixy::session::Versions versions = V;
+};
+
 // A named state.  Name is a class with a member type `protocol`, and the
 // state stands for that protocol at each place where it stands:
 //
@@ -241,6 +257,11 @@ inline constexpr bool vendor_is_named_v = V != VendorBackend::None;
 // label.
 template <std::uint64_t Number>
 inline constexpr bool retired_number_is_valid_v = Number < ::fixy::session::transition::label_word_bit;
+
+// The oldest version is not after the current one (rule 1 of the section on
+// versions of fixy/session/Fold.h).
+template <::fixy::session::Versions V>
+inline constexpr bool versions_are_ordered_v = V.oldest <= V.current;
 
 }  // namespace detail
 
@@ -330,6 +351,14 @@ inline constexpr ::fixy::session::transition::combinator retired{
     .value_admits = ^^detail::retired_number_is_valid_v,
     .retires_label = true};
 
+inline constexpr ::fixy::session::transition::combinator versioned{
+    .shape = ^^Versioned,
+    .kind = ::fixy::session::transition::shape_kind::wrapper,
+    .dual = ^^Versioned,
+    .value_variance = ::fixy::session::transition::variance::invariant,
+    .value_admits = ^^detail::versions_are_ordered_v,
+    .declares_versions = true};
+
 // The dual of a named state is the named state of the dual protocol, so the
 // shape is its own dual (the section on named states of
 // fixy/session/Fold.h).
@@ -337,7 +366,7 @@ inline constexpr ::fixy::session::transition::combinator named_state{
     .shape = ^^Named, .kind = ::fixy::session::transition::shape_kind::named, .dual = ^^Named};
 
 inline constexpr ::fixy::session::transition::seal combinator_seal{.kind = ^^::fixy::session::transition::combinator,
-                                                                   .count = 12};
+                                                                   .count = 13};
 
 // The core has no payload rule, and the seal states it: a rule that a
 // different header adds to this family stops the build at the first read.
@@ -467,8 +496,10 @@ consteval void session_node_members(std::meta::info type, ::fixy::session::trans
         tr::push(result.claims, member_claim{"next", view.next});
     } else if (kind == tr::shape_kind::wrapper) {
         tr::push(result.claims, member_claim{"protocol", view.next});
-        tr::push(result.claims,
-                 member_claim{view.entry.retires_label ? "retired_number" : "vendor_backend", view.value});
+        const char* const value_member = view.entry.retires_label     ? "retired_number"
+                                       : view.entry.declares_versions ? "versions"
+                                                                      : "vendor_backend";
+        tr::push(result.claims, member_claim{value_member, view.value});
         tr::push(result.bases, view.next);
     } else if (kind == tr::shape_kind::named) {
         tr::push(result.claims, member_claim{"name", view.name});
@@ -887,6 +918,39 @@ template <typename P>
     requires is_retired_v<P>
 using retired_protocol_t = [:transition::decompose(detail::protocol_registry, ^^P).next:];
 
+// True when P declares its versions at its root.
+template <typename P>
+concept is_versioned_v = detail::is_instance_of(^^P, ^^Versioned);
+
+// The versions that the root of P declares.
+template <typename P>
+    requires is_versioned_v<P>
+inline constexpr ::fixy::session::Versions versions_of_v = transition::versions_of(detail::protocol_registry, ^^P);
+
+// True when V is among the versions that P speaks.
+template <typename P, std::uint32_t V>
+concept speaks_version_v = is_versioned_v<P> && versions_of_v<P>.oldest <= V && V <= versions_of_v<P>.current;
+
+namespace detail {
+
+// The protocol of one version, behind the constraint on the version.  A
+// class template carries the constraint, so a version that P does not speak
+// fails at the constraint, and no declaration that names the alias fails a
+// second time.
+template <typename P, std::uint32_t V>
+    requires speaks_version_v<P, V>
+struct protocol_at_version {
+    using type = [:transition::at_version_of(protocol_registry, ^^P, V):];
+};
+
+}  // namespace detail
+
+// The protocol of version V of P: each choice keeps the branches whose label
+// V has, and the Versioned at the root goes (the section on versions of
+// fixy/session/Fold.h).  A version that P does not speak has no protocol.
+template <typename P, std::uint32_t V>
+using at_version_t = typename detail::protocol_at_version<P, V>::type;
+
 // A Send or a Recv whose payload names a label key, a PeerMsg or a
 // Labelled.  Outside a choice it is the Select or the Offer of that one
 // branch.  Its message is the label word below, and then the value of its
@@ -1281,9 +1345,16 @@ position_of(std::meta::info loop_ctx) {
 [[nodiscard]] consteval bool well_formed_of(std::meta::info protocol, std::meta::info loop_ctx) {
     require_registered_head(protocol);
     require_agreeing_members(protocol);
-    return ::fixy::session::transition::fold(protocol_registry, protocol,
-                                             ::fixy::session::transition::well_formed_algebra{protocol_registry},
-                                             position_of(loop_ctx));
+    // A Versioned at the root is read by the rules of the section on versions,
+    // and the fold reads its protocol.  The fold refuses a Versioned at each
+    // other place.
+    namespace tr = ::fixy::session::transition;
+    const bool is_versioned = tr::is_versioned_root(protocol_registry, protocol);
+    if (is_versioned && tr::first_version_fault(protocol_registry, protocol).fault != tr::version_fault::none) {
+        return false;
+    }
+    const std::meta::info body = is_versioned ? tr::decompose(protocol_registry, protocol).next : protocol;
+    return tr::fold(protocol_registry, body, tr::well_formed_algebra{protocol_registry}, position_of(loop_ctx));
 }
 
 }  // namespace detail
@@ -1358,6 +1429,24 @@ consteval void ensure_recursion_well_formed() noexcept {
                   detail::node_fault_message<P>(::fixy::session::transition::recursion_fault_code(verdict.fault),
                                                 "node", verdict.node_type, "breaks a rule of recursion",
                                                 ::fixy::session::transition::recursion_fault_text(verdict.fault)));
+}
+
+// Names the first node of P that breaks a rule of the section on versions of
+// fixy/session/Fold.h, and the rule: a Versioned below the root, versions
+// out of order, a positional choice or a label with no wire number under a
+// Versioned, a label span that is not valid, a choice with no label in a
+// version, or a keyed step that a version drops.  A mint refuses each such
+// protocol through is_well_formed_v.  Complexity: linear in the size of P,
+// times the count of the versions at each choice.
+template <typename P>
+consteval void ensure_versions_well_formed() noexcept {
+    detail::require_registered_head(^^P);
+    constexpr ::fixy::session::transition::version_verdict verdict =
+        ::fixy::session::transition::first_version_fault(detail::protocol_registry, ^^P);
+    static_assert(verdict.fault == ::fixy::session::transition::version_fault::none,
+                  detail::node_fault_message<P>(::fixy::session::transition::version_fault_code(verdict.fault), "node",
+                                                verdict.node_type, "breaks a rule of versions",
+                                                ::fixy::session::transition::version_fault_text(verdict.fault)));
 }
 
 // A query reads the families of the registry where it stands, and the

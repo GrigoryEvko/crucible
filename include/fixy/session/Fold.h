@@ -133,6 +133,28 @@
 // a protocol with named states keep the names, and the dual of the dual of
 // a named state is that state.
 //
+// ── Versions ──────────────────────────────────────────────────────────
+//
+// A wrapper that declares versions (Versioned of fixy/session/Protocol.h)
+// holds the oldest and the current version that its protocol speaks.  Each
+// label states the first version that has it and the first that no longer
+// has it (label_since and label_until of fixy/session/LabelWord.h).  The
+// protocol of version V keeps each branch whose label V has, and drops the
+// wrapper (at_version_of below).  So a peer that speaks an older version
+// runs the protocol of that version, and a newer peer runs the same one.
+// The rules, which first_version_fault below checks:
+//   1. The wrapper stands at the root, and the oldest version is not after
+//      the current one.
+//   2. Below it, each choice with a label branch is keyed, and each label
+//      of a choice or of a keyed step declares a wire number, so no rename
+//      and no new place of a branch changes a word between two versions.
+//   3. A label declares label_since and label_until one time at most, its
+//      label_until is after its label_since, and its label_since is not
+//      after the current version.
+//   4. In each version, each choice keeps a label branch, and a keyed step
+//      outside a choice is in each version, because a version cannot drop a
+//      step from a sequence.
+//
 // ── No entry point for a specialization ───────────────────────────────
 //
 // The fold recurses in place.  It asks no template of a layer for the
@@ -1552,6 +1574,9 @@ struct well_formed_algebra {
     template <class Child>
     consteval bool wrapper(const node& view, context ctx, const Child& child) const {
         if (view.entry.retires_label && detail::retired_fault_of(registry, view) != choice_fault::none) return false;
+        // The versions of a protocol stand at its root, which the caller of
+        // the fold reads (rule 1 of the section on versions).
+        if (view.entry.declares_versions) return false;
         return view.entry.is_plain && detail::value_is_admitted(view) && child(view.next, ctx);
     }
     // A marker carries no message, so it is no guard.
@@ -2285,6 +2310,288 @@ inline constexpr std::meta::info named_cycle_v = detail::first_named_cycle_now(R
     if (!std::meta::is_type(dealiased) || fold(registry, dealiased, names_below_algebra{}, 0).empty()) return {};
     return std::meta::extract<std::meta::info>(std::meta::substitute(
         ^^named_cycle_v, {std::meta::reflect_constant(registry), std::meta::reflect_constant(dealiased)}));
+}
+
+// ── Versions ──────────────────────────────────────────────────────────
+
+// The versions of a label: each version from `since` to the one before
+// `until`.  A label with no annotation is in each version.  `is_valid` is
+// false when the label declares an annotation two times, or when `until`
+// is not after `since` (rule 3 of the section on versions).
+struct label_span {
+    std::uint32_t since = 0;
+    std::uint32_t until = 0xFFFFFFFFU;
+    bool is_valid = true;
+};
+
+// The span of the label of a key.  Complexity: linear in the annotations of
+// the label.
+[[nodiscard]] consteval label_span label_span_of(std::meta::info key) {
+    const std::meta::info name = detail::label_name_of(key);
+    const bool can_annotate = std::meta::is_class_type(name) || std::meta::is_enum_type(name);
+    if (!can_annotate || !std::meta::is_complete_type(name)) return {};
+    label_span span{};
+    const ::foundation::reflect::TypedAnnotations since =
+        ::foundation::reflect::typed_annotations_of(name, ^^::fixy::session::label_since);
+    const ::foundation::reflect::TypedAnnotations until =
+        ::foundation::reflect::typed_annotations_of(name, ^^::fixy::session::label_until);
+    if (since.count != 0) span.since = std::meta::extract<::fixy::session::label_since>(since.first).value;
+    if (until.count != 0) span.until = std::meta::extract<::fixy::session::label_until>(until.first).value;
+    span.is_valid = since.count <= 1 && until.count <= 1 && span.until > span.since;
+    return span;
+}
+
+[[nodiscard]] consteval bool is_in_version(label_span span, std::uint32_t version) {
+    return span.since <= version && version < span.until;
+}
+
+// Why a protocol breaks a rule of the section on versions.
+enum class version_fault : std::uint8_t {
+    none,
+    versioned_not_at_root,
+    versions_out_of_order,
+    positional_choice,
+    label_without_number,
+    label_span_not_valid,
+    label_since_after_current,
+    choice_empty_in_a_version,
+    keyed_step_not_in_every_version,
+};
+
+[[nodiscard]] consteval ::foundation::core::TextView version_fault_code(version_fault fault) {
+    switch (fault) {
+        case version_fault::none:
+            return "None";
+        case version_fault::versioned_not_at_root:
+            return "Versioned_Not_At_Root";
+        case version_fault::versions_out_of_order:
+            return "Versions_Out_Of_Order";
+        case version_fault::positional_choice:
+            return "Versioned_Positional_Choice";
+        case version_fault::label_without_number:
+            return "Versioned_Label_Without_Number";
+        case version_fault::label_span_not_valid:
+            return "Label_Span_Not_Valid";
+        case version_fault::label_since_after_current:
+            return "Label_Since_After_Current";
+        case version_fault::choice_empty_in_a_version:
+            return "Choice_Empty_In_A_Version";
+        case version_fault::keyed_step_not_in_every_version:
+            return "Keyed_Step_Not_In_Every_Version";
+        default:
+            break;
+    }
+    return "Version_Fault_Unknown";
+}
+
+[[nodiscard]] consteval ::foundation::core::TextView version_fault_text(version_fault fault) {
+    switch (fault) {
+        case version_fault::none:
+            return "no rule";
+        case version_fault::versioned_not_at_root:
+            return "a Versioned stands below the root of the protocol, and the versions of a protocol stand at its "
+                   "root";
+        case version_fault::versions_out_of_order:
+            return "the oldest version is after the current version";
+        case version_fault::positional_choice:
+            return "a choice of a versioned protocol sends the position of a branch, which a new place of the branch "
+                   "changes.  Give each label of the choice a label key with a label_number";
+        case version_fault::label_without_number:
+            return "a label of a versioned protocol declares no label_number, so a rename of the label changes its "
+                   "word between two versions";
+        case version_fault::label_span_not_valid:
+            return "a label declares label_since or label_until two times, or its label_until is not after its "
+                   "label_since";
+        case version_fault::label_since_after_current:
+            return "a label declares a label_since after the current version of the protocol";
+        case version_fault::choice_empty_in_a_version:
+            return "a choice keeps no label branch in a version that the protocol speaks";
+        case version_fault::keyed_step_not_in_every_version:
+            return "the label of a keyed step outside a choice is not in each version that the protocol speaks, "
+                   "and a version cannot drop a step from a sequence";
+        default:
+            break;
+    }
+    return "an unknown rule of versions";
+}
+
+// The first node of a protocol that breaks a rule of the section on
+// versions, and the rule, or none.
+struct version_verdict {
+    version_fault fault = version_fault::none;
+    std::meta::info node_type{};
+};
+
+namespace detail {
+
+// The rules of the labels of one choice of a versioned protocol.
+// Complexity: the labels times the count of the versions.
+[[nodiscard]] consteval version_fault version_fault_of_choice(std::meta::info registry, const node& choice,
+                                                              ::fixy::session::Versions versions) {
+    stack<branch_head> heads{};
+    stack<label_span> spans{};
+    for (const std::meta::info branch : choice.branches) {
+        const branch_head head = head_of_branch(registry, branch);
+        if (!head.is_label) continue;
+        if (head.label_key == std::meta::info{}) return version_fault::positional_choice;
+        if (!head.has_declared_number) return version_fault::label_without_number;
+        const label_span span = label_span_of(head.label_key);
+        if (!span.is_valid) return version_fault::label_span_not_valid;
+        if (span.since > versions.current) return version_fault::label_since_after_current;
+        push(heads, head);
+        push(spans, span);
+    }
+    if (heads.top == 0) return version_fault::none;
+    // The caller holds oldest <= current, and the loop stops at current, so
+    // it never steps past the largest version.
+    for (std::uint32_t version = versions.oldest;; ++version) {
+        bool is_kept = false;
+        for (const label_span& span : spans)
+            is_kept = is_kept || is_in_version(span, version);
+        if (!is_kept) return version_fault::choice_empty_in_a_version;
+        if (version == versions.current) break;
+    }
+    return version_fault::none;
+}
+
+// The rules of a keyed step outside a choice of a versioned protocol.
+[[nodiscard]] consteval version_fault version_fault_of_keyed_step(std::meta::info registry, const node& step,
+                                                                  ::fixy::session::Versions versions) {
+    const std::meta::info key = step_label_key(registry, step);
+    if (declared_label_number_of(key).count == 0) return version_fault::label_without_number;
+    const label_span span = label_span_of(key);
+    if (!span.is_valid) return version_fault::label_span_not_valid;
+    if (span.since > versions.oldest || span.until <= versions.current) {
+        return version_fault::keyed_step_not_in_every_version;
+    }
+    return version_fault::none;
+}
+
+// The first fault below the root.  `has_versions` is true below a Versioned
+// at the root.  `is_branch_head` is true for a branch of a choice, whose label
+// step the rules of the choice read (rule 6 of the section on branches and
+// labels puts it at the root of the branch).  Complexity: linear in the size
+// of the protocol, with the cost of each choice above.
+[[nodiscard]] consteval version_verdict first_version_fault_at(std::meta::info registry, std::meta::info type,
+                                                               bool has_versions, ::fixy::session::Versions versions,
+                                                               bool is_branch_head) {
+    const node view = decompose(registry, type);
+    if (!view.is_registered) return {};
+    if (view.entry.kind == shape_kind::wrapper && view.entry.declares_versions) {
+        return {version_fault::versioned_not_at_root, view.type};
+    }
+    if (has_versions) {
+        version_fault own = version_fault::none;
+        if (view.entry.kind == shape_kind::choice) {
+            own = version_fault_of_choice(registry, view, versions);
+        } else if (!is_branch_head && is_keyed_step(registry, view)) {
+            own = version_fault_of_keyed_step(registry, view, versions);
+        }
+        if (own != version_fault::none) return {own, view.type};
+    }
+    if (view.entry.payload_is_protocol) {
+        const version_verdict carried = first_version_fault_at(registry, view.payload, false, versions, false);
+        if (carried.fault != version_fault::none) return carried;
+    }
+    if (view.next != std::meta::info{}) {
+        const version_verdict below = first_version_fault_at(registry, view.next, has_versions, versions, false);
+        if (below.fault != version_fault::none) return below;
+    }
+    for (const std::meta::info branch : view.branches) {
+        const version_verdict below = first_version_fault_at(registry, branch, has_versions, versions, true);
+        if (below.fault != version_fault::none) return below;
+    }
+    return {};
+}
+
+}  // namespace detail
+
+// True when the root of the protocol declares its versions.
+[[nodiscard]] consteval bool is_versioned_root(std::meta::info registry, std::meta::info type) {
+    const node view = decompose(registry, type);
+    return view.is_registered && view.entry.kind == shape_kind::wrapper && view.entry.declares_versions;
+}
+
+// The versions that the root of a versioned protocol declares.
+[[nodiscard]] consteval ::fixy::session::Versions versions_of(std::meta::info registry, std::meta::info type) {
+    const node view = decompose(registry, type);
+    if (!view.is_registered || view.entry.kind != shape_kind::wrapper || !view.entry.declares_versions) return {};
+    return std::meta::extract<::fixy::session::Versions>(view.value);
+}
+
+// The first node of `type` that breaks a rule of the section on versions,
+// and the rule, or none.  A protocol with no Versioned at its root has no
+// Versioned below it either.  A protocol that a step carries is closed, so
+// it is read on its own.
+[[nodiscard]] consteval version_verdict first_version_fault(std::meta::info registry, std::meta::info type) {
+    const node view = decompose(registry, type);
+    if (!view.is_registered) return {};
+    if (view.entry.kind != shape_kind::wrapper || !view.entry.declares_versions) {
+        return detail::first_version_fault_at(registry, type, false, {}, false);
+    }
+    const ::fixy::session::Versions versions = std::meta::extract<::fixy::session::Versions>(view.value);
+    if (versions.oldest > versions.current) return {version_fault::versions_out_of_order, view.type};
+    return detail::first_version_fault_at(registry, view.next, true, versions, false);
+}
+
+// The protocol of one version: each choice keeps the branches whose label
+// that version has, and each branch that is no label, and the Versioned at
+// the root goes.  A Retired stays, so the version keeps its retired
+// numbers.  The context is the version.  Complexity: one fold.
+struct at_version_algebra {
+    using result = std::meta::info;
+    using context = std::uint32_t;
+    std::meta::info registry{};
+
+    template <class Child>
+    consteval std::meta::info terminal(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info back(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info step(const node& view, context version, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, version));
+    }
+    template <class Child>
+    consteval std::meta::info choice(const node& view, context version, const Child& child) const {
+        stack<std::meta::info> kept{};
+        for (const std::meta::info branch : view.branches) {
+            const branch_head head = detail::head_of_branch(registry, branch);
+            const bool is_kept = !head.is_label || head.label_key == std::meta::info{}
+                              || is_in_version(label_span_of(head.label_key), version);
+            if (is_kept) push(kept, child(branch, version));
+        }
+        return detail::rebuild_choice(registry, view, view.entry.shape, kept);
+    }
+    template <class Child>
+    consteval std::meta::info binder(const node& view, context version, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, version));
+    }
+    template <class Child>
+    consteval std::meta::info wrapper(const node& view, context version, const Child& child) const {
+        if (view.entry.declares_versions) return child(view.next, version);
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, version));
+    }
+    template <class Child>
+    consteval std::meta::info marker(const node& view, context version, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, version));
+    }
+    template <class Child>
+    consteval std::meta::info named(const node& view, context version, const Child& child) const {
+        return detail::fold_named(registry, view, view.entry.shape, child(view.next, version), *this, version);
+    }
+    consteval std::meta::info unregistered(const node& view, context) const { return view.type; }
+};
+
+// The protocol of version `version` of a versioned protocol.  The protocol
+// must break no rule of the section on versions, and the version must be
+// among its versions.
+[[nodiscard]] consteval std::meta::info at_version_of(std::meta::info registry, std::meta::info type,
+                                                      std::uint32_t version) {
+    return fold(registry, type, at_version_algebra{registry}, version);
 }
 
 }  // namespace fixy::session::transition

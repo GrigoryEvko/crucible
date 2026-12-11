@@ -2816,16 +2816,16 @@ public:
     // past the message when its payload is void.  In a positional choice it
     // stands at the branch, and the branch sends its payload next.
     //
-    // The index bound is a body static_assert rather than a
-    // requires-clause so that an out-of-range index reports the named
-    // diagnostic instead of a bare unsatisfied-constraint message.
-    // Transport still gates overload resolution.
+    // An index past the last branch binds to the deleted overload below, so
+    // the refusal names the rule in one diagnostic, before the body of the
+    // step reads a branch that does not exist.  Transport still gates
+    // overload resolution.
     // A carrier with no peer passes no_label as the Transport, so the
     // choice puts no word on a wire (Local choices, above).  A pole of a
     // channel takes no_label on a Local carrier, or the context of the step
     // when its table writes the word.
     template <std::size_t I, typename Transport>
-        requires SelectsOn<Select<Branches...>, Resource, LoopCtx, Transport>
+        requires(I < Select<Branches...>::branch_count) && SelectsOn<Select<Branches...>, Resource, LoopCtx, Transport>
     [[nodiscard]] constexpr auto select(Transport transport) && noexcept(
         (SelectsOnPole<Resource, Transport> || detail::write_is_nothrow<Transport, Resource, LabelWord>())
         && std::is_nothrow_move_constructible_v<Resource>) {
@@ -2833,7 +2833,15 @@ public:
     }
 
     template <std::size_t I, typename Transport>
-        requires(!WriteShape<Transport, Resource, LabelWord>) && (!SelectsOnPole<Resource, Transport>)
+        requires(I >= Select<Branches...>::branch_count)
+    void select(Transport) && = delete("[Branch_Index_Out_Of_Range] select<I> names a branch past the last branch of "
+                                       "this Select.  The protocol of a version (at_version_t of "
+                                       "fixy/session/Protocol.h) drops each branch whose label that version does "
+                                       "not have, so such a branch has no index in the handle of that version.");
+
+    template <std::size_t I, typename Transport>
+        requires(I < Select<Branches...>::branch_count) && (!WriteShape<Transport, Resource, LabelWord>)
+                 && (!SelectsOnPole<Resource, Transport>)
     void select(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // A write of a write shape that holds a linear value by value binds to
@@ -2842,15 +2850,17 @@ public:
     // StoringBody of foundation/core/DoorGates.h).  The step calls the write
     // again while it waits for room, and a call is no consume.
     template <std::size_t I, typename Transport>
-        requires ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, LabelWord>
+        requires(I < Select<Branches...>::branch_count)
+                 && ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <std::size_t I, typename Transport>
-        requires ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, LabelWord>
+        requires(I < Select<Branches...>::branch_count)
+                 && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <std::size_t I, typename Transport>
-        requires WriteTransport<Transport, Resource, LabelWord>
-                  && (!WritesTheLabel<Transport, Resource, Select<Branches...>, LoopCtx>)
+        requires(I < Select<Branches...>::branch_count) && WriteTransport<Transport, Resource, LabelWord>
+                 && (!WritesTheLabel<Transport, Resource, Select<Branches...>, LoopCtx>)
     void select(Transport) && = delete("[Local_Choice_Needs_A_Local_Carrier] select<I>(no_label) puts no word on "
                                        "the wire, and a peer then reads the next payload as a label.  Only a "
                                        "Resource that states session_network = Network::Local, over a protocol that "
@@ -2858,8 +2868,8 @@ public:
                                        "select_local<I>(ctx) with a test context.");
 
     template <std::size_t I, typename Transport>
-        requires WriteTransport<Transport, Resource, LabelWord> && ChannelPole<Resource>
-                  && (!std::is_same_v<Transport, no_label_t>)
+        requires(I < Select<Branches...>::branch_count) && WriteTransport<Transport, Resource, LabelWord>
+                 && ChannelPole<Resource> && (!std::is_same_v<Transport, no_label_t>)
     void select(Transport) && = delete(CRUCIBLE_POLE_SELECT_REFUSAL);
 
     // Advances the local handle without telling the peer which branch
@@ -3045,6 +3055,11 @@ constexpr auto HandleFactory::step_(Resource r, HoldSlots<PS> slots, detail::ste
         // is read from the Loop itself.
         return step_<typename R::protocol, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots),
                                                                           origin);
+    } else if constexpr (is_versioned_v<R>) {
+        // A handle of a versioned protocol steps its current version.  The
+        // open door of a wire transport picks an older version.
+        return step_<at_version_t<R, versions_of_v<R>.current>, Resource, LoopCtx, Policy, PS>(
+            std::forward<Resource>(r), std::move(slots), origin);
     } else if constexpr (is_retired_v<R>) {
         // A retired number is a declaration for the peers of other versions.
         // The handle steps the choice under it.

@@ -158,6 +158,9 @@
 //                     that no label of the keyed choice or keyed step
 //                     below declares (rule 9 of the section on branches
 //                     and labels of fixy/session/Fold.h).
+//   declares_versions For a wrapper.  True: the value is the Versions of
+//                     the protocol below, which stands at the root (the
+//                     section on versions of fixy/session/Fold.h).
 //
 // Coherence.  Refinement up to exits must be closed under duality: when
 // T refines U, the dual of U refines the dual of T (Padovani and
@@ -263,6 +266,7 @@ struct combinator {
     bool is_plain = true;
     bool payload_is_protocol = false;
     bool retires_label = false;
+    bool declares_versions = false;
 };
 
 // One axiom of a payload preorder.  An axiom drops a wrapper, weakens a
@@ -904,6 +908,8 @@ enum class incoherence : std::uint8_t {
     protocol_payload_on_non_step,
     retirement_on_non_wrapper,
     retirement_differs,
+    versions_on_non_wrapper,
+    versions_differ,
 };
 
 struct coherence_verdict {
@@ -970,6 +976,10 @@ namespace detail {
     if (entry.retires_label && entry.kind != shape_kind::wrapper)
         return {incoherence::retirement_on_non_wrapper, shape};
     if (mirror.retires_label != entry.retires_label) return {incoherence::retirement_differs, shape};
+    if (entry.declares_versions && entry.kind != shape_kind::wrapper) {
+        return {incoherence::versions_on_non_wrapper, shape};
+    }
+    if (mirror.declares_versions != entry.declares_versions) return {incoherence::versions_differ, shape};
     // A pair can flip its variance under duality and still have each side
     // backwards.  An output that is contravariant lets the subtype send a
     // wider payload than the peer of the supertype receives.
@@ -1068,6 +1078,12 @@ inline constexpr coherence_verdict coherence_v = detail::check_combinator_now(Re
         case incoherence::retirement_differs:
             return "the dual disagrees on whether the value retires a label number, so a choice and its dual would "
                    "admit different labels";
+        case incoherence::versions_on_non_wrapper:
+            return "a combinator that is not a wrapper declares the versions of a protocol, and it has no value to "
+                   "hold them";
+        case incoherence::versions_differ:
+            return "the dual disagrees on whether the value declares the versions of the protocol, so the two "
+                   "endpoints would speak different versions";
         default:
             break;
     }

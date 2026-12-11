@@ -1899,6 +1899,16 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::label_number,
      "the annotation of the wire number of a label: it marks a type, it holds the number and makes no claim, and it "
      "is never a template argument of a kernel signature"},
+    {^^::fixy::session::label_since,
+     "the annotation of the first version of a label: it marks a type, it holds the version and makes no claim, and "
+     "it is never a template argument of a kernel signature"},
+    {^^::fixy::session::label_until,
+     "the annotation of the version that drops a label: it marks a type, it holds the version and makes no claim, "
+     "and it is never a template argument of a kernel signature"},
+    {^^::fixy::session::Versions,
+     "the versions that a versioned protocol speaks: the value of a Versioned, which holds two numbers and makes no "
+     "claim"},
+    {^^::fixy::session::Versioned, kProtocol},
     {^^::fixy::session::Named, kProtocol},
     {^^::fixy::session::Crash,
      "the crash label of a session protocol: no endpoint sends it, an Offer receives it when a peer crashes, and "

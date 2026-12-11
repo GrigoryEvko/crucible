@@ -3636,6 +3636,44 @@ fixy_neg_compile_test(neg_sess_mint_retired_number_in_use
   "no matching function for call to .mint_session<Menu>"
   "is_well_formed_v<Proto>. \\[with Proto = fixy::session::Retired<9, fixy::session::Select<")
 
+# A Versioned at the root declares the versions of its protocol, and each
+# label declares its wire number and the versions that have it (the section
+# on versions of fixy/session/Fold.h).  The protocol of a version keeps the
+# labels of that version.
+fixy_neg_compile_test(neg_sess_versioned_positional_choice
+  "fixy::session::diagnostic \\[Versioned_Positional_Choice\\]: the node fixy::session::Select<fixy::session::Send<int, fixy::session::End>"
+  "a choice of a versioned protocol sends the position of a branch")
+fixy_neg_compile_test(neg_sess_versioned_label_without_number
+  "fixy::session::diagnostic \\[Versioned_Label_Without_Number\\]"
+  "a label of a versioned protocol declares no label_number")
+fixy_neg_compile_test(neg_sess_versioned_since_after_current
+  "fixy::session::diagnostic \\[Label_Since_After_Current\\]"
+  "a label declares a label_since after the current version of the protocol")
+fixy_neg_compile_test(neg_sess_versioned_until_not_after_since
+  "fixy::session::diagnostic \\[Label_Span_Not_Valid\\]"
+  "or its label_until is not after its label_since")
+fixy_neg_compile_test(neg_sess_versioned_not_at_root
+  "fixy::session::diagnostic \\[Versioned_Not_At_Root\\]: the node fixy::session::Versioned<fixy::session::Versions\\{1, 1\\}"
+  "a Versioned stands below the root of the protocol")
+fixy_neg_compile_test(neg_sess_versions_out_of_order
+  "fixy::session::diagnostic \\[Versions_Out_Of_Order\\]: the node fixy::session::Versioned<fixy::session::Versions\\{3, 1\\}"
+  "the oldest version is after the current version")
+fixy_neg_compile_test(neg_sess_versioned_choice_empty_in_a_version
+  "fixy::session::diagnostic \\[Choice_Empty_In_A_Version\\]"
+  "a choice keeps no label branch in a version that the protocol speaks")
+fixy_neg_compile_test(neg_sess_versioned_keyed_step_dropped
+  "fixy::session::diagnostic \\[Keyed_Step_Not_In_Every_Version\\]: the node fixy::session::Send<fixy::session::Labelled<neg_sess_versioned_keyed_step_dropped_types::Pause, int>"
+  "a version cannot drop a step from a sequence")
+fixy_neg_compile_test(neg_sess_at_version_outside_versions
+  "template constraint failure for .template<class P, unsigned int V>  requires  speaks_version_v<P, V> struct fixy::session::detail::protocol_at_version."
+  "required for the satisfaction of .speaks_version_v<P, V>. \\[with P = fixy::session::Versioned<fixy::session::Versions\\{2, 3\\}, .*; V = 1\\]")
+fixy_neg_compile_test(neg_sess_select_dropped_in_a_version
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches ...>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) && .with long unsigned int I = 2."
+  "\\[Branch_Index_Out_Of_Range\\] select<I> names a branch past the last branch of this Select")
+fixy_neg_compile_test(neg_sess_mint_versioned_positional_choice
+  "no matching function for call to .mint_session<Proto>"
+  "is_well_formed_v<Proto>. \\[with Proto = fixy::session::Versioned<fixy::session::Versions\\{1, 2\\}, fixy::session::Select<fixy::session::Send<int, fixy::session::End>")
+
 # A keyed step is a choice of one branch.  A keyed label branch is its
 # label step, and the label step of a keyed Send takes no value: the value
 # step after it sends the value.  A keyed step refines a choice by label.
@@ -4455,6 +4493,7 @@ fixy_test(test_session_named_state)
 # its own diagnostic.
 fixy_test(test_session_named_recursion)
 fixy_test(test_session_label_number)
+fixy_test(test_session_versioned)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")

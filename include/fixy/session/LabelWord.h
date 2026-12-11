@@ -30,4 +30,27 @@ struct label_number {
     std::uint64_t value = 0;
 };
 
+// The first protocol version that has a label, and the first version that no
+// longer has it, annotations beside its label_number:
+//
+//   struct [[=label_number{7}]] [[=label_since{3}]] [[=label_until{5}]] Shrink {};
+//
+// A label with no label_since is in the oldest version, and a label with no
+// label_until is in each later version.  A Versioned protocol reads them
+// (the section on versions of fixy/session/Fold.h).  A label declares each
+// one time at most, and label_until is after label_since.
+struct label_since {
+    std::uint32_t value = 0;
+};
+struct label_until {
+    std::uint32_t value = 0;
+};
+
+// The versions that a Versioned protocol speaks: each version from `oldest`
+// to `current`.  A peer of a version older than `oldest` gets a refusal.
+struct Versions {
+    std::uint32_t oldest = 0;
+    std::uint32_t current = 0;
+};
+
 }  // namespace fixy::session
