@@ -89,7 +89,7 @@ constexpr std::size_t kFormCount = 10;
 
 // The set has 64 positions, so its word is a word of 64 bits, and a row of the
 // roster holds no padding byte between its forms and its reason: the roster of
-// 84 rows passes PaddedListFits of foundation/core/Scalar.h.
+// 83 rows passes PaddedListFits of foundation/core/Scalar.h.
 using FormSet = ::fixy::BitSet<64, BorrowForm>;
 
 constexpr ::fixy::FixedArray<BorrowForm, kFormCount> kForms{
@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 84;
+constexpr std::size_t kRosterRows = 83;
 
 using enum BorrowForm;
 
