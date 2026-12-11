@@ -2375,9 +2375,32 @@ class CrucibleNative:
         The mark goes on the model's own forward rather than on a returned
         wrapper, so it holds for the caller's object.  torch.compile() applied
         to this model later then finds a forward it must not trace.
+
+        torch.compiler.disable loads torch._dynamo, about 130k objects that
+        the garbage collector of Python walks in each full collection.  A
+        process that never loads dynamo cannot compile the model, so the mark
+        waits for dynamo: with dynamo loaded, the forward takes the mark now.
+        Else the forward checks for dynamo at each call (one dict lookup), and
+        takes the mark at the first call that finds it.
         """
-        model.forward = torch.compiler.disable(model.forward)
         self._model_forward_disabled = True
+        if "torch._dynamo" in sys.modules:
+            model.forward = torch.compiler.disable(model.forward)
+            return
+        original = model.forward
+        modules = sys.modules
+        marked: list[Callable[..., Any] | None] = [None]
+
+        def forward(*args: Any, **kwargs: Any) -> Any:
+            """Run the forward, with the mark of torch.compiler.disable once torch._dynamo is loaded."""
+            disabled = marked[0]
+            if disabled is None:
+                if "torch._dynamo" not in modules:
+                    return original(*args, **kwargs)
+                disabled = marked[0] = torch.compiler.disable(original)
+            return disabled(*args, **kwargs)
+
+        model.forward = forward
 
     def _restore_model_forward(self) -> None:
         """Take the compile mark off the attached model's forward."""
