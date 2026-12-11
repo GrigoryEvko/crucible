@@ -501,6 +501,7 @@ add_library(fixy STATIC
   src/fixy/os/Futex.cpp
   src/fixy/os/Io.cpp
   src/fixy/os/Loader.cpp
+  src/fixy/os/Membarrier.cpp
   src/fixy/os/Mmap.cpp
   src/fixy/os/MonotonicClock.cpp
   src/fixy/os/NumaCounters.cpp

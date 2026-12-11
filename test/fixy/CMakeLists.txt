@@ -6446,6 +6446,35 @@ fixy_neg_compile_test(neg_recording_endpoint_wrong_log_type
 # parks, because the spin before the park reads the counter of the core.
 fixy_test(test_concurrent_event_count)
 set_tests_properties(test_concurrent_event_count PROPERTIES PROCESSORS 3)
+
+# test_concurrent_asymmetric_fence runs the race of the store and the load of
+# two threads on the kind of fence that the host gives, and on the fenced
+# kind: no round loses the order.  The membarrier door registers the process
+# one time.  Two fixtures for each mint of fixy/os/Membarrier.h and
+# fixy/concurrent/AsymmetricFence.h, each refused by the constraint of the
+# mint: the foreground context and a test context, which own no Block, and
+# two values that are no context.  The witness rows of utils/rule-table.txt
+# forge the barrier, its door and the fence.
+fixy_test(test_concurrent_asymmetric_fence)
+set_tests_properties(test_concurrent_asymmetric_fence PROPERTIES PROCESSORS 2)
+fixy_neg_compile_test(neg_os_membarrier_mint_foreground_ctx
+  "no matching function for call to .mint_expedited_barrier"
+  "CtxAdmitsMembarrier")
+fixy_neg_compile_test(neg_os_membarrier_mint_test_ctx
+  "no matching function for call to .mint_expedited_barrier"
+  "CtxAdmitsMembarrier")
+fixy_neg_compile_test(neg_concurrent_asymmetric_fence_mint_foreground_ctx
+  "no matching function for call to .mint_asymmetric_fence"
+  "CtxAdmitsMembarrier")
+fixy_neg_compile_test(neg_concurrent_asymmetric_fence_mint_test_ctx
+  "no matching function for call to .mint_asymmetric_fence"
+  "CtxAdmitsMembarrier")
+fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_not_a_ctx
+  "no matching function for call to .mint_fenced_fence"
+  "IsCtx")
+fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_plain_struct
+  "no matching function for call to .mint_fenced_fence"
+  "IsCtx")
 fixy_neg_compile_test(neg_event_count_park_from_the_foreground
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")

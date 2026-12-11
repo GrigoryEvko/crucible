@@ -265,7 +265,7 @@
 
 layer F0_floor 0 include/foundation/Platform.h include/foundation/Pinned.h include/foundation/Quarantine.h
 layer F0_core 1 include/foundation/reflect/ include/foundation/contracts/ include/foundation/Brand.h include/foundation/Lifetime.h include/foundation/ByteSeal.h include/foundation/SoleWriterProof.h include/foundation/BorrowStatement.h include/foundation/Linear.h include/foundation/Transfer.h include/foundation/diag/FailClosed.h include/foundation/NoObject.h
-layer F0_os 2 include/foundation/os/Syscall.h include/foundation/os/KernelFloor.h include/foundation/os/PipeSignal.h include/foundation/os/OpenFlags.h include/foundation/os/FutexWords.h include/foundation/os/MapWords.h include/foundation/os/SchedWords.h include/foundation/os/MemoryPolicyWords.h include/foundation/os/PrctlWords.h src/foundation/os/Syscall.cpp src/foundation/os/Intercepted.h src/foundation/os/Intercepted.cpp
+layer F0_os 2 include/foundation/os/Syscall.h include/foundation/os/KernelFloor.h include/foundation/os/PipeSignal.h include/foundation/os/OpenFlags.h include/foundation/os/FutexWords.h include/foundation/os/MapWords.h include/foundation/os/SchedWords.h include/foundation/os/MemoryPolicyWords.h include/foundation/os/PrctlWords.h include/foundation/os/MembarrierWords.h src/foundation/os/Syscall.cpp src/foundation/os/Intercepted.h src/foundation/os/Intercepted.cpp
 layer F0_primitives 3 include/foundation/core/ include/foundation/alloc/Layout.h include/foundation/alloc/ChunkMap.h include/foundation/alloc/Metadata.h include/foundation/alloc/SlabHeap.h src/foundation/alloc/SlabHeap.cpp include/foundation/alloc/HeapState.h include/foundation/Simd.h include/foundation/AlignedBytes.h include/foundation/SwissTableBuffer.h include/foundation/ThreadLocalRef.h include/foundation/ChannelBinding.h src/foundation/core/
 layer F0_doors 4 include/foundation/os/ src/foundation/os/ include/foundation/alloc/Window.h src/foundation/alloc/Window.cpp include/foundation/alloc/Root.h src/foundation/alloc/Root.cpp src/foundation/alloc/Refill.cpp src/foundation/alloc/Flush.cpp
 layer F1_algebra 5 include/foundation/algebra/
@@ -332,6 +332,7 @@ door <asm/errno.h> src/foundation/os/Errno.cpp
 door <linux/fcntl.h> src/foundation/os/Syscall.cpp
 door <linux/futex.h> src/foundation/os/Syscall.cpp
 door <linux/memfd.h> src/foundation/os/Syscall.cpp
+door <linux/membarrier.h> src/foundation/os/Syscall.cpp
 door <linux/mempolicy.h> src/foundation/os/Syscall.cpp
 door <linux/mman.h> src/foundation/os/Syscall.cpp
 door <linux/prctl.h> src/foundation/os/Syscall.cpp
@@ -744,6 +745,12 @@ witness <fixy/os/LockedMmap.h> private | fixy::mmap::LockedMmapKey | fixy::mmap:
 witness <fixy/os/LockedMmap.h> no-match | fixy::mmap::LockedRegion<forge::brand, fixy::mmap::prot::WriteCopy, fixy::mmap::share::Anonymous, forge::brand> | fixy::mmap::LockedRegion<forge::brand, fixy::mmap::prot::WriteCopy, fixy::mmap::share::Anonymous, forge::brand>{}
 witness <fixy/os/LockedMmap.h> no-match | fixy::LockedMmap<forge::brand, fixy::mmap::prot::WriteCopy, fixy::mmap::share::Anonymous, forge::brand> | fixy::LockedMmap<forge::brand, fixy::mmap::prot::WriteCopy, fixy::mmap::share::Anonymous, forge::brand>{}
 witness <fixy/os/LockedMmap.h> deleted | fixy::mmap::LockedMmapDoor | fixy::mmap::LockedMmapDoor{}
+# The proof of the expedited barrier comes only from mint_expedited_barrier,
+# through its door, after the registration of the process.  A fence comes
+# only from its two mints, which choose its kind.
+witness <fixy/os/Membarrier.h> private | fixy::membarrier::ExpeditedBarrier | fixy::membarrier::ExpeditedBarrier{forge::rvalue<fixy::membarrier::MembarrierKey>()}
+witness <fixy/os/Membarrier.h> deleted | fixy::membarrier::BarrierDoor | fixy::membarrier::BarrierDoor{}
+witness <fixy/concurrent/AsymmetricFence.h> private | fixy::concurrent::AsymmetricFence | fixy::concurrent::AsymmetricFence{forge::rvalue<fixy::concurrent::FenceKind>(), forge::rvalue<foundation::core::Option<fixy::membarrier::ExpeditedBarrier>>()}
 # A Saturated value with the flag of a clamp comes only from the three checked
 # doors and the two clamped doors, so no caller states the flag.
 witness <fixy/Saturated.h> no-match | fixy::Saturated<unsigned int> | fixy::Saturated<unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<bool>()}

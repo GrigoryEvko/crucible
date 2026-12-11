@@ -201,6 +201,9 @@ enum class Syscall : std::uint8_t {
     // The type of the file system of a descriptor, which the locked map door
     // of fixy/os/LockedMmap.h reads to refuse a file of hugetlbfs.
     fstatfs,
+    // The barrier on each running thread of the process, which the heavy
+    // side of the asymmetric fence of fixy/os/Membarrier.h issues.
+    membarrier,
 };
 
 // True when the call can wait for a long time: for another thread or process

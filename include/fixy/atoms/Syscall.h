@@ -222,6 +222,10 @@ enum class SyscallId : std::uint16_t {
     // The type of the file system of a descriptor, which the locked map door
     // of fixy/os/LockedMmap.h reads to refuse a file of hugetlbfs.
     fstatfs = 86,
+
+    // The barrier on each running thread of the process, the heavy side of
+    // the asymmetric fence of fixy/os/Membarrier.h.
+    membarrier = 87,
 };
 
 }  // namespace fixy::atom::syscall
@@ -240,7 +244,7 @@ struct SyscallFamilyRow final {
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<SyscallFamilyRow, 87> syscall_family_table{{
+inline constexpr std::array<SyscallFamilyRow, 88> syscall_family_table{{
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -326,6 +330,9 @@ inline constexpr std::array<SyscallFamilyRow, 87> syscall_family_table{{
     // write of it.
     {sc::SyscallId::sched_getaffinity, sc::SyscallFamily::ThreadSync},
     {sc::SyscallId::sched_getattr, sc::SyscallFamily::ThreadSync},
+    // A barrier on each running thread of the process waits for the
+    // interrupt of each CPU that runs one.
+    {sc::SyscallId::membarrier, sc::SyscallFamily::ThreadSync},
     // The policy and the nice value of a thread are scheduler knobs too.
     {sc::SyscallId::sched_setscheduler, sc::SyscallFamily::ThreadSync},
     {sc::SyscallId::setpriority, sc::SyscallFamily::ThreadSync},
@@ -631,7 +638,7 @@ using syscall_call_atom_roster = std::tuple<
     syscall::per<sc::SyscallId::renameat>, syscall::per<sc::SyscallId::renameat2>,
     syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>, syscall::per<sc::SyscallId::pipe2>,
     syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
-    syscall::per<sc::SyscallId::fstatfs>>;
+    syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

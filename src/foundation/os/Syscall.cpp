@@ -20,6 +20,7 @@
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
+#include <foundation/os/MembarrierWords.h>
 #include <foundation/os/MemoryPolicyWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PipeSignal.h>
@@ -35,6 +36,7 @@
 #include <linux/futex.h>
 #include <linux/magic.h>
 #include <linux/memfd.h>
+#include <linux/membarrier.h>
 #include <linux/mempolicy.h>
 #include <linux/mman.h>
 #include <linux/prctl.h>
@@ -156,6 +158,14 @@ static_assert(sizeof(::statfs) == kFileSystemRecordWords * sizeof(std::uint64_t)
 static_assert(offsetof(::statfs, f_type) == 0 && sizeof(::statfs::f_type) == sizeof(std::uint64_t),
               "the word f_type of struct statfs of <asm/statfs.h> is not the first word of 8 bytes");
 static_assert(kHugetlbfsMagic == HUGETLBFS_MAGIC, "kHugetlbfsMagic is not HUGETLBFS_MAGIC of <linux/magic.h>");
+
+// The argument words of foundation/os/MembarrierWords.h are the words of the
+// kernel header.
+static_assert(kMembarrierPrivateExpedited == MEMBARRIER_CMD_PRIVATE_EXPEDITED,
+              "kMembarrierPrivateExpedited is not MEMBARRIER_CMD_PRIVATE_EXPEDITED of <linux/membarrier.h>");
+static_assert(kMembarrierRegisterPrivateExpedited == MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,
+              "kMembarrierRegisterPrivateExpedited is not MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED of "
+              "<linux/membarrier.h>");
 
 // The argument words of foundation/os/MemoryPolicyWords.h are the words of the
 // kernel header.
@@ -402,6 +412,8 @@ constexpr long kNoCall = -1;
             return __NR_execve;
         case Syscall::fstatfs:
             return __NR_fstatfs;
+        case Syscall::membarrier:
+            return __NR_membarrier;
         default:
             return kNoCall;
     }
@@ -603,7 +615,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // and the file door uses its F_ADD_SEALS, which came in 3.17.  statx came in
 // 4.11.  linkat came in 2.6.16, and the commit of a durable file uses its
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
-// close_range came in 5.9.
+// close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
+// uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
+// 4.14.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
@@ -662,6 +676,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
             break;
         case Syscall::statx:
             added = KernelVersion{4, 11, 0};
+            break;
+        case Syscall::membarrier:
+            added = KernelVersion{4, 14, 0};
             break;
         case Syscall::linkat:
             added = KernelVersion{2, 6, 39};
@@ -731,13 +748,15 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // feature calls of foundation/os/KernelFloor.h): renameat2 gives the commit
 // that refuses an existing target, copy_file_range the copy between two
 // files, io_uring_setup the ring of io_uring, sched_setattr and sched_getattr
-// the scheduling attributes, mlock2 the lock of a page when it faults in, and
-// perf_event_open a perf event.  The door gives the error enosys of an older
-// kernel to its caller.
+// the scheduling attributes, mlock2 the lock of a page when it faults in,
+// perf_event_open a perf event, and membarrier the heavy side of an
+// asymmetric fence, whose caller takes a fenced light side when the process
+// cannot register.  The door gives the error enosys of an older kernel to
+// its caller.
 [[nodiscard]] constexpr bool is_feature_call(Syscall call) noexcept {
     return call == Syscall::renameat2 || call == Syscall::copy_file_range || call == Syscall::io_uring_setup
         || call == Syscall::sched_setattr || call == Syscall::sched_getattr || call == Syscall::mlock2
-        || call == Syscall::perf_event_open;
+        || call == Syscall::perf_event_open || call == Syscall::membarrier;
 }
 
 // True when the door of the call falls back to other calls on an older

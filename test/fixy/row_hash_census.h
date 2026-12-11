@@ -559,6 +559,8 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                        "carry no claim to fold"},
     {^^::fixy::futex, "the word, the deadline and the ends of a wait of the futex door: words of the kernel interface "
                       "that carry no claim to fold"},
+    {^^::fixy::membarrier, "the proof of the registration of the process for the expedited barrier and the door of "
+                           "its mint: process state of the membarrier door, which carries no claim to fold"},
     {^^::fixy::signal, "the alternate signal stack of a thread that the signal door sets: process state of the door, "
                        "which carries no claim to fold"},
     {^^::fixy::process, "the ids of a process and of a thread, and the child of a test with the report of its end: "
@@ -2316,6 +2318,7 @@ inline constexpr StatedZero kZeros[] = {
 
     {^^::fixy::concurrent::EventCount, kDescriptor},
     {^^::fixy::concurrent::EventCountRow, kDescriptor},
+    {^^::fixy::concurrent::AsymmetricFence, kDescriptor},
     {^^::fixy::concurrent::EventWait,
      "the entry of one waiter in an event count: it lives in one frame, its destructor leaves the count, and it is "
      "never a template argument of a kernel signature"},
