@@ -6587,7 +6587,7 @@ fixy_neg_compile_test(neg_stage_cpu_claim_copy
   "a claim is the one owner of its CPUs, and a copy would give them back two times")
 fixy_neg_compile_test(neg_stage_cpus_give_back_outside_a_claim
   "is private within this context"
-  "give_back_\\(uint16_t\\)")
+  "give_back_\\(foundation::algebra::lattices::CpuIndex\\)")
 
 # The nine refusals of mint_stage and of the stage it returns.  Every
 # second regex is a string the compiler emits and the fixture source

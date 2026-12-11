@@ -54,29 +54,46 @@ template <std::size_t Count>
     return mask;
 }
 
+// The CPU of a stage that a plan pins, and the slot of a stage that runs
+// unpinned.
+[[nodiscard]] constexpr cc::StageCpu pinned_to(std::uint32_t cpu) noexcept {
+    return cc::StageCpu::some(::fixy::CpuIndex{cpu});
+}
+constexpr cc::StageCpu unpinned{};
+
+// The CPU of a slot for a report, or -1 for a stage with no CPU.
+[[nodiscard]] long long reported_cpu(cc::StageCpu const& cpu) noexcept {
+    for (::fixy::CpuIndex const held : cpu) {
+        return held.raw();
+    }
+    return -1;
+}
+
 // Zero when the plan is the expected plan.  Else it reports each stage that
 // differs and gives one.
 template <std::size_t Stages>
-[[nodiscard]] int expect_plan(::fixy::TextView what, ::fixy::View<int const, Stages> got,
-                              FixedArray<int, Stages> const& want) noexcept {
+[[nodiscard]] int expect_plan(::fixy::TextView what, ::fixy::View<cc::StageCpu const, Stages> got,
+                              FixedArray<cc::StageCpu, Stages> const& want) noexcept {
     int failures = 0;
-    for (Index<Stages> const stage : FixedArray<int, Stages>::indices()) {
+    for (Index<Stages> const stage : FixedArray<cc::StageCpu, Stages>::indices()) {
         if (got.at(stage) == want.at(stage)) continue;
-        ::fixy::report(::fixy::Sink::Err, "{}: stage {} got CPU {}, want CPU {}\n", what, stage.raw(), got.at(stage),
-                       want.at(stage));
+        ::fixy::report(::fixy::Sink::Err, "{}: stage {} got CPU {}, want CPU {}\n", what, stage.raw(),
+                       reported_cpu(got.at(stage)), reported_cpu(want.at(stage)));
         ++failures;
     }
     return failures == 0 ? 0 : 1;
 }
 
-// Zero when no CPU is in the two plans.  -1 is no CPU.
-[[nodiscard]] int expect_disjoint(::fixy::TextView what, ::fixy::View<int const> first,
-                                  ::fixy::View<int const> second) noexcept {
-    for (int const left : first) {
-        for (int const right : second) {
-            if (left < 0 || left != right) continue;
-            ::fixy::report(::fixy::Sink::Err, "{}: two stages of two live runs hold CPU {}\n", what, left);
-            return 1;
+// Zero when no CPU is in the two plans.
+[[nodiscard]] int expect_disjoint(::fixy::TextView what, ::fixy::View<cc::StageCpu const> first,
+                                  ::fixy::View<cc::StageCpu const> second) noexcept {
+    for (cc::StageCpu const& left : first) {
+        for (::fixy::CpuIndex const held : left) {
+            for (cc::StageCpu const& right : second) {
+                if (right != cc::StageCpu::some(held)) continue;
+                ::fixy::report(::fixy::Sink::Err, "{}: two stages of two live runs hold CPU {}\n", what, held.raw());
+                return 1;
+            }
         }
     }
     return 0;
@@ -88,7 +105,9 @@ template <std::size_t Stages>
     cc::StageCpuClaims claims{};
     cc::StageCpuClaim<6> const plan =
         cc::claim_stage_cpus<6>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
-    return expect_plan("six stages on two clusters of four CPUs", plan.cpus(), FixedArray<int, 6>{0, 1, 2, 3, 4, 5});
+    return expect_plan("six stages on two clusters of four CPUs", plan.cpus(),
+                       FixedArray<cc::StageCpu, 6>{pinned_to(0), pinned_to(1), pinned_to(2), pinned_to(3), pinned_to(4),
+                                                   pinned_to(5)});
 }
 
 // More stages than CPUs: each CPU takes one stage, and each other stage runs
@@ -98,7 +117,10 @@ template <std::size_t Stages>
     cc::StageCpuClaims claims{};
     cc::StageCpuClaim<10> const plan =
         cc::claim_stage_cpus<10>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
-    return expect_plan("ten stages on eight CPUs", plan.cpus(), FixedArray<int, 10>{0, 1, 2, 3, 4, 5, 6, 7, -1, -1});
+    return expect_plan("ten stages on eight CPUs", plan.cpus(),
+                       FixedArray<cc::StageCpu, 10>{pinned_to(0), pinned_to(1), pinned_to(2), pinned_to(3),
+                                                    pinned_to(4), pinned_to(5), pinned_to(6), pinned_to(7), unpinned,
+                                                    unpinned});
 }
 
 // Two runs at the same time: the second run takes no CPU that the first run
@@ -109,16 +131,19 @@ template <std::size_t Stages>
     cc::StageCpuClaim<3> first = cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
     cc::StageCpuClaim<3> second = cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
     int failures = expect_disjoint("two runs of three stages at the same time", first.cpus(), second.cpus());
-    failures += expect_plan("the first run", first.cpus(), FixedArray<int, 3>{0, 1, 2});
-    failures += expect_plan("the second run", second.cpus(), FixedArray<int, 3>{3, 4, 5});
+    failures += expect_plan("the first run", first.cpus(),
+                            FixedArray<cc::StageCpu, 3>{pinned_to(0), pinned_to(1), pinned_to(2)});
+    failures += expect_plan("the second run", second.cpus(),
+                            FixedArray<cc::StageCpu, 3>{pinned_to(3), pinned_to(4), pinned_to(5)});
 
     cc::give_back_stage_cpus(std::move(first));
     cc::StageCpuClaim<3> third = cc::claim_stage_cpus<3>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
-    failures += expect_plan("a run after the first run gave its CPUs back", third.cpus(), FixedArray<int, 3>{0, 1, 2});
+    failures += expect_plan("a run after the first run gave its CPUs back", third.cpus(),
+                            FixedArray<cc::StageCpu, 3>{pinned_to(0), pinned_to(1), pinned_to(2)});
     cc::give_back_stage_cpus(std::move(second));
     cc::give_back_stage_cpus(std::move(third));
-    for (std::uint16_t cpu = 0; cpu < 8; ++cpu) {
-        if (!claims.is_claimed(cpu)) continue;
+    for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
+        if (!claims.is_claimed(::fixy::CpuIndex{cpu})) continue;
         ::fixy::report(::fixy::Sink::Err, "CPU {} stays claimed after each run gave its CPUs back\n", cpu);
         ++failures;
     }
@@ -135,12 +160,14 @@ template <std::size_t Stages>
         cc::StageCpuClaim<2> plan =
             cc::claim_stage_cpus<2>(claims, AffinityMask::range(0, 7), topology.cache_clusters());
         plan.give_back(::foundation::core::index<0>());
-        failures +=
-            expect_plan("a run after its first stage gave its CPU back", plan.cpus(), FixedArray<int, 2>{-1, 1});
-        failures += claims.is_claimed(0) ? 1 : 0;
-        failures += claims.is_claimed(1) ? 0 : 1;
+        failures += expect_plan("a run after its first stage gave its CPU back", plan.cpus(),
+                                FixedArray<cc::StageCpu, 2>{unpinned, pinned_to(1)});
+        failures += claims.is_claimed(::fixy::CpuIndex{0}) ? 1 : 0;
+        failures += claims.is_claimed(::fixy::CpuIndex{1}) ? 0 : 1;
     }
-    failures += claims.is_claimed(1) ? 1 : 0;
+    failures += claims.is_claimed(::fixy::CpuIndex{1}) ? 1 : 0;
+    // A CPU past the last core of a mask is in no claim.
+    failures += claims.is_claimed(::fixy::CpuIndex{AffinityMask::kEndCore}) ? 1 : 0;
     return failures == 0 ? 0 : 1;
 }
 
@@ -151,12 +178,12 @@ template <std::size_t Stages>
     cc::StageCpuClaims claims{};
     cc::StageCpuClaim<4> plan =
         cc::claim_stage_cpus<4>(claims, mask_of(FixedArray<std::uint16_t, 4>{1, 4, 5, 6}), topology.cache_clusters());
-    int failures =
-        expect_plan("a mask with three CPUs of the second cluster", plan.cpus(), FixedArray<int, 4>{4, 5, 6, 1});
+    int failures = expect_plan("a mask with three CPUs of the second cluster", plan.cpus(),
+                               FixedArray<cc::StageCpu, 4>{pinned_to(4), pinned_to(5), pinned_to(6), pinned_to(1)});
     cc::give_back_stage_cpus(std::move(plan));
 
     cc::StageCpuClaim<2> const empty_plan = cc::claim_stage_cpus<2>(claims, AffinityMask{}, topology.cache_clusters());
-    failures += expect_plan("an empty mask", empty_plan.cpus(), FixedArray<int, 2>{-1, -1});
+    failures += expect_plan("an empty mask", empty_plan.cpus(), FixedArray<cc::StageCpu, 2>{unpinned, unpinned});
     return failures == 0 ? 0 : 1;
 }
 
@@ -262,8 +289,8 @@ struct PipelineRun {
                        caller.popcount(), pinned, kStagesOfTwoRuns);
         ++failures;
     }
-    for (std::uint16_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
-        if (!cc::process_stage_cpu_claims()->is_claimed(cpu)) continue;
+    for (std::uint32_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
+        if (!cc::process_stage_cpu_claims()->is_claimed(::fixy::CpuIndex{cpu})) continue;
         ::fixy::report(::fixy::Sink::Err, "CPU {} stays claimed after the two runs\n", cpu);
         ++failures;
         break;
@@ -277,8 +304,8 @@ Atomic<std::uint32_t> claims_seen_by_unpinned_stages{0};
 // A stage under the foreground context cannot pin its thread.  It counts the
 // claimed CPUs of the process while its run lives.
 void unpinned_stage(PinConsumer&&, PinProducer&&) noexcept {
-    for (std::uint16_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
-        if (cc::process_stage_cpu_claims()->is_claimed(cpu)) {
+    for (std::uint32_t cpu = 0; cpu <= AffinityMask::kMaxCore; ++cpu) {
+        if (cc::process_stage_cpu_claims()->is_claimed(::fixy::CpuIndex{cpu})) {
             static_cast<void>(claims_seen_by_unpinned_stages.fetch_add_acq_rel(1));
         }
     }

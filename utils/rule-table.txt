@@ -758,7 +758,7 @@ witness <fixy/concurrent/EventCount.h> private | fixy::concurrent::EventWait | f
 # The claim of the CPUs of a run comes only from claim_stage_cpus, which claims
 # each CPU of the claim in its table, so no claim gives back a CPU that it did
 # not claim.
-witness <fixy/concurrent/StageCpus.h> private | fixy::concurrent::StageCpuClaim<1> | fixy::concurrent::StageCpuClaim<1>{forge::lvalue<fixy::concurrent::StageCpuClaims>(), forge::lvalue<foundation::core::FixedArray<int, 1> const>()}
+witness <fixy/concurrent/StageCpus.h> private | fixy::concurrent::StageCpuClaim<1> | fixy::concurrent::StageCpuClaim<1>{forge::lvalue<fixy::concurrent::StageCpuClaims>(), forge::lvalue<foundation::core::FixedArray<fixy::concurrent::StageCpu, 1> const>()}
 # A proof of the one writer of a counter comes only from the owner of the
 # counter, the one friend of the proof.
 witness <foundation/SoleWriterProof.h> private | foundation::SoleWriterProof<forge::brand, forge::brand> | foundation::SoleWriterProof<forge::brand, forge::brand>{}

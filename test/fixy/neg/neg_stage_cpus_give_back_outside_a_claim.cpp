@@ -5,13 +5,11 @@
 
 #include <fixy/concurrent/StageCpus.h>
 
-#include <cstdint>
-
 namespace {
 
 [[maybe_unused]] void attempt() {
     ::fixy::concurrent::StageCpuClaims claims{};
-    claims.give_back_(std::uint16_t{3});
+    claims.give_back_(::foundation::algebra::lattices::CpuIndex{3});
 }
 
 }  // namespace

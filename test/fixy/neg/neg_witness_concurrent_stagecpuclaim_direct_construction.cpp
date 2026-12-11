@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::StageCpuClaim<1>{forge::lvalue<fixy::concurrent::StageCpuClaims>(), forge::lvalue<foundation::core::FixedArray<int, 1> const>()};
+    [[maybe_unused]] auto forged = fixy::concurrent::StageCpuClaim<1>{forge::lvalue<fixy::concurrent::StageCpuClaims>(), forge::lvalue<foundation::core::FixedArray<fixy::concurrent::StageCpu, 1> const>()};
     return 0;
 }
