@@ -1395,6 +1395,28 @@ public:
         core_(handle).require_live_();
     }
 
+    // The handle at the same place with its loop context closed: the protocol
+    // of the place with each Continue that binds the loop of the context
+    // replaced by that loop (closed_position_t of fixy/session/Protocol.h),
+    // and no loop context.  The position then states the whole rest of the
+    // protocol, so the handle can travel as a hand-off (fixy/session/
+    // Delegate.h).  The handle keeps its record, its site and its count of
+    // iterations.  A loop context with an entry set or a brand stays as it
+    // is: the iteration must give its set back, and the brand belongs to the
+    // body that owns the session.
+    template <typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS>
+        requires(detail::is_closable_loop_ctx(^^LoopCtx))
+    [[nodiscard]] static constexpr auto
+    close_loop_context(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&& handle) noexcept(
+        std::is_nothrow_move_constructible_v<Resource>) {
+        auto& core = core_(handle);
+        core.require_live_();
+        const detail::step_origin origin = core.turn_origin_();
+        auto [resource, slots] = std::move(handle).release_parts_();
+        return make_<detail::closed_position_t<Proto, LoopCtx>, Resource, void, Policy, PS>(
+            std::forward<Resource>(resource), std::move(slots), origin);
+    }
+
     // Rewinds a session.  It takes a handle at End and opens a new session
     // on its Resource at position R in the loop context LoopCtx, with a new
     // record.  fixy/session/Checkpoint.h rolls back to a checkpoint with

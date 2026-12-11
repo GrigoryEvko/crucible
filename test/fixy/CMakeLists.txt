@@ -3038,7 +3038,7 @@ fixy_test(test_session_watch_full_table)
 fixy_test(test_session_delegation)
 fixy_neg_compile_test(neg_sess_delegation_door_states_the_gate
   "no matching function for call to .fixy::session::DelegationDoor::give"
-  "mismatched types .void. and .fixy::session::Loop<fixy::session::Send<int, fixy::session::Continue> >.")
+  "mismatched types .void. and .fixy::session::detail::LoopFrame<fixy::session::Loop<fixy::session::Send<int, fixy::session::Continue> >, foundation::permissions::PermSet<")
 fixy_neg_compile_test(neg_sess_delegated_session_forged
   "no matching function for call to .fixy::session::DelegatedSession<fixy::session::Send<int, fixy::session::End>, neg_sess_delegated_session_forged_types::Wire"
   "DelegatedSession.const fixy::session::DelegationKey&, handle_type&&.")
@@ -3060,8 +3060,8 @@ fixy_neg_compile_test(neg_sess_delegation_to_own_peer_send
 fixy_neg_compile_test(neg_sess_delegation_to_own_peer_in_select
   "the expression .!.delegates_to_own_peer_v<Proto>. .with Proto = fixy::session::Select<fixy::session::Send<fixy::session::PeerMsg<neg_sess_delegation_to_own_peer_in_select_types::Carol, neg_sess_delegation_to_own_peer_in_select_types::Keep, int>"
   "evaluated to .false.")
-fixy_neg_compile_test(neg_sess_delegation_handle_in_loop
-  "is_delegatable_handle\\(.*\\(\\^\\^ H\\) .with H = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>,"
+fixy_neg_compile_test(neg_sess_delegation_loop_holds_an_entry_set
+  "is_delegatable_handle\\(.*\\(\\^\\^ H\\) .with H = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::Continue>, neg_sess_delegation_loop_holds_an_entry_set_types::Wire, fixy::session::detail::LoopFrame<fixy::session::Loop<"
   "evaluated to .false.")
 fixy_neg_compile_test(neg_sess_delegation_branded_handle
   "is_delegatable_handle\\(.*\\(\\^\\^ H\\) .with H = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::End>, neg_sess_delegation_branded_handle_types::Wire, fixy::session::detail::LoopFrame<void, void, neg_sess_delegation_branded_handle_types::Body>,"

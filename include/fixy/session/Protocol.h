@@ -731,6 +731,31 @@ using brand_ctx_t = [:rebind_inner_loop_ctx(^^LoopFrame<void, void, Brand>, ^^In
 template <typename LoopCtx>
 using loop_body_t = [:loop_body_of(^^LoopCtx):];
 
+// True for a loop context that a handle can close: a Loop or a Rec alone,
+// with no entry set and no brand.  An entry set must come back at the end of
+// the iteration, and a brand belongs to the body that owns the session, so a
+// frame stays open.
+[[nodiscard]] consteval bool is_closable_loop_ctx(std::meta::info loop_ctx) {
+    return is_loop_binder(std::meta::dealias(loop_ctx));
+}
+
+// The protocol of a position in the loop context: each Continue that binds
+// the loop of the context becomes that loop, so the protocol states the whole
+// rest of the session with no loop context.  A Continue of an inner binder
+// stays, because the binder stands in the protocol.  The handle already
+// replaced each Var of an enclosing Rec by the Rec when it entered it
+// (loop_body_of), so no Var of the context stays.
+[[nodiscard]] consteval std::meta::info closed_position_of(std::meta::info position, std::meta::info loop_ctx) {
+    const std::meta::info loop = std::meta::dealias(loop_ctx);
+    const ::fixy::session::transition::node view = ::fixy::session::transition::decompose(protocol_registry, loop);
+    return ::fixy::session::transition::fold(
+        protocol_registry, position,
+        ::fixy::session::transition::unfold_algebra{protocol_registry, loop, view.binder_name}, 0);
+}
+
+template <typename Position, typename LoopCtx>
+using closed_position_t = [:closed_position_of(^^Position, ^^LoopCtx):];
+
 }  // namespace detail
 
 template <typename LoopCtx>

@@ -25,11 +25,14 @@
 //      accept() drops the handle it holds, so the abandonment policy of
 //      the handle acts: it aborts, it sends the cancellation, or under
 //      check::Off it does nothing.
-//   3. Only a handle outside every Loop delegates.  Inside a Loop the
-//      position does not state the rest of the protocol, because a
-//      Continue refers to the loop context of the handle.  A handle that
-//      a callback entry or a forked channel owns carries the brand of its
-//      body in that context, and the body must return it, so it cannot
+//   3. A delegated position states the whole rest of its protocol.  A
+//      handle outside every Loop delegates as it is.  A handle inside a
+//      Loop or a Rec delegates at its closed position: each Continue of its
+//      loop becomes the loop, so the recipient runs a handle with no loop
+//      context.  A handle whose loop context holds an entry set cannot
+//      delegate, because its iteration must give the set back.  A handle
+//      that a callback entry or a forked channel owns carries the brand of
+//      its body in that context, and the body must return it, so it cannot
 //      delegate either.
 //   4. A hand-off changes no permission set of the session that carries it.
 //      The endpoint keeps the tokens of its own set in its slots, and those
@@ -309,12 +312,16 @@ inline constexpr ::fixy::session::transition::seal axiom_seal{.kind = ^^::fixy::
 namespace detail {
 
 // True when the type is a handle that can delegate: a handle outside every
-// Loop, with no brand.  The test is a function at namespace scope that is
-// not a template, so no translation unit can specialize it to delegate a
-// handle inside a Loop.
+// Loop, or a handle whose loop context is a Loop or a Rec alone, with no
+// entry set and no brand.  The door closes the loop context of such a handle
+// first (HandleFactory::close_loop_context), so the delegated position states
+// the whole rest of its protocol.  The test is a function at namespace scope
+// that is not a template, so no translation unit can specialize it to
+// delegate a handle with an entry set or a brand.
 [[nodiscard]] consteval bool is_delegatable_handle(std::meta::info handle) {
-    return std::meta::has_template_arguments(handle) && std::meta::template_of(handle) == (^^SessionHandle)
-        && std::meta::dealias(std::meta::template_arguments_of(handle)[2]) == (^^void);
+    if (!std::meta::has_template_arguments(handle) || std::meta::template_of(handle) != (^^SessionHandle)) return false;
+    const std::meta::info loop_ctx = std::meta::dealias(std::meta::template_arguments_of(handle)[2]);
+    return loop_ctx == (^^void) || is_closable_loop_ctx(loop_ctx);
 }
 
 }  // namespace detail
@@ -339,6 +346,20 @@ public:
         std::is_nothrow_move_constructible_v<Resource>) {
         HandleFactory::require_live(handle);
         return DelegatedSession<Proto, Resource, Policy, PS>{DelegationKey{}, std::move(handle)};
+    }
+
+    // A handle inside a Loop or a Rec travels at its closed position: each
+    // Continue of its loop becomes the loop, and the recipient gets a handle
+    // with no loop context.  The sender gives the handle away in its turn, so
+    // a use of it after the give is a use after a move.
+    template <typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS>
+        requires(!std::is_void_v<LoopCtx>) && DelegatableHandle<SessionHandle<Proto, Resource, LoopCtx, Policy, PS>>
+    [[nodiscard]] static constexpr auto give(SessionHandle<Proto, Resource, LoopCtx, Policy, PS>&& handle) noexcept(
+        std::is_nothrow_move_constructible_v<Resource>) {
+        HandleFactory::require_live(handle);
+        using Closed = detail::closed_position_t<Proto, LoopCtx>;
+        return DelegatedSession<Closed, Resource, Policy, PS>{DelegationKey{},
+                                                              HandleFactory::close_loop_context(std::move(handle))};
     }
 };
 

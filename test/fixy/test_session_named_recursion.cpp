@@ -5,6 +5,7 @@
 
 #include <fixy/check/Check.h>
 #include <fixy/Ctx.h>
+#include <fixy/session/Delegate.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Recording.h>
@@ -170,11 +171,42 @@ void run_two_nested_loops() {
     CRUCIBLE_TEST_ASSERT(kTest, tally.sent == 110 && tally.received == 2);
 }
 
+// A handle inside its own loop travels as a DelegatedSession at its closed
+// position: each Continue of its loop becomes the loop, so the recipient runs
+// it with no loop context and goes on with the loop.
+using Turns = s::Loop<s::Send<int, s::Select<s::Continue, s::End>>>;
+struct Turn {};
+using NamedTurns = s::Rec<Turn, s::Send<int, s::Select<s::Var<Turn>, s::End>>>;
+
+void run_delegation_inside_a_loop() {
+    auto start = s::mint_session<Turns>(kTest, Tally{});
+    auto chooser = std::move(start).send(1, write_int);
+    static_assert(!std::is_void_v<typename decltype(chooser)::loop_ctx>, "the handle stands inside its loop");
+    auto carried = s::mint_delegated_session(std::move(chooser));
+    static_assert(std::is_same_v<typename decltype(carried)::inner_proto, s::Select<Turns, s::End>>,
+                  "the Continue of the loop becomes the loop");
+    auto taken = std::move(carried).accept();
+    static_assert(std::is_void_v<typename decltype(taken)::loop_ctx>);
+    auto again = std::move(taken).template select<0>(write_label).send(2, write_int);
+    Tally const tally = std::move(again).template select<1>(write_label).close();
+    CRUCIBLE_TEST_ASSERT(kTest, tally.sent == 3);
+
+    auto named = s::mint_session<NamedTurns>(kTest, Tally{});
+    auto named_chooser = std::move(named).send(4, write_int);
+    auto named_carried = s::mint_delegated_session(std::move(named_chooser));
+    static_assert(std::is_same_v<typename decltype(named_carried)::inner_proto, s::Select<NamedTurns, s::End>>,
+                  "the Var of the Rec was the Rec already, and the position keeps it");
+    auto named_again = std::move(named_carried).accept().template select<0>(write_label).send(5, write_int);
+    Tally const named_tally = std::move(named_again).template select<1>(write_label).close();
+    CRUCIBLE_TEST_ASSERT(kTest, named_tally.sent == 9);
+}
+
 }  // namespace
 
 }  // namespace test_session_named_recursion_types
 
 int main() {
+    test_session_named_recursion_types::run_delegation_inside_a_loop();
     ::fixy::session::ensure_recursion_well_formed<test_session_named_recursion_types::Two>();
     test_session_named_recursion_types::run_two_nested_loops();
     ::fixy::check::pass(::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
