@@ -4525,10 +4525,13 @@ foundation_neg_compile_test(neg_core_erased_address_in_static_reaches_walked_map
   "an object of static or thread storage duration holds a borrow that names no object of static storage: main\\(\\)::kept_table"
   "(neg_core_erased_address_in_static_reaches_walked_map\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .table. in .main\\(\\)::kept_table\\.foundation::core::ErasedAddress::address_.)")
 # The last regex also takes the line of -Wdangling-pointer of an optimized
-# build for the planted store, as in the fixture of the walked map.
+# build for the planted store, as in the fixture of the walked map.  The
+# warning is true: the fixture plants the store of the address of the local
+# box into a static, and the store dangles at the end of the block.  GCC
+# names the static by its own name, kept, the static local of kept_box().
 foundation_neg_compile_test(neg_core_erased_address_in_static_refills_its_box
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::kept_box"
-  "(neg_core_erased_address_in_static_refills_its_box\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .box. in .\\{anonymous\\}::kept_box\\.foundation::core::ErasedAddress::address_.)")
+  "(neg_core_erased_address_in_static_refills_its_box\\.cpp:[0-9]+:[0-9]+: error|CallRef\\.h:[0-9]+:[0-9]+: error: storing the address of local variable .box. in .kept\\.foundation::core::ErasedAddress::address_.)")
 foundation_neg_compile_test(neg_core_erased_address_in_function_static
   "an object of static or thread storage duration holds a borrow that names no object of static storage: .anonymous namespace.::read_first_seen\\(\\)::kept_first"
   "neg_core_erased_address_in_function_static.cpp:[0-9]+:[0-9]+: error")
