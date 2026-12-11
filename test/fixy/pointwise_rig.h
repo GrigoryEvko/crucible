@@ -783,9 +783,11 @@ void test_the_float_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan
 void test_the_double_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_double_multiply_add.cpp: the multiply-add of doubles.
 void test_the_double_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
-// pointwise_unit_integer.cpp: the add of 4-byte integers, the negate of
-// 8-byte integers and the add of 2-byte integers on the scalar path.
+// pointwise_unit_integer.cpp: the add of 4-byte integers and the add of
+// 2-byte integers on the scalar path.
 void test_the_integer_cases(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
+// pointwise_unit_int64_negate.cpp: the negate of 8-byte integers.
+void test_the_int64_negate(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;
 // pointwise_unit_uint64_multiply_add.cpp: the multiply-add of 8-byte
 // unsigned integers.
 void test_the_uint64_multiply_add(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) noexcept;

@@ -294,6 +294,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
     ::test_pointwise::test_the_double_cases(test, plan);
     ::test_pointwise::test_the_double_multiply_add(test, plan);
     ::test_pointwise::test_the_integer_cases(test, plan);
+    ::test_pointwise::test_the_int64_negate(test, plan);
     ::test_pointwise::test_the_uint64_multiply_add(test, plan);
     ::test_pointwise::test_the_rows(test, plan);
     pass(test, "test_pointwise: all tests passed\n");

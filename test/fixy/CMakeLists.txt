@@ -6995,7 +6995,7 @@ crucible_property_test(test_strided_view)
 # tests compile in eight units (pointwise_rig.h).
 fixy_test(test_pointwise test_pointwise.cpp pointwise_unit_float.cpp pointwise_unit_float_multiply_add.cpp
           pointwise_unit_double.cpp pointwise_unit_double_multiply_add.cpp pointwise_unit_integer.cpp
-          pointwise_unit_uint64_multiply_add.cpp pointwise_unit_rows.cpp)
+          pointwise_unit_int64_negate.cpp pointwise_unit_uint64_multiply_add.cpp pointwise_unit_rows.cpp)
 crucible_property_test(test_pointwise)
 
 # The property tests of fixy/check/Property.h: a property that holds, the
