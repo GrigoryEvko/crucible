@@ -624,6 +624,11 @@ void a_loop_context_has_no_known_form() noexcept;
     return ::fixy::session::transition::shape_of(type) == family;
 }
 
+// True for a binder that a loop context holds: a Loop or a Rec.
+[[nodiscard]] consteval bool is_loop_binder(std::meta::info type) {
+    return is_instance_of(type, ^^Loop) || is_instance_of(type, ^^Rec);
+}
+
 // One part of a frame whose form is known.  A frame with no set and no
 // brand, a set with no Loop, and a loop part that is not a Loop or void are
 // refused.
@@ -632,7 +637,7 @@ void a_loop_context_has_no_known_form() noexcept;
     const std::meta::info loop = std::meta::dealias(arguments[0]);
     const std::meta::info entry_set = std::meta::dealias(arguments[1]);
     const std::meta::info brand = std::meta::dealias(arguments[2]);
-    const bool is_loop_part_known = loop == ^^void || is_instance_of(loop, ^^Loop);
+    const bool is_loop_part_known = loop == ^^void || is_loop_binder(loop);
     const bool has_a_part = entry_set != ^^void || brand != ^^void;
     const bool is_set_in_a_loop = entry_set == ^^void || loop != ^^void;
     if (!is_loop_part_known || !has_a_part || !is_set_in_a_loop) a_loop_context_has_no_known_form();
@@ -663,7 +668,7 @@ void a_loop_context_has_no_known_form() noexcept;
 // inner context has no brand.  Any other type is refused.
 [[nodiscard]] consteval std::meta::info loop_of_inner(std::meta::info inner) {
     const std::meta::info type = std::meta::dealias(inner);
-    if (type == ^^void || is_instance_of(type, ^^Loop)) return type;
+    if (type == ^^void || is_loop_binder(type)) return type;
     if (is_instance_of(type, ^^LoopFrame) && frame_part_of(type, frame_part::brand) == ^^void)
         return frame_part_of(type, frame_part::loop);
     a_loop_context_has_no_known_form();
@@ -711,12 +716,16 @@ void a_loop_context_has_no_known_form() noexcept;
 template <typename Brand, typename InnerLoopCtx = void>
 using brand_ctx_t = [:rebind_inner_loop_ctx(^^LoopFrame<void, void, Brand>, ^^InnerLoopCtx):];
 
-// The body of the loop that a loop context or a Loop stands for: the next
-// node of the kept node of the Loop, which is its template argument.
+// The body of the loop that a loop context, a Loop or a Rec stands for: the
+// next node of the kept node of the Loop, which is its template argument.  A
+// Rec gives its body with each Var of its name replaced by the Rec
+// (named_unfold_of of fixy/session/Fold.h), so the handle enters the Rec
+// again at such a Var, and a Var of an outer Rec in an inner loop becomes
+// that outer Rec.  A Continue stays, and the loop context binds it.
 [[nodiscard]] consteval std::meta::info loop_body_of(std::meta::info loop_ctx) {
     const std::meta::info loop = loop_of_inner(inner_loop_ctx_of(loop_ctx));
     if (loop == ^^void) a_loop_context_has_no_known_form();
-    return ::fixy::session::transition::decompose(protocol_registry, loop).next;
+    return ::fixy::session::transition::named_unfold_of(protocol_registry, loop);
 }
 
 template <typename LoopCtx>
@@ -767,6 +776,8 @@ template <typename P>
 concept is_offer_v = detail::head_is(^^P, ^^Offer);
 template <typename P>
 concept is_loop_v = detail::head_is(^^P, ^^Loop);
+template <typename P>
+concept is_rec_v = detail::head_is(^^P, ^^Rec);
 template <typename P>
 concept is_end_v = detail::head_is(^^P, ^^End);
 template <typename P>

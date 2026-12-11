@@ -5,6 +5,7 @@
 
 #include <fixy/check/Check.h>
 #include <fixy/Ctx.h>
+#include <fixy/session/Entry.h>
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Recording.h>
 #include <fixy/session/Subtype.h>
@@ -115,8 +116,67 @@ static_assert(s::default_proto_hash<Two> != s::default_proto_hash<TwoSwapped>);
 
 }  // namespace test_session_named_recursion_types
 
+namespace test_session_named_recursion_types {
+
+namespace {
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+// The Resource of the run: a count of the received values and a sum of the
+// sent ones.  A receive gives the next count.
+struct Tally {
+    int sent = 0;
+    int received = 0;
+    [[no_unique_address]] s::MoveOnlyResource one_holder{};
+};
+
+inline constexpr auto read_int = [](Tally& tally) noexcept -> ::fixy::Option<int> {
+    ++tally.received;
+    return ::fixy::some(tally.received);
+};
+inline constexpr auto write_int = [](Tally& tally, int& value) noexcept {
+    tally.sent += value;
+    return true;
+};
+inline constexpr auto write_bool = [](Tally& tally, bool& value) noexcept {
+    tally.sent += value ? 100 : 0;
+    return true;
+};
+inline constexpr auto write_label = [](Tally&, s::LabelWord) noexcept { return true; };
+
+// The two nested loops with an exit: the inner loop goes on, goes back to the
+// outer loop, or ends.
+using TwoWithExit =
+    s::Rec<Outer,
+           s::Recv<int, s::Rec<Inner, s::Select<s::Send<int, s::Var<Inner>>, s::Send<bool, s::Var<Outer>>, s::End>>>>;
+using InnerChoice = s::Select<s::Send<int, s::Var<Inner>>, s::Send<bool, s::Var<Outer>>, s::End>;
+
+// A handle steps the inner loop two times, goes back to the outer loop by its
+// name, receives again, and ends.  The type of each handle names the place
+// in the protocol: the inner choice after an inner turn, and the receive of
+// the outer loop after the Var of the outer loop.
+void run_two_nested_loops() {
+    auto start = s::mint_session<TwoWithExit>(kTest, Tally{});
+    auto [first, at_inner] = std::move(start).recv(read_int);
+    static_assert(s::is_select_v<typename decltype(at_inner)::protocol>);
+    auto again = std::move(at_inner).template select<0>(write_label).send(10, write_int);
+    static_assert(s::is_select_v<typename decltype(again)::protocol>, "Var<Inner> enters the inner loop again");
+    auto outer = std::move(again).template select<1>(write_label).send(true, write_bool);
+    static_assert(s::is_recv_v<typename decltype(outer)::protocol>,
+                  "Var<Outer> leaves the inner loop for the outer one");
+    auto [second, at_inner_again] = std::move(outer).recv(read_int);
+    Tally const tally = std::move(at_inner_again).template select<2>(write_label).close();
+    CRUCIBLE_TEST_ASSERT(kTest, first == 1 && second == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, tally.sent == 110 && tally.received == 2);
+}
+
+}  // namespace
+
+}  // namespace test_session_named_recursion_types
+
 int main() {
     ::fixy::session::ensure_recursion_well_formed<test_session_named_recursion_types::Two>();
+    test_session_named_recursion_types::run_two_nested_loops();
     ::fixy::check::pass(::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
                         "test_session_named_recursion: OK\n");
     return 0;

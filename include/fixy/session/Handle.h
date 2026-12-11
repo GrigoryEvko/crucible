@@ -262,8 +262,8 @@ consteval std::string_view next_method_hint() noexcept {
         return "select<branch_index>(transport_callable), or select<branch_index>(no_label) on a Local carrier";
     } else if constexpr (is_offer_v<Proto>) {
         return "branch(transport_callable, handler)";
-    } else if constexpr (is_loop_v<Proto>) {
-        // Unreachable: a Loop is unrolled before a handle is built.
+    } else if constexpr (is_loop_v<Proto> || is_rec_v<Proto>) {
+        // Unreachable: a Loop or a Rec is unrolled before a handle is built.
         return "the loop body's appropriate consumer method "
                "(framework should have unrolled Loop<...>)";
     } else {
@@ -3028,7 +3028,12 @@ constexpr auto HandleFactory::step_(Resource r, HoldSlots<PS> slots, detail::ste
         // A name of a Loop resolves here, before the test for a Loop below.
         return step_<named_state_protocol_t<R>, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r),
                                                                                std::move(slots), origin);
-    } else if constexpr (is_loop_v<R>) {
+    } else if constexpr (is_loop_v<R> || is_rec_v<R>) {
+        // The body of a Rec has each Var of its name replaced by the Rec, so a
+        // Var steps into this arm again (loop_body_of of
+        // fixy/session/Protocol.h).  A Var of an outer Rec in an inner loop
+        // was replaced by the outer Rec when the handle entered it, so the
+        // handle needs no stack of loops.
         using InnerBody = detail::loop_body_t<R>;
         using InnerCtx = session_loop_ctx_rebind_inner_t<LoopCtx, detail::loop_frame_t<R, PS>>;
         // Entering an inner Loop shadows the enclosing loop context.

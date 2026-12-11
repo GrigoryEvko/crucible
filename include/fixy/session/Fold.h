@@ -1802,6 +1802,10 @@ struct unfold_algebra {
     std::meta::info replacement{};
     // The name of the unfolded binder, or null for a binder with no name.
     std::meta::info replacement_name{};
+    // True when the unfold also replaces each back node with no name that the
+    // binder binds.  The handle keeps those, because its loop context binds
+    // them (named_unfold_of).
+    bool replaces_unnamed = true;
 
     template <class Child>
     consteval std::meta::info terminal(const node& view, context, const Child&) const {
@@ -1809,7 +1813,7 @@ struct unfold_algebra {
     }
     template <class Child>
     consteval std::meta::info back(const node& view, context ctx, const Child&) const {
-        if (view.binder_name == std::meta::info{}) return ctx == 0 ? replacement : view.type;
+        if (view.binder_name == std::meta::info{}) return ctx == 0 && replaces_unnamed ? replacement : view.type;
         return view.binder_name == replacement_name ? replacement : view.type;
     }
     template <class Child>
@@ -1826,9 +1830,12 @@ struct unfold_algebra {
         }
         return detail::rebuild_choice(registry, view, view.entry.shape, mapped);
     }
+    // An inner binder of the same name binds its own back nodes of the name.
+    // No author writes one (the well-formedness), but an unfolded position
+    // holds a copy of the binder itself, as a Var that became its Rec.
     template <class Child>
     consteval std::meta::info binder(const node& view, context, const Child& child) const {
-        if (replacement_name == std::meta::info{}) return view.type;
+        if (replacement_name == std::meta::info{} || view.binder_name == replacement_name) return view.type;
         return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, 1));
     }
     template <class Child>
@@ -1853,6 +1860,19 @@ struct unfold_algebra {
     const node view = decompose(registry, type);
     if (!view.is_registered || view.entry.kind != shape_kind::binder) return std::meta::dealias(type);
     return fold(registry, view.next, unfold_algebra{registry, view.type, view.binder_name}, 0);
+}
+
+// The body of a named binder with each back node of its name replaced by the
+// binder, and each back node with no name kept: the body that a handle enters
+// at a Rec.  The loop context of the handle binds a Continue of the body, as
+// for a Loop, so a Continue keeps the check of the permission set of each
+// iteration.  A Var of the name becomes the Rec itself, and the handle enters
+// the Rec again there.  A binder with no name gives its body as it is.
+[[nodiscard]] consteval std::meta::info named_unfold_of(std::meta::info registry, std::meta::info type) {
+    const node view = decompose(registry, type);
+    if (!view.is_registered || view.entry.kind != shape_kind::binder) return std::meta::dealias(type);
+    if (view.binder_name == std::meta::info{}) return view.next;
+    return fold(registry, view.next, unfold_algebra{registry, view.type, view.binder_name, false}, 0);
 }
 
 namespace detail {

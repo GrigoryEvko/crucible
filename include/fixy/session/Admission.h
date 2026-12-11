@@ -197,25 +197,63 @@ namespace detail {
 // loop set, and a linear search of the answers at each visit.  So the walk
 // is quadratic in the distinct triples of the protocol.
 
+// A Var binds the nearest Rec of its name, which can stand above the
+// innermost binder.  So the walk also keeps the set at the entry of each
+// named binder above the node, as one type: a list of the pairs of a name
+// and a set.  A Var closes when its set equals the set at the entry of its
+// Rec, as a Continue closes against the innermost binder.
+
+template <class Name, class Set>
+struct named_entry_set {};
+
+template <class... Entries>
+struct named_entry_sets {};
+
+// The set at the entry of the nearest named binder of the name, or null.
+// Complexity: linear in the named binders above the node.
+[[nodiscard]] consteval std::meta::info entry_set_of_name(std::meta::info entries, std::meta::info name) {
+    namespace tr = ::fixy::session::transition;
+    std::meta::info found{};
+    for (const std::meta::info entry : tr::template_arguments_run(entries)) {
+        const tr::static_run<std::meta::info> parts = tr::template_arguments_run(entry);
+        if (std::meta::dealias(parts[0]) == name) found = std::meta::dealias(parts[1]);
+    }
+    return found;
+}
+
+// The list with the entry set of one more named binder after its last.
+// Complexity: linear in the list.
+[[nodiscard]] consteval std::meta::info with_entry_set(std::meta::info entries, std::meta::info name,
+                                                       std::meta::info set) {
+    namespace tr = ::fixy::session::transition;
+    tr::stack<std::meta::info> arguments{};
+    for (const std::meta::info entry : tr::template_arguments_run(entries))
+        tr::push(arguments, entry);
+    tr::push(arguments, std::meta::substitute(^^named_entry_set, {name, set}));
+    return std::meta::substitute(^^named_entry_sets, arguments);
+}
+
 // One answer of the walk: whether the flow of `protocol` from the set `ps`
-// closes, with `loop_ps` at the entry of the innermost Loop.  Each of the
-// three has its aliases removed.
+// closes, with `loop_ps` at the entry of the innermost Loop and the entry
+// sets of the named binders above it.  Each has its aliases removed.
 struct FlowAnswer {
     std::meta::info protocol{};
     std::meta::info ps{};
     std::meta::info loop_ps{};
+    std::meta::info named_sets{};
     bool closes = false;
 };
 
 // The flow of one triple.  A triple that `answered` holds gives its answer
 // with no walk.
 [[nodiscard]] consteval bool walk_flow(std::meta::info protocol, std::meta::info ps, std::meta::info loop_ps,
-                                       stack<FlowAnswer>& answered) {
+                                       std::meta::info named_sets, stack<FlowAnswer>& answered) {
     const std::meta::info node = std::meta::dealias(protocol);
     const std::meta::info set = std::meta::dealias(ps);
     const std::meta::info loop_set = std::meta::dealias(loop_ps);
     for (const FlowAnswer& known : answered) {
-        if (known.protocol == node && known.ps == set && known.loop_ps == loop_set) return known.closes;
+        if (known.protocol == node && known.ps == set && known.loop_ps == loop_set && known.named_sets == named_sets)
+            return known.closes;
     }
     namespace tr = ::fixy::session::transition;
     // The walk reads each node through the registry, so the note of a
@@ -233,11 +271,15 @@ struct FlowAnswer {
             case tr::shape_kind::terminal:
                 closes = std::meta::extract<bool>(std::meta::substitute(^^perm_set_admits_close_v, {set}));
                 break;
-            case tr::shape_kind::back:
-                // The parentheses end the reflection, so && is not a part of
-                // its type.
-                closes = loop_set != (^^void)&&::foundation::permissions::perm_set_equal(set, loop_set);
+            case tr::shape_kind::back: {
+                // A Continue closes against the innermost binder, and a Var
+                // against the nearest Rec of its name.
+                const std::meta::info bound_set = view.binder_name == std::meta::info{}
+                                                    ? (loop_set == ^^void ? std::meta::info{} : loop_set)
+                                                    : entry_set_of_name(named_sets, view.binder_name);
+                closes = bound_set != std::meta::info{} && ::foundation::permissions::perm_set_equal(set, bound_set);
                 break;
+            }
             case tr::shape_kind::step:
                 // A step whose payload is a protocol hands off or takes an
                 // endpoint, and no handle has a step for it.
@@ -246,12 +288,12 @@ struct FlowAnswer {
                     closes =
                         std::meta::extract<bool>(std::meta::substitute(^^handle_admits_send_v, {set, view.payload}))
                         && walk_flow(view.next, std::meta::substitute(^^perm_set_after_send_t, {set, view.payload}),
-                                     loop_set, answered);
+                                     loop_set, named_sets, answered);
                 } else if (view.entry.direction == tr::polarity::input) {
                     closes =
                         std::meta::extract<bool>(std::meta::substitute(^^handle_admits_recv_v, {set, view.payload}))
                         && walk_flow(view.next, std::meta::substitute(^^perm_set_after_recv_t, {set, view.payload}),
-                                     loop_set, answered);
+                                     loop_set, named_sets, answered);
                 }
                 break;
             case tr::shape_kind::choice:
@@ -259,18 +301,22 @@ struct FlowAnswer {
                 // the first branch that does not close.
                 closes = true;
                 for (const std::meta::info branch : view.branches)
-                    closes = closes && walk_flow(branch, set, loop_set, answered);
+                    closes = closes && walk_flow(branch, set, loop_set, named_sets, answered);
                 break;
             case tr::shape_kind::binder:
-                closes = walk_flow(view.next, set, set, answered);
+                closes =
+                    walk_flow(view.next, set, set,
+                              view.binder_name == std::meta::info{} ? named_sets
+                                                                    : with_entry_set(named_sets, view.binder_name, set),
+                              answered);
                 break;
             case tr::shape_kind::wrapper:
-                closes = walk_flow(view.next, set, loop_set, answered);
+                closes = walk_flow(view.next, set, loop_set, named_sets, answered);
                 break;
             case tr::shape_kind::named:
                 // The protocol of a name is closed, so a Continue in it binds
                 // a Loop in it, and the walk enters it outside every Loop.
-                closes = walk_flow(view.next, set, ^^void, answered);
+                closes = walk_flow(view.next, set, ^^void, ^^named_entry_sets<>, answered);
                 break;
             // The walk reads no mark, so a mark does not close.
             case tr::shape_kind::marker:
@@ -278,14 +324,14 @@ struct FlowAnswer {
                 break;
         }
     }
-    push(answered, FlowAnswer{node, set, loop_set, closes});
+    push(answered, FlowAnswer{node, set, loop_set, named_sets, closes});
     return closes;
 }
 
 [[nodiscard]] consteval bool permission_flow_closes(std::meta::info protocol, std::meta::info ps,
                                                     std::meta::info loop_ps) {
     stack<FlowAnswer> answered{};
-    return walk_flow(protocol, ps, loop_ps, answered);
+    return walk_flow(protocol, ps, loop_ps, ^^named_entry_sets<>, answered);
 }
 
 }  // namespace detail
