@@ -149,6 +149,16 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
 [[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, const at::Tensor& tensor) {
     if (!tensor.defined()) return true;
 
+    // A nested tensor raises an error of c10 on sizes(), and so does a tensor
+    // with symbolic sizes, such as a fake tensor of a shape environment or a
+    // jagged nested tensor, whose ragged size is a nested int.  The record
+    // reads the tensor in a noexcept path, where such an error ends the
+    // process.  A meta describes neither kind, so the record refuses the op,
+    // and the op runs eagerly.  Two bit tests.
+    if (tensor.unsafeGetTensorImpl()->is_nested() || tensor.unsafeGetTensorImpl()->has_symbolic_sizes_strides())
+        [[unlikely]]
+        return refuse_tensor_meta(meta);
+
     // -- Core fields --------------------------------------------------
 
     // The bound is the lane count of the array being written, named rather than
@@ -372,7 +382,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
     // version into a false match.
     static_assert(std::is_same_v<decltype(impl->version_counter().current_version()), uint32_t>,
                   "c10 version counter width drifted — re-check the TensorMeta.version narrowing");
-    meta.version = impl->version_counter().current_version();
+    // An inference tensor (torch.inference_mode) tracks no version, and a
+    // read of its counter raises an error of c10, which ends the process in
+    // this noexcept path.  PyTorch keeps no version for such a tensor, so its
+    // meta keeps the version zero.  No guard, hash or replay reads the
+    // version (TensorMeta::version).
+    if (!impl->is_inference()) [[likely]]
+        meta.version = impl->version_counter().current_version();
     return is_each_enumeration_named;
 }
 
