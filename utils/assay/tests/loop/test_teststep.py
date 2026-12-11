@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from assay.core import cache_root, proc, testing, x86level
+from assay.core import cache_root, proc, scratch, testing, x86level
 from assay.core import meter as cost_meter
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
@@ -523,6 +523,42 @@ class Planted:
         pad = test_launcher.HEAP_PAD_ENV
         status, _ = self.launch_script("planted_heap_pad", "sh", "-c", f'test "${pad}" = 4080', **{pad: "4080"})
         expect("the test gets the heap pad of the launcher with no change", status == 0)
+
+    def scratch_cases(self, expect: testing.Expect) -> None:
+        """Check that each test gets a temporary directory of its own, and that no end of a test leaves it."""
+        self.budget(2000)
+        host_tmp = self.root / "host-tmp"
+        host_tmp.mkdir()
+        label = scratch.TEST_LABEL
+        left = host_tmp / f"{label}-{ended_pid()}-left"
+        left.mkdir()
+        (left / "file").write_text("x", encoding="utf-8")
+        check = (
+            f'case "$TMPDIR" in {host_tmp}/{label}-*) ;; *) exit 3 ;; esac '
+            '&& test -d "$TMPDIR" && mkdir "$TMPDIR/inner" && echo x > "$TMPDIR/inner/file"'
+        )
+        status, _ = self.launch_script("planted_scratch", "sh", "-c", check, TMPDIR=str(host_tmp))
+        expect("the test gets a new directory of the label in the TMPDIR of the launcher as its TMPDIR", status == 0)
+        expect(
+            "the launcher removes the directory of a launcher that ended, and the directory of the test",
+            list(host_tmp.iterdir()) == [],
+        )
+        status, _ = self.launch_script(
+            "planted_scratch_killed", "sh", "-c", 'echo x > "$TMPDIR/file" && kill -9 $$', TMPDIR=str(host_tmp)
+        )
+        expect("a test that SIGKILL ended fails", status != 0)
+        expect("a test that SIGKILL ended leaves no directory", list(host_tmp.iterdir()) == [])
+        keep = ("--tmpdir", test_launcher.TMPDIR_KEEP)
+        status, _ = self.launch_script(
+            "planted_kept_tmpdir", *keep, "sh", "-c", f'test "$TMPDIR" = "{host_tmp}"', TMPDIR=str(host_tmp)
+        )
+        expect("with --tmpdir keep, the test keeps the TMPDIR of the launcher", status == 0)
+        expect("with --tmpdir keep, the launcher makes no directory", list(host_tmp.iterdir()) == [])
+        status, err = self.launch_script("planted_other_tmpdir", "--tmpdir", "other", "true", TMPDIR=str(host_tmp))
+        expect(
+            "--tmpdir with a value other than keep is a usage error that names the value",
+            status == 2 and "--tmpdir takes the value keep, and it got 'other'" in err,
+        )
 
     def limit_cases(self, expect: testing.Expect) -> None:
         """Check the limit of the kind test of step-memory, also on a CI runner."""
@@ -1125,6 +1161,20 @@ def level_unit_cases(expect: testing.Expect) -> None:
         )
 
 
+def tmpdir_unit_cases(expect: testing.Expect) -> None:
+    """Check that the option --tmpdir reads as one option with its value, before the command."""
+    read = test_launcher.read_options(["--name", "t", "--tmpdir", "keep", "prog", "--tmpdir", "x"])
+    expect(
+        "--tmpdir keep reads as an option, and a word --tmpdir after the program is an argument of the test",
+        read is not None and read[0].tmpdir == "keep" and read[1] == ["prog", "--tmpdir", "x"],
+    )
+    expect(
+        "the program of a launched command with --tmpdir keep is the word after the option",
+        test_launcher.launched(["python3", "-S", "/s/utils/bin/loop", "test-step", "--tmpdir", "keep", "/b/t"])
+        == ["/b/t"],
+    )
+
+
 def needs_cases(expect: testing.Expect) -> None:
     """Check the needs that the configure of the build of the test wrote (the need of a test of TestLevel.cmake).
 
@@ -1164,6 +1214,15 @@ def needs_cases(expect: testing.Expect) -> None:
     )
 
 
+def ended_pid() -> int:
+    """Return the PID of a child that ended and that its parent reaped, so no process holds it."""
+    child = os.fork()
+    if child == 0:
+        os._exit(0)
+    os.waitpid(child, 0)
+    return child
+
+
 def planted_group(cases: Callable[[Planted, testing.Expect], None]) -> testing.Group:
     """Return a group that runs one method of Planted with a fixture of its own in its own scratch directory.
 
@@ -1196,8 +1255,10 @@ def main(argv: list[str]) -> int:
             planted_group(Planted.emulator_cases),
             planted_group(Planted.emulated_count_cases),
             planted_group(Planted.environment_cases),
+            planted_group(Planted.scratch_cases),
             planted_group(Planted.level_cases),
             level_unit_cases,
+            tmpdir_unit_cases,
             needs_cases,
             fallen_row_cases,
             configured_row_cases,

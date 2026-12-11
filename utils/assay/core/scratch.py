@@ -27,10 +27,20 @@ and a status read for each entry of the label.
 
 import contextlib
 import os
-import shutil
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+
+# The two functions that make and remove trees import shutil and tempfile themselves, so a reader of TEST_LABEL, such
+# as the key of the fixture store, pays no import of them.
+
+# The label of the directory that the test launcher gives each test as its TMPDIR (the scratch of a test of
+# assay.loop.teststep).  The key of a compile of the fixture store reads such a TMPDIR as one placeholder.
+TEST_LABEL = "crucible-test"
+
+
+def is_test_scratch(path: str) -> bool:
+    """Return True when the path names an owned directory of the test launcher, LABEL-PID-RANDOM of TEST_LABEL."""
+    return owner_of(os.path.basename(os.path.normpath(path)), TEST_LABEL) is not None
 
 
 def owned_prefix(label: str) -> str:
@@ -70,6 +80,9 @@ def sweep(label: str, root: Path | None = None) -> int:
     Returns:
         The count of the trees that the sweep removed
     """
+    import shutil
+    import tempfile
+
     base = Path(tempfile.gettempdir()) if root is None else root
     try:
         names = sorted(os.listdir(base))
@@ -103,6 +116,9 @@ def owned_directory(label: str, root: Path | None = None) -> Iterator[Path]:
     Yields:
         The directory
     """
+    import shutil
+    import tempfile
+
     base = Path(tempfile.gettempdir()) if root is None else root
     sweep(label, base)
     directory = Path(tempfile.mkdtemp(prefix=owned_prefix(label), dir=base))

@@ -8784,7 +8784,8 @@ fixy_neg_compile_test(neg_os_fs_rename_fault_scope_copy
 # directory of the test.
 fixy_test(test_os_temporary_directory)
 set_tests_properties(test_os_temporary_directory PROPERTIES ENVIRONMENT_MODIFICATION "TMPDIR=unset:")
-add_test(NAME test_os_temporary_directory_tmpdir COMMAND test_os_temporary_directory)
+crucible_script_test(NAME test_os_temporary_directory_tmpdir COMMAND $<TARGET_FILE:test_os_temporary_directory>
+  KEEP_TMPDIR)
 set_tests_properties(test_os_temporary_directory_tmpdir PROPERTIES LABELS "fixy"
   ENVIRONMENT_MODIFICATION "TMPDIR=set:${CMAKE_CURRENT_BINARY_DIR}")
 

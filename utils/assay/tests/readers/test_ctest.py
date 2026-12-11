@@ -387,6 +387,59 @@ def program(name: str) -> str:
         return ""
 
 
+def tmpdir_project_cases(expect: testing.Expect) -> None:
+    """Configure scratch projects whose script tests set TMPDIR, and read the option --tmpdir of their launcher."""
+    cmake_program = program("cmake")
+    expect("the cmake of the TMPDIR case is given", bool(cmake_program))
+    if not cmake_program:
+        return
+    head = (
+        "cmake_minimum_required(VERSION 3.29)\nproject(planted NONE)\nenable_testing()\n"
+        f'set(CRUCIBLE_PYTHON3 "{sys.executable}")\ninclude("{REPO_ROOT / "cmake" / "TestLauncher.cmake"}")\n'
+    )
+    projects = {
+        "kept": (
+            f'crucible_script_test(NAME planted_kept COMMAND "{sys.executable}" -c "" KEEP_TMPDIR)\n'
+            'set_tests_properties(planted_kept PROPERTIES ENVIRONMENT_MODIFICATION "TMPDIR=set:/planted")\n'
+            f'crucible_script_test(NAME planted_plain COMMAND "{sys.executable}" -c "")\n'
+        ),
+        "unflagged": (
+            f'crucible_script_test(NAME planted_unflagged COMMAND "{sys.executable}" -c "")\n'
+            'set_tests_properties(planted_unflagged PROPERTIES ENVIRONMENT "TMPDIR=/planted")\n'
+        ),
+        "unset": f'crucible_script_test(NAME planted_no_property COMMAND "{sys.executable}" -c "" KEEP_TMPDIR)\n',
+    }
+    with tempfile.TemporaryDirectory(prefix="assay-ctest-tmpdir-") as scratch:
+        outcomes = {}
+        for name, body in projects.items():
+            source, build = Path(scratch) / name / "source", Path(scratch) / name / "build"
+            source.mkdir(parents=True)
+            (source / "CMakeLists.txt").write_text(head + body, encoding="utf-8")
+            cmake.request(build)
+            outcomes[name] = (
+                proc.run(proc.Command([cmake_program, "-S", str(source), "-B", str(build)], timeout_s=proc.TOOL_S)),
+                build,
+            )
+        kept, kept_build = outcomes["kept"]
+        tests = {test.name: test for test in ctest.tests(kept_build)} if kept.exit == 0 else {}
+        expect(
+            "a script test with KEEP_TMPDIR and a TMPDIR of its property gets --tmpdir keep, and a test with neither "
+            "gets no --tmpdir",
+            set(tests) == {"planted_kept", "planted_plain"}
+            and "--tmpdir" in tests["planted_kept"].command
+            and "--tmpdir" not in tests["planted_plain"].command,
+        )
+        expect(
+            "the configure stops at a script test whose property sets TMPDIR with no KEEP_TMPDIR, and names the test",
+            outcomes["unflagged"][0].exit != 0
+            and "The test planted_unflagged sets TMPDIR in its property" in outcomes["unflagged"][0].err,
+        )
+        expect(
+            "the configure stops at a script test with KEEP_TMPDIR whose property names no TMPDIR",
+            outcomes["unset"][0].exit != 0 and "planted_no_property takes KEEP_TMPDIR" in outcomes["unset"][0].err,
+        )
+
+
 def project_cases(expect: testing.Expect) -> None:
     """Configure and test a scratch project with the test launcher, and read what ctest and the launcher write."""
     cmake_program, ctest_program = program("cmake"), program("ctest")
@@ -492,5 +545,6 @@ def main(argv: list[str]) -> int:
             record_cases,
             mirror_cases,
             project_cases,
+            tmpdir_project_cases,
         ),
     )

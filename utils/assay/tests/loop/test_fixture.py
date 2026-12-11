@@ -46,6 +46,7 @@ from assay.core import digests, proc
 from assay.core import ledger as rule_ledger
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
+from assay.core import scratch as tool_scratch
 from assay.core.paths import LOOP
 from assay.loop import teststep as test_launcher
 from assay.loop.fixture import store
@@ -1706,6 +1707,12 @@ def check_unmatched_errors(failures: list[str]) -> None:
 
 def check_parsers(failures: list[str]) -> None:
     """Check the parsers and the pure functions of the store on planted input."""
+    launched = f"/tmp/{tool_scratch.TEST_LABEL}-4242-x1y2z3"
+    keyed = [store.keyed_value("TMPDIR", launched), store.keyed_value("TMP", launched + "/"),
+             store.keyed_value("TMPDIR", "/var/tmp/"), store.keyed_value("PATH", launched)]
+    if keyed[0] != keyed[1] or keyed[0] == launched or keyed[2:] != ["/var/tmp/", launched]:
+        failures.append(f"a temporary directory of the test launcher is one placeholder in a key, and each other "
+                        f"value stays: {keyed}")
     parsed = store.parse_dependency_file("out.o: a\\ b.h c.h \\\n d$$.h\\#e.h\n")
     if parsed != ["a b.h", "c.h", "d$.h#e.h"]:
         failures.append(f"the dependency file parse gives {parsed}")

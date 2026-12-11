@@ -195,7 +195,10 @@ makes.  The store makes sure of each input:
 1. The key is a hash of these items: the compiler identity, the full command,
    the working directory, each environment variable that GCC or the loader
    reads, and the bytes of the driver (the master utils/bin/loop and this
-   module).  The compiler identity is the path and the bytes of the compiler
+   module).  A TMPDIR, TMP or TEMP that names a directory that the test
+   launcher made for one run of a test is one placeholder in the key
+   (keyed_value), because its name changes in each run and GCC writes only
+   its temporary files there.  The compiler identity is the path and the bytes of the compiler
    driver, of cc1plus and of the assembler, of each shared object that the
    loader maps into them, and of the specs file, and the codeset of LC_CTYPE.
    The key also holds the bytes of each file that the command names, for
@@ -457,6 +460,7 @@ from types import ModuleType
 
 from assay.core import budget as cost_budget
 from assay.core import record as cost_record
+from assay.core import scratch
 from assay.core.digests import stat_fields
 from assay.core.paths import LOOP, REPO_ROOT
 from assay.readers import compdb, sarif
@@ -1119,6 +1123,11 @@ _GCC_ENVIRONMENT = frozenset({
     "SOURCE_DATE_EPOCH", "SUNPRO_DEPENDENCIES", "TEMP", "TERM", "TERM_URLS", "TMP", "TMPDIR",
 })
 _GCC_ENVIRONMENT_PREFIXES = ("GCC_", "LC_", "LD_")
+# GCC writes its temporary files in the directory of TMPDIR, TMP or TEMP.  The test launcher gives each run of a test a
+# new directory there (TEST_LABEL of assay.core.scratch), whose name changes from run to run and changes no output of
+# GCC.  The key holds this text for such a directory, and the value of each other directory.
+_TEMPORARY_VARIABLES = frozenset({"TEMP", "TMP", "TMPDIR"})
+_TEST_SCRATCH_PLACEHOLDER = "<directory of a test of the launcher>"
 _PLUGIN_OUTPUT = re.compile(r"(?:-fplugin-arg-|--plugin-arg-)[^=]*-out=")
 _PROFILE_INPUT = ("-fprofile-use", "-fauto-profile")
 # The options that name a file which GCC looks for in the working directory
@@ -1339,6 +1348,17 @@ def _asked_answers(driver: str, directory: Path, env: Mapping[str, str]) -> list
     return answers
 
 
+def keyed_value(name: str, value: str) -> str:
+    """Return the value of a variable of the environment as a key holds it.
+
+    A temporary directory that the test launcher made for one run of a test reads as _TEST_SCRATCH_PLACEHOLDER, and each
+    other value reads as itself.
+    """
+    if name in _TEMPORARY_VARIABLES and scratch.is_test_scratch(value):
+        return _TEST_SCRATCH_PLACEHOLDER
+    return value
+
+
 def driver_answers(driver: str, directory: Path, env: Mapping[str, str], memo_dir: Path) -> list[str | None]:
     """Return the path of cc1plus, the path of the assembler and the specs text of the compiler driver.
 
@@ -1351,7 +1371,7 @@ def driver_answers(driver: str, directory: Path, env: Mapping[str, str], memo_di
     in place of three runs of the driver.
     """
     status = os.stat(driver)
-    environment = sorted([name, value] for name, value in env.items()
+    environment = sorted([name, keyed_value(name, value)] for name, value in env.items()
                          if name in _GCC_ENVIRONMENT or name == "PATH" or name.startswith(_GCC_ENVIRONMENT_PREFIXES))
     material = json.dumps([driver, os.path.realpath(driver), stat_fields(status), str(directory), os.getcwd(),
                            environment])
@@ -1509,7 +1529,7 @@ def compile_key(argv: list[str], directory: Path, protected: set[str], memo_dir:
     except (OSError, elf.ElfError) as error:
         return None, f"an input of the key cannot be read: {error}"
     environment = sorted(
-        [name, value]
+        [name, keyed_value(name, value)]
         for name, value in env.items()
         if name in _GCC_ENVIRONMENT or name.startswith(_GCC_ENVIRONMENT_PREFIXES)
     )

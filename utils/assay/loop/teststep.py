@@ -132,6 +132,21 @@ Environment
     property ENVIRONMENT goes through the same rules.  The rule registry
     refuses such a variable when the launcher drops it.
 
+The scratch of a test
+    Each test runs with TMPDIR set to a new directory crucible-test-PID-RANDOM
+    in the temporary directory of the launcher, and the launcher removes its
+    tree after the test, on each end of the test.  A test that the timeout
+    or a signal ended then leaves no file in the temporary directory.  The
+    key of the test holds the TMPDIR of the launcher, not this directory, so
+    the key does not change from run to run.  A launcher that a signal ended
+    leaves its directory, and the next launcher removes it, when no process
+    has the PID of its name (the sweep of assay.core.scratch).
+    With the option --tmpdir keep, the test keeps the TMPDIR of the
+    launcher, and the launcher makes no directory for it.  The configure
+    gives the option to each test whose property ENVIRONMENT or
+    ENVIRONMENT_MODIFICATION names TMPDIR (cmake/TestLauncher.cmake), and to
+    no other test.
+
 Core dumps
     A death test forks a child that aborts, and the parent waits for the
     child.  The kernel writes the core dump of the child before the wait
@@ -278,12 +293,13 @@ This module holds no self-test, because each test pays the import of the
 module.  `guard selftest tests.loop.test_teststep` runs its test.
 """
 
+import contextlib
 import os
 import sys
 import time
 
 from assay.core import budget as cost_budget
-from assay.core import cache_root
+from assay.core import cache_root, scratch
 from assay.core import meter as cost_meter
 from assay.core import record as cost_record
 
@@ -309,6 +325,9 @@ CORES_KEEP = "keep"
 LAUNCHED_ENV = "CRUCIBLE_TEST_LAUNCHED"
 # The variable that tells a test that this subcommand traces its run (the read set).
 TRACED_ENV = "CRUCIBLE_TEST_TRACED"
+# The variable of the temporary directory of a test (the scratch of a test).  The label of that directory is
+# TEST_LABEL of assay.core.scratch.
+TMPDIR_ENV = "TMPDIR"
 # The variables that the test gets from the environment of the launcher (the environment).  The sanitizer options and
 # GITHUB_ACTIONS change a result.  HOME, TMPDIR and XDG_CACHE_HOME give the caches and the scratch directories.
 KEPT_NAMES = frozenset(
@@ -349,9 +368,11 @@ PROFILE_NAMES = (cost_meter.CALL_PROFILE_ENV, cost_meter.LINES_ENV)
 HANDED_NAMES = (*PROFILE_NAMES, HEAP_PAD_ENV)
 PASSED_THROUGH = frozenset({LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, *HANDED_NAMES})
 SEARCH_PATH = "PATH"
-# The options before the command, each with one value, and the one value of --trace (the read set).
-OPTIONS = ("--build-dir", "--name", "--emulator-words", "--trace", "--x86-level")
+# The options before the command, each with one value, the one value of --trace (the read set), and the one value of
+# --tmpdir (the scratch of a test).
+OPTIONS = ("--build-dir", "--name", "--emulator-words", "--tmpdir", "--trace", "--x86-level")
 TRACE_NEVER = "never"
+TMPDIR_KEEP = "keep"
 # The directory of the test groups of the subcommand selftest of the master guard, relative to the root (the read set).
 TEST_GROUPS = "utils/assay/tests"
 # The end of the path of the master, and the subcommand that this module is.  A test command can name the master of
@@ -363,7 +384,7 @@ GUARD_MASTER = "utils/bin/guard"
 MASTERS = (GUARD_MASTER, MASTER, "utils/bin/setup")
 PACKAGE = "assay"
 USAGE = (
-    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--trace never] "
+    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--tmpdir keep] [--trace never] "
     "[--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] PROGRAM [ARG]... | guard selftest "
     "tests.loop.test_teststep"
 )
@@ -681,13 +702,14 @@ def is_test_name(name: str) -> bool:
 class Options:
     """The options of the command line: each one is None when the command line does not give it."""
 
-    __slots__ = ("build_dir", "emulator_words", "name", "trace", "x86_level")
+    __slots__ = ("build_dir", "emulator_words", "name", "tmpdir", "trace", "x86_level")
 
     def __init__(self) -> None:
         """Start with no option."""
         self.build_dir: str | None = None
         self.name: str | None = None
         self.emulator_words: str | None = None
+        self.tmpdir: str | None = None
         self.trace: str | None = None
         self.x86_level: str | None = None
 
@@ -1005,8 +1027,8 @@ def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
     Args:
-        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--trace never] [--x86-level LEVELS]
-            [EMULATOR...] PROGRAM [ARG]...
+        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--tmpdir keep] [--trace never]
+            [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
 
     Returns:
         2 on a usage error.  Else the function ends the process as the test ended
@@ -1016,7 +1038,15 @@ def main(argv: list[str]) -> int:
     program_word = "" if parsed is None or program_at is None else parsed[1][program_at]
     name = "" if parsed is None else parsed[0].name or os.path.basename(program_word)
     trace = None if parsed is None else parsed[0].trace
-    if parsed is None or program_at is None or not is_test_name(name) or trace not in (None, TRACE_NEVER):
+    tmpdir = None if parsed is None else parsed[0].tmpdir
+    # The condition stays in the if, so the checker of the types reads parsed and program_at as set after it.
+    if (
+        parsed is None
+        or program_at is None
+        or not is_test_name(name)
+        or trace not in (None, TRACE_NEVER)
+        or tmpdir not in (None, TMPDIR_KEEP)
+    ):
         if parsed is None:
             problem = ""
         elif program_at is None:
@@ -1026,6 +1056,8 @@ def main(argv: list[str]) -> int:
             )
         elif trace not in (None, TRACE_NEVER):
             problem = f"--trace takes the value {TRACE_NEVER}, and it got {trace!r}.  "
+        elif tmpdir not in (None, TMPDIR_KEEP):
+            problem = f"--tmpdir takes the value {TMPDIR_KEEP}, and it got {tmpdir!r}.  "
         else:
             problem = (
                 f"the test name {name!r} is not a word of letters, digits, '_', '.' and '-' that starts with a "
@@ -1071,13 +1103,24 @@ def main(argv: list[str]) -> int:
         os.environ[TRACED_ENV] = "1"
     cpu_limit_s = None if is_built else TEST_CPU_LIMIT_S
     started_ns = time.time_ns()
-    try:
-        run = cost_meter.measure(
-            command, cpu_limit_s=cpu_limit_s, count_instructions=True, supervisor=None if plan is None else plan.tracer
-        )
-    except OSError as error:
-        print(f"loop test-step: the test {command[0]} cannot start: {error}", file=sys.stderr)
-        sys.exit(127)
+    # The test gets a temporary directory of its own as TMPDIR, and the launcher removes its tree after the test, so a
+    # test that a signal or the timeout ended leaves nothing.  A launcher that a signal ended leaves its directory, and
+    # the next launcher sweeps it (assay.core.scratch).  With --tmpdir keep, the TMPDIR of the property of the test stays
+    # (the scratch of a test).
+    is_kept_tmpdir = options.tmpdir == TMPDIR_KEEP
+    with contextlib.nullcontext() if is_kept_tmpdir else scratch.owned_directory(scratch.TEST_LABEL) as test_scratch:
+        if test_scratch is not None:
+            os.environ[TMPDIR_ENV] = str(test_scratch)
+        try:
+            run = cost_meter.measure(
+                command,
+                cpu_limit_s=cpu_limit_s,
+                count_instructions=True,
+                supervisor=None if plan is None else plan.tracer,
+            )
+        except OSError as error:
+            print(f"loop test-step: the test {command[0]} cannot start: {error}", file=sys.stderr)
+            sys.exit(127)
     if plan is not None:
         safely(lambda: plan.save(run.exit_code), None)
     run = with_peak_at_least(run, fixture_peak_kb(build_dir, name, started_ns))

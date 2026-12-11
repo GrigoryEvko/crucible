@@ -34,7 +34,7 @@ set(CRUCIBLE_CHECK_WARNINGS_DIR "${CMAKE_BINARY_DIR}/check-warnings")
 file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 
 # crucible_script_test(NAME <name> COMMAND <program> [<arg>...] [CONFIGURATIONS <config>...]
-#                      [WORKING_DIRECTORY <dir>] [COMMAND_EXPAND_LISTS] [TRACE never])
+#                      [WORKING_DIRECTORY <dir>] [COMMAND_EXPAND_LISTS] [TRACE never] [KEEP_TMPDIR])
 #
 # Register a script test, with the arguments of add_test(), and put the test
 # launcher with the name of the test in front of its command.  With no python3,
@@ -42,13 +42,15 @@ file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 # --trace never.  The launcher then does not trace the test, and the test runs
 # on each call of `loop test` (utils/assay/loop/teststep.py, the read set).
 # Only a test that needs a listener of seccomp of its own takes it.
+# KEEP_TMPDIR gives the launcher the option --tmpdir keep, for a test whose
+# property sets TMPDIR (the TMPDIR of a property below).
 #
 # On x86_64, a command that names the file of a target ($<TARGET_FILE:NAME>)
 # gives the launcher --x86-level with the need of each such target, so the
 # launcher skips the test on a host below the need (the need of a test of
 # cmake/TestLevel.cmake).  The value starts with v1, so it is never empty.
 function(crucible_script_test)
-  cmake_parse_arguments(PARSE_ARGV 0 _script "COMMAND_EXPAND_LISTS" "NAME;WORKING_DIRECTORY;TRACE"
+  cmake_parse_arguments(PARSE_ARGV 0 _script "COMMAND_EXPAND_LISTS;KEEP_TMPDIR" "NAME;WORKING_DIRECTORY;TRACE"
                         "COMMAND;CONFIGURATIONS")
   if(NOT _script_NAME OR NOT _script_COMMAND OR _script_UNPARSED_ARGUMENTS OR _script_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "crucible_script_test() takes NAME <name> COMMAND <program> [<arg>...] and the other "
@@ -73,6 +75,10 @@ function(crucible_script_test)
     set(_script_launcher ${CRUCIBLE_TEST_STEP} --name "${_script_NAME}")
     if(DEFINED _script_TRACE)
       list(APPEND _script_launcher --trace "${_script_TRACE}")
+    endif()
+    if(_script_KEEP_TMPDIR)
+      list(APPEND _script_launcher --tmpdir keep)
+      set_property(GLOBAL APPEND PROPERTY _CRUCIBLE_KEEP_TMPDIR_SCRIPT_TESTS "${_script_NAME}")
     endif()
     string(REGEX MATCHALL "\\$<TARGET_FILE:[A-Za-z0-9_.+-]+>" _script_files "${_script_COMMAND}")
     if(_script_files AND CRUCIBLE_TEST_LEVELS)
@@ -129,3 +135,80 @@ if(CMAKE_CROSSCOMPILING_EMULATOR AND (CMAKE_CROSSCOMPILING OR NOT _crucible_emul
   list(LENGTH CMAKE_CROSSCOMPILING_EMULATOR _crucible_emulator_words)
   list(APPEND CMAKE_TEST_LAUNCHER --emulator-words ${_crucible_emulator_words})
 endif()
+
+# The TMPDIR of a property
+#   The launcher gives each test a TMPDIR of its own, unless it has the option
+#   --tmpdir keep (the scratch of a test of utils/assay/loop/teststep.py).  A
+#   test whose property ENVIRONMENT or ENVIRONMENT_MODIFICATION names TMPDIR
+#   reads the TMPDIR of that property, so it needs the option.  The property
+#   comes after the registration of the test, so the configure gives the option
+#   at its end, when each test and each property exists:
+#     - a test of an executable target with the name of the test gets the
+#       option in the launcher of the target (TEST_LAUNCHER).  Each test of
+#       that target then gets it
+#     - a script test takes it with KEEP_TMPDIR of crucible_script_test()
+#   The configure stops at a test that names TMPDIR and that neither route
+#   reaches, and at a script test with KEEP_TMPDIR whose property names no
+#   TMPDIR.  So the option and the property hold together, with no manual
+#   step for a test of a target.
+
+# The directory and each directory below it, in the order of a walk from the
+# directory.  Complexity: linear in the directories.
+function(_crucible_launcher_directories out directory)
+  set(_found "${directory}")
+  get_property(_children DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+  foreach(_child IN LISTS _children)
+    _crucible_launcher_directories(_below "${_child}")
+    list(APPEND _found ${_below})
+  endforeach()
+  set(${out} ${_found} PARENT_SCOPE)
+endfunction()
+
+# Gives --tmpdir keep to each test whose property names TMPDIR (the TMPDIR of
+# a property).  The configure calls it at the end of the root directory.
+# Complexity: linear in the tests and in the items of their environment
+# properties.
+function(_crucible_keep_property_tmpdir)
+  get_property(_kept_scripts GLOBAL PROPERTY _CRUCIBLE_KEEP_TMPDIR_SCRIPT_TESTS)
+  _crucible_launcher_directories(_directories "${CMAKE_SOURCE_DIR}")
+  foreach(_directory IN LISTS _directories)
+    get_property(_tests DIRECTORY "${_directory}" PROPERTY TESTS)
+    foreach(_test IN LISTS _tests)
+      get_property(_environment TEST "${_test}" DIRECTORY "${_directory}" PROPERTY ENVIRONMENT)
+      get_property(_modification TEST "${_test}" DIRECTORY "${_directory}" PROPERTY ENVIRONMENT_MODIFICATION)
+      set(_names_tmpdir FALSE)
+      foreach(_item IN LISTS _environment _modification)
+        if(_item MATCHES "^TMPDIR=")
+          set(_names_tmpdir TRUE)
+        endif()
+      endforeach()
+      if("${_test}" IN_LIST _kept_scripts)
+        if(NOT _names_tmpdir)
+          message(FATAL_ERROR "The script test ${_test} takes KEEP_TMPDIR, and its property ENVIRONMENT or "
+                              "ENVIRONMENT_MODIFICATION names no TMPDIR.  Remove KEEP_TMPDIR, so the test gets a "
+                              "TMPDIR of its own, or set TMPDIR in its property (cmake/TestLauncher.cmake).")
+        endif()
+        continue()
+      endif()
+      if(NOT _names_tmpdir)
+        continue()
+      endif()
+      set(_type "")
+      set(_launcher "")
+      if(TARGET "${_test}")
+        get_target_property(_type "${_test}" TYPE)
+        get_target_property(_launcher "${_test}" TEST_LAUNCHER)
+      endif()
+      if(NOT _type STREQUAL "EXECUTABLE" OR NOT _launcher)
+        message(FATAL_ERROR "The test ${_test} sets TMPDIR in its property, and no executable target with a test "
+                            "launcher has its name, so the configure cannot give its launcher --tmpdir keep.  Register "
+                            "a script test with crucible_script_test(... KEEP_TMPDIR), or name the test after its "
+                            "target (cmake/TestLauncher.cmake).")
+      endif()
+      if(NOT "--tmpdir" IN_LIST _launcher)
+        set_property(TARGET "${_test}" APPEND PROPERTY TEST_LAUNCHER --tmpdir keep)
+      endif()
+    endforeach()
+  endforeach()
+endfunction()
+cmake_language(DEFER CALL _crucible_keep_property_tmpdir)
