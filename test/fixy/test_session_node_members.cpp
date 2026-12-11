@@ -89,6 +89,7 @@ constexpr std::meta::info session_instances[] = {
     ^^s::Var<Alice>,
     ^^s::End,
     ^^s::VendorPinned<s::VendorBackend::NV, s::End>,
+    ^^s::Retired<4, s::End>,
     ^^s::Named<Closing>,
     ^^s::Delegate<s::End, s::End>,
     ^^s::Accept<s::End, s::End>,
@@ -150,10 +151,10 @@ static_assert(every_session_instance_is_claimed(),
               "a session combinator declares a member that the node reader of fixy/session/Protocol.h does not claim");
 static_assert(every_registered_combinator_has_an_instance(),
               "a registered session combinator has no instance in this test");
-// The four families that this unit includes: core (11), crash (1),
+// The four families that this unit includes: core (12), crash (1),
 // checkpoint (3) and delegation (2).  A read that missed a family would
 // make the check above pass with no work.
-static_assert(t::registrations_of(^^s::combinators, ^^t::combinator).size() == 17,
+static_assert(t::registrations_of(^^s::combinators, ^^t::combinator).size() == 18,
               "the read of the registry sees each family of combinators that the unit includes");
 static_assert(every_global_instance_is_claimed(),
               "a global combinator declares a member that the node reader of fixy/session/Global.h does not claim");

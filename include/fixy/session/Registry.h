@@ -154,6 +154,10 @@
 //                     which travels as it is.  Well-formedness asks it of
 //                     that protocol outside every binder, and the
 //                     empty-choice test looks into it.
+//   retires_label     For a wrapper.  True: the value is a wire number
+//                     that no label of the keyed choice or keyed step
+//                     below declares (rule 9 of the section on branches
+//                     and labels of fixy/session/Fold.h).
 //
 // Coherence.  Refinement up to exits must be closed under duality: when
 // T refines U, the dual of U refines the dual of T (Padovani and
@@ -258,6 +262,7 @@ struct combinator {
     bool absorbs_suffix = false;
     bool is_plain = true;
     bool payload_is_protocol = false;
+    bool retires_label = false;
 };
 
 // One axiom of a payload preorder.  An axiom drops a wrapper, weakens a
@@ -897,6 +902,8 @@ enum class incoherence : std::uint8_t {
     plainness_differs,
     protocol_payload_differs,
     protocol_payload_on_non_step,
+    retirement_on_non_wrapper,
+    retirement_differs,
 };
 
 struct coherence_verdict {
@@ -960,6 +967,9 @@ namespace detail {
         return {incoherence::protocol_payload_on_non_step, shape};
     }
     if (mirror.payload_is_protocol != entry.payload_is_protocol) return {incoherence::protocol_payload_differs, shape};
+    if (entry.retires_label && entry.kind != shape_kind::wrapper)
+        return {incoherence::retirement_on_non_wrapper, shape};
+    if (mirror.retires_label != entry.retires_label) return {incoherence::retirement_differs, shape};
     // A pair can flip its variance under duality and still have each side
     // backwards.  An output that is contravariant lets the subtype send a
     // wider payload than the peer of the supertype receives.
@@ -1053,6 +1063,11 @@ inline constexpr coherence_verdict coherence_v = detail::check_combinator_now(Re
             return "the dual disagrees on whether the payload is a protocol";
         case incoherence::protocol_payload_on_non_step:
             return "a combinator that is not a step names its payload a protocol, and it has no payload";
+        case incoherence::retirement_on_non_wrapper:
+            return "a combinator that is not a wrapper retires a label number, and it has no value to retire";
+        case incoherence::retirement_differs:
+            return "the dual disagrees on whether the value retires a label number, so a choice and its dual would "
+                   "admit different labels";
         default:
             break;
     }

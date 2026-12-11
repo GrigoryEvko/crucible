@@ -1895,6 +1895,10 @@ inline constexpr StatedZero kZeros[] = {
                             "holds nothing"},
     {^^::fixy::session::End, kProtocol},
     {^^::fixy::session::VendorPinned, kProtocol},
+    {^^::fixy::session::Retired, kProtocol},
+    {^^::fixy::session::label_number,
+     "the annotation of the wire number of a label: it marks a type, it holds the number and makes no claim, and it "
+     "is never a template argument of a kernel signature"},
     {^^::fixy::session::Named, kProtocol},
     {^^::fixy::session::Crash,
      "the crash label of a session protocol: no endpoint sends it, an Offer receives it when a peer crashes, and "

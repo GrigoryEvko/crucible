@@ -16,4 +16,18 @@ namespace fixy::session {
 enum class LabelWord : std::uint64_t {
 };
 
+// The declared wire number of a label, an annotation of the type that names
+// the label:
+//
+//   struct [[=::fixy::session::label_number{7}]] Shrink {};
+//
+// The label word of a key whose label declares a number is the number with
+// the top bit set, so a rename of the label, a move to another namespace
+// and a new place of its branch keep the word.  A number is below 2^63, and
+// a label declares one number at most (rules 8 and 9 of the section on
+// branches and labels of fixy/session/Fold.h).
+struct label_number {
+    std::uint64_t value = 0;
+};
+
 }  // namespace fixy::session

@@ -3045,6 +3045,11 @@ constexpr auto HandleFactory::step_(Resource r, HoldSlots<PS> slots, detail::ste
         // is read from the Loop itself.
         return step_<typename R::protocol, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots),
                                                                           origin);
+    } else if constexpr (is_retired_v<R>) {
+        // A retired number is a declaration for the peers of other versions.
+        // The handle steps the choice under it.
+        return step_<retired_protocol_t<R>, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(r), std::move(slots),
+                                                                           origin);
     } else if constexpr (is_named_state_v<R>) {
         // A name stands for its protocol, so the handle steps that protocol.
         // A name of a Loop resolves here, before the test for a Loop below.

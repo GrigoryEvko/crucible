@@ -3609,6 +3609,33 @@ fixy_neg_compile_test(neg_sess_mint_mixed_label_keys
   "no matching function for call to .mint_session<Mixed>"
   "is_well_formed_v<Proto>. \\[with Proto = fixy::session::Select<fixy::session::Send<fixy::session::PeerMsg<.*Hello, int>, fixy::session::End>, fixy::session::Send<int, fixy::session::End>")
 
+# A label can declare its wire number, so a rename keeps its word (rule 8 of
+# the section on branches and labels of fixy/session/Fold.h).  The labels of
+# a keyed choice each declare a number or none does, no two declare one
+# number, and a number is below 2^63.  A Retired above a keyed choice retires
+# a number that no label of the choice declares (rule 9).
+fixy_neg_compile_test(neg_sess_label_number_repeated
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Select<fixy::session::Send<fixy::session::Labelled<neg_sess_label_number_repeated_types::Grow, void>"
+  "two labels of the choice declare one wire number, so the peer cannot tell the two labels apart")
+fixy_neg_compile_test(neg_sess_label_numbers_mixed
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]"
+  "some labels of the choice declare a wire number and some do not")
+fixy_neg_compile_test(neg_sess_label_number_not_valid
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]"
+  "a label of the choice declares a number that is 2\\^63 or more, or declares two numbers")
+fixy_neg_compile_test(neg_sess_keyed_step_label_number_not_valid
+  "fixy::session::diagnostic \\[Label_Number_Not_Valid\\]: the label of a keyed step declares a number that is 2\\^63 or more, or declares two numbers"
+  "step_wire_word_v<fixy::session::Send<fixy::session::Labelled<neg_sess_keyed_step_label_number_not_valid_types::Twice, int>")
+fixy_neg_compile_test(neg_sess_retired_number_in_use
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Retired<7, "
+  "a label of the choice declares a number that a Retired above the choice retires")
+fixy_neg_compile_test(neg_sess_retired_over_unnumbered_labels
+  "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Retired<4, "
+  "a Retired stands above a node that is no keyed choice or keyed step whose labels each declare a wire number")
+fixy_neg_compile_test(neg_sess_mint_retired_number_in_use
+  "no matching function for call to .mint_session<Menu>"
+  "is_well_formed_v<Proto>. \\[with Proto = fixy::session::Retired<9, fixy::session::Select<")
+
 # A keyed step is a choice of one branch.  A keyed label branch is its
 # label step, and the label step of a keyed Send takes no value: the value
 # step after it sends the value.  A keyed step refines a choice by label.
@@ -4427,6 +4454,7 @@ fixy_test(test_session_named_state)
 # its binder, and a Rec inside a Rec of the same name are refused, each with
 # its own diagnostic.
 fixy_test(test_session_named_recursion)
+fixy_test(test_session_label_number)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")

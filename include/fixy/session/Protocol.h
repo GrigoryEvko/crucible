@@ -1,7 +1,8 @@
 #pragma once
 
 // The session-type protocol DSL.  A protocol is a type built from Send,
-// Recv, Select, Offer, Loop, Continue, End, VendorPinned and Named, and
+// Recv, Select, Offer, Loop, Continue, Rec, Var, End, VendorPinned,
+// Retired and Named, and
 // from the combinators that an extension header registers.  The two
 // endpoints of one channel agree when their protocols are duals.  The
 // extensions register their own combinators: Delegate and Accept in
@@ -186,6 +187,22 @@ struct VendorPinned : Proto {
     static constexpr VendorBackend vendor_backend = V;
 };
 
+// Retires the wire number Number of the keyed choice or keyed step Proto:
+//
+//   using Menu = Retired<4, Select<Send<Labelled<Grow, void>, End>, Send<Labelled<Shrink, void>, End>>>;
+//
+// No label of Proto declares Number, because a peer of an older version
+// still reads the number as the label that it named.  Proto declares the
+// number of each of its labels.  Rule 9 of the section on branches and
+// labels of fixy/session/Fold.h states the rule, and a chain of Retired
+// retires each number one time.  The structural operations see through the
+// wrapper, and refinement compares its number for equality.
+template <std::uint64_t Number, typename Proto>
+struct Retired : Proto {
+    using protocol = Proto;
+    static constexpr std::uint64_t retired_number = Number;
+};
+
 // A named state.  Name is a class with a member type `protocol`, and the
 // state stands for that protocol at each place where it stands:
 //
@@ -218,6 +235,12 @@ namespace detail {
 
 template <VendorBackend V>
 inline constexpr bool vendor_is_named_v = V != VendorBackend::None;
+
+// A label number has the top bit clear (rule 8 of the section on branches
+// and labels of fixy/session/Fold.h), so a number that sets it retires no
+// label.
+template <std::uint64_t Number>
+inline constexpr bool retired_number_is_valid_v = Number < ::fixy::session::transition::label_word_bit;
 
 }  // namespace detail
 
@@ -299,6 +322,14 @@ inline constexpr ::fixy::session::transition::combinator vendor_pinned{
     .value_variance = ::fixy::session::transition::variance::invariant,
     .value_admits = ^^detail::vendor_is_named_v};
 
+inline constexpr ::fixy::session::transition::combinator retired{
+    .shape = ^^Retired,
+    .kind = ::fixy::session::transition::shape_kind::wrapper,
+    .dual = ^^Retired,
+    .value_variance = ::fixy::session::transition::variance::invariant,
+    .value_admits = ^^detail::retired_number_is_valid_v,
+    .retires_label = true};
+
 // The dual of a named state is the named state of the dual protocol, so the
 // shape is its own dual (the section on named states of
 // fixy/session/Fold.h).
@@ -306,7 +337,7 @@ inline constexpr ::fixy::session::transition::combinator named_state{
     .shape = ^^Named, .kind = ::fixy::session::transition::shape_kind::named, .dual = ^^Named};
 
 inline constexpr ::fixy::session::transition::seal combinator_seal{.kind = ^^::fixy::session::transition::combinator,
-                                                                   .count = 11};
+                                                                   .count = 12};
 
 // The core has no payload rule, and the seal states it: a rule that a
 // different header adds to this family stops the build at the first read.
@@ -389,8 +420,9 @@ inline constexpr std::string_view specialized_prefix = "fixy::session::diagnosti
 // next of a step, or delegated_proto and next of a step whose payload is a
 // protocol (a delegation head), body of a binder (a Loop), body and name of
 // a named binder (a Rec), name of a named back node (a Var), next of a
-// marker (a Commit), protocol and vendor_backend of a wrapper (a pin),
-// which also derives from the protocol that it pins, name and protocol of
+// marker (a Commit), protocol and vendor_backend of a wrapper (a pin), or
+// protocol and retired_number of a wrapper that retires a label number (a
+// Retired), which also derives from the protocol that it wraps, name and protocol of
 // a named state, which also derives from its protocol, and branch_count,
 // branches_tuple and the sender of an input choice (an Offer) of a choice.
 // A terminal and a back node with no name hold no member.  The
@@ -435,7 +467,8 @@ consteval void session_node_members(std::meta::info type, ::fixy::session::trans
         tr::push(result.claims, member_claim{"next", view.next});
     } else if (kind == tr::shape_kind::wrapper) {
         tr::push(result.claims, member_claim{"protocol", view.next});
-        tr::push(result.claims, member_claim{"vendor_backend", view.value});
+        tr::push(result.claims,
+                 member_claim{view.entry.retires_label ? "retired_number" : "vendor_backend", view.value});
         tr::push(result.bases, view.next);
     } else if (kind == tr::shape_kind::named) {
         tr::push(result.claims, member_claim{"name", view.name});
@@ -844,6 +877,15 @@ concept is_named_state_v = detail::is_instance_of(^^P, ^^Named);
 template <typename P>
     requires is_named_state_v<P>
 using named_state_protocol_t = [:transition::decompose(detail::protocol_registry, ^^P).next:];
+
+// True when P is a Retired at its head.  The protocol under it is read
+// through the registry, as the protocol of a named state is.
+template <typename P>
+concept is_retired_v = detail::is_instance_of(^^P, ^^Retired);
+
+template <typename P>
+    requires is_retired_v<P>
+using retired_protocol_t = [:transition::decompose(detail::protocol_registry, ^^P).next:];
 
 // A Send or a Recv whose payload names a label key, a PeerMsg or a
 // Labelled.  Outside a choice it is the Select or the Offer of that one

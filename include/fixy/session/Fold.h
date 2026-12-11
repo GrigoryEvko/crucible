@@ -76,6 +76,18 @@
 //      choice reads its word when it moves its message, and label_word_of
 //      refuses such a key there with Label_Key_Without_Identity, which
 //      names this rule.
+//   8. A label can declare its wire number with the annotation
+//      label_number of fixy/session/LabelWord.h, on the label of the key
+//      (the member type `label` of the key, or the key itself).  The word
+//      is then the number with the top bit set, so a rename of the label
+//      keeps it.  In a keyed choice, either each label declares a number
+//      or none does, no two labels declare one number, and a number is
+//      below 2^63 and stands one time on its label.
+//   9. Retired<Number, P> retires a number of the choice or the keyed step
+//      P: no label of P declares it, because a peer of an older version
+//      still reads the number as the label that it named.  P declares the
+//      number of each of its labels, and a chain of Retired retires no
+//      number two times.
 //
 // A keyed step is a choice with one branch.  In the papers a message is
 // a choice with one label, p⊕q:m(B) and p&q:m(B) (Barwell, Hou, Yoshida
@@ -134,9 +146,11 @@
 // protocol, and a subtree that two protocols share costs one read in the
 // second.
 
+#include <fixy/session/LabelWord.h>
 #include <fixy/session/Registry.h>
 
 #include <foundation/core/Text.h>
+#include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Hash.h>
 
 #include <cstddef>
@@ -832,14 +846,68 @@ template <class Algebra>
 // The bit that every label word carries and no position carries.
 inline constexpr std::uint64_t label_word_bit = std::uint64_t{1} << 63;
 
-// The wire word of a label key: its stable type id, with the top bit
-// set.  A key with no stable identity has no word, by rule 7 of the
-// section on branches and labels.  The choice check refuses such a key
-// before it reads a word, and a keyed step outside a choice reads its word
-// here, so the evaluation that asks stops with a refusal that names the
-// rule.  Complexity: linear in the length of the printed name of the key.
+namespace detail {
+
+template <class Key>
+using key_label_t = typename Key::label;
+
+// The type that names the label of a key: the member type `label` of the
+// key, as PeerMsg and Labelled give it, or the key itself.
+[[nodiscard]] consteval std::meta::info label_name_of(std::meta::info key) {
+    const std::meta::info bare = std::meta::dealias(key);
+    if (std::meta::is_class_type(bare) && std::meta::can_substitute(^^key_label_t, {bare}))
+        return std::meta::dealias(std::meta::substitute(^^key_label_t, {bare}));
+    return bare;
+}
+
+}  // namespace detail
+
+// The numbers that the label of a key declares: their count, and the first.
+struct declared_label_number {
+    std::size_t count = 0;
+    std::uint64_t value = 0;
+};
+
+// The label_number annotations of the label of a key (rule 8 of the section
+// on branches and labels).  A label that is no complete class or
+// enumeration declares none.  Complexity: linear in the annotations of the
+// label.
+[[nodiscard]] consteval declared_label_number declared_label_number_of(std::meta::info key) {
+    const std::meta::info name = detail::label_name_of(key);
+    const bool can_annotate = std::meta::is_class_type(name) || std::meta::is_enum_type(name);
+    if (!can_annotate || !std::meta::is_complete_type(name)) return {};
+    const ::foundation::reflect::TypedAnnotations found =
+        ::foundation::reflect::typed_annotations_of(name, ^^::fixy::session::label_number);
+    if (found.count == 0) return {};
+    return {found.count, std::meta::extract<::fixy::session::label_number>(found.first).value};
+}
+
+// True when the label of the key declares one number below 2^63.
+[[nodiscard]] consteval bool is_valid_label_number(declared_label_number declared) {
+    return declared.count == 1 && declared.value < label_word_bit;
+}
+
+// The wire word of a label key.  A label that declares a number has the
+// number with the top bit set as its word (rule 8 of the section on
+// branches and labels).  Each other key has its stable type id with the
+// top bit set.  A key with no stable identity has no word, by rule 7.  The
+// choice check refuses such a key, and a number that is not valid, before
+// it reads a word.  A keyed step outside a choice reads its word here, so
+// the evaluation that asks stops with a refusal that names the rule.
+// Complexity: linear in the length of the printed name of the key.
 [[nodiscard]] consteval std::uint64_t label_word_of(std::meta::info key) {
     const std::meta::info label = std::meta::dealias(key);
+    const declared_label_number declared = declared_label_number_of(label);
+    if (declared.count != 0) {
+        if (!is_valid_label_number(declared)) {
+            throw std::meta::exception(
+                u8"fixy::session::diagnostic [Label_Number_Not_Valid]: the label of a keyed step declares a number "
+                u8"that is 2^63 or more, or declares two numbers (rule 8 of the section on branches and labels, "
+                u8"fixy/session/Fold.h).  Give the label one label_number below 2^63.",
+                label);
+        }
+        return declared.value | label_word_bit;
+    }
     if (!::foundation::reflect::has_stable_identity(label)) {
         // The context of the diagnostic names the step and its key.
         throw std::meta::exception(
@@ -867,6 +935,10 @@ struct branch_head {
     bool has_stable_key = true;
     std::uint64_t label_word = 0;
     bool is_at_root = true;
+    // The label of the key declares a number, and the number is valid
+    // (rule 8 of the section on branches and labels).
+    bool has_declared_number = false;
+    bool is_number_valid = true;
 };
 
 // Why a choice is not well-formed, by the rules of the section on
@@ -882,6 +954,12 @@ enum class choice_fault : std::uint8_t {
     label_word_collision,
     keyed_label_below_root,
     label_key_without_identity,
+    mixed_label_numbers,
+    label_number_not_valid,
+    repeated_label_number,
+    retired_label_number,
+    retired_number_repeated,
+    retired_without_numbered_labels,
 };
 
 namespace detail {
@@ -907,7 +985,10 @@ namespace detail {
     if (rule.entry.label_key != std::meta::info{} && std::meta::can_substitute(rule.entry.label_key, {head.payload})) {
         result.label_key = std::meta::dealias(std::meta::substitute(rule.entry.label_key, {head.payload}));
         result.has_stable_key = ::foundation::reflect::has_stable_identity(result.label_key);
-        if (result.has_stable_key) result.label_word = label_word_of(result.label_key);
+        const declared_label_number declared = declared_label_number_of(result.label_key);
+        result.has_declared_number = declared.count != 0;
+        result.is_number_valid = !result.has_declared_number || is_valid_label_number(declared);
+        if (result.has_stable_key && result.is_number_valid) result.label_word = label_word_of(result.label_key);
     }
     return result;
 }
@@ -980,11 +1061,17 @@ namespace detail {
         if (heads[place].label_key != std::meta::info{}) ++keyed;
     }
     if (keyed != 0 && keyed != labels) return choice_fault::mixed_label_keys;
+    std::size_t numbered = 0;
+    for (std::size_t place = 0; place < count; ++place) {
+        if (heads[place].is_label && heads[place].has_declared_number) ++numbered;
+    }
+    if (numbered != 0 && numbered != keyed) return choice_fault::mixed_label_numbers;
     for (std::size_t place = 0; place < count; ++place) {
         if (keyed != 0 && heads[place].is_label && !heads[place].is_at_root) {
             return choice_fault::keyed_label_below_root;
         }
         if (heads[place].is_label && !heads[place].has_stable_key) return choice_fault::label_key_without_identity;
+        if (heads[place].is_label && !heads[place].is_number_valid) return choice_fault::label_number_not_valid;
     }
     for (std::size_t first = 0; first < count; ++first) {
         for (std::size_t second = first + 1; second < count; ++second) {
@@ -996,6 +1083,10 @@ namespace detail {
             if (left.is_label && right.is_label && left.label_key != std::meta::info{}
                 && left.label_key == right.label_key) {
                 return choice_fault::repeated_label_key;
+            }
+            if (left.is_label && right.is_label && left.has_declared_number && right.has_declared_number
+                && left.label_word == right.label_word) {
+                return choice_fault::repeated_label_number;
             }
             if (left.is_label && right.is_label && left.label_key != std::meta::info{}
                 && left.label_word == right.label_word) {
@@ -1035,6 +1126,22 @@ namespace detail {
             return "a label key of the choice has no stable identity, so it has no label word.  A closure type, an "
                    "unnamed class and a class with internal linkage print a name that is not a function of the "
                    "type.  Give the label a declared name in a named namespace";
+        case choice_fault::mixed_label_numbers:
+            return "some labels of the choice declare a wire number and some do not, so a rename of a label without "
+                   "a number changes its word.  Give each label of the choice a label_number";
+        case choice_fault::label_number_not_valid:
+            return "a label of the choice declares a number that is 2^63 or more, or declares two numbers.  Give "
+                   "the label one label_number below 2^63";
+        case choice_fault::repeated_label_number:
+            return "two labels of the choice declare one wire number, so the peer cannot tell the two labels apart";
+        case choice_fault::retired_label_number:
+            return "a label of the choice declares a number that a Retired above the choice retires.  A peer of an "
+                   "older version reads that number as the label that it named, so give the label a new number";
+        case choice_fault::retired_number_repeated:
+            return "a chain of Retired retires one number two times";
+        case choice_fault::retired_without_numbered_labels:
+            return "a Retired stands above a node that is no keyed choice or keyed step whose labels each declare a "
+                   "wire number, so the number that it retires names nothing";
         default:
             break;
     }
@@ -1046,6 +1153,48 @@ namespace detail {
 [[nodiscard]] consteval bool is_keyed_step(std::meta::info registry, const node& step) {
     return detail::step_label_key(registry, step) != std::meta::info{};
 }
+
+namespace detail {
+
+// The first rule that the chain of Retired from `view` down breaks, or
+// none (rule 9 of the section on branches and labels).  The chain retires
+// each number one time, and the node below it is a keyed choice or a keyed
+// step whose labels each declare a number that the chain does not retire.
+// Complexity: the length of the chain times the labels below it.
+[[nodiscard]] consteval choice_fault retired_fault_of(std::meta::info registry, const node& view) {
+    stack<std::uint64_t> numbers{};
+    node below = view;
+    while (below.is_registered && below.entry.kind == shape_kind::wrapper && below.entry.retires_label) {
+        const std::uint64_t number = std::meta::extract<std::uint64_t>(below.value);
+        for (const std::uint64_t held : numbers) {
+            if (held == number) return choice_fault::retired_number_repeated;
+        }
+        push(numbers, number);
+        below = decompose(registry, below.next);
+    }
+    stack<branch_head> heads{};
+    if (below.is_registered && below.entry.kind == shape_kind::choice) {
+        for (const std::meta::info branch : below.branches)
+            push(heads, head_of_branch(registry, branch));
+    } else if (is_keyed_step(registry, below)) {
+        push(heads, head_of_branch(registry, below.type));
+    } else {
+        return choice_fault::retired_without_numbered_labels;
+    }
+    bool has_label = false;
+    for (const branch_head& head : heads) {
+        if (!head.is_label) continue;
+        has_label = true;
+        if (!head.has_declared_number || !head.is_number_valid) return choice_fault::retired_without_numbered_labels;
+        const std::uint64_t number = head.label_word & ~label_word_bit;
+        for (const std::uint64_t held : numbers) {
+            if (held == number) return choice_fault::retired_label_number;
+        }
+    }
+    return has_label ? choice_fault::none : choice_fault::retired_without_numbered_labels;
+}
+
+}  // namespace detail
 
 struct choice_verdict {
     choice_fault fault = choice_fault::none;
@@ -1060,6 +1209,10 @@ struct choice_verdict {
     if (!view.is_registered) return {};
     if (view.entry.kind == shape_kind::choice) {
         const choice_fault own = fault_of_choice(registry, view);
+        if (own != choice_fault::none) return {own, view.type};
+    }
+    if (view.entry.kind == shape_kind::wrapper && view.entry.retires_label) {
+        const choice_fault own = detail::retired_fault_of(registry, view);
         if (own != choice_fault::none) return {own, view.type};
     }
     if (view.next != std::meta::info{}) {
@@ -1398,6 +1551,7 @@ struct well_formed_algebra {
     }
     template <class Child>
     consteval bool wrapper(const node& view, context ctx, const Child& child) const {
+        if (view.entry.retires_label && detail::retired_fault_of(registry, view) != choice_fault::none) return false;
         return view.entry.is_plain && detail::value_is_admitted(view) && child(view.next, ctx);
     }
     // A marker carries no message, so it is no guard.

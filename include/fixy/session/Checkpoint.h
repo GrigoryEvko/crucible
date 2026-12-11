@@ -227,6 +227,8 @@ template <typename B, typename LoopCtx>
 struct resolve<Loop<B>, LoopCtx> : resolve<B, Loop<B>> {};
 template <VendorBackend V, typename P, typename LoopCtx>
 struct resolve<VendorPinned<V, P>, LoopCtx> : resolve<P, LoopCtx> {};
+template <std::uint64_t Number, typename P, typename LoopCtx>
+struct resolve<Retired<Number, P>, LoopCtx> : resolve<P, LoopCtx> {};
 template <typename Name, typename LoopCtx>
 struct resolve<Named<Name>, LoopCtx> : resolve<named_state_protocol_t<Named<Name>>, LoopCtx> {};
 
@@ -361,7 +363,7 @@ consteval info strip(info type) {
     for (int depth = 0; depth < depth_bound; ++depth) {
         if (!std::meta::is_type(type) || !std::meta::has_template_arguments(type)) return type;
         const info family = std::meta::template_of(type);
-        if (family != ^^VendorPinned&& family != ^^Named) return type;
+        if (family != ^^VendorPinned&& family != ^^Named&& family != ^^Retired) return type;
         const info under = tr::decompose(protocol_registry, type).next;
         if (under == info{}) return type;
         type = under;
