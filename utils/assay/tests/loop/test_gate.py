@@ -306,9 +306,14 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # that reason into each row of the path ITEM.  `write --lower --row ITEM --reason TEXT` lowers the row of step-cost
 # from 123.912 to
 # 111.001 with that reason, as a lower of a budget does, and exits 1 for the item of a row that is not there.  `write --admit --reason TEXT` adds a row of door-unit, or two rows of owners, with that
-# reason.  Each write writes its rule, the count of its build directories, and the word admit and the reason of the
-# mode admit to writes.txt of each of them.
+# reason.  Each write writes its rule, the count of its build directories, the count of its --counts files, and the
+# word admit and the reason of the mode admit to writes.txt of each of them.  A write with --counts-out DIR writes
+# DIR/CONFIGURATION/RULE.json for each of its build directories.
 UTILS_MARK = "@UTILS@"
+# The mark of the planted guard that planted_repository() replaces with BUILD_NAMES, the name of the configuration of
+# each build directory, which names the folder of a counts file of `write --counts-out` (the kept counts).
+NAMES_MARK = "@NAMES@"
+BUILD_NAMES = {item.build: item.configuration_name for item in gate.CONFIGURATIONS}
 GUARD_MASTER = """import os
 import pathlib
 import subprocess
@@ -340,6 +345,13 @@ if words[0] == "check":
             sys.exit(1)
 if words[0] == "write":
     builds = [pathlib.Path(words[index + 1]) for index, word in enumerate(words) if word == "--build-dir"]
+    stored = [words[index + 1] for index, word in enumerate(words) if word == "--counts"]
+    if "--counts-out" in words:
+        out = pathlib.Path(words[words.index("--counts-out") + 1])
+        for build in builds:
+            folder = out / @NAMES@[build.name]
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{words[2]}.json").write_text(f"{words[2]} {build.name}\\n")
     if "--admit" in words:
         reason = words[words.index("--reason") + 1]
         ledger = pathlib.Path("utils/ledgers") / f"{words[2]}.txt"
@@ -384,7 +396,9 @@ if words[0] == "write":
     for build in builds:
         with open(build / "writes.txt", "a", encoding="utf-8") as handle:
             lower = " lower" if "--lower" in words else ""
-            handle.write(f"{words[2]} {len(builds)}{' admit ' + reason if '--admit' in words else ''}{lower}\\n")
+            kept = f" counts {len(stored)}" if stored else ""
+            admitted = f" admit {reason}" if "--admit" in words else ""
+            handle.write(f"{words[2]} {len(builds)}{kept}{admitted}{lower}\\n")
     sys.exit(0)
 sys.exit(0 if words[0] == "warnings" else 77)
 """
@@ -506,7 +520,7 @@ def planted_repository(root: Path, files: Mapping[str, str] | None = None) -> st
     for name, text in {**PLANTED, **(files or {})}.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        marked = text.replace(UTILS_MARK, str(paths.REPO_ROOT / "utils"))
+        marked = text.replace(UTILS_MARK, str(paths.REPO_ROOT / "utils")).replace(NAMES_MARK, repr(BUILD_NAMES))
         path.write_text(marked, encoding="utf-8")
     return git.commit_all(root, "Add the planted tree")
 
@@ -1302,6 +1316,82 @@ def reduce_cases(expect: testing.Expect) -> None:
             f"the rule reconfigure-noop runs after the first build of the run, and not again after the fold: {checks}",
             checks == ["reconfigure-noop -"],
         )
+
+
+def child_commit(root: Path, parent: str, path: str, text: str) -> str:
+    """Return a new commit of the planted repository with one parent and one changed file, and move no branch."""
+    tree = git.run(root, "rev-parse", f"{parent}^{{tree}}").decode().strip()
+    plain = git.commit_tree(root, tree, [parent], "Change the notes")
+    return git.replaced_commit(root, plain, {path: text.encode("utf-8")})
+
+
+def kept_cases(expect: testing.Expect) -> None:
+    """Hold the kept counts: a landing keeps the counts of the reduce, and a later round of one configuration reads
+    them in place of the builds that it did not build."""
+    with tempfile.TemporaryDirectory(prefix="gate-kept-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root, {DOOR_PATH: COUNTED_DOORS})
+        commit = commit_change(root, "notes.txt", "a change that removes one door\n", "Remove a door\n\nThe body.")
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
+        planted = every_gate(work, root, tree)
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(head, commit, ("notes.txt",)), False))
+        checkers = [item for item in gate.CONFIGURATIONS if gate.is_checked(item, "door-unit")]
+        staged = sorted(path.parent.name for path in (planted.logs / gate.RUN_COUNTS).glob("*/door-unit.json"))
+        holds = verdict.is_accepted and staged == sorted(item.configuration_name for item in checkers)
+        label = (
+            f"the reduce of a round that builds each configuration writes the counts of each build into the logs of "
+            f"the run: {staged}"
+        )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        final = verdict.final
+        gate.keep_counts(root, planted.work, planted.logs, final)
+        kept = planted.work / gate.KEPT_COUNTS
+        commits = {gate.kept_commit(kept / item.configuration_name) for item in checkers}
+        expect(
+            f"a landing keeps the folder of each configuration with the landed commit: {sorted(commits)}",
+            commits == {final}
+            and all((kept / item.configuration_name / "door-unit.json").is_file() for item in checkers),
+        )
+        gate.keep_counts(root, planted.work, planted.logs, head)
+        expect(
+            "a landing of a commit that is not in the history of the kept commit keeps no folder: a different lane "
+            "landed after it",
+            {gate.kept_commit(kept / item.configuration_name) for item in checkers} == {final},
+        )
+
+        second = child_commit(root, final, "notes.txt", "a second change of the notes\n")
+        planted = planted_gate(work, root, tree, "clean")
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(final, second, ("notes.txt",)), False))
+        writes = (tree / "build" / "writes.txt").read_text(encoding="utf-8").splitlines()
+        holds = (
+            verdict.is_accepted
+            and verdict.configurations == ("default",)
+            and writes[-1:] == [f"door-unit 1 counts {len(checkers) - 1}"]
+        )
+        label = (
+            f"a round that builds one configuration reduces over its build and the kept counts of each other "
+            f"configuration: the last write is {writes[-1:]}"
+        )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+        other = next(item for item in checkers if item.name != "default")
+        (kept / other.configuration_name / gate.COUNTS_COMMIT).write_text(f"{second}\n", encoding="ascii")
+        third = child_commit(root, final, "notes.txt", "a third change of the notes\n")
+        planted = planted_gate(work, root, tree, "clean")
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(final, third, ("notes.txt",)), False))
+        after = (tree / "build" / "writes.txt").read_text(encoding="utf-8").splitlines()
+        holds = (
+            verdict.is_accepted
+            and after == writes
+            and f"lowers no row of door-unit: the round did not build {other.name}" in printed
+        )
+        label = (
+            "a kept folder of a commit that is not in the history of the base gives no reduce of the rule, and the "
+            "gate says so"
+        )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 
 def partial_cases(expect: testing.Expect) -> None:
@@ -3176,6 +3266,7 @@ def main(argv: list[str]) -> int:
             change_cases,
             run_cases,
             reduce_cases,
+            kept_cases,
             partial_cases,
             counted_cases,
             reduce_parse_cases,

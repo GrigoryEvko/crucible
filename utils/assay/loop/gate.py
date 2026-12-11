@@ -437,19 +437,28 @@ Reduce
     build (the write of assay.core.ledger).  The legs of the gate write no
     ledger.
 
-    The gate lowers the rows only when the first round built each
+    The gate runs the reduce after each round with no problem.  After each
+    leg of the first round ended, it runs one `guard write --rule RULE
+    --build-dir BUILD...` of each counted rule.  The write gets the build of
+    each configuration that checks the rule (is_checked()).  It takes the
+    largest count of each key over these builds, and it lowers each row
+    above that count (the reduce of assay.core.ledger).  Each mode of the
+    selection builds the target all first, and a write then reads the full
+    build.  The writes of the rules run at the same time, and each ledger
+    has one writer.
+
+    The write of a rule of the engine plugin reads the build of each
+    configuration that the round built with no problem.  For each other
+    configuration that checks the rule, it reads the kept counts file of
+    that configuration with --counts (the kept counts).  The selection
+    builds each configuration that a change can change, so the counts of a
+    configuration that the round did not build are the counts of its last
+    landed build.  A rule with no kept file of such a configuration, or with
+    a kept file of a commit that is not in the history of the base, gets no
+    reduce, and the gate says so.  A rule of the engine elf has no counts
+    file, and the gate lowers its rows only when the first round built each
     configuration of CONFIGURATIONS with no problem (is_each_built()).  The
-    configurations of ON_REQUEST are in that set, so a round of
-    --all-configurations with no --v4 lowers no row either.  A
-    landing that builds only some configurations then lowers no row, and
-    its checks still judge each of its builds.  After each leg of the first
-    round ended, the gate runs one `guard write --rule RULE --build-dir
-    BUILD...` of each counted rule.  The write gets the build of each
-    configuration that checks the rule (is_checked()).  It takes the largest
-    count of each key over these builds, and it lowers each row above that
-    count (the reduce of assay.core.ledger).  Each mode of the selection
-    builds the target all first, and a write then reads the full build.  The
-    writes of the rules run at the same time, and each ledger has one writer.
+    configurations of ON_REQUEST are in that set.
 
     A write refuses each count above its row and each new row.  The write
     reads no git history.  The gate does not write an increase, because the
@@ -477,6 +486,20 @@ Reduce
     The verdict gives the new commit and the ledgers, and the landing moves
     the branch to that commit.  A change that lowers counts and lands with
     --all-configurations then lands with no manual write of a ledger.
+
+Kept counts
+    The write of the reduce of a plugin rule writes the counts file of each
+    build that it reads into the folder RUN_COUNTS of the logs of the run,
+    one folder for each configuration (`guard write --counts-out`).  When a
+    landing moves the branch to the commit of a run, it keeps these folders
+    in the folder KEPT_COUNTS of the work directory (keep_counts()).  Each
+    folder of a configuration replaces the kept folder as a whole, and it
+    names the landed commit in its file COUNTS_COMMIT.  A kept folder of a
+    commit that is not in the history of the landed commit stays, because a
+    different lane landed after it.  A folder that the run did not write
+    stays as it was.  The first rounds of a work directory keep no counts,
+    so a plugin rule gets its first reduce in a round that builds each
+    configuration that checks it, such as a round of --v4.
 
 Built files
     BUILT_FILES gives each generated file that the gate writes from the
@@ -777,6 +800,7 @@ from assay.core import meter as cost_meter
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
+from assay.guard import counts_file
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.loop import affected, heavy, tiers
 from assay.loop import inputs as guard_inputs
@@ -832,6 +856,13 @@ EVERY_PREFIXES = ("utils/tools/quarantine/", "utils/rule-table.txt")
 # option --labels also keeps each check that reads the build, because the units of the benches are only in bench-fuzz.
 OWN_TEST_LABELS = {"bench-fuzz": "bench|fuzz_property|fuzz_boundary"}
 LEDGER_PREFIX = "utils/ledgers/"
+# The folder of the work directory that keeps the counts files of each configuration, the folder of the logs of a run
+# that gets the counts files of its reduce, the file of a folder of a configuration that names the landed commit of
+# its files, and the lock of the kept files (the kept counts).
+KEPT_COUNTS = "counts"
+RUN_COUNTS = "counts"
+COUNTS_COMMIT = "commit"
+COUNTS_LOCK = "counts.lock"
 # The sentence that the gate adds to the message of a commit with a written file (the built files).
 BUILT_NOTE = "The gate wrote {paths} from the build of the composed tree."
 # The words of the problem of a build error of a configuration of objects, in `loop test` and before it (the built
@@ -1627,6 +1658,119 @@ def reduce_words(tree: Path, rule_id: str, vessel: Configuration | None = None) 
     return words
 
 
+def plugin_counted(tree: Path, counted: Sequence[str]) -> frozenset[str]:
+    """Return each rule of `counted` of the engine plugin, whose reduce can read kept counts files (the kept counts).
+
+    Raises:
+        GateError: If the registry of the tree does not read
+    """
+    try:
+        registry = rule_registry.load(tree / rule_registry.REGISTRY_PATH)
+    except (OSError, ValueError) as problem:
+        raise GateError(f"the registry of {tree} does not read: {problem}") from None
+    return frozenset(
+        rule_id
+        for rule_id in counted
+        if rule_id in registry.rules and registry.rules[rule_id].engine == rule_registry.Engine.PLUGIN
+    )
+
+
+def work_of_run(logs: Path) -> Path:
+    """Return the work directory of a run from the folder of its logs, WORK/LOGS/RUN (the logs)."""
+    return logs.parent.parent
+
+
+def kept_commit(folder: Path) -> str:
+    """Return the landed commit of the kept counts files of one configuration, or "" when the folder names none."""
+    try:
+        return (folder / COUNTS_COMMIT).read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
+def kept_reduce_words(
+    root: Path,
+    tree: Path,
+    work: Path,
+    rule_id: str,
+    built: Collection[str],
+    head: str,
+    vessel: Configuration | None = None,
+) -> tuple[list[str], str]:
+    """Return the words after `guard write` of the reduce of one plugin rule in a round, or no words and the reason.
+
+    The words read the build of each configuration of `built` that checks the rule, and the kept counts file of each
+    other configuration that checks it (the kept counts).  A kept file counts only when the commit of its folder is in
+    the history of `head`, the base of the candidate.  The write keeps the counts of each build that it reads in the
+    folder RUN_COUNTS of the logs of the run, so a landing can keep them.  The caller adds that folder.  Complexity:
+    one test of the history for each configuration that the round did not build.
+    """
+    words = ["write", "--rule", rule_id]
+    read = 0
+    for configuration in CONFIGURATIONS:
+        if not is_checked(configuration, rule_id):
+            continue
+        if configuration.name in built:
+            words += ["--build-dir", str(build_directory(tree, configuration))]
+            read += 1
+            continue
+        folder = work / KEPT_COUNTS / configuration.configuration_name
+        kept = counts_file.path_of(folder, rule_id)
+        commit = kept_commit(folder)
+        try:
+            is_landed = bool(commit) and kept.is_file() and git.is_ancestor(root, commit, head)
+        except git.GitError:
+            is_landed = False
+        if not is_landed:
+            return [], (
+                f"the round did not build {configuration.name}, and the gate keeps no counts of {rule_id} in it from "
+                f"a commit of main"
+            )
+        words += ["--counts", str(kept)]
+    if not read:
+        return [], f"the round built no configuration that checks {rule_id}"
+    if vessel is not None and rule_id in VESSEL_COUNTED_RULES:
+        words += ["--build-dir", str(build_directory(tree, vessel))]
+        words += [word for target in VESSEL_TARGETS for word in ("--target", target)]
+    return words, ""
+
+
+def keep_counts(root: Path, work: Path, logs: Path, final: str) -> None:
+    """Keep the counts files of the reduce of a landed run, for the reduce of a later round (the kept counts).
+
+    `work` is the work directory of the gate, `logs` is the folder of the logs of the run, and `final` is the commit
+    that landed.  The folder of each configuration replaces its kept folder as a whole, under the lock COUNTS_LOCK,
+    and it names `final` in its file COUNTS_COMMIT.  A kept folder whose commit is not in the history of `final` stays:
+    a different lane landed after it.  An error gives one line.  The reduce then finds no kept file of the rule, and it
+    lowers no row of the rule until a round builds each configuration that checks it.  Complexity: linear in the
+    files of the run.
+    """
+    staged = logs / RUN_COUNTS
+    if not staged.is_dir():
+        return
+    kept = work / KEPT_COUNTS
+    try:
+        kept.mkdir(parents=True, exist_ok=True)
+        with open(work / COUNTS_LOCK, "a", encoding="ascii") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for folder in paths.listing(staged):
+                target = kept / folder.name
+                commit = kept_commit(target)
+                if not folder.is_dir() or (commit and not git.is_ancestor(root, commit, final)):
+                    continue
+                fresh = kept / f".{folder.name}.new"
+                shutil.rmtree(fresh, ignore_errors=True)
+                shutil.copytree(folder, fresh)
+                (fresh / COUNTS_COMMIT).write_text(f"{final}\n", encoding="ascii")
+                shutil.rmtree(target, ignore_errors=True)
+                fresh.rename(target)
+    except (OSError, git.GitError) as problem:
+        check_report.write_line(
+            f"loop land: the gate keeps no counts of the run {logs.name}, so a later reduce reads the builds: {problem}",
+            is_error=True,
+        )
+
+
 # ── The warm tree ──────────────────────────────────────────────────────────
 
 
@@ -2242,16 +2386,19 @@ class Gate:
             ledgers: tuple[str, ...] = ()
             lowered: tuple[str, ...] = ()
             if not candidate.focus and not any(item.problems for item in outcomes):
+                built = frozenset(item.name for item in outcomes if not item.is_stopped and not item.problems)
+                no_rule: frozenset[str] = frozenset()
+                plugin = careful(
+                    lambda: plugin_counted(self.tree, counted),
+                    no_rule,
+                    "the engines of the counted rules",
+                    "the reduce of the builds alone",
+                )
+                step.reduce(counted, built_vessel(self.vessel, outcomes), built, plugin)
                 if is_each_built(outcomes):
-                    step.reduce(counted, built_vessel(self.vessel, outcomes))
                     lowered = step.lower_budgets() if candidate.lowers else ()
-                else:
-                    check_report.write_line(
-                        "loop land: the landing builds only some configurations of the gate, so the gate lowers no "
-                        "row of a counted ledger"
-                    )
-                    if candidate.lowers:
-                        lowered = ("the gate lowers no named row, because the round did not build each configuration",)
+                elif candidate.lowers:
+                    lowered = ("the gate lowers no named row, because the round did not build each configuration",)
                 for line in lowered:
                     check_report.write_line(f"loop land: the lower of a budget: {line}")
                 final, ledgers = step.fold()
@@ -2761,25 +2908,53 @@ class Step:
 
         return [problem for problem in self.concurrently(list(rules), check_one) if problem is not None]
 
-    def reduce(self, counted: Sequence[str], vessel: Configuration | None = None) -> None:
-        """Run the reduce of each counted rule over the builds of the configurations, at the same time (the reduce).
+    def reduce(
+        self,
+        counted: Sequence[str],
+        vessel: Configuration | None = None,
+        built: Collection[str] = (),
+        plugin: Collection[str] = (),
+    ) -> None:
+        """Run the reduce of each counted rule over the builds and the kept counts, at the same time (the reduce).
 
-        Each rule has one write.  A write that refuses a count exits 1, and it writes no ledger.  The writes share one
-        lease (the jobserver).  `vessel` is the vessel configuration when the round built the vessel with no problem
-        (reduce_words()).  Complexity: one write of each counted rule.
+        A rule of `plugin` reads the build of each configuration of `built`, the configurations that the round built
+        with no problem, and the kept counts file of each other configuration (kept_reduce_words()).  Its write keeps
+        the counts of the builds that it reads in the folder RUN_COUNTS of the logs.  Each other rule reads the build
+        of each configuration, and the round must build each one (reduce_words(), is_each_built()).  A rule with no
+        reduce gives one line.  Each rule has one write.  A write that refuses a count exits 1, and it writes no
+        ledger.  The writes share one lease (the jobserver).  `vessel` is the vessel configuration when the round built
+        the vessel with no problem.  Complexity: one write of each counted rule.
         """
         if not counted:
             return
+        is_each = all(item.name in built for item in CONFIGURATIONS)
+        planned: list[tuple[str, list[str]]] = []
+        for rule in counted:
+            if rule in plugin:
+                words, reason = kept_reduce_words(
+                    self.gate.root, self.gate.tree, self.gate.work, rule, built, self.candidate.head, vessel
+                )
+                words = [*words, "--counts-out", str(self.gate.logs / RUN_COUNTS)] if words else words
+            elif is_each:
+                words, reason = reduce_words(self.gate.tree, rule, vessel), ""
+            else:
+                words, reason = [], f"the round did not build each configuration, and {rule} keeps no counts files"
+            if words:
+                planned.append((rule, words))
+            else:
+                self.say(f"loop land: the gate lowers no row of {rule}: {reason}")
+        if not planned:
+            return
         with self.leased() as share:
 
-            def write_one(rule: str) -> None:
-                """Write the ledger of one rule over the build of each configuration that checks it."""
-                log = f"reduce-{rule}.log"
-                command = [*self.gate.master("guard"), *reduce_words(self.gate.tree, rule, vessel)]
-                status = self.run_logged(command, log, share, proc.TOOL_S)
+            def write_one(item: tuple[str, list[str]]) -> None:
+                """Write the ledger of one rule over its builds and its kept counts."""
+                rule, words = item
+                command = [*self.gate.master("guard"), *words]
+                status = self.run_logged(command, f"reduce-{rule}.log", share, proc.TOOL_S)
                 self.say(f"loop land: the reduce of {rule} exits {status}")
 
-            self.concurrently(list(counted), write_one)
+            self.concurrently(planned, write_one)
 
     def fold(self) -> tuple[str, tuple[str, ...]]:
         """Fold each ledger that the reduce changed in the warm tree into the commit, and give the commit and the ledgers.

@@ -493,7 +493,9 @@ Compare-and-swap
     of this module.  The batch then composes its accepted requests again on
     the new commit of the branch, after a random pause, and the gate tests
     them again.  After ATTEMPTS refusals, each of them gets the refusal.  A
-    landing then cannot revert a different commit.
+    landing then cannot revert a different commit.  After the branch moved,
+    the landing keeps the counts files of the reduce of the run that landed
+    (keep_counts() of assay.loop.gate, the kept counts).
 
     Before the swap, the holder drops each accepted request with a process
     that left the queue.  An interrupt of a landing then cancels it, and the
@@ -3637,6 +3639,9 @@ class BatchLanding:
         subject = shown if len(accepted) == 1 else f"a batch of {len(accepted)} requests from {shown}"
         if swap(self.repository, self.branch, final, self.base, subject):
             self.landed_run = run
+            if self.runs[run].verdict.logs:
+                logs = Path(self.runs[run].verdict.logs)
+                gate.keep_counts(self.repository, gate.work_of_run(logs), logs, final)
             self.landed = {queued.number: decision for queued, decision in decisions}
             for queued, decision in decisions:
                 given_update(queued, decision)
