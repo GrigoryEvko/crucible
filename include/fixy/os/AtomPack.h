@@ -72,7 +72,7 @@ using atoms_row_t = typename detail::atoms_row_<Atoms...>::type;
 // and the context admits the union of those rows.
 template <typename Ctx, typename... Atoms>
 concept CtxAdmitsAtomRow =
-    eff::IsExecCtx<Ctx> && (::fixy::atom::IsAtom<std::remove_cvref_t<Atoms>> && ...)
+    eff::IsCtx<Ctx> && (::fixy::atom::IsAtom<std::remove_cvref_t<Atoms>> && ...)
     && (eff::LiftsToRow<std::remove_cvref_t<Atoms>> && ...) && eff::CtxAdmits<Ctx, atoms_row_t<Atoms...>>;
 
 // True when A is an atom of the class template that Template reflects.

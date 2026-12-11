@@ -66,7 +66,7 @@ concept CtxFitsDurableWriterAt =
     DurableStance<Stance> && ::fixy::fs::CtxFitsDurableFileAt<Ctx, typename Stance::commit_type, Held>;
 
 // Opens a warm writer under dir: a durable file whose commit keeps an entry.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, warm_writer_stance>
 [[nodiscard]] inline StanceMinted<warm_writer_stance>
 mint_warm_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
@@ -76,7 +76,7 @@ mint_warm_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
 
 // Opens a cold writer under dir: a durable file whose commit replaces an
 // entry.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, cold_writer_stance>
 [[nodiscard]] inline StanceMinted<cold_writer_stance>
 mint_cold_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
@@ -86,7 +86,7 @@ mint_cold_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
 
 // Opens the writer of a new HEAD under dir: a durable file whose commit keeps
 // an entry.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, head_advance_stance>
 [[nodiscard]] inline StanceMinted<head_advance_stance>
 mint_head_advancer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,

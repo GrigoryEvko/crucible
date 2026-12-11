@@ -157,7 +157,7 @@ using DeclaredTcFlowClass = ::fixy::Tagged<TcFlowClass, declared::TcEbpf>;
 // the initialization row.
 template <class Ctx>
 concept CtxFitsTcMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 [[nodiscard]] constexpr ::fixy::Result<TcDscp, TcError> admit_tc_dscp(std::uint8_t dscp) noexcept {
@@ -172,7 +172,7 @@ concept CtxFitsTcMint =
     return ::fixy::admit_refined<tc_flow_priority_range>(priority, TcError::InvalidFlowPriority);
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsTcMint<Ctx>
 [[nodiscard]] constexpr DeclaredTcProgram
 mint_tc_program(Ctx const& ctx, cntp::NicInterfaceName iface, TcIfIndex ifindex, TcAttachPoint attach_point,
@@ -192,7 +192,7 @@ class TcEbpfDoor {
         return ::fixy::retag<declared::TcEbpf>(::fixy::mint_tagged<::fixy::tags::source::TcEbpf>(payload), TcEbpfKey{});
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsTcMint<Ctx>
     friend constexpr DeclaredTcProgram
     crucible::cntp::dataplane::mint_tc_program(Ctx const& ctx, cntp::NicInterfaceName iface, TcIfIndex ifindex,
@@ -205,7 +205,7 @@ class TcEbpfDoor {
 
 }  // namespace detail
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsTcMint<Ctx>
 [[nodiscard]] constexpr DeclaredTcProgram mint_tc_program(Ctx const&, cntp::NicInterfaceName iface, TcIfIndex ifindex,
                                                           TcAttachPoint attach_point, TcProgramKind kind,

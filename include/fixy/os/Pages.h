@@ -82,13 +82,13 @@ using page_call_row_t = eff::row_union_t<
                      eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::madvise>>>>;
 
 template <typename Ctx>
-concept CtxFitsPageCall = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, page_call_row_t>;
+concept CtxFitsPageCall = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, page_call_row_t>;
 
 using thp_call_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>>;
 
 template <typename Ctx>
 concept CtxFitsThpCall =
-    eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, thp_call_row_t> && eff::CtxOwnsCapability<Ctx, eff::Effect::Init>;
+    eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, thp_call_row_t> && eff::CtxOwnsCapability<Ctx, eff::Effect::Init>;
 
 // The bits of the address of the first byte of a page range.  The word names
 // memory of an owner, and no object of this process: only the system calls
@@ -231,7 +231,7 @@ template <class T, std::size_t Extent>
 // Locks the pages of range in memory, and faults in each page that is not in
 // memory.  The limit RLIMIT_MEMLOCK of an unprivileged process gives enomem
 // for a range past it.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 lock_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::mlock> key, PageRange range) noexcept {
@@ -241,7 +241,7 @@ lock_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::mlock> key, PageRange ran
 // Locks the pages of range in memory when each page faults in, and faults in
 // no page at the call (mlock2 with MLOCK_ONFAULT).  An older kernel than 4.4
 // gives enosys.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 lock_pages_on_fault(Ctx const&, ::fixy::GrantKey<sc::SyscallId::mlock2> key, PageRange range) noexcept {
@@ -249,7 +249,7 @@ lock_pages_on_fault(Ctx const&, ::fixy::GrantKey<sc::SyscallId::mlock2> key, Pag
 }
 
 // Unlocks the pages of range.  A page that no lock holds stays as it is.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 unlock_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange range) noexcept {
@@ -269,7 +269,7 @@ unlock_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::munlock> key, PageRange
 // pages of 16 KiB or 64 KiB.  A vector that the door cannot read gives einval,
 // as the census of fixy/os/NumaPlacement.h does.  An empty range makes no
 // system call.  The door takes the key of each of its two system calls.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 populate_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> advise_key,
@@ -302,7 +302,7 @@ populate_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> advise_key,
 // Asks the kernel for huge pages in each whole huge page of range
 // (MADV_HUGEPAGE), and gives the count of the advised bytes.  The advice
 // changes no byte of the range.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 advise_huge_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range) noexcept {
@@ -312,7 +312,7 @@ advise_huge_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> key, Page
 // Makes huge pages of each whole huge page of range before the call returns
 // (MADV_COLLAPSE), and gives the count of the collapsed bytes.  An older
 // kernel than 6.1 gives einval.  The collapse changes no byte of the range.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPageCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 collapse_huge_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> key, PageRange range) noexcept {
@@ -324,7 +324,7 @@ collapse_huge_pages(Ctx const&, ::fixy::GrantKey<sc::SyscallId::madvise> key, Pa
 // child process takes the setting of its parent.  The read and the set are
 // two calls, so two threads that change the setting at the same time can
 // lose a change.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsThpCall<Ctx>
 [[nodiscard]] ::foundation::core::Result<ThpSetting, ::foundation::os::Errno>
 exchange_thp_setting(Ctx const&, ::fixy::GrantKey<sc::SyscallId::prctl> key, ThpSetting next) noexcept {

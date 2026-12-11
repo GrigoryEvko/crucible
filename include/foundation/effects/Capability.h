@@ -62,7 +62,7 @@ class cap_mint_key {
         requires CanMintCap<E, S>
     friend constexpr Capability<E, S> mint_cap(S const&) noexcept;
 
-    template <Effect E, IsExecCtx Ctx>
+    template <Effect E, IsCtx Ctx>
         requires CtxOwnsCapability<Ctx, E>
     friend constexpr Capability<E, cap_type_of_t<Ctx>> mint_from_ctx(Ctx const&) noexcept;
 
@@ -196,7 +196,7 @@ concept HasCapAndSource = std::is_same_v<T, Capability<E, S>>;
 // permits IO.  A context claims no more than its source permits, so the
 // token names the source of the context and needs no second check.  The
 // mint builds the token from the key, and never reads the source itself.
-template <Effect E, IsExecCtx Ctx>
+template <Effect E, IsCtx Ctx>
     requires CtxOwnsCapability<Ctx, E>
 [[nodiscard]] constexpr Capability<E, cap_type_of_t<Ctx>> mint_from_ctx(Ctx const&) noexcept {
     return Capability<E, cap_type_of_t<Ctx>>{cap_mint_key{}};
@@ -209,7 +209,7 @@ template <Effect E, IsExecCtx Ctx>
 // The capability may have been minted in another scope.  This says the
 // surrounding context is still authorized for that effect.
 template <class Cap, class Ctx>
-concept CapMatchesCtx = IsCapability<Cap> && IsExecCtx<Ctx> && row_contains(^^row_type_of_t<Ctx>, cap_of(^^Cap));
+concept CapMatchesCtx = IsCapability<Cap> && IsCtx<Ctx> && row_contains(^^row_type_of_t<Ctx>, cap_of(^^Cap));
 
 // The bridge from a Capability to the bare tag of its atom, extract_bare,
 // and HasBareTag and bare_tag_t are in foundation/effects/Effect.h, beside

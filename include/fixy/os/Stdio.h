@@ -192,7 +192,7 @@ public:
     ~LineReader() = default;
 
     // The next line of standard input, lent to body (see the lines).
-    template <::foundation::effects::IsExecCtx Ctx, class Body>
+    template <::foundation::effects::IsCtx Ctx, class Body>
         requires CtxAdmitsStdinRead<Ctx> && LineBody<Body> && ReachesNoLineReader<Body, Capacity>
     [[nodiscard]] LineAnswer<Body> with_next_line(Ctx const& ctx, Body&& body) & noexcept {
         detail::StdinReadKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx);
@@ -208,18 +208,18 @@ public:
     // value, a body that stores a borrow outside the call, and a body whose
     // value holds a borrow of the line bind to these overloads, so each
     // refusal gives its reason.
-    template <::foundation::effects::IsExecCtx Ctx, class Body>
+    template <::foundation::effects::IsCtx Ctx, class Body>
         requires CtxAdmitsStdinRead<Ctx> && LineBody<Body> && (!ReachesNoLineReader<Body, Capacity>)
     void with_next_line(Ctx const&, Body&& body) & = delete(
         "a body of a line reaches its reader, so code in the body could read the next line over the line that the "
         "body holds: capture only what the body reads, and read the next line after the call");
-    template <::foundation::effects::IsExecCtx Ctx, class Body>
+    template <::foundation::effects::IsCtx Ctx, class Body>
         requires CtxAdmitsStdinRead<Ctx> && ::foundation::core::LinearBody<Body>
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
-    template <::foundation::effects::IsExecCtx Ctx, class Body>
+    template <::foundation::effects::IsCtx Ctx, class Body>
         requires CtxAdmitsStdinRead<Ctx> && ::foundation::core::StoringBody<Body>
     void with_next_line(Ctx const&, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
-    template <::foundation::effects::IsExecCtx Ctx, class Body>
+    template <::foundation::effects::IsCtx Ctx, class Body>
         requires CtxAdmitsStdinRead<Ctx> && std::is_nothrow_invocable_v<Body&&, ::foundation::core::TextView>
                   && ::foundation::core::FrameGates<Body>
                   && (!::foundation::core::HoldsNoBorrow<std::invoke_result_t<Body &&, ::foundation::core::TextView>>)

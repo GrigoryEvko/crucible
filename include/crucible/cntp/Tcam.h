@@ -127,7 +127,7 @@ concept TcamTargetCaps = std::same_as<Caps, cog::NicPortTargetCaps> || std::same
 // mint takes a context that admits the initialization row.
 template <class Ctx, class Caps>
 concept CtxFitsTcamMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>
     && TcamTargetCaps<Caps>;
 
@@ -162,7 +162,7 @@ public:
 
 // The one door to a table plan.  It checks that the target carries a TCAM
 // and that the caps hold the capacity.
-template <::foundation::effects::IsExecCtx Ctx, class Caps>
+template <::foundation::effects::IsCtx Ctx, class Caps>
     requires CtxFitsTcamMint<Ctx, Caps>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredTcamTable, TcamError>
 mint_tcam_table(Ctx const&, cog::CogIdentity target, Caps const& caps, TcamEntryCount capacity,
@@ -177,7 +177,7 @@ class TcamTableDoor {
         return TcamTablePlan{target, target_kind, capacity, backend_ready};
     }
 
-    template <::foundation::effects::IsExecCtx FriendCtx, class FriendCaps>
+    template <::foundation::effects::IsCtx FriendCtx, class FriendCaps>
         requires CtxFitsTcamMint<FriendCtx, FriendCaps>
     friend constexpr ::fixy::Result<DeclaredTcamTable, TcamError>
     mint_tcam_table(FriendCtx const&, cog::CogIdentity, FriendCaps const&, TcamEntryCount, bool) noexcept;
@@ -382,7 +382,7 @@ validate_tcam_capacity(TcamEntryCount requested, cog::NvSwitchTargetCaps const& 
     return ::fixy::Unit{};
 }
 
-template <::foundation::effects::IsExecCtx Ctx, class Caps>
+template <::foundation::effects::IsCtx Ctx, class Caps>
     requires CtxFitsTcamMint<Ctx, Caps>
 [[nodiscard]] constexpr ::fixy::Result<DeclaredTcamTable, TcamError>
 mint_tcam_table(Ctx const&, cog::CogIdentity target, Caps const& caps, TcamEntryCount capacity,

@@ -292,7 +292,7 @@ using P08_PermSetPair = fp::PermSet<row_hash_witness::PureRegion, fp::tag::MmapR
 // A context, an execution context and a capability each fold the row
 // they permit, under an identity that names the capability source.
 using X01_ContextBg = fe::Bg;
-using X02_ExecCtxBg = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg>>;
+using X02_CtxBg = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg>>;
 using X03_CapabilityAllocBg = fe::Capability<fe::Effect::Alloc, fe::Bg>;
 
 struct LabeledEntry {
@@ -358,7 +358,7 @@ inline constexpr ::fixy::FixedArray<LabeledEntry, 59> kEntries{
     {"P07_ReadViewIo", row_hash_contribution_v<P07_ReadViewIo>},
     {"P08_PermSetPair", row_hash_contribution_v<P08_PermSetPair>},
     {"X01_ContextBg", row_hash_contribution_v<X01_ContextBg>},
-    {"X02_ExecCtxBg", row_hash_contribution_v<X02_ExecCtxBg>},
+    {"X02_CtxBg", row_hash_contribution_v<X02_CtxBg>},
     {"X03_CapabilityAllocBg", row_hash_contribution_v<X03_CapabilityAllocBg>},
 };
 
@@ -370,7 +370,7 @@ inline constexpr std::size_t kEntryCount = kEntries.size();
 // order, or in any single hash moves this value and reddens the build
 // before the golden diff runs, with the ceremony named in the message.
 inline constexpr std::uint64_t kFoldSeed = 0xF0117A11EDA11A5EULL;
-inline constexpr std::uint64_t kFoldAnchor = 0xb844f87cf80a3e62ULL;
+inline constexpr std::uint64_t kFoldAnchor = 0x6c64cdfbaf2d35feULL;
 
 [[nodiscard]] consteval std::uint64_t fold_anchor() noexcept {
     std::uint64_t acc = kFoldSeed;

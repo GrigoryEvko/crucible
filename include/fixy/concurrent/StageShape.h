@@ -64,7 +64,7 @@ template <auto FnPtr, std::size_t I>
 inline constexpr bool stage_ctx_param_v =
     std::is_lvalue_reference_v<refl::param_type_t<FnPtr, I>>
     && std::is_const_v<std::remove_reference_t<refl::param_type_t<FnPtr, I>>>
-    && ::foundation::effects::IsExecCtx<std::remove_cvref_t<refl::param_type_t<FnPtr, I>>>;
+    && ::foundation::effects::IsCtx<std::remove_cvref_t<refl::param_type_t<FnPtr, I>>>;
 
 struct stage_arity_counts {
     std::size_t input_count = 0;
@@ -176,7 +176,7 @@ namespace detail {
 template <class BodyCtx, class Ctx>
 [[nodiscard]] consteval bool is_stage_context_of() {
     namespace eff = ::foundation::effects;
-    if constexpr (!eff::IsExecCtx<BodyCtx> || !eff::CtxGivesThreadContexts<Ctx>) {
+    if constexpr (!eff::IsCtx<BodyCtx> || !eff::CtxGivesThreadContexts<Ctx>) {
         return false;
     } else if constexpr (!eff::IsThreadSource<eff::cap_type_of_t<BodyCtx>>) {
         return false;
@@ -207,7 +207,7 @@ template <auto FnPtr>
 [[nodiscard]] consteval std::meta::info stage_brand_of() {
     if constexpr (StageArity<FnPtr>::ctx_count == 1) {
         using BodyCtx = typename detail::stage_ctx_of<FnPtr>::type;
-        if constexpr (::foundation::effects::IsExecCtx<BodyCtx>) {
+        if constexpr (::foundation::effects::IsCtx<BodyCtx>) {
             using Brand = ::foundation::effects::brand_of_t<BodyCtx>;
             if (detail::is_stage_brand(^^Brand)) return std::meta::dealias(^^Brand);
         }

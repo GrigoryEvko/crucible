@@ -167,7 +167,7 @@ template <LinkClass Link>
 // The minimum retransmit timeout is a socket option (TCP_RTO_MIN_US), so the
 // call takes a context that admits the socket option row.  A kernel with no
 // such option gives UnsupportedRtoMinSockOpt.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSocketOption<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, IncastError> set_socket_rto_min_usec(Ctx const& ctx, SocketFd fd,
                                                                                 PositiveRtoMinUsec rto_min) noexcept {
@@ -189,7 +189,7 @@ namespace detail {
 
 // The list of the kernel names no custom module by an algorithm of the
 // catalog, so the socket option alone tells if the kernel has a custom one.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsIncastApply<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, IncastError> set_congestion_control_(Ctx const& ctx, SocketFd fd,
                                                                                 DeclaredCcChoice choice) noexcept {
@@ -203,7 +203,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 
 }  // namespace detail
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsIncastApply<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, IncastError> apply_incast_config(Ctx const& ctx, SocketFd fd,
                                                                             DeclaredIncastConfig config) noexcept {

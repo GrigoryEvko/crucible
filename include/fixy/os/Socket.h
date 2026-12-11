@@ -122,7 +122,7 @@ concept PairedSocketKind = MappedSocketKind<Kind> && socket_triple_of(^^Kind).do
 using socket_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::socket>>;
 
 template <typename Ctx, typename Kind>
-concept CtxFitsSocketMint = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, socket_row_t> && MappedSocketKind<Kind>;
+concept CtxFitsSocketMint = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, socket_row_t> && MappedSocketKind<Kind>;
 
 // The row of socketpair(2), from its syscall atom, as the row of socket(2).
 using socket_pair_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::socketpair>>;
@@ -130,7 +130,7 @@ using socket_pair_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::ato
 // The gate of the pair mint: the context admits the row of socketpair(2), and
 // the kind is of the local domain.
 template <typename Ctx, typename Kind>
-concept CtxFitsSocketPairMint = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, socket_pair_row_t> && PairedSocketKind<Kind>;
+concept CtxFitsSocketPairMint = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, socket_pair_row_t> && PairedSocketKind<Kind>;
 
 // The rights of a socket: a read and a write of its bytes, and the control
 // calls of a socket (ioctl_socket): its ioctls and its options.
@@ -752,7 +752,7 @@ concept StreamHalvesBody = ::foundation::core::FrameGates<Body>
 // The frame of the two halves of a stream socket (halves of a stream).
 // Declared here and defined below SocketDoor, because SocketDoor names it as
 // its friend.
-template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body,
+template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
              && StreamHalvesBody<Body, Kind, Rights, Fresh>)
@@ -764,13 +764,13 @@ with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket, Body&&
 //
 // Declared here and defined below SocketDoor, because SocketDoor names it
 // as its friend, and a friend must already have been declared.
-template <typename Kind, eff::IsExecCtx Ctx>
+template <typename Kind, eff::IsCtx Ctx>
     requires CtxFitsSocketMint<Ctx, Kind>
 [[nodiscard]] inline ::foundation::core::Result<Linear<SocketHandle<Kind>>, ::foundation::os::Errno>
 mint_socket(Ctx const&) noexcept;
 
 // Declared here and defined below SocketDoor, for the reason of mint_socket.
-template <typename Kind, eff::IsExecCtx Ctx>
+template <typename Kind, eff::IsCtx Ctx>
     requires CtxFitsSocketPairMint<Ctx, Kind>
 [[nodiscard]] inline ::foundation::core::Result<SocketPair<Kind>, ::foundation::os::Errno>
 mint_socket_pair(Ctx const&) noexcept;
@@ -781,17 +781,17 @@ mint_socket_pair(Ctx const&) noexcept;
 // the two mints, after its gate.  The door reads the triple of the kind, so
 // no caller gives it a domain, a type or a protocol.
 class SocketDoor final : ::foundation::NoObject<SocketDoor> {
-    template <typename FriendKind, eff::IsExecCtx FriendCtx>
+    template <typename FriendKind, eff::IsCtx FriendCtx>
         requires CtxFitsSocketMint<FriendCtx, FriendKind>
     friend auto mint_socket(FriendCtx const&) noexcept
         -> ::foundation::core::Result<Linear<SocketHandle<FriendKind>>, ::foundation::os::Errno>;
 
-    template <typename FriendKind, eff::IsExecCtx FriendCtx>
+    template <typename FriendKind, eff::IsCtx FriendCtx>
         requires CtxFitsSocketPairMint<FriendCtx, FriendKind>
     friend auto mint_socket_pair(FriendCtx const&) noexcept
         -> ::foundation::core::Result<SocketPair<FriendKind>, ::foundation::os::Errno>;
 
-    template <class... Refused, class FriendKind, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx,
+    template <class... Refused, class FriendKind, ::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx,
               class FriendBody, ::foundation::brand::IsBrand FriendFresh>
         requires(::foundation::core::NamesNoArgument<Refused...>
                  && CtxFitsStreamHalves<FriendCtx, FriendKind, FriendRights>
@@ -950,7 +950,7 @@ private:
     }
 };
 
-template <typename Kind, eff::IsExecCtx Ctx>
+template <typename Kind, eff::IsCtx Ctx>
     requires CtxFitsSocketMint<Ctx, Kind>
 [[nodiscard]] inline ::foundation::core::Result<Linear<SocketHandle<Kind>>, ::foundation::os::Errno>
 mint_socket(Ctx const& ctx) noexcept {
@@ -976,7 +976,7 @@ struct stream_halves_result<Body, Kind, Rights, Brand, true> {
 // of the duplicate with the Handle.  Complexity: one duplicate call and one
 // generation step for the split, one close and one generation step for the
 // join, and the body.
-template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body,
+template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh>
     requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
              && StreamHalvesBody<Body, Kind, Rights, Fresh>)
@@ -1000,7 +1000,7 @@ with_stream_halves(Ctx const& ctx, ::fixy::os::Handle<Kind, Rights>&& socket, Bo
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body>
+template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Body>
     requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
              && ::foundation::core::LinearBody<Body>)
 void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
@@ -1008,7 +1008,7 @@ void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
 
 // A body that can store a borrow outside the frame binds to this overload, so
 // the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
-template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Body>
+template <class... Refused, class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Body>
     requires(::foundation::core::NamesNoArgument<Refused...> && CtxFitsStreamHalves<Ctx, Kind, Rights>
              && ::foundation::core::StoringBody<Body>)
 void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
@@ -1017,7 +1017,7 @@ void with_stream_halves(Ctx const&, ::fixy::os::Handle<Kind, Rights>&& socket,
 // The two connected ends of one stream socket of the local domain (the socket
 // pair).  The kernel answers socketpair(2) at once.  A process with no free
 // number gives emfile, and each other error of the kernel is the result.
-template <typename Kind, eff::IsExecCtx Ctx>
+template <typename Kind, eff::IsCtx Ctx>
     requires CtxFitsSocketPairMint<Ctx, Kind>
 [[nodiscard]] inline ::foundation::core::Result<SocketPair<Kind>, ::foundation::os::Errno>
 mint_socket_pair(Ctx const& ctx) noexcept {
@@ -1042,7 +1042,7 @@ mint_socket_pair(Ctx const& ctx) noexcept {
 //   receive lift Nondet, and a set, a bind and a send do not.
 
 template <typename Ctx, ::fixy::atom::syscall::SyscallId... Calls>
-concept CtxFitsSocketCall = eff::IsExecCtx<Ctx> && (::fixy::ContextAdmitsCall<Calls, Ctx> && ...);
+concept CtxFitsSocketCall = eff::IsCtx<Ctx> && (::fixy::ContextAdmitsCall<Calls, Ctx> && ...);
 
 // The longest name of a congestion control of the kernel, with no zero
 // (TCP_CA_NAME_MAX of the kernel, less one).
@@ -1067,7 +1067,7 @@ struct NetlinkAddress final {
 // a name with a zero byte gives einval: the kernel reads the name up to its
 // first zero, so it would set a shorter name.  The name comes from the
 // caller, so the one append of the path checks it at this door.
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
           && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1083,7 +1083,7 @@ set_tcp_congestion(Ctx const& ctx, Borrow socket, ::foundation::core::TextView n
 }
 
 // The name of the congestion control of a TCP socket (TCP_CONGESTION).
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::getsockopt>
           && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::FixedText<congestion_name_bytes>,
@@ -1115,7 +1115,7 @@ read_tcp_congestion(Ctx const& ctx, Borrow socket) noexcept {
 // struct, such as tcp_info (TcpOption::info) or tcp_cc_info
 // (TcpOption::congestion_info), reads into a run of its size, and a kernel
 // with a shorter struct writes fewer bytes.
-template <eff::IsExecCtx Ctx, typename Borrow, class Brand, std::size_t Extent>
+template <eff::IsCtx Ctx, typename Borrow, class Brand, std::size_t Extent>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::getsockopt>
           && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ViewMut<std::byte, Brand>, ::foundation::os::Errno>
@@ -1140,7 +1140,7 @@ using PacingRate = ::foundation::core::Quantity<::foundation::core::unit::BytePe
 
 // Sets the least retransmission timeout of a TCP socket (TCP_RTO_MIN_US).  A
 // kernel with no such option gives enoprotoopt.
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
           && TcpBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1152,7 +1152,7 @@ set_tcp_rto_min(Ctx const& ctx, Borrow socket, RetransmitTimeout timeout) noexce
 }
 
 // Sets the largest pacing rate of a socket (SO_MAX_PACING_RATE).
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
           && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1171,7 +1171,7 @@ concept CtxFitsSocketCallWith = CtxFitsSocketCall<Ctx, Call> && ::fixy::os::Hold
 
 // Binds a netlink socket to a port that the kernel gives, with no group.
 // Two threads of one process then get the replies of their own requests.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::bind>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 bind_netlink(Ctx const& ctx, SocketRef<socket_kind::NetlinkRoute, Rights> socket) noexcept {
@@ -1183,7 +1183,7 @@ bind_netlink(Ctx const& ctx, SocketRef<socket_kind::NetlinkRoute, Rights> socket
 
 // Sends the bytes of buffer, and gives the count that the kernel took.  A
 // socket with no connection gives epipe, and the process gets no SIGPIPE.
-template <typename Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <typename Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsSocketCallWith<Ctx, ::fixy::atom::syscall::SyscallId::sendto, Rights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 send_bytes(Ctx const& ctx, SocketRef<Kind, Rights> socket, ::foundation::core::View<std::byte const> buffer) noexcept {
@@ -1200,7 +1200,7 @@ send_bytes(Ctx const& ctx, SocketRef<Kind, Rights> socket, ::foundation::core::V
 // kernel writes at most the size of the run, and take_prefix_up_to holds
 // that bound with one compare.  It does not wait: a socket with no bytes
 // gives eagain.
-template <typename Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::size_t Extent>
+template <typename Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Brand, std::size_t Extent>
     requires CtxFitsSocketCallWith<Ctx, ::fixy::atom::syscall::SyscallId::recvfrom, Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ViewMut<std::byte, Brand>, ::foundation::os::Errno>
 receive_bytes(Ctx const& ctx, SocketRef<Kind, Rights> socket,
@@ -1220,7 +1220,7 @@ inline constexpr std::size_t interface_name_bytes = detail::interface_name_capac
 // stamp of the kernel, and the raw stamp of the hardware clock of the NIC
 // when the NIC takes one.  receive_with_timestamps gives the stamps of each
 // datagram.
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
           && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1236,7 +1236,7 @@ set_socket_timestamping(Ctx const& ctx, Borrow socket) noexcept {
 // received packet.  The kernel needs CAP_NET_ADMIN for the call, and a NIC
 // with no hardware clock refuses it.  A name of more than
 // interface_name_bytes characters gives enametoolong.
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::ioctl>
           && SocketBorrowWith<Borrow, ::fixy::os::RightSet::ioctl_socket>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1254,7 +1254,7 @@ set_hardware_timestamping(Ctx const& ctx, Borrow socket, ::foundation::core::Tex
 // stamp when the socket has no SO_TIMESTAMPING (set_socket_timestamping).
 // This form takes a plain View that no frame lends, such as the View of an
 // arena run.
-template <eff::IsExecCtx Ctx, typename Borrow>
+template <eff::IsCtx Ctx, typename Borrow>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::recvmsg>
           && SocketBorrowWith<Borrow, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<TimestampedReceive<::foundation::core::View<std::byte>>,
@@ -1281,7 +1281,7 @@ receive_with_timestamps(Ctx const& ctx, Borrow socket, ::foundation::core::View<
 // ViewMut of the part that the kernel wrote, with the brand of the frame.
 // The door takes the ViewMut of the frame by value, as fill does, so the
 // receive is the one writer of the run.
-template <eff::IsExecCtx Ctx, typename Borrow, class Brand, std::size_t Extent>
+template <eff::IsCtx Ctx, typename Borrow, class Brand, std::size_t Extent>
     requires CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::recvmsg>
           && SocketBorrowWith<Borrow, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<TimestampedReceive<::foundation::core::ViewMut<std::byte, Brand>>,

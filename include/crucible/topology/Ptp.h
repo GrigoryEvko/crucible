@@ -174,12 +174,12 @@ struct TimestampedPacket {
 
 template <class Ctx>
 concept CtxFitsPtpMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsPtpRecord =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 [[nodiscard]] constexpr ::fixy::Result<PtpDeviceIndex, PtpError> admit_ptp_device_index(std::uint16_t index) noexcept {
@@ -190,7 +190,7 @@ concept CtxFitsPtpRecord =
     return !nic.uuid.is_zero() && (nic.kind == cog::CogKind::NicPort || nic.kind == cog::CogKind::NicCard);
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsPtpRecord<Ctx>
 [[nodiscard]] constexpr DeclaredPtpDaemonReport admit_ptp_daemon_report(Ctx const&, PtpDaemonReport report) noexcept {
     return ::fixy::mint_tagged<::fixy::tags::source::Ptp>(report);
@@ -277,7 +277,7 @@ class PtpHandle;
 // The only door into a PTP handle.  An Init-row context mints it, and the
 // handle takes the reader of the clock of the NIC.  A background worker then
 // records status and timestamps into it.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsPtpMint<Ctx>
 [[nodiscard]] PtpHandle mint_ptp_handle(Ctx const&, cog::CogIdentity nic, PtpClockReader clock,
                                         PtpStatus initial_status = {}) noexcept;
@@ -326,13 +326,13 @@ public:
         }
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsPtpRecord<Ctx>
     void record_status(Ctx const&, DeclaredPtpStatus const& status) noexcept {
         store_status(status.value());
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsPtpRecord<Ctx>
     void record_timestamp(Ctx const&, PtpTimestampNs timestamp, std::uint64_t sequence) noexcept {
         latest_timestamp_ns_.store_release(timestamp.value());
@@ -352,7 +352,7 @@ public:
     }
 
 private:
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsPtpMint<Ctx>
     friend PtpHandle mint_ptp_handle(Ctx const&, cog::CogIdentity nic, PtpClockReader clock,
                                      PtpStatus initial_status) noexcept;
@@ -390,7 +390,7 @@ private:
     ::fixy::Atomic<bool> has_timestamp_{false};
 };
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsPtpMint<Ctx>
 [[nodiscard]] PtpHandle mint_ptp_handle(Ctx const&, cog::CogIdentity nic, PtpClockReader clock,
                                         PtpStatus initial_status) noexcept {
@@ -402,7 +402,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // Opens /dev/ptpN through the reader's mint.  The gate is the reader's: a
 // context off the replay-bound foreground path that may block on the file
 // system.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::time::CtxFitsPtpClockReaderMint<Ctx>
 [[nodiscard]] ::fixy::Result<PtpClockReader, PtpError> open_ptp_clock(Ctx const& ctx, PtpDeviceIndex index) noexcept {
     return ::fixy::time::mint_ptp_clock_reader(ctx, index).map_err([](::foundation::os::Errno) noexcept {
@@ -433,7 +433,7 @@ packet_of_receive(::fixy::net::TimestampedReceive<::fixy::View<std::byte>> const
 
 // Turns on the receive stamps of a socket: the software stamp of the
 // kernel, and the raw stamp of the hardware clock of the NIC.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::net::CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::setsockopt>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PtpError> enable_socket_timestamping(Ctx const& ctx,
                                                                                 cntp::SocketFd socket) noexcept {
@@ -445,7 +445,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // Turns on the hardware stamps of the NIC of iface, for each sent and each
 // received packet.  The kernel needs CAP_NET_ADMIN for the call, and a NIC
 // with no hardware clock refuses it.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::net::CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::ioctl>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PtpError>
 configure_hardware_timestamping(Ctx const& ctx, cntp::SocketFd control_socket, cntp::NicInterfaceName iface) noexcept {
@@ -456,7 +456,7 @@ configure_hardware_timestamping(Ctx const& ctx, cntp::SocketFd control_socket, c
 // Receives one datagram into buffer, with its stamp.  It does not wait: a
 // socket with no datagram gives RecvFailed.  The payload of the packet
 // borrows buffer.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::net::CtxFitsSocketCall<Ctx, ::fixy::atom::syscall::SyscallId::recvmsg>
 [[nodiscard]] ::fixy::Result<TimestampedPacket, PtpError>
 recv_with_hw_timestamp(Ctx const& ctx, cntp::SocketFd socket, ::fixy::View<std::byte> buffer) noexcept {

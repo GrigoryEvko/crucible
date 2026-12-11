@@ -95,7 +95,7 @@ using UndoRow = ::foundation::effects::Row<::foundation::effects::Effect::Init, 
 // The context of the undo of a policy.  apply narrows its own context to
 // this row and keeps it in the handle, so the destructor calls the doors
 // that put each change back.
-using UndoCtx = ::foundation::effects::ExecCtx<::foundation::effects::Init, UndoRow>;
+using UndoCtx = ::foundation::effects::Ctx<::foundation::effects::Init, UndoRow>;
 
 class AppliedPolicy {
 public:
@@ -213,7 +213,7 @@ private:
 // must own Init, IO and Block, and a hot foreground or a drain context
 // does not reach this surface.
 template <class CtxT>
-concept CtxFitsHardeningMint = ::foundation::effects::IsExecCtx<CtxT>
+concept CtxFitsHardeningMint = ::foundation::effects::IsCtx<CtxT>
                             && ::foundation::effects::CtxOwnsCapability<CtxT, ::foundation::effects::Effect::Init>
                             && ::fixy::fs::CtxAdmitsFs<CtxT>;
 
@@ -468,7 +468,7 @@ private:
     }
 };
 
-template <::foundation::effects::IsExecCtx CtxT>
+template <::foundation::effects::IsCtx CtxT>
     requires CtxFitsHardeningMint<CtxT>
 [[nodiscard]] inline AppliedPolicy mint_hardening(CtxT const& ctx, TopologyRef topology,
                                                   const Policy& policy) noexcept {

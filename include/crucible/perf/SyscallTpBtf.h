@@ -121,10 +121,10 @@ using syscall_tp_btf_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsSyscallTpBtfMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSyscallTpBtfMint = ::foundation::effects::IsCtx<Ctx>
                                && ::foundation::effects::Subrow<syscall_tp_btf_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSyscallTpBtfMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<SyscallTpBtf> mint_syscall_tp_btf(Ctx const&,
                                                                       ::fixy::InitLoadCtx const& init) noexcept {

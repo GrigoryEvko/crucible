@@ -103,7 +103,7 @@ private:
 // branded foreground source (the gate).
 template <typename Ctx>
 concept CtxOpensDispatch =
-    ::foundation::effects::IsExecCtx<Ctx> && ::foundation::effects::IsBrandedForeground<typename Ctx::cap_type>;
+    ::foundation::effects::IsCtx<Ctx> && ::foundation::effects::IsBrandedForeground<typename Ctx::cap_type>;
 
 // A body of the dispatch door for the context Ctx: a class that is not a
 // reference and not const, and that runs one time as an rvalue with the

@@ -113,18 +113,18 @@ struct QuarantineEvent {
 
 // Building a policy belongs to process startup.
 template <class Ctx>
-concept CtxFitsQuarantineMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsQuarantineMint = ::foundation::effects::IsCtx<Ctx>
                              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 // A health, failure or probe fact changes the state from a background
 // thread.  The hot foreground records nothing.
 template <class Ctx>
-concept CtxFitsQuarantineRecord = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsQuarantineRecord = ::foundation::effects::IsCtx<Ctx>
                                && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Bg>;
 
 // An operator forces a state from startup or from a test.
 template <class Ctx>
-concept CtxFitsQuarantineOverride = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsQuarantineOverride = ::foundation::effects::IsCtx<Ctx>
                                  && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Init,
                                                                         ::foundation::effects::Effect::Test>;
 
@@ -171,7 +171,7 @@ class QuarantinePolicy;
 
 // The one door: the constructor of the policy is private, and this mint
 // is its one friend.
-template <std::size_t MaxCogs, std::size_t MaxEvents = MaxCogs * 4, ::foundation::effects::IsExecCtx Ctx>
+template <std::size_t MaxCogs, std::size_t MaxEvents = MaxCogs * 4, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsQuarantineMint<Ctx>
 [[nodiscard]] constexpr QuarantinePolicy<MaxCogs, MaxEvents>
 mint_quarantine_policy(Ctx const&, QuarantineConfig config = {}) noexcept;
@@ -202,7 +202,7 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
 
     explicit constexpr QuarantinePolicy(QuarantineConfig config) noexcept : config_{config} {}
 
-    template <std::size_t Cogs, std::size_t Events, ::foundation::effects::IsExecCtx Ctx>
+    template <std::size_t Cogs, std::size_t Events, ::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineMint<Ctx>
     friend constexpr QuarantinePolicy<Cogs, Events> mint_quarantine_policy(Ctx const&, QuarantineConfig) noexcept;
 
@@ -339,7 +339,7 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
 public:
     [[nodiscard]] constexpr QuarantineConfig config() const noexcept { return config_; }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool on_health_event(Ctx const&, cog::CogIdentity const& cog,
                                                  topology::HealthSnapshot health, std::uint64_t now_ns) noexcept {
@@ -360,7 +360,7 @@ public:
                 []() noexcept { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool on_asymmetric_failure(Ctx const&, cog::CogIdentity const& cog,
                                                        topology::FailureClass cls, std::uint64_t now_ns,
@@ -388,7 +388,7 @@ public:
                 []() noexcept { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool record_recovery_probe(Ctx const&, cog::CogIdentity const& cog,
                                                        observe::ProbeOutcome outcome, std::uint64_t now_ns) noexcept {
@@ -425,7 +425,7 @@ public:
                 []() noexcept { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool check_permanent_deadline(Ctx const&, cog::CogIdentity const& cog, std::uint64_t now_ns,
                                                           std::uint64_t sequence) noexcept {
@@ -451,7 +451,7 @@ public:
 
     // The authority goes back to the caller with its own brand, so a
     // caller holds one token across many overrides.
-    template <::foundation::effects::IsExecCtx Ctx, class Brand>
+    template <::foundation::effects::IsCtx Ctx, class Brand>
         requires CtxFitsQuarantineOverride<Ctx>
     [[nodiscard]] constexpr ::foundation::permissions::Permission<quarantine_tag::OperatorOverride, Brand>
     operator_override(Ctx const&,
@@ -506,7 +506,7 @@ public:
     }
 };
 
-template <std::size_t MaxCogs, std::size_t MaxEvents, ::foundation::effects::IsExecCtx Ctx>
+template <std::size_t MaxCogs, std::size_t MaxEvents, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsQuarantineMint<Ctx>
 [[nodiscard]] constexpr QuarantinePolicy<MaxCogs, MaxEvents> mint_quarantine_policy(Ctx const&,
                                                                                     QuarantineConfig config) noexcept {

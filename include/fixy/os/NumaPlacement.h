@@ -183,14 +183,14 @@ concept CtxFitsNumaBind =
 
 // Declared here and defined below the class, because the class names it
 // as its sole friend, and a friend must already have been declared.
-template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsExecCtx Ctx>
+template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, ::foundation::os::Errno>
 mint_numa_placement(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
                     NumaNodeId node) noexcept;
 
 // Declared here and defined below its class, for the same reason.
-template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsExecCtx Ctx>
+template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
 mint_numa_policy(Ctx const&, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
@@ -262,7 +262,7 @@ private:
     // Keep this friend a function that makes and checks the call.  A friend
     // that only forwards its arguments proves nothing.  The trailing return
     // type is necessary: fixy/os/CpuPinned.h gives the parse reason.
-    template <typename FriendTag, typename FriendProt, typename FriendBrand, ::foundation::effects::IsExecCtx FriendCtx>
+    template <typename FriendTag, typename FriendProt, typename FriendBrand, ::foundation::effects::IsCtx FriendCtx>
         requires ::fixy::numa::CtxFitsNumaBind<FriendCtx>
     friend auto ::fixy::numa::mint_numa_placement(
         FriendCtx const&, ::fixy::Linear<::fixy::NumaBindableRegion<FriendTag, FriendProt, FriendBrand>>&&,
@@ -344,7 +344,7 @@ private:
     // trailing return type is necessary: fixy/os/CpuPinned.h gives the parse
     // reason.
     template <NumaPolicy FriendPolicy, typename FriendTag, typename FriendProt, typename FriendBrand,
-              ::foundation::effects::IsExecCtx FriendCtx>
+              ::foundation::effects::IsCtx FriendCtx>
         requires ::fixy::numa::CtxFitsNumaBind<FriendCtx>
     friend auto ::fixy::numa::mint_numa_policy(
         FriendCtx const&, ::fixy::Linear<::fixy::NumaBindableRegion<FriendTag, FriendProt, FriendBrand>>&&,
@@ -393,7 +393,7 @@ public:
 
 namespace numa {
 
-template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsExecCtx Ctx>
+template <typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPlacement<Tag, Prot, Brand>, ::foundation::os::Errno>
 mint_numa_placement(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
@@ -422,7 +422,7 @@ mint_numa_placement(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Ta
 // and the mint makes no system call.  A node that the cpuset of the process
 // does not allow, or that the machine does not have, gives the error of the
 // kernel.
-template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsExecCtx Ctx>
+template <NumaPolicy Policy, typename Tag, typename Prot, typename Brand, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaBind<Ctx>
 [[nodiscard]] ::foundation::core::Result<::fixy::NumaPolicyPlacement<Policy, Tag, Prot, Brand>, ::foundation::os::Errno>
 mint_numa_policy(Ctx const& ctx, ::fixy::Linear<::fixy::NumaBindableRegion<Tag, Prot, Brand>>&& region,
@@ -576,7 +576,7 @@ concept CtxFitsNumaPageQuery =
 //
 // Not a mint: the census reads the kernel and synthesizes no authority.
 // Complexity: one query of the kernel for each 512 pages, O(pages).
-template <typename T, std::size_t Extent, ::foundation::effects::IsExecCtx Ctx>
+template <typename T, std::size_t Extent, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaPageQuery<Ctx>
 [[nodiscard]] Result<PageNodeCensus, NumaQueryError> census_page_nodes(Ctx const& ctx, View<T, Extent> range) noexcept {
     PageNodeCensus census{};
@@ -682,7 +682,7 @@ namespace numa {
 // outside the set fails, so a caller that chooses the nodes of a policy reads
 // this set first.  The read changes nothing.  Not a mint: it reads the kernel
 // and synthesizes no authority.  The gate is the gate of the other queries.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaQuery<Ctx>
 [[nodiscard]] Result<NumaNodeMask, NumaQueryError> read_allowed_numa_nodes(Ctx const& ctx) noexcept {
     return ::fixy::detail::read_allowed_numa_nodes_(
@@ -901,7 +901,7 @@ namespace numa {
 // The memory policy of the calling thread (the thread policy).  A host with
 // more nodes than NumaNodeId names gives the error of the kernel, einval.
 // Not a mint: it reads the kernel and synthesizes no authority.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsMemoryPolicyRead<Ctx>
 [[nodiscard]] Result<ThreadMemoryPolicy, ::foundation::os::Errno> read_thread_memory_policy(Ctx const& ctx) noexcept {
     return ::fixy::detail::get_mempolicy_sys(
@@ -914,7 +914,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // another policy is not seen.  An empty range gives not_mapped with no call.
 // Not a mint: it reads the kernel and synthesizes no authority.  Complexity:
 // two system calls, and a walk of the bits of two node masks.
-template <::foundation::effects::IsExecCtx Ctx, typename T, std::size_t Extent>
+template <::foundation::effects::IsCtx Ctx, typename T, std::size_t Extent>
     requires CtxFitsMemoryPolicyRead<Ctx>
 [[nodiscard]] Result<RangeMemoryPolicy, RangePolicyRefusal> read_range_memory_policy(Ctx const& ctx,
                                                                                      View<T, Extent> range) noexcept {
@@ -928,7 +928,7 @@ template <::foundation::effects::IsExecCtx Ctx, typename T, std::size_t Extent>
 // a node that the cpuset of the process does not allow gives the error of the
 // kernel, einval.  The policy holds for the pages that the thread touches
 // first after the call.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsThreadPolicyWrite<Ctx>
 [[nodiscard]] Result<Unit, ::foundation::os::Errno>
 set_thread_memory_policy(Ctx const& ctx, ThreadMemoryPolicy const& policy) noexcept {

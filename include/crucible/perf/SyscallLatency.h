@@ -139,10 +139,10 @@ using syscall_latency_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsSyscallLatencyMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSyscallLatencyMint = ::foundation::effects::IsCtx<Ctx>
                                  && ::foundation::effects::Subrow<syscall_latency_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSyscallLatencyMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<SyscallLatency> mint_syscall_latency(Ctx const&,
                                                                          ::fixy::InitLoadCtx const& init) noexcept {

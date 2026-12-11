@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::BudgetAuthority{forge::lvalue<const foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::IO>>>()};
+    [[maybe_unused]] auto forged = fixy::BudgetAuthority{forge::lvalue<const foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::IO>>>()};
     return 0;
 }

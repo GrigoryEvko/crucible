@@ -188,7 +188,7 @@ using DeclaredBpfMap = ::fixy::Tagged<BpfMapSpec, declared::BpfMap>;
 // An attach plan is start-up work, so its mint takes a context that owns
 // the initialization capability.
 template <class Ctx>
-concept CtxFitsXdpMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsXdpMint = ::foundation::effects::IsCtx<Ctx>
                       && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 // A kernel map copies the bytes of each key and each value.
@@ -240,7 +240,7 @@ admit_bpf_map_element_bytes(std::uint16_t bytes) noexcept {
     }
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsXdpMint<Ctx>
 [[nodiscard]] constexpr DeclaredXdpProgram mint_xdp_program(Ctx const& ctx, cntp::NicInterfaceName iface,
                                                             XdpIfIndex ifindex, XdpProgramKind kind,
@@ -257,7 +257,7 @@ class XdpProgramDoor {
                                                    XdpProgramKey{});
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsXdpMint<Ctx>
     friend constexpr DeclaredXdpProgram
     crucible::cntp::dataplane::mint_xdp_program(Ctx const& ctx, cntp::NicInterfaceName iface, XdpIfIndex ifindex,
@@ -266,7 +266,7 @@ class XdpProgramDoor {
 
 }  // namespace detail
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsXdpMint<Ctx>
 [[nodiscard]] constexpr DeclaredXdpProgram mint_xdp_program(Ctx const&, cntp::NicInterfaceName iface,
                                                             XdpIfIndex ifindex, XdpProgramKind kind,

@@ -819,7 +819,7 @@ concept CtxFitsDuplicate = ::fixy::fs::CtxFitsFileCall<Ctx, ::fixy::atom::syscal
 
 // Declared here and defined below DuplicateDoor, because DuplicateDoor names it
 // as its friend, and a friend must already have been declared.
-template <RightSet Fewer, class Kind, RightSet Rights, ::foundation::effects::IsExecCtx Ctx>
+template <RightSet Fewer, class Kind, RightSet Rights, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsDuplicate<Ctx, Kind, Rights, Fewer>
 [[nodiscard]] inline ::foundation::core::Result<Handle<Kind, Fewer>, ::foundation::os::Errno>
 mint_duplicate(Ctx const&, HandleRef<Kind, Rights> borrow) noexcept;
@@ -829,7 +829,7 @@ mint_duplicate(Ctx const&, HandleRef<Kind, Rights> borrow) noexcept;
 // class, so a duplicate comes only from that mint, after its gate.  The two
 // numbers have one open file, whose type the Handle of the first one states.
 class DuplicateDoor final : ::foundation::NoObject<DuplicateDoor> {
-    template <RightSet FriendFewer, class FriendKind, RightSet FriendRights, ::foundation::effects::IsExecCtx FriendCtx>
+    template <RightSet FriendFewer, class FriendKind, RightSet FriendRights, ::foundation::effects::IsCtx FriendCtx>
         requires CtxFitsDuplicate<FriendCtx, FriendKind, FriendRights, FriendFewer>
     friend auto mint_duplicate(FriendCtx const&, HandleRef<FriendKind, FriendRights>) noexcept
         -> ::foundation::core::Result<Handle<FriendKind, FriendFewer>, ::foundation::os::Errno>;
@@ -847,7 +847,7 @@ class DuplicateDoor final : ::foundation::NoObject<DuplicateDoor> {
 // A Handle with the rights Fewer of the open file of borrow (the duplicate).  A
 // borrow that is not open gives ebadf, and a process with no free number gives
 // emfile.
-template <RightSet Fewer, class Kind, RightSet Rights, ::foundation::effects::IsExecCtx Ctx>
+template <RightSet Fewer, class Kind, RightSet Rights, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsDuplicate<Ctx, Kind, Rights, Fewer>
 [[nodiscard]] inline ::foundation::core::Result<Handle<Kind, Fewer>, ::foundation::os::Errno>
 mint_duplicate(Ctx const& ctx, HandleRef<Kind, Rights> borrow) noexcept {

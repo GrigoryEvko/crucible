@@ -626,14 +626,14 @@ struct swmr_pole_protocols {
     using self_protocol = std::conditional_t<is_writer, writer_protocol, reader_protocol>;
     using peer_protocol = std::conditional_t<is_writer, reader_protocol, writer_protocol>;
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires is_writer
     [[nodiscard]] static constexpr bool write(Ctx const& /*ctx*/, Pole& pole, value_type& value) noexcept {
         pole.publish(value);
         return true;
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires(!is_writer) && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
     [[nodiscard]] static constexpr ::fixy::Option<value_type> read(Ctx const& ctx, Pole& pole) noexcept {
         return pole.try_load(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));

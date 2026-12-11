@@ -171,7 +171,7 @@ struct log_pole_protocols {
     using self_protocol = std::conditional_t<is_producer, producer_protocol, consumer_protocol>;
     using peer_protocol = std::conditional_t<is_producer, consumer_protocol, producer_protocol>;
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires is_producer && requires(Ctx const& ctx, Pole& pole, value_type const& value) {
             { pole.try_append_one_pure(ctx, value) } -> std::same_as<bool>;
         }
@@ -179,7 +179,7 @@ struct log_pole_protocols {
         return pole.try_append_one_pure(ctx, value);
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires(!is_producer) && requires(Pole& pole) {
             { pole.try_drain_one() } -> std::same_as<::foundation::core::Option<value_type>>;
         }

@@ -260,31 +260,31 @@ using identity_row_t =
     eff::lift_row_t<::fixy::atom::syscall::family<::fixy::atom::syscall::SyscallFamily::ReadOnlyState>>;
 
 template <typename Ctx>
-concept CtxFitsIdentityRead = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, identity_row_t>;
+concept CtxFitsIdentityRead = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, identity_row_t>;
 
 // The id of the calling process.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
 [[nodiscard]] inline ProcessId current_process(Ctx const& ctx) noexcept {
     return detail::current_process_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getpid>(ctx));
 }
 
 // The id of the calling thread.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
 [[nodiscard]] inline ThreadId current_thread(Ctx const& ctx) noexcept {
     return detail::current_thread_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::gettid>(ctx));
 }
 
 // The effective user id of the process.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
 [[nodiscard]] inline UserId current_user(Ctx const& ctx) noexcept {
     return detail::current_user_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::geteuid>(ctx));
 }
 
 // The state of the process of the id process (the process probe).
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>
 [[nodiscard]] inline ProcessState probe_process(Ctx const& ctx, ProcessId process) noexcept {
     return detail::probe_process_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::pidfd_open>(ctx), process);
@@ -331,7 +331,7 @@ struct TestMainThreadDoor;
 // the Test capability.  A unit that ships has no such context, because only
 // the testing door of foundation/effects/Effect.h mints one.
 template <typename Ctx>
-concept CtxFitsChildProcess = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Test>;
+concept CtxFitsChildProcess = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Test>;
 
 // The count of the last bytes of the standard error of a child that a
 // ChildReport holds.
@@ -941,7 +941,7 @@ concept ChildBody = std::is_invocable_v<Body&> || std::is_invocable_v<Body&, For
 // safe after a fork.  A body that takes a ForkedChild gets the proof of the
 // child.  A closure that the caller gives up goes to the once door, and a
 // lent body or a function gets one call in place (the child door).
-template <eff::IsExecCtx Ctx, typename Body>
+template <eff::IsCtx Ctx, typename Body>
     requires CtxFitsChildProcess<Ctx> && ::fixy::time::CtxAdmitsClockWait<Ctx> && ChildBody<Body>
 [[nodiscard]] ::foundation::core::Result<Child, ::foundation::os::Errno> spawn_child(Ctx const& test,
                                                                                      Body&& body) noexcept {
@@ -1020,7 +1020,7 @@ wait_within(Child&& child, WaitLimit limit) noexcept {
 // may use only what is safe after a fork.  A closure that the caller gives up
 // goes to the once door, and a lent body or a function gets one call in place
 // (the child door).
-template <eff::IsExecCtx Ctx, typename Body>
+template <eff::IsCtx Ctx, typename Body>
     requires CtxFitsChildProcess<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::ptrace, Ctx>
           && ::fixy::time::CtxAdmitsClockWait<Ctx> && std::is_invocable_v<Body&>
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
@@ -1099,7 +1099,7 @@ void trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) = delete(
 // Ends the calling process with code (the child door).  No exit hook and no
 // static destructor runs, so a child ends with no effect on the state that it
 // shares with its parent, such as a file that the parent opened.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsChildProcess<Ctx>
 [[noreturn]] inline void exit_now(Ctx const& /*test*/, std::uint8_t code) noexcept {
     ::foundation::os::detail::exit_child_(code);
@@ -1317,7 +1317,7 @@ add_switches(ProgramEnvironment& environment, ::fixy::env::Switches const& switc
 // IO and Block, and each raw call of the start is on its family or below it.
 template <typename Ctx>
 concept CtxFitsProgramStart =
-    eff::IsExecCtx<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::execve, Ctx>
+    eff::IsCtx<Ctx> && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::execve, Ctx>
     && ::fixy::time::CtxAdmitsClockWait<Ctx>;
 
 // Starts the program at path with arguments after its path and with
@@ -1326,7 +1326,7 @@ concept CtxFitsProgramStart =
 // descriptors from 3 up.  Complexity: the steps of one fork and one exec, and
 // with DescriptorClose::each_descriptor one close for each descriptor below
 // the soft limit of open files.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsProgramStart<Ctx>
 [[nodiscard]] ::foundation::core::Result<ProgramChild, ProgramStartError>
 start_program(Ctx const& ctx, ProgramPath const& path, ProgramArguments const& arguments,

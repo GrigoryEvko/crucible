@@ -39,12 +39,12 @@ using CongestionObservationBatch = ::fixy::FixedArray<::crucible::observe::Obser
 
 template <class Ctx>
 concept CtxFitsCongestionTelemetryStart =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsCongestionTelemetryHarvest =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 // A poll is background work that reads each socket through getsockopt, so

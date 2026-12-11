@@ -238,7 +238,7 @@ struct AllocClassKeyGrant;
 // A context of a test: it owns Test, which only the testing door of
 // foundation/effects/Effect.h gives.
 template <class Ctx>
-concept CtxMintsTestBandKey = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxMintsTestBandKey = ::foundation::effects::IsCtx<Ctx>
                            && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>;
 
 template <class Ctx>

@@ -503,10 +503,10 @@ using sense_hub_v2_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsSenseHubV2Mint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSenseHubV2Mint = ::foundation::effects::IsCtx<Ctx>
                              && ::foundation::effects::Subrow<sense_hub_v2_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSenseHubV2Mint<Ctx>
 [[deprecated("CRUCIBLE_STUB: the v2 hub loads no BPF object, and the mint always returns an empty result")]]
 [[nodiscard]] inline ::fixy::Option<SenseHubV2>

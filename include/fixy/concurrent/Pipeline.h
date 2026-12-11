@@ -588,10 +588,9 @@ template <class Ctx, class... Stages>
 concept StagesRunUnder = (std::remove_cvref_t<Stages>::template runs_under<Ctx> && ...);
 
 template <class Ctx, class... Stages>
-concept CtxFitsPipeline =
-    ::foundation::effects::IsExecCtx<Ctx> && CtxStartsStageThreads<Ctx> && pipeline_chain<Stages...>
-    && StagesNameDistinctThreads<Stages...> && StagesRunUnder<Ctx, Stages...>
-    && ::foundation::effects::is_subrow(^^pipeline_row_union_t<Stages...>, ^^typename Ctx::row_type);
+concept CtxFitsPipeline = ::foundation::effects::IsCtx<Ctx> && CtxStartsStageThreads<Ctx> && pipeline_chain<Stages...>
+                       && StagesNameDistinctThreads<Stages...> && StagesRunUnder<Ctx, Stages...>
+                       && ::foundation::effects::is_subrow(^^pipeline_row_union_t<Stages...>, ^^typename Ctx::row_type);
 
 template <class Graph>
     requires StageGraphWellFormed<Graph>
@@ -614,7 +613,7 @@ concept GraphStagesFitRun = detail::do_graph_stages_fit_run_<Ctx>(
 
 template <class Ctx, class Graph>
 concept CtxFitsPipelineDag =
-    ::foundation::effects::IsExecCtx<Ctx> && CtxStartsStageThreads<Ctx> && StageGraphWellFormed<Graph>
+    ::foundation::effects::IsCtx<Ctx> && CtxStartsStageThreads<Ctx> && StageGraphWellFormed<Graph>
     && GraphStagesFitRun<Ctx, Graph>
     && ::foundation::effects::is_subrow(^^stage_graph_row_union_t<Graph>, ^^typename Ctx::row_type);
 
@@ -990,7 +989,7 @@ public:
     // so the context of the mint says nothing about the thread that starts
     // the stages.  The run gives the error number of a stage thread that did
     // not start, and then no stage ran.
-    template <::foundation::effects::IsExecCtx RunCtx>
+    template <::foundation::effects::IsCtx RunCtx>
         requires CtxFitsPipeline<RunCtx, Stages...>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run(RunCtx const& ctx) && noexcept {
@@ -1009,7 +1008,7 @@ private:
     // attaches to nothing and the private constructor stays unreachable.
     // `mint_pipeline_dag` below keeps the same discipline against its own
     // gate.
-    template <::foundation::effects::IsExecCtx MintCtx, class... MintStages>
+    template <::foundation::effects::IsCtx MintCtx, class... MintStages>
         requires CtxFitsPipeline<MintCtx, std::remove_cvref_t<MintStages>...>
     friend constexpr auto mint_pipeline(MintCtx const&, MintStages&&...) noexcept;
 };
@@ -1065,7 +1064,7 @@ public:
 
     // As for a linear pipeline, the caller presents its own context, and the
     // run gives the error number of a stage thread that did not start.
-    template <::foundation::effects::IsExecCtx RunCtx>
+    template <::foundation::effects::IsCtx RunCtx>
         requires CtxFitsPipelineDag<RunCtx, graph_type>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run(RunCtx const& ctx) && noexcept {
@@ -1079,12 +1078,12 @@ private:
     [[nodiscard]] explicit constexpr PipelineDag(Stages&&... stages) noexcept
         : runner_type{std::forward<Stages>(stages)...} {}
 
-    template <::foundation::effects::IsExecCtx MintCtx, class MintGraph, class... MintStages>
+    template <::foundation::effects::IsCtx MintCtx, class MintGraph, class... MintStages>
         requires CtxFitsPipelineDagMint<MintCtx, MintGraph, MintStages...>
     friend constexpr auto mint_pipeline_dag(MintCtx const&, MintGraph, MintStages&&...) noexcept;
 };
 
-template <::foundation::effects::IsExecCtx Ctx, class... Stages>
+template <::foundation::effects::IsCtx Ctx, class... Stages>
     requires CtxFitsPipeline<Ctx, std::remove_cvref_t<Stages>...>
 [[nodiscard]] constexpr auto mint_pipeline(Ctx const& /*ctx*/, Stages&&... stages) noexcept {
     // The requires clause checks the row and the channel type of each
@@ -1094,7 +1093,7 @@ template <::foundation::effects::IsExecCtx Ctx, class... Stages>
     return Pipeline<std::remove_cvref_t<Stages>...>{std::forward<Stages>(stages)...};
 }
 
-template <::foundation::effects::IsExecCtx Ctx, class Graph, class... Stages>
+template <::foundation::effects::IsCtx Ctx, class Graph, class... Stages>
     requires CtxFitsPipelineDagMint<Ctx, Graph, Stages...>
 [[nodiscard]] constexpr auto mint_pipeline_dag(Ctx const& /*ctx*/, Graph, Stages&&... stages) noexcept {
     using graph_type = std::remove_cvref_t<Graph>;

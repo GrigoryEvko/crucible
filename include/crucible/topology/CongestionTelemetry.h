@@ -265,7 +265,7 @@ private:
 // harvest takes a context that admits the socket option row.  A failed read of TCP_INFO writes no byte, and the decode then gives
 // GetTcpInfoFailed.  A failed read of TCP_CC_INFO gives a sample with no
 // fields of BBR or of DCTCP.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires cntp::CtxFitsSocketOption<Ctx>
 [[nodiscard]] ::fixy::Result<TcpInfoSnapshot, TelemetryError> harvest_socket(Ctx const& ctx,
                                                                              cntp::SocketFd fd) noexcept {
@@ -293,7 +293,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 
 // The aggregate of one harvest of each socket of a NIC.  The first failed
 // harvest ends the call with its error.  Linear in the sockets.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires cntp::CtxFitsSocketOption<Ctx>
 [[nodiscard]] ::fixy::Result<CongestionAggregate, TelemetryError>
 harvest_per_link(Ctx const& ctx, cog::CogIdentity const& nic, ::fixy::View<cntp::SocketFd const> active_fds) noexcept {

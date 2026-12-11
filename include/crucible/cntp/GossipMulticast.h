@@ -254,7 +254,7 @@ admit_gossip_topic_hash(std::uint64_t hash) noexcept;
 [[nodiscard]] inline ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
 admit_gossip_topic(::fixy::TextView topic) noexcept;
 
-template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsExecCtx Ctx>
+template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>
 [[nodiscard]] constexpr GossipMulticastPlan<MaxTopics, MaxNeighbors>
 mint_gossip_multicast_plan(Ctx const& ctx, NicInterfaceName iface, dataplane::XdpIfIndex ifindex,
@@ -278,7 +278,7 @@ class GossipMulticastDoor {
     crucible::cntp::admit_gossip_topic_hash(std::uint64_t hash) noexcept;
     friend ::fixy::Result<DeclaredGossipTopic, GossipMulticastError>
     crucible::cntp::admit_gossip_topic(::fixy::TextView topic) noexcept;
-    template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsExecCtx Ctx>
+    template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsCtx Ctx>
         requires CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>
     friend constexpr GossipMulticastPlan<MaxTopics, MaxNeighbors>
     crucible::cntp::mint_gossip_multicast_plan(Ctx const& ctx, NicInterfaceName iface, dataplane::XdpIfIndex ifindex,
@@ -392,7 +392,7 @@ public:
     }
 };
 
-template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsExecCtx Ctx>
+template <std::uint32_t MaxTopics, std::uint16_t MaxNeighbors, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsGossipMulticastMint<Ctx, MaxTopics, MaxNeighbors>
 [[nodiscard]] constexpr GossipMulticastPlan<MaxTopics, MaxNeighbors>
 mint_gossip_multicast_plan(Ctx const& ctx, NicInterfaceName iface, dataplane::XdpIfIndex ifindex,

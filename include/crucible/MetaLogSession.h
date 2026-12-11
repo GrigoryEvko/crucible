@@ -59,7 +59,7 @@ concept MetaLogSessionSurface =
              ::foundation::permissions::Permission<typename Log::producer_tag, typename Log::brand_type> prod_perm,
              ::foundation::permissions::Permission<typename Log::consumer_tag, typename Log::brand_type> cons_perm,
              ::fixy::View<const MetaLogRecord> records, const MetaLogRecord& record,
-             ::foundation::effects::ExecCtx<> const& pure) {
+             ::foundation::effects::Ctx<> const& pure) {
         typename Log::value_type;
         typename Log::brand_type;
         typename Log::producer_tag;

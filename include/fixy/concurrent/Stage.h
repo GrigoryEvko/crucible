@@ -69,13 +69,13 @@ namespace fixy::concurrent {
 
 template <auto FnPtr, class Ctx>
 concept StageInputRowAdmitted =
-    PipelineStage<FnPtr> && ::foundation::effects::IsExecCtx<Ctx>
+    PipelineStage<FnPtr> && ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::is_subrow(^^payload_effect_row_t<pipeline_stage_input_value_t<FnPtr>>,
                                         ^^typename Ctx::row_type);
 
 template <auto FnPtr, class Ctx>
 concept StageOutputRowAdmitted =
-    PipelineStage<FnPtr> && ::foundation::effects::IsExecCtx<Ctx>
+    PipelineStage<FnPtr> && ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::is_subrow(^^payload_effect_row_t<pipeline_stage_output_value_t<FnPtr>>,
                                         ^^typename Ctx::row_type);
 
@@ -97,7 +97,7 @@ template <auto FnPtr>
     for (const std::meta::info parameter : std::meta::parameters_of(function)) {
         // The context of the body does not move: the run mints it on the
         // thread of the stage (the context of a stage).
-        if (::foundation::effects::is_exec_ctx(std::meta::remove_cvref(parameter))) continue;
+        if (::foundation::effects::is_ctx(std::meta::remove_cvref(parameter))) continue;
         if (!::foundation::transfer::holds(std::meta::remove_cvref(parameter),
                                            ::foundation::transfer::Property::Send)) {
             return false;
@@ -111,7 +111,7 @@ template <auto FnPtr>
 // Complexity: linear in the count of the effects.
 [[nodiscard]] consteval bool gives_an_effect(std::meta::info type) {
     namespace effects = ::foundation::effects;
-    if (effects::is_exec_ctx(type) || effects::is_rostered_context(type)) return true;
+    if (effects::is_ctx(type) || effects::is_rostered_context(type)) return true;
     if (std::meta::has_template_arguments(type)) return std::meta::template_of(type) == ^^effects::Capability;
     return effect_mask_of_bare_tag(type) != 0;
 }
@@ -243,7 +243,7 @@ concept StageCrossesThreads = detail::are_stage_parameters_sendable<FnPtr>();
 // thread of its stage gets one minted from the context of the run, so the
 // run has the rostered source of the stage and holds the row of the body.
 template <auto FnPtr, class Ctx, class RunCtx>
-concept StageRunsUnder = ::foundation::effects::IsExecCtx<RunCtx>
+concept StageRunsUnder = ::foundation::effects::IsCtx<RunCtx>
                       && (!StageBodyTakesStageCtx<FnPtr, Ctx> || StageBodyTakesStageCtx<FnPtr, RunCtx>);
 
 // No handle of the body reaches a context, a capability or a bare tag, apart
@@ -254,7 +254,7 @@ concept StageHandlesReachNoEffect =
     detail::do_stage_handles_reach_no_effect<FnPtr>(std::make_index_sequence<::foundation::reflect::arity_v<FnPtr>>{});
 
 template <auto FnPtr, class Ctx>
-concept CtxFitsStage = PipelineStage<FnPtr> && ::foundation::effects::IsExecCtx<Ctx> && StageBodyTakesCtx<FnPtr, Ctx>
+concept CtxFitsStage = PipelineStage<FnPtr> && ::foundation::effects::IsCtx<Ctx> && StageBodyTakesCtx<FnPtr, Ctx>
                     && StageInputRowAdmitted<FnPtr, Ctx> && StageOutputRowAdmitted<FnPtr, Ctx>
                     && StageHandlesReachNoEffect<FnPtr> && StageCrossesThreads<FnPtr, Ctx>;
 
@@ -303,7 +303,7 @@ public:
 
 template <auto FnPtr, class Ctx>
 consteval bool variadic_stage_rows_admitted() noexcept {
-    if constexpr (!VariadicPipelineStage<FnPtr> || !::foundation::effects::IsExecCtx<Ctx>) {
+    if constexpr (!VariadicPipelineStage<FnPtr> || !::foundation::effects::IsCtx<Ctx>) {
         return false;
     } else {
         return ::foundation::effects::is_subrow(^^typename variadic_stage_row_union<FnPtr>::type,
@@ -373,7 +373,7 @@ template <auto FnPtr>
 using variadic_stage_row_union_t = typename detail::variadic_stage_row_union<FnPtr>::type;
 
 template <auto FnPtr, class Ctx>
-concept CtxFitsVariadicStage = VariadicPipelineStage<FnPtr> && ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsVariadicStage = VariadicPipelineStage<FnPtr> && ::foundation::effects::IsCtx<Ctx>
                             && StageBodyTakesCtx<FnPtr, Ctx> && detail::variadic_stage_rows_admitted<FnPtr, Ctx>()
                             && StageHandlesReachNoEffect<FnPtr> && StageCrossesThreads<FnPtr, Ctx>;
 
@@ -406,7 +406,7 @@ using swmr_stage_row_union_t = ::foundation::effects::row_union_t<
 
 template <auto FnPtr, class Ctx>
 concept CtxFitsSwmrPublishStage =
-    SwmrPublishStageBody<FnPtr> && ::foundation::effects::IsExecCtx<Ctx>
+    SwmrPublishStageBody<FnPtr> && ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::is_subrow(^^swmr_stage_row_union_t<FnPtr>, ^^typename Ctx::row_type)
     && StageHandlesReachNoEffect<FnPtr> && StageCrossesThreads<FnPtr, Ctx>;
 
@@ -485,7 +485,7 @@ private:
     // identically.  A constrained function template is befriended only when
     // the friend declaration carries the same associated constraints, so any
     // drift silently un-friends the factory.
-    template <auto MintFnPtr, ::foundation::effects::IsExecCtx MintCtx>
+    template <auto MintFnPtr, ::foundation::effects::IsCtx MintCtx>
         requires CtxFitsStage<MintFnPtr, MintCtx>
     friend constexpr auto
     mint_stage(MintCtx const&, std::remove_reference_t<::foundation::reflect::param_type_t<MintFnPtr, 0>>&&,
@@ -586,7 +586,7 @@ private:
 
     // The constraint here has to be the factory's constraint written out
     // identically, as for mint_stage above.
-    template <auto MintFnPtr, ::foundation::effects::IsExecCtx MintCtx, class... MintHandles>
+    template <auto MintFnPtr, ::foundation::effects::IsCtx MintCtx, class... MintHandles>
         requires CtxFitsMpmcStage<MintFnPtr, MintCtx, MintHandles...>
     friend constexpr auto mint_mpmc_stage(MintCtx const&, MintHandles&&...) noexcept;
 
@@ -671,14 +671,14 @@ public:
     }
 
     // The body names no context, so the run reads none.
-    template <::foundation::effects::IsExecCtx RunCtx>
+    template <::foundation::effects::IsCtx RunCtx>
     void run(RunCtx const& /*run_ctx*/) && noexcept {
         std::move(*this).run();
     }
 
     // True when the context of a run fits the stage.
     template <class RunCtx>
-    static constexpr bool runs_under = ::foundation::effects::IsExecCtx<RunCtx>;
+    static constexpr bool runs_under = ::foundation::effects::IsCtx<RunCtx>;
 
     [[nodiscard]] constexpr consumer_handle_type const& in() const& noexcept { return in_; }
     [[nodiscard]] constexpr writer_handle_type const& out() const& noexcept { return writer_; }
@@ -693,7 +693,7 @@ private:
 
     // The constraint here has to be the factory's constraint written out
     // identically, as for mint_stage above.
-    template <auto MintFnPtr, ::foundation::effects::IsExecCtx MintCtx>
+    template <auto MintFnPtr, ::foundation::effects::IsCtx MintCtx>
         requires CtxFitsSwmrPublishStage<MintFnPtr, MintCtx>
     friend constexpr auto
     mint_swmr_stage(MintCtx const&, std::remove_reference_t<::foundation::reflect::param_type_t<MintFnPtr, 0>>&&,
@@ -705,7 +705,7 @@ private:
     writer_handle_type writer_;
 };
 
-template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx>
+template <auto FnPtr, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsStage<FnPtr, Ctx>
 [[nodiscard]] constexpr auto
 mint_stage(Ctx const& ctx, std::remove_reference_t<::foundation::reflect::param_type_t<FnPtr, 0>>&& in,
@@ -720,7 +720,7 @@ mint_stage(Ctx const& ctx, std::remove_reference_t<::foundation::reflect::param_
 // fan-out that gives each value to two channels, or a fan-in that joins
 // two channels.  The handles come in the order of the parameters of the
 // body.
-template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx, class... Handles>
+template <auto FnPtr, ::foundation::effects::IsCtx Ctx, class... Handles>
     requires CtxFitsMpmcStage<FnPtr, Ctx, Handles...>
 [[nodiscard]] constexpr auto mint_mpmc_stage(Ctx const& ctx, Handles&&... handles) noexcept {
     // As for mint_stage, the requires clause checks the rows and the
@@ -731,7 +731,7 @@ template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx, class... Handles>
 // The stage of a body that drains one channel and publishes each value
 // into the writer of a single-writer cell.  The consumer handle and the
 // writer come in by move, in the order of the parameters of the body.
-template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx>
+template <auto FnPtr, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsSwmrPublishStage<FnPtr, Ctx>
 [[nodiscard]] constexpr auto
 mint_swmr_stage(Ctx const& ctx, std::remove_reference_t<::foundation::reflect::param_type_t<FnPtr, 0>>&& in,

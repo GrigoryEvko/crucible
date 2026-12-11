@@ -692,7 +692,7 @@ public:
     // the row of the context of the caller is empty, and its source permits no
     // atom.  A context narrowed with in_row keeps its source, so a narrowed
     // context of a test, an init step or a background stage fails the gate.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::fixy::IsPure<::foundation::effects::row_type_of_t<Ctx>>
               && ::foundation::effects::CtxHasPureSource<Ctx>
     [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append_pure(Ctx const&, Producer& producer, MetaRun metas)

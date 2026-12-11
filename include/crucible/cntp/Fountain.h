@@ -37,7 +37,7 @@ concept FountainShape = SourceSymbols > 0 && SourceSymbols <= 64 && SymbolBytes 
 // initialization row, and the shape must hold.
 template <class Ctx, std::size_t SourceSymbols, std::size_t SymbolBytes, std::size_t MaxEquations, typename Algorithm>
 concept CtxFitsFountainMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>
     && FountainShape<SourceSymbols, SymbolBytes, MaxEquations> && FountainAlgorithm<Algorithm>;
 
@@ -110,14 +110,14 @@ class FountainDecoder;
 // The one door to each codec.  The default constructor of each codec is
 // private, and its mint below is the one friend.
 template <std::size_t SourceSymbols, std::size_t SymbolBytes, typename Algorithm = LtFountain,
-          ::foundation::effects::IsExecCtx Ctx>
+          ::foundation::effects::IsCtx Ctx>
     requires CtxFitsFountainMint<Ctx, SourceSymbols, SymbolBytes, SourceSymbols, Algorithm>
 [[nodiscard]] constexpr FountainEncoder<SourceSymbols, SymbolBytes, Algorithm>
 mint_fountain_encoder(Ctx const&) noexcept;
 
 template <std::size_t SourceSymbols, std::size_t SymbolBytes,
           std::size_t MaxEquations = SourceSymbols + (SourceSymbols / 2U) + 8U, typename Algorithm = LtFountain,
-          ::foundation::effects::IsExecCtx Ctx>
+          ::foundation::effects::IsCtx Ctx>
     requires CtxFitsFountainMint<Ctx, SourceSymbols, SymbolBytes, MaxEquations, Algorithm>
 [[nodiscard]] constexpr FountainDecoder<SourceSymbols, SymbolBytes, MaxEquations, Algorithm>
 mint_fountain_decoder(Ctx const&) noexcept;
@@ -325,7 +325,7 @@ public:
 private:
     constexpr FountainEncoder() noexcept = default;
 
-    template <std::size_t Symbols, std::size_t Bytes, typename Algo, ::foundation::effects::IsExecCtx FriendCtx>
+    template <std::size_t Symbols, std::size_t Bytes, typename Algo, ::foundation::effects::IsCtx FriendCtx>
         requires CtxFitsFountainMint<FriendCtx, Symbols, Bytes, Symbols, Algo>
     friend constexpr FountainEncoder<Symbols, Bytes, Algo> mint_fountain_encoder(FriendCtx const&) noexcept;
 
@@ -439,7 +439,7 @@ private:
     constexpr FountainDecoder() noexcept = default;
 
     template <std::size_t Symbols, std::size_t Bytes, std::size_t Equations, typename Algo,
-              ::foundation::effects::IsExecCtx FriendCtx>
+              ::foundation::effects::IsCtx FriendCtx>
         requires CtxFitsFountainMint<FriendCtx, Symbols, Bytes, Equations, Algo>
     friend constexpr FountainDecoder<Symbols, Bytes, Equations, Algo> mint_fountain_decoder(FriendCtx const&) noexcept;
 
@@ -587,7 +587,7 @@ private:
     bool have_source_bytes_ = false;
 };
 
-template <std::size_t SourceSymbols, std::size_t SymbolBytes, typename Algorithm, ::foundation::effects::IsExecCtx Ctx>
+template <std::size_t SourceSymbols, std::size_t SymbolBytes, typename Algorithm, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsFountainMint<Ctx, SourceSymbols, SymbolBytes, SourceSymbols, Algorithm>
 [[nodiscard]] constexpr FountainEncoder<SourceSymbols, SymbolBytes, Algorithm>
 mint_fountain_encoder(Ctx const&) noexcept {
@@ -595,7 +595,7 @@ mint_fountain_encoder(Ctx const&) noexcept {
 }
 
 template <std::size_t SourceSymbols, std::size_t SymbolBytes, std::size_t MaxEquations, typename Algorithm,
-          ::foundation::effects::IsExecCtx Ctx>
+          ::foundation::effects::IsCtx Ctx>
     requires CtxFitsFountainMint<Ctx, SourceSymbols, SymbolBytes, MaxEquations, Algorithm>
 [[nodiscard]] constexpr FountainDecoder<SourceSymbols, SymbolBytes, MaxEquations, Algorithm>
 mint_fountain_decoder(Ctx const&) noexcept {

@@ -84,7 +84,7 @@ namespace detail {
 // A context of the parallel walk: an execution context that owns Bg, which
 // the threads of for_each_cut need.
 template <typename Ctx>
-concept CtxFitsParallelPointwise = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsParallelPointwise = ::foundation::effects::IsCtx<Ctx>
                                 && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Bg>;
 
 // A count of the shards of the parallel walk: at least one, and at most the

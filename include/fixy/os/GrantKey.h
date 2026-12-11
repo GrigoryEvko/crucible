@@ -86,7 +86,7 @@ concept GrantsCall = ::foundation::reflect::PackType<Grants> && PrimitiveCall<S>
 // the call S, and the primitive issues S.
 template <::fixy::atom::syscall::SyscallId S, class Ctx>
 concept ContextAdmitsCall =
-    ::foundation::effects::IsExecCtx<Ctx> && PrimitiveCall<S>
+    ::foundation::effects::IsCtx<Ctx> && PrimitiveCall<S>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::lift_row_t<::fixy::atom::syscall::per<S>>>;
 
 template <::fixy::atom::syscall::SyscallId S>

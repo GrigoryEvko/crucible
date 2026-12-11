@@ -122,7 +122,7 @@ class CogMimic;
 // admits it.
 template <class Ctx, cog::CogKind K>
 concept CtxFitsCogMimic =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && (::foundation::effects::is_subrow(^^::foundation::effects::Row<::foundation::effects::Effect::Init>,
                                          ^^::foundation::effects::row_type_of_t<Ctx>)
         || ::foundation::effects::is_subrow(^^::foundation::effects::Row<::foundation::effects::Effect::Bg>,
@@ -134,7 +134,7 @@ concept CtxFitsCogMimic =
 // identity is a KindedIdentity<K>, so its kind is K and its identifier is
 // not zero, and the door checks neither.  It borrows the identity, which
 // KindedIdentity::check refuses to take from a temporary.
-template <cog::CogKind K, ::foundation::effects::IsExecCtx Ctx>
+template <cog::CogKind K, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsCogMimic<Ctx, K>
 [[nodiscard]] constexpr CogMimic<K> mint_cog_mimic(Ctx const& ctx, cog::KindedIdentity<K> identity,
                                                    cog::caps_for_t<K> calibrated_caps,
@@ -212,7 +212,7 @@ private:
           calibrated_caps_{std::move(calibrated_caps)},
           opcode_latency_table_{std::move(opcodes)} {}
 
-    template <cog::CogKind Kind, ::foundation::effects::IsExecCtx Ctx>
+    template <cog::CogKind Kind, ::foundation::effects::IsCtx Ctx>
         requires CtxFitsCogMimic<Ctx, Kind>
     friend constexpr CogMimic<Kind> mint_cog_mimic(Ctx const& ctx, cog::KindedIdentity<Kind> identity,
                                                    cog::caps_for_t<Kind> calibrated_caps,
@@ -223,7 +223,7 @@ private:
     OpcodeTable opcode_latency_table_;
 };
 
-template <cog::CogKind K, ::foundation::effects::IsExecCtx Ctx>
+template <cog::CogKind K, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsCogMimic<Ctx, K>
 [[nodiscard]] constexpr CogMimic<K> mint_cog_mimic(Ctx const& /* ctx */, cog::KindedIdentity<K> identity,
                                                    cog::caps_for_t<K> calibrated_caps,

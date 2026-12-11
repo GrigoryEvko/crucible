@@ -308,7 +308,7 @@ private:
 // admit_orgs that names the organization.
 template <typename Ctx, typename Org, typename Policy>
 concept CtxFitsFederationAdmission =
-    ::foundation::effects::IsExecCtx<Ctx> && FederationOrgTag<Org>
+    ::foundation::effects::IsCtx<Ctx> && FederationOrgTag<Org>
     && ::foundation::permissions::CtxAdmitsPermission<LocalCipherTag, Ctx>
     && ::foundation::permissions::CtxAdmitsPermission<::foundation::permissions::tag::FederatedPeer<Org>, Ctx>
     && policy_admits(^^Policy, ^^Org);

@@ -98,12 +98,12 @@ struct PingmeshAnomalyReport {
 
 template <class Ctx>
 concept CtxFitsPingmeshMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsPingmeshRecord =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 namespace detail {
@@ -142,7 +142,7 @@ class Pingmesh;
 
 // The only door into a pingmesh.  An Init-row context mints it and starts
 // probing; a background probe worker then records measurements into it.
-template <::foundation::effects::IsExecCtx Ctx, std::size_t MaxPeers, std::uint8_t Significant = 2,
+template <::foundation::effects::IsCtx Ctx, std::size_t MaxPeers, std::uint8_t Significant = 2,
           std::uint64_t MaxLatencyNs = 60000000000ull>
     requires CtxFitsPingmeshMint<Ctx>
 [[nodiscard]] constexpr Pingmesh<MaxPeers, Significant, MaxLatencyNs>
@@ -217,7 +217,7 @@ private:
         return index;
     }
 
-    template <::foundation::effects::IsExecCtx Ctx, std::size_t Peers, std::uint8_t Sig, std::uint64_t MaxNs>
+    template <::foundation::effects::IsCtx Ctx, std::size_t Peers, std::uint8_t Sig, std::uint64_t MaxNs>
         requires CtxFitsPingmeshMint<Ctx>
     friend constexpr Pingmesh<Peers, Sig, MaxNs> mint_pingmesh(Ctx const&, PingmeshConfig config) noexcept;
 
@@ -276,7 +276,7 @@ public:
     [[nodiscard]] ::fixy::View<PeerSlot const, kPeerSlots> peers() const noexcept { return peers_.view(); }
 
     // Complexity: quadratic in the peers, for the test of duplicates.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsPingmeshMint<Ctx>
     [[nodiscard]] PingmeshError start_probing(Ctx const&, ::fixy::View<cog::CogIdentity const> peers) noexcept {
         if (peers.size() < 2) {
@@ -317,7 +317,7 @@ public:
     // Turns on one directed pair between two registered peers.  It writes
     // the pair mask that record_measurement reads, so it takes the same
     // Init-row context as start_probing.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsPingmeshMint<Ctx>
     [[nodiscard]] PingmeshError enable_pair(Ctx const&, cog::Uuid src, cog::Uuid dst) noexcept {
         return locate_pair(src, dst).match(
@@ -328,7 +328,7 @@ public:
             [](PingmeshError error) { return error; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsPingmeshRecord<Ctx>
     [[nodiscard]] PingmeshError record_measurement(Ctx const&,
                                                    DeclaredPingmeshMeasurement const& measurement) noexcept {
@@ -412,8 +412,7 @@ public:
     }
 };
 
-template <::foundation::effects::IsExecCtx Ctx, std::size_t MaxPeers, std::uint8_t Significant,
-          std::uint64_t MaxLatencyNs>
+template <::foundation::effects::IsCtx Ctx, std::size_t MaxPeers, std::uint8_t Significant, std::uint64_t MaxLatencyNs>
     requires CtxFitsPingmeshMint<Ctx>
 [[nodiscard]] constexpr Pingmesh<MaxPeers, Significant, MaxLatencyNs> mint_pingmesh(Ctx const&,
                                                                                     PingmeshConfig config) noexcept {

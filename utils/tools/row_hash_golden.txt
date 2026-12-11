@@ -2,7 +2,7 @@
 # format-version:  1
 # matrix-size:     59
 # fold-seed:       0xf0117a11eda11a5e
-# fold-anchor:     0xb844f87cf80a3e62
+# fold-anchor:     0x6c64cdfbaf2d35fe
 # toolchain-tag:   0x531f2bb4b45652c8
 # (a diff means a row_hash_contribution specialisation moved. Name the ceremony in the commit message and recapture this golden.)
 # (the R** lines fold no reflected name and are portable across toolchains. Every other line is not.)
@@ -63,5 +63,5 @@ P06_PoolIo               0xa8856cffab822da3
 P07_ReadViewIo           0x38684fc2b90e4632
 P08_PermSetPair          0x712c12ba2cab812c
 X01_ContextBg            0x85de6a6a300ccdd3
-X02_ExecCtxBg            0xd33fb5bec9128501
+X02_CtxBg                0xce0785725589403e
 X03_CapabilityAllocBg    0xfcad65b6f8868d9b

@@ -195,8 +195,7 @@ concept CtxFitsAffinityMint = sched::CtxFitsRuntimeAffinity<Ctx> && (Posture != 
 // definition.  The result holds the proof, or the error of the kernel.
 namespace sched {
 
-template <AffinityMask Mask, PinningPosture Posture = PinningPosture::PinnedExplicit,
-          ::foundation::effects::IsExecCtx Ctx>
+template <AffinityMask Mask, PinningPosture Posture = PinningPosture::PinnedExplicit, ::foundation::effects::IsCtx Ctx>
     requires ::fixy::CtxFitsAffinityMint<Ctx, Posture>
 [[nodiscard]] ::foundation::core::Result<::fixy::CpuPinned<Mask, Posture, ::fixy::PinProofUnit>,
                                          ::foundation::os::Errno>
@@ -240,7 +239,7 @@ private:
     // identifier and the ambiguity disappears.  Matching against the
     // leading-return-type declaration above still succeeds: the two
     // spell the same type.
-    template <AffinityMask FriendMask, PinningPosture FriendPosture, ::foundation::effects::IsExecCtx FriendCtx>
+    template <AffinityMask FriendMask, PinningPosture FriendPosture, ::foundation::effects::IsCtx FriendCtx>
         requires ::fixy::CtxFitsAffinityMint<FriendCtx, FriendPosture>
     friend auto ::fixy::sched::mint_affinity(
         FriendCtx const&, ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key) noexcept

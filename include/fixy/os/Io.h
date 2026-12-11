@@ -520,7 +520,7 @@ public:
 
 // Declared before the door so the door can name it as its one friend.  The
 // result holds the ring, or the error of the setup of the kernel.
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx>
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsIoUringMint<Ctx, Atoms...>
 [[nodiscard]] ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
 mint_io_uring_ring(Ctx const&) noexcept;
@@ -532,7 +532,7 @@ mint_io_uring_ring(Ctx const&) noexcept;
 // The trailing return type is necessary: fixy/os/CpuPinned.h gives the
 // parse reason.
 class IoRingDoor final : ::foundation::NoObject<IoRingDoor> {
-    template <typename... FriendAtoms, ::foundation::effects::IsExecCtx FriendCtx>
+    template <typename... FriendAtoms, ::foundation::effects::IsCtx FriendCtx>
         requires CtxFitsIoUringMint<FriendCtx, FriendAtoms...>
     friend auto mint_io_uring_ring(FriendCtx const&) noexcept
         -> ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>;
@@ -552,7 +552,7 @@ class IoRingDoor final : ::foundation::NoObject<IoRingDoor> {
             std::uint32_t flags) noexcept;
 };
 
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx>
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsIoUringMint<Ctx, Atoms...>
 [[nodiscard]] ::foundation::core::Result<Linear<IoUringRing>, ::foundation::os::Errno>
 mint_io_uring_ring(Ctx const& ctx) noexcept {
@@ -586,7 +586,7 @@ mint_io_uring_ring(Ctx const& ctx) noexcept {
 // foundation/os/PipeSignal.h).  A sendfile to a regular file takes no block of
 // the signal.
 template <typename... Atoms, ::fixy::os::RightSet SourceRights, class DestinationKind,
-          ::fixy::os::RightSet DestinationRights, ::foundation::effects::IsExecCtx Ctx>
+          ::fixy::os::RightSet DestinationRights, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsSendfileTransfer<Ctx, Atoms...> && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
           && ::fixy::os::HoldsRights<DestinationRights, ::fixy::os::RightSet::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::ByteCount, ::foundation::os::Errno>
@@ -606,7 +606,7 @@ zerocopy_transfer(Ctx const& ctx, ::fixy::os::HandleRef<::fixy::os::kind::File, 
 // destination_offset, and it moves neither file position.  The two ends are
 // files.
 template <typename... Atoms, ::fixy::os::RightSet SourceRights, ::fixy::os::RightSet DestinationRights,
-          ::foundation::effects::IsExecCtx Ctx>
+          ::foundation::effects::IsCtx Ctx>
     requires CtxFitsCopyRangeTransfer<Ctx, Atoms...>
           && ::fixy::os::HoldsRights<SourceRights, ::fixy::os::RightSet::read>
           && ::fixy::os::HoldsRights<DestinationRights, ::fixy::os::RightSet::write>

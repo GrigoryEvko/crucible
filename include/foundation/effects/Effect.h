@@ -796,7 +796,7 @@ struct Row;
 template <typename R, typename T>
 class Computation;
 template <class Cap, class R>
-class ExecCtx;
+class Ctx;
 
 }  // namespace foundation::effects
 
@@ -815,7 +815,7 @@ namespace foundation::diag {
 
 namespace row_discipline {
 template <class Cap>
-struct exec_ctx;
+struct ctx;
 template <class Source>
 struct capability;
 }  // namespace row_discipline
@@ -856,8 +856,8 @@ struct row_hash_contribution<C> {
 // The source changes the claim, so it is in the identity, and the row is
 // the payload.
 template <class Cap, class R>
-struct row_hash_contribution<::foundation::effects::ExecCtx<Cap, R>> {
-    static constexpr std::uint64_t value = discipline_row_hash_v<row_discipline::exec_ctx<Cap>, R>;
+struct row_hash_contribution<::foundation::effects::Ctx<Cap, R>> {
+    static constexpr std::uint64_t value = discipline_row_hash_v<row_discipline::ctx<Cap>, R>;
 };
 
 // A capability is a token for one use of one effect, minted from a source.

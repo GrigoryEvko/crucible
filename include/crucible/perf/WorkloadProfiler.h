@@ -78,7 +78,7 @@ using workload_profiler_required_row = ::foundation::effects::Row<::foundation::
 template <class Ctx>
 concept CtxFitsWorkloadProfilerMint = ::foundation::effects::CtxAdmits<Ctx, workload_profiler_required_row>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsWorkloadProfilerMint<Ctx>
 [[nodiscard]] constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, WorkloadProfilerConfig cfg = {}) noexcept;
 
@@ -99,7 +99,7 @@ class WorkloadProfiler {
     // The constructor is private, and the mint is its one friend.
     constexpr explicit WorkloadProfiler(WorkloadProfilerConfig cfg) noexcept : cfg_{cfg} {}
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsWorkloadProfilerMint<Ctx>
     friend constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, WorkloadProfilerConfig cfg) noexcept;
 
@@ -211,7 +211,7 @@ private:
     uint64_t ctx_vol_delta_ = 0;
 };
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsWorkloadProfilerMint<Ctx>
 [[nodiscard]] constexpr WorkloadProfiler mint_workload_profiler(Ctx const&, WorkloadProfilerConfig cfg) noexcept {
     return WorkloadProfiler{cfg};
@@ -226,7 +226,7 @@ using workload_dispatch_required_row = ::foundation::effects::Row<::foundation::
 template <class Ctx>
 concept CtxFitsWorkloadDecisionDispatch = ::foundation::effects::CtxAdmits<Ctx, workload_dispatch_required_row>;
 
-template <::foundation::effects::IsExecCtx Ctx, class SeqBody, class ParBody>
+template <::foundation::effects::IsCtx Ctx, class SeqBody, class ParBody>
     requires CtxFitsWorkloadDecisionDispatch<Ctx>
           && ::std::invocable<SeqBody&&, const ::fixy::concurrent::ParallelismDecision&>
           && ::std::invocable<ParBody&&, const ::fixy::concurrent::ParallelismDecision&>

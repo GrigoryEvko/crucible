@@ -149,10 +149,10 @@ using sched_switch_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsSchedSwitchMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSchedSwitchMint = ::foundation::effects::IsCtx<Ctx>
                               && ::foundation::effects::Subrow<sched_switch_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSchedSwitchMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<SchedSwitch> mint_sched_switch(Ctx const&,
                                                                    ::fixy::InitLoadCtx const& init) noexcept {

@@ -81,7 +81,7 @@ using RegularOpenKeys =
 // Calls (ContextAdmitsCallSet of fixy/os/GrantKey.h), so a door makes the key
 // of each of them from the context.
 template <typename Ctx, ::fixy::atom::syscall::SyscallId... Calls>
-concept CtxFitsFileCall = eff::IsExecCtx<Ctx> && ::fixy::ContextAdmitsCallSet<Ctx, Calls...>;
+concept CtxFitsFileCall = eff::IsCtx<Ctx> && ::fixy::ContextAdmitsCallSet<Ctx, Calls...>;
 
 namespace detail {
 

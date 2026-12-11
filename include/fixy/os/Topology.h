@@ -58,7 +58,7 @@ namespace topology_detail {
 // Init, IO and Block.
 template <typename Ctx>
 concept CtxFitsTopologyLoad =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<
         Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::IO,
                                         ::foundation::effects::Effect::Block>>;

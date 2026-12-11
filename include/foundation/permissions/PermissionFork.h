@@ -143,7 +143,7 @@ private:
 };
 
 template <typename Ctx, typename Parent, typename... Children>
-concept CtxFitsPermissionForkInline = ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Parent, Ctx>
+concept CtxFitsPermissionForkInline = ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Parent, Ctx>
                                    && (CtxAdmitsPermission<Children, Ctx> && ...) && SplitsInto<Parent, Children...>;
 
 namespace detail {
@@ -346,7 +346,7 @@ using fork_result_t = typename detail::fork_result_<Ctx, Parent, Brand, ChildPac
 // body holds no linear value by value, and it stores no borrow outside the
 // call (FrameGates of foundation/core/DoorGates.h).
 template <typename Ctx, typename Tag, typename Brand, typename Body>
-    requires ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
+    requires ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
           && detail::PermissionForkBody<Body, Tag, Brand, Ctx>
           && detail::LentValue<detail::lent_result_t<Body, Tag, Brand, Ctx>> && ::foundation::core::FrameGates<Body>
 [[nodiscard]] constexpr auto with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token, Body&& body) noexcept {
@@ -356,7 +356,7 @@ template <typename Ctx, typename Tag, typename Brand, typename Body>
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <typename Ctx, typename Tag, typename Brand, typename Body>
-    requires ::foundation::effects::IsExecCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
+    requires ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
               && detail::PermissionForkBody<Body, Tag, Brand, Ctx> && ::foundation::core::LinearBody<Body>
 void with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token,
                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -366,8 +366,8 @@ void with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token,
 // Ref of the view in an object of the caller would name the frame of the
 // door after the door returns.
 template <typename Ctx, typename Tag, typename Brand, typename Body>
-    requires ::foundation::core::StoringBody<Body> && ::foundation::effects::IsExecCtx<Ctx>
-              && CtxAdmitsPermission<Tag, Ctx> && detail::PermissionForkBody<Body, Tag, Brand, Ctx>
+    requires ::foundation::core::StoringBody<Body> && ::foundation::effects::IsCtx<Ctx> && CtxAdmitsPermission<Tag, Ctx>
+              && detail::PermissionForkBody<Body, Tag, Brand, Ctx>
 void with_write_view(Ctx const& ctx, Permission<Tag, Brand>&& token,
                      Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

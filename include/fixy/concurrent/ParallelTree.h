@@ -177,7 +177,7 @@ namespace eff = ::foundation::effects;
 // A context of a parallel form: an execution context that owns Bg, which the
 // threads of the loops of fixy/concurrent/Spawn.h need.
 template <typename Ctx>
-concept CtxFitsParallelTree = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>;
+concept CtxFitsParallelTree = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>;
 
 // A count of the shards of a form on for_each_grain_range: at least one, and
 // at most the cap of the factor of the parallelism rule.

@@ -263,8 +263,8 @@ inline constexpr ::fixy::FixedArray<std::byte, 4> TRACE_MAGIC{std::byte{'C'}, st
 // load puts the arrays of the trace on the heap, so the context owns Alloc.
 // A name registration spins in the write section of the table, so it owns Div.
 template <class Ctx>
-concept CtxFitsTraceLoad = ::foundation::effects::IsExecCtx<Ctx>
-                        && ::fixy::fs::CtxFitsFileMint<Ctx, ::fixy::fs::read_only> && ::fixy::fs::CtxAdmitsFs<Ctx>
+concept CtxFitsTraceLoad = ::foundation::effects::IsCtx<Ctx> && ::fixy::fs::CtxFitsFileMint<Ctx, ::fixy::fs::read_only>
+                        && ::fixy::fs::CtxAdmitsFs<Ctx>
                         && ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Alloc,
                                                                ::foundation::effects::Effect::Div>;
 

@@ -794,7 +794,7 @@ public:
 // its elements in place of the ViewMut (shard_run_t).  After the place, the
 // body takes the run of each input of reads() (read_run_t).
 template <std::size_t N, typename Ctx, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
-concept ParallelForCall = (N > 0) && eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
+concept ParallelForCall = (N > 0) && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
                        && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
                        && std::is_nothrow_invocable_v<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>, ShardPlace<N>,
                                                       read_run_t<Inputs> const&...>;
@@ -1068,8 +1068,8 @@ template <class In, CutOutput Out>
 // window by a const reference or by value.
 template <std::size_t Ranges, typename Ctx, typename Body, typename... Parts>
 concept CutLoopCall =
-    (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor) && eff::IsExecCtx<Ctx>
-    && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg> && std::is_nothrow_invocable_v<Body&, Parts...>;
+    (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
+    && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg> && std::is_nothrow_invocable_v<Body&, Parts...>;
 
 // The gate of for_each_cut: the call above, and a body that holds no linear
 // value by value, because each worker calls its copy of the body for each of
@@ -1128,7 +1128,7 @@ template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_
           typename SlotBrand, typename Body, typename... Outs>
 concept GrainLoopCall =
     (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
-    && eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
+    && eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
     && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
     && ((Inputs == ::foundation::core::GrainInputs::Run && RunGrainBody<Grain, T, SlotBrand, Body, Outs...>)
         || (Inputs == ::foundation::core::GrainInputs::RunAndCarries && sizeof...(Outs) == 1

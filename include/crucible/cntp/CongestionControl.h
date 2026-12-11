@@ -284,7 +284,7 @@ inline constexpr std::size_t available_cc_capacity = 512;
 
 // The file door of the base reads the list with the tags IO and Block of the
 // context, and the gate of this function holds the row of the read.
-template <::foundation::effects::IsExecCtx CtxT>
+template <::foundation::effects::IsCtx CtxT>
     requires ::fixy::fs::CtxFitsFileMint<CtxT, ProcFileReadMode>
 [[nodiscard]] ::fixy::Result<CcAvailability, CcError> read_available_congestion_control(CtxT const& ctx) noexcept {
     ::fixy::FixedText<detail::available_cc_capacity> listed{};
@@ -299,7 +299,7 @@ template <::foundation::effects::IsExecCtx CtxT>
     return parse_available_congestion_control(listed.view());
 }
 
-template <::foundation::effects::IsExecCtx CtxT>
+template <::foundation::effects::IsCtx CtxT>
     requires ::fixy::fs::CtxFitsFileMint<CtxT, ProcFileReadMode>
 [[nodiscard]] bool kernel_supports(CtxT const& ctx, CcAlgorithm algorithm) noexcept {
     return read_available_congestion_control(ctx).is_ok_and(
@@ -345,7 +345,7 @@ using socket_option_row_t =
 
 template <class CtxT>
 concept CtxFitsSocketOption =
-    ::foundation::effects::IsExecCtx<CtxT> && ::foundation::effects::CtxAdmits<CtxT, socket_option_row_t>;
+    ::foundation::effects::IsCtx<CtxT> && ::foundation::effects::CtxAdmits<CtxT, socket_option_row_t>;
 
 namespace detail {
 
@@ -357,7 +357,7 @@ namespace detail {
 
 // The socket door sets TCP_CONGESTION.  The name of the choice holds at most
 // 15 characters, so the door does not refuse its length.
-template <::foundation::effects::IsExecCtx CtxT>
+template <::foundation::effects::IsCtx CtxT>
     requires CtxFitsSocketOption<CtxT>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, CcError> set_cc_for_socket(CtxT const& ctx, SocketFd fd,
                                                                       DeclaredCcChoice choice) noexcept {
@@ -366,7 +366,7 @@ template <::foundation::effects::IsExecCtx CtxT>
 }
 
 // The socket door reads TCP_CONGESTION.
-template <::foundation::effects::IsExecCtx CtxT>
+template <::foundation::effects::IsCtx CtxT>
     requires CtxFitsSocketOption<CtxT>
 [[nodiscard]] ::fixy::Result<CcSelection, CcError> query_cc_selection_for_socket(CtxT const& ctx,
                                                                                  SocketFd fd) noexcept {
@@ -377,7 +377,7 @@ template <::foundation::effects::IsExecCtx CtxT>
         });
 }
 
-template <::foundation::effects::IsExecCtx CtxT>
+template <::foundation::effects::IsCtx CtxT>
     requires CtxFitsSocketOption<CtxT>
 [[nodiscard]] ::fixy::Result<CcAlgorithm, CcError> query_cc_for_socket(CtxT const& ctx, SocketFd fd) noexcept {
     CRUCIBLE_TRY(selection, query_cc_selection_for_socket(ctx, fd));
@@ -391,11 +391,10 @@ namespace detail::socket_option_invariants {
 using ::fixy::atom::syscall::SyscallId;
 namespace fe = ::foundation::effects;
 
-using NetworkCtx =
-    fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block, fe::Effect::Nondet>>;
-using IoBlockCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
-using IoOnlyCtx = fe::ExecCtx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::IO>>;
-using BgOnlyCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>>;
+using NetworkCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block, fe::Effect::Nondet>>;
+using IoBlockCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
+using IoOnlyCtx = fe::Ctx<fe::Init, fe::Row<fe::Effect::Init, fe::Effect::IO>>;
+using BgOnlyCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>>;
 
 }  // namespace detail::socket_option_invariants
 

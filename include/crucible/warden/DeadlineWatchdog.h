@@ -63,7 +63,7 @@ namespace crucible::warden {
 // foreground is rejected.  A poll reads the boot clock, so the gate is
 // the gate of the clock reader.
 template <typename Ctx>
-concept CtxFitsDeadlineWatchdog = ::foundation::effects::IsExecCtx<Ctx> && ::fixy::time::CtxFitsMonotonicClock<Ctx>;
+concept CtxFitsDeadlineWatchdog = ::foundation::effects::IsCtx<Ctx> && ::fixy::time::CtxFitsMonotonicClock<Ctx>;
 
 // Building a watchdog belongs to process startup, because the watchdog
 // takes the baseline that the first window is measured against.  The
@@ -72,7 +72,7 @@ concept CtxFitsDeadlineWatchdog = ::foundation::effects::IsExecCtx<Ctx> && ::fix
 // exists.
 template <class Ctx>
 concept CtxFitsDeadlineWatchdogMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 class DeadlineWatchdog;
@@ -83,7 +83,7 @@ using WatchdogSource = ::fixy::Option<::fixy::Box<::crucible::perf::Senses>>;
 // A reading of the boot clock in nanoseconds: the time of an observation.
 using BootReading = ::fixy::BootClockBytes<uint64_t>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsDeadlineWatchdogMint<Ctx>
 [[nodiscard]] constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
                                                                 const Policy& policy) noexcept;
@@ -101,7 +101,7 @@ class DeadlineWatchdog {
         // state.
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsDeadlineWatchdogMint<Ctx>
     friend constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
                                                              const Policy& policy) noexcept;
@@ -111,7 +111,7 @@ public:
     // because a host suspend freezes the monotonic clock. The window
     // would then never close and the verdict would stay at
     // InsufficientData for as long as the host stayed asleep.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsDeadlineWatchdog<Ctx>
     [[nodiscard]] WatchdogVerdict observe(Ctx const& ctx) noexcept {
         // The reader is new on each call, so its clamp never replaces a
@@ -125,7 +125,7 @@ public:
     // The same step, over a boot-clock reading that the caller took.  A
     // failed read counts as no signal.  Only a reader builds a reading, so
     // a caller cannot give a time that the boot clock never returned.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsDeadlineWatchdog<Ctx>
     [[nodiscard]] WatchdogVerdict
     observe_at(Ctx const& /*ctx*/,
@@ -265,7 +265,7 @@ private:
     uint64_t latest_count_ = 0;
 };
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsDeadlineWatchdogMint<Ctx>
 [[nodiscard]] constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
                                                                 const Policy& policy) noexcept {

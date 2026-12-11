@@ -141,10 +141,10 @@ using lock_contention_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsLockContentionMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsLockContentionMint = ::foundation::effects::IsCtx<Ctx>
                                  && ::foundation::effects::Subrow<lock_contention_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsLockContentionMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<LockContention> mint_lock_contention(Ctx const&,
                                                                          ::fixy::InitLoadCtx const& init) noexcept {

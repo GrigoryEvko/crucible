@@ -224,7 +224,7 @@ namespace detail {
 // A context of a test: it owns Test, which only the testing door of
 // foundation/effects/Effect.h gives.
 template <class Ctx>
-concept CtxPlantsSchemaName = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxPlantsSchemaName = ::foundation::effects::IsCtx<Ctx>
                            && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>;
 
 class SanitizedSchemaName;

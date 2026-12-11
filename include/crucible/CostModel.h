@@ -65,7 +65,7 @@ using ValidUtilization = ::fixy::Refined<valid_utilization, float>;
 // to the empty row first, so each call states its effect boundary.
 template <class Ctx>
 concept CtxFitsCostModel =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, ::foundation::effects::Row<>>;
 
 // Nominal figures from vendor specifications. Calibration replaces them with

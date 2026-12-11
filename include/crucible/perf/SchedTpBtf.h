@@ -119,10 +119,10 @@ using sched_tp_btf_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsSchedTpBtfMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSchedTpBtfMint = ::foundation::effects::IsCtx<Ctx>
                              && ::foundation::effects::Subrow<sched_tp_btf_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSchedTpBtfMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<SchedTpBtf> mint_sched_tp_btf(Ctx const&,
                                                                   ::fixy::InitLoadCtx const& init) noexcept {

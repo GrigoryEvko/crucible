@@ -135,11 +135,11 @@ struct SharpFabricPlan {
 using DeclaredSharpFabricPlan = ::fixy::Tagged<SharpFabricPlan, declared::Sharp>;
 
 template <class Ctx>
-concept CtxFitsSharpMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSharpMint = ::foundation::effects::IsCtx<Ctx>
                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 template <class Ctx>
-concept CtxFitsSharpDispatch = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsSharpDispatch = ::foundation::effects::IsCtx<Ctx>
                             && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Bg>;
 
 class SharpContextHandle;

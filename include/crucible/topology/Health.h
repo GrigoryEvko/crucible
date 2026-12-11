@@ -163,12 +163,12 @@ struct HealthDeltaEvent {
 
 template <class Ctx>
 concept CtxFitsHealthMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsHealthUpdate =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 namespace detail {
@@ -361,7 +361,7 @@ class PhiAccrualDetector : ::foundation::Pinned<PhiAccrualDetector<MaxPeers, Win
 public:
     explicit constexpr PhiAccrualDetector(HealthPolicy policy) noexcept : policy_{policy} {}
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool record_heartbeat(Ctx const&, cog::CogIdentity const& peer, std::uint64_t observed_ns,
                                                   std::uint64_t sequence) noexcept {
@@ -631,14 +631,14 @@ class CompositeHealthScorer : ::foundation::Pinned<CompositeHealthScorer<MaxPeer
     }
 
 public:
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool record_heartbeat(Ctx const& ctx, cog::CogIdentity const& peer,
                                                   std::uint64_t observed_ns, std::uint64_t sequence = 0) noexcept {
         return phi_.record_heartbeat(ctx, peer, observed_ns, sequence) && claim(peer).is_some();
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool update_thermal(Ctx const&, cog::CogIdentity const& peer,
                                                 ThermalSample sample) noexcept {
@@ -656,7 +656,7 @@ public:
             [] { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool update_ecc(Ctx const&, cog::CogIdentity const& peer, EccCounters sample) noexcept {
         return claim(peer).match(
@@ -675,7 +675,7 @@ public:
             [] { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool update_drops(Ctx const&, cog::CogIdentity const& peer, DropCounters sample) noexcept {
         return claim(peer).match(
@@ -693,7 +693,7 @@ public:
             [] { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool update_wear(Ctx const&, cog::CogIdentity const& peer, WearSample sample) noexcept {
         if (sample.used_ppm > 1000000u) {

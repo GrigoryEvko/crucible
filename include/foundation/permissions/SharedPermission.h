@@ -637,7 +637,7 @@ mint_permission_share(Args&&...) noexcept {
     } else if constexpr (!facts.empty) {
         static_assert(!has_permission_row(^^Tag) || detail::leading_ctx_count({^^Args...}) != 0
                           || permission_row_empty(^^Tag),
-                      "mint_permission_share(Permission<Tag>&&) without ExecCtx is only "
+                      "mint_permission_share(Permission<Tag>&&) without Ctx is only "
                       "valid for permission_row<Tag> == Row<>.  Effectful permission tags "
                       "must use mint_permission_share(ctx, Permission<Tag>&&).");
     }

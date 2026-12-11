@@ -249,7 +249,7 @@ using DeclaredNicConfig = ::fixy::Tagged<NicConfigPlan, declared::NicConfig>;
 
 template <class Ctx>
 concept CtxFitsNicConfigMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 [[nodiscard]] constexpr ::fixy::Result<NicRingSize, NicConfigError> admit_ring_size(std::uint16_t size) noexcept {

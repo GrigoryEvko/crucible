@@ -43,7 +43,7 @@ using ::fixy::concurrent::VariadicPipelineStage;
 template <class T>
 struct is_endpoint : std::false_type {};
 
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, class Handle>
+template <class Substr, Direction Dir, ::foundation::effects::IsCtx Ctx, class Handle>
 struct is_endpoint<Endpoint<Substr, Dir, Ctx, Handle>> : std::true_type {
     static constexpr Direction direction = Dir;
 };
@@ -190,7 +190,7 @@ private:
     using arity = StageArity<FnPtr>;
 
     static consteval bool compute() noexcept {
-        if constexpr (!VariadicPipelineStage<FnPtr> || !::foundation::effects::IsExecCtx<Ctx>
+        if constexpr (!VariadicPipelineStage<FnPtr> || !::foundation::effects::IsCtx<Ctx>
                       || sizeof...(Endpoints) != ::foundation::reflect::arity_v<FnPtr>) {
             return false;
         } else {
@@ -240,20 +240,20 @@ concept CtxFitsStageFromEndpoints =
     && IsMovedEndpoint<ConsumerEp> && IsMovedEndpoint<ProducerEp>
     && StageHandlesMatchEndpoints<FnPtr, ConsumerEp, ProducerEp>;
 
-template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx, class ConsumerEp, class ProducerEp>
+template <auto FnPtr, ::foundation::effects::IsCtx Ctx, class ConsumerEp, class ProducerEp>
     requires CtxFitsStageFromEndpoints<FnPtr, Ctx, ConsumerEp, ProducerEp>
 [[nodiscard]] constexpr auto mint_stage_from_endpoints(Ctx const& ctx, ConsumerEp&& in_ep,
                                                        ProducerEp&& out_ep) noexcept {
     return ::fixy::concurrent::mint_stage<FnPtr>(ctx, std::move(in_ep).into_handle(), std::move(out_ep).into_handle());
 }
 
-template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx, class... Endpoints>
+template <auto FnPtr, ::foundation::effects::IsCtx Ctx, class... Endpoints>
     requires CtxFitsMpmcStageFromEndpoints<FnPtr, Ctx, Endpoints...>
 [[nodiscard]] constexpr auto mint_mpmc_stage_from_endpoints(Ctx const& ctx, Endpoints&&... endpoints) noexcept {
     return ::fixy::concurrent::mint_mpmc_stage<FnPtr>(ctx, std::move(endpoints).into_handle()...);
 }
 
-template <auto FnPtr, ::foundation::effects::IsExecCtx Ctx, class ConsumerEp, class Writer>
+template <auto FnPtr, ::foundation::effects::IsCtx Ctx, class ConsumerEp, class Writer>
     requires CtxFitsSwmrStageFromEndpoint<FnPtr, Ctx, ConsumerEp, Writer>
 [[nodiscard]] constexpr auto mint_swmr_stage_from_endpoint(Ctx const& ctx, ConsumerEp&& in_ep,
                                                            Writer&& writer) noexcept {

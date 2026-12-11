@@ -90,11 +90,11 @@ struct NicTelemetryDrift {
 };
 
 template <class Ctx>
-concept CtxFitsNicTelemetryMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsNicTelemetryMint = ::foundation::effects::IsCtx<Ctx>
                                && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 template <class Ctx>
-concept CtxFitsNicTelemetryRecord = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsNicTelemetryRecord = ::foundation::effects::IsCtx<Ctx>
                                  && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Bg>;
 
 // A history has no lock and no atomic, so a read is sound only on the
@@ -102,7 +102,7 @@ concept CtxFitsNicTelemetryRecord = ::foundation::effects::IsExecCtx<Ctx>
 // background thread that records. The foreground row owns neither.
 template <class Ctx>
 concept CtxFitsNicTelemetryRead =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Init, ::foundation::effects::Effect::Bg>;
 
 [[nodiscard]] constexpr ExternalTelemetryText tag_external_telemetry_text(::fixy::TextView text) noexcept {

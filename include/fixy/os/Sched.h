@@ -308,7 +308,7 @@ concept RealTimePriorityFits = ((Policy == SchedulerPolicy_v::Fifo || Policy == 
 // This is the one door that earns a CpuPinned.  The proof comes back
 // only after sched_setaffinity returned 0 for this same mask, and no
 // other path to one exists.
-template <AffinityMask Mask, PinningPosture Posture, eff::IsExecCtx Ctx>
+template <AffinityMask Mask, PinningPosture Posture, eff::IsCtx Ctx>
     requires ::fixy::CtxFitsAffinityMint<Ctx, Posture>
 [[nodiscard]] ::foundation::core::Result<sf::CpuPinned<Mask, Posture, sf::PinProofUnit>, ::foundation::os::Errno>
 mint_affinity(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> key) noexcept {
@@ -344,7 +344,7 @@ using frame_result_of_t = ::foundation::core::Result<frame_value_of_t<Body, Proo
 // They are declared here and defined after SchedProofDoor, which names each
 // one as a friend.  The default arguments belong to this declaration.
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
-          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx,
+          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsCtx Ctx,
           sc::SyscallId Call, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
           && ::foundation::core::NamesNoArgument<Refused...> && RealTimePriorityFits<Policy, RtPriority>
@@ -353,7 +353,7 @@ template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t R
     Fresh, frame_result_of_t<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>>
 mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) noexcept;
 
-template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
+template <int Nice, class... Refused, eff::IsCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
           && detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>
@@ -370,7 +370,7 @@ mint_priority(Ctx const&, ::fixy::GrantKey<sc::SyscallId::setpriority> key, Body
 // because its constraints contain those of the overload.  So a call of the
 // mint instantiates its body one time (FrameBody of foundation/core/Region.h).
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
-          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx,
+          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsCtx Ctx,
           sc::SyscallId Call, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
               && ::foundation::core::NamesNoArgument<Refused...> && RealTimePriorityFits<Policy, RtPriority>
@@ -380,7 +380,7 @@ void mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) 
            "frame leaves the frame, so it holds no reference and no address, and it names no brand of the frame: the "
            "proof ends with the frame, so give a plain value");
 
-template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
+template <int Nice, class... Refused, eff::IsCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
               && ::foundation::core::FrameGates<Body>
@@ -392,14 +392,14 @@ void mint_priority(Ctx const&, ::fixy::GrantKey<sc::SyscallId::setpriority> key,
 // A body that holds a linear value by value binds to these overloads, so the
 // refusal gives its reason.
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
-          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx,
+          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsCtx Ctx,
           sc::SyscallId Call, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
               && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedLinearFrameBody<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
 void mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
+template <int Nice, class... Refused, eff::IsCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedLinearFrameBody<Body, SchedPriority<Nice>, Fresh>
@@ -410,14 +410,14 @@ void mint_priority(Ctx const&, ::fixy::GrantKey<sc::SyscallId::setpriority> key,
 // binds to these overloads, so the refusal gives its reason.  The proof ends
 // with the frame, so a kept borrow of it would name no object.
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority = 0, std::uint64_t RuntimeNs = 0,
-          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsExecCtx Ctx,
+          std::uint64_t DeadlineNs = 0, std::uint64_t PeriodNs = 0, class... Refused, eff::IsCtx Ctx,
           sc::SyscallId Call, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
               && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedStoringFrameBody<Body, PolicyProof<Policy, RuntimeNs, DeadlineNs, PeriodNs>, Fresh>
 void mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
-template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body,
+template <int Nice, class... Refused, eff::IsCtx Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
               && detail::SchedStoringFrameBody<Body, SchedPriority<Nice>, Fresh>
@@ -463,7 +463,7 @@ namespace fixy::sched {
 class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
     template <SchedulerPolicy_v FriendPolicy, std::uint8_t FriendRtPriority, std::uint64_t FriendRuntimeNs,
               std::uint64_t FriendDeadlineNs, std::uint64_t FriendPeriodNs, class... FriendRefused,
-              eff::IsExecCtx FriendCtx, sc::SyscallId FriendCall, class FriendBody,
+              eff::IsCtx FriendCtx, sc::SyscallId FriendCall, class FriendBody,
               ::foundation::brand::IsBrand FriendFresh>
         requires CtxFitsSchedPolicyMint<FriendCtx, FriendPolicy> && detail::SetsPolicy<FriendCall, FriendPolicy>
               && ::foundation::core::NamesNoArgument<FriendRefused...>
@@ -477,7 +477,7 @@ class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
             frame_result_of_t<FriendBody, PolicyProof<FriendPolicy, FriendRuntimeNs, FriendDeadlineNs, FriendPeriodNs>,
                               FriendFresh>>;
 
-    template <int FriendNice, class... FriendRefused, eff::IsExecCtx FriendCtx, class FriendBody,
+    template <int FriendNice, class... FriendRefused, eff::IsCtx FriendCtx, class FriendBody,
               ::foundation::brand::IsBrand FriendFresh>
         requires CtxFitsPriorityMint<FriendCtx, FriendNice> && ::foundation::core::NamesNoArgument<FriendRefused...>
               && detail::SchedFrameLeaves<FriendBody, SchedPriority<FriendNice>, FriendFresh>
@@ -497,7 +497,7 @@ class SchedProofDoor final : ::foundation::NoObject<SchedProofDoor> {
 };
 
 template <SchedulerPolicy_v Policy, std::uint8_t RtPriority, std::uint64_t RuntimeNs, std::uint64_t DeadlineNs,
-          std::uint64_t PeriodNs, class... Refused, eff::IsExecCtx Ctx, sc::SyscallId Call, class Body,
+          std::uint64_t PeriodNs, class... Refused, eff::IsCtx Ctx, sc::SyscallId Call, class Body,
           ::foundation::brand::IsBrand Fresh>
     requires CtxFitsSchedPolicyMint<Ctx, Policy> && detail::SetsPolicy<Call, Policy>
           && ::foundation::core::NamesNoArgument<Refused...> && RealTimePriorityFits<Policy, RtPriority>
@@ -512,7 +512,7 @@ mint_scheduler_policy(Ctx const&, ::fixy::GrantKey<Call> key, Body&& body) noexc
 
 // The nice value is a value of the calling thread, not of the whole process
 // (setpriority_sys).
-template <int Nice, class... Refused, eff::IsExecCtx Ctx, class Body, ::foundation::brand::IsBrand Fresh>
+template <int Nice, class... Refused, eff::IsCtx Ctx, class Body, ::foundation::brand::IsBrand Fresh>
     requires CtxFitsPriorityMint<Ctx, Nice> && ::foundation::core::NamesNoArgument<Refused...>
           && detail::SchedFrameLeaves<Body, SchedPriority<Nice>, Fresh>
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, frame_result_of_t<Body, SchedPriority<Nice>, Fresh>>
@@ -528,7 +528,7 @@ using ::fixy::mint_thread_name;
 // because it gives a fact of the kernel and no authority.  Its gate is the
 // gate of the other affinity doors, CtxFitsRuntimeAffinity in
 // fixy/os/CpuPinned.h.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] ::foundation::core::Result<AffinityMask, ::foundation::os::Errno>
 read_affinity(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> key) noexcept {
@@ -539,7 +539,7 @@ read_affinity(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> key
 // scheduler can move the thread to another CPU at each instruction, so two
 // reads can give two CPUs with no change of the program.
 template <typename Ctx>
-concept CtxFitsCurrentCpuRead = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Nondet>;
+concept CtxFitsCurrentCpuRead = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Nondet>;
 
 // The CPU on which the calling thread runs at the read, or none when the
 // kernel gives no CPU.  The thread can run on another CPU right after the
@@ -547,7 +547,7 @@ concept CtxFitsCurrentCpuRead = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ct
 // it records no pin event.  It is not a mint, because it gives a fact of the
 // kernel and no authority.  Complexity: one read of the area of restartable
 // sequences of the thread (detail::sched_getcpu_lib).
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsCurrentCpuRead<Ctx>
 [[nodiscard]] ::foundation::core::Option<CpuIndex> read_current_cpu(Ctx const&) noexcept {
     return detail::sched_getcpu_lib();
@@ -557,7 +557,7 @@ template <eff::IsExecCtx Ctx>
 // nice value, the real-time priority and the deadline budget.  The read
 // changes nothing.  An older kernel than 3.14 gives enosys.  The gate is the
 // gate of the other scheduling doors.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno>
 read_sched_attributes(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_getattr> key) noexcept {
@@ -569,7 +569,7 @@ read_sched_attributes(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_getattr>
 // unprivileged thread gets eperm.  Attributes that read_sched_attributes gave
 // put the thread back in the state of that read.  This is not a mint: no
 // proof claims the attributes after the call.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 apply_sched_attributes(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_setattr> key,
@@ -640,7 +640,7 @@ private:
     ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key_;
 };
 
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] auto apply_affinity_to_mask(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> read_key,
                                           ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
@@ -651,7 +651,7 @@ template <eff::IsExecCtx Ctx>
 // private, and its one friend is apply_affinity_to_mask, so only that door
 // builds a PriorAffinity.
 class PriorAffinityDoor final : ::foundation::NoObject<PriorAffinityDoor> {
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsRuntimeAffinity<FriendCtx>
     friend auto apply_affinity_to_mask(FriendCtx const&, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> read_key,
                                        ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
@@ -682,7 +682,7 @@ class PriorAffinityDoor final : ::foundation::NoObject<PriorAffinityDoor> {
 //
 // The door takes the grant key of each of its two system calls, and the
 // prior mask keeps the key of the pin for its restore.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] auto apply_affinity_to_mask(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> read_key,
                                           ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
@@ -696,7 +696,7 @@ template <eff::IsExecCtx Ctx>
 
 // A pin to one CPU, through apply_affinity_to_mask.  A negative index asks
 // for no pin, and an index past the kernel set is einval.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRuntimeAffinity<Ctx>
 [[nodiscard]] auto apply_affinity_to_cpu(Ctx const& ctx, ::fixy::GrantKey<sc::SyscallId::sched_getaffinity> read_key,
                                          ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key, int cpu) noexcept

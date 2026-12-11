@@ -28,7 +28,7 @@ namespace fixy::channels {
 // exchange.  The requires-clause restates what the parameter type already
 // asks, so that the gate of this mint is one named concept.
 
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, class Handle>
+template <class Substr, Direction Dir, ::foundation::effects::IsCtx Ctx, class Handle>
     requires IsBridgeableDirection<Substr, Dir>
 [[nodiscard]] constexpr auto
 mint_recording_endpoint(Endpoint<Substr, Dir, Ctx, Handle>&& ep, ::fixy::session::SessionEventWriter writer,

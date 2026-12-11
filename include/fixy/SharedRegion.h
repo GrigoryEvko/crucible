@@ -84,7 +84,7 @@ class SharedRegion;
 // with a region, and the erased brand reads its own region too.
 template <typename T, typename Tag, typename Ctx>
 concept CtxFitsSharedRead =
-    std::is_object_v<T> && ::foundation::effects::IsExecCtx<Ctx> && ::foundation::permissions::PoolCtx<Tag, Ctx>;
+    std::is_object_v<T> && ::foundation::effects::IsCtx<Ctx> && ::foundation::permissions::PoolCtx<Tag, Ctx>;
 
 // A region whose exclusive permission is parked in a pool, so several
 // readers may hold a share of it at once.  It is Pinned twice over: the

@@ -207,9 +207,9 @@ public:
     // three types.  The members of src/Cipher.cpp take it, and each file
     // call there reads the context that the caller gave.
     using FileCtx =
-        ::fixy::OneOf<::foundation::effects::ExecCtx<::foundation::effects::Bg, persist_session_events_required_row>,
-                      ::foundation::effects::ExecCtx<::foundation::effects::Init, persist_session_events_required_row>,
-                      ::foundation::effects::ExecCtx<::foundation::effects::Test, persist_session_events_required_row>>;
+        ::fixy::OneOf<::foundation::effects::Ctx<::foundation::effects::Bg, persist_session_events_required_row>,
+                      ::foundation::effects::Ctx<::foundation::effects::Init, persist_session_events_required_row>,
+                      ::foundation::effects::Ctx<::foundation::effects::Test, persist_session_events_required_row>>;
 
     // The reason that open gives no store.  A root is configuration that an
     // operator gives, so a wrong root can occur, and the caller reports the

@@ -183,7 +183,7 @@ private:
 using OwnedGpuDirectMr = ::fixy::Linear<GpuDirectMrHandle>;
 
 template <class Ctx>
-concept CtxFitsGpuDirectMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsGpuDirectMint = ::foundation::effects::IsCtx<Ctx>
                             && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 [[nodiscard]] constexpr ::fixy::Result<GpuVirtualAddress, GpuDirectError>

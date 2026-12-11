@@ -309,7 +309,7 @@ scan_qdisc_reply(::fixy::View<std::byte const> part, std::int32_t interface_inde
 // may ask which qdisc is live.  No call of the door waits: the kernel
 // queues each part of the dump before the call that asks for it returns,
 // and a socket with no reply gives NetlinkReceiveFailed.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::net::CtxFitsSocketMint<Ctx, ::fixy::net::socket_kind::NetlinkRoute>
 [[nodiscard]] ::fixy::Result<Qdisc, PacingError> query_active_qdisc(Ctx const& ctx, NicInterfaceName iface) noexcept {
     CRUCIBLE_TRY(interface_index,
@@ -370,7 +370,7 @@ template <::foundation::effects::IsExecCtx Ctx>
     }
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::net::CtxFitsSocketMint<Ctx, ::fixy::net::socket_kind::NetlinkRoute>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PacingError> ensure_fq_active(Ctx const& ctx,
                                                                          DeclaredQdiscConfig config) noexcept {
@@ -387,7 +387,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 
 // The rate is a socket option (SO_MAX_PACING_RATE), so the call takes a
 // context that admits the socket option row.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSocketOption<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PacingError>
 set_socket_pacing_rate(Ctx const& ctx, SocketFd fd, PositivePacingRate bytes_per_second) noexcept {

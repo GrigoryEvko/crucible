@@ -70,7 +70,7 @@ class ProducerClaim;
 // Declared here so that a branded source can name the one context that
 // builds it in place.  The definition and its default arguments are below.
 template <class Cap, class Row>
-class ExecCtx;
+class Ctx;
 
 namespace detail::ctx_mint {
 
@@ -307,7 +307,7 @@ private:
 
     // Only the context builds the source, from the key that a producer
     // claim or the test witness gives it.
-    friend class ::foundation::effects::ExecCtx<BrandedFg, ::foundation::effects::Row<>>;
+    friend class ::foundation::effects::Ctx<BrandedFg, ::foundation::effects::Row<>>;
 };
 
 // The unbranded source is the foreground source of calling_thread: it names
@@ -363,7 +363,7 @@ private:
                            ::foundation::core::ThreadIdentity thread) noexcept
         : scope_{&scope}, thread_{thread} {}
 
-    friend class ::foundation::effects::ExecCtx<KernelSource, ::foundation::effects::Row<>>;
+    friend class ::foundation::effects::Ctx<KernelSource, ::foundation::effects::Row<>>;
 
     ::foundation::os::FpScope<Mode> const* scope_ = nullptr;
     ::foundation::core::ThreadIdentity thread_ = ::foundation::core::ThreadIdentity::no_thread;
@@ -416,7 +416,7 @@ private:
         : HeldAtoms<typename Source::template permitted_as<Row>>(fields) {}
 
     template <class, class>
-    friend class ::foundation::effects::ExecCtx;
+    friend class ::foundation::effects::Ctx;
 };
 
 // The source of a context of one thread: the rostered source Source (Bg, Init
@@ -438,7 +438,7 @@ private:
 //
 // No door gives the rostered source out of a thread source, and the thread
 // source is no base of it.  One build drops the name of the thread: the erase
-// of ExecCtx below gives the context of calling_thread over the same source,
+// of Ctx below gives the context of calling_thread over the same source,
 // on the same thread.  No route goes back from calling_thread to a name, and
 // each other context that a thread source builds, a narrowed one, a held one
 // or the context of a child thread, names a brand.
@@ -473,7 +473,7 @@ private:
         : HeldAtoms<typename Source::template permitted_as<Row>>(source) {}
 
     template <class, class>
-    friend class ::foundation::effects::ExecCtx;
+    friend class ::foundation::effects::Ctx;
     friend struct ::foundation::effects::host::InitOwner;
     friend struct ::foundation::effects::host::BackgroundOwner;
 };
@@ -528,7 +528,7 @@ concept IsCapType = std::same_as<T, ctx_cap::Fg> || IsBrandedForeground<T> || Is
 template <class Brand, ::foundation::core::FpMode Mode>
     requires ::foundation::os::EncodableFpMode<Mode>
 [[nodiscard]] auto mint_kernel_context(::foundation::os::FpScope<Mode> const& scope) noexcept
-    -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>;
+    -> Ctx<ctx_cap::KernelSource<Brand, Mode>, Row<>>;
 template <class T>
 inline constexpr bool is_cap_type_v = IsCapType<T>;
 template <class T>
@@ -561,12 +561,12 @@ using cap_permitted_row_t = typename cap_permitted_row<Cap>::type;
 // row algebra without a cycle, so it could not repeat a matching
 // constraint.
 template <class Cap, class Row>
-concept WellFormedExecCtx = IsCapType<Cap> && IsEffectRow<Row> && Subrow<Row, cap_permitted_row_t<Cap>>;
+concept WellFormedCtx = IsCapType<Cap> && IsEffectRow<Row> && Subrow<Row, cap_permitted_row_t<Cap>>;
 
-// A type is an execution context when it is a specialization of ExecCtx
+// A type is an execution context when it is a specialization of Ctx
 // with the structure that the primary template gives it:
 //
-//   - a capability source and a row that WellFormedExecCtx admits
+//   - a capability source and a row that WellFormedCtx admits
 //   - cap_type and row_type naming exactly those two arguments
 //   - exactly two data members, both private: the source, then the row.
 //
@@ -612,13 +612,13 @@ namespace detail {
 
 }  // namespace detail
 
-[[nodiscard]] consteval bool is_exec_ctx(std::meta::info spelled) {
+[[nodiscard]] consteval bool is_ctx(std::meta::info spelled) {
     const std::meta::info type = std::meta::dealias(std::meta::remove_cvref(spelled));
-    if (!std::meta::has_template_arguments(type) || std::meta::template_of(type) != ^^ExecCtx) return false;
+    if (!std::meta::has_template_arguments(type) || std::meta::template_of(type) != ^^Ctx) return false;
     const std::vector<std::meta::info> arguments = std::meta::template_arguments_of(type);
     const std::meta::info cap = arguments[0];
     const std::meta::info row = arguments[1];
-    if (!std::meta::extract<bool>(std::meta::substitute(^^WellFormedExecCtx, {cap, row}))) return false;
+    if (!std::meta::extract<bool>(std::meta::substitute(^^WellFormedCtx, {cap, row}))) return false;
     if (!detail::names_member_type_(type, "cap_type", cap) || !detail::names_member_type_(type, "row_type", row)) {
         return false;
     }
@@ -634,29 +634,29 @@ namespace detail {
 }
 
 template <class T>
-concept IsExecCtx = is_exec_ctx(^^T);
+concept IsCtx = is_ctx(^^T);
 
-template <IsExecCtx CtxT>
+template <IsCtx CtxT>
 using cap_type_of_t = typename CtxT::cap_type;
-template <IsExecCtx CtxT>
+template <IsCtx CtxT>
 using row_type_of_t = typename CtxT::row_type;
 
 // A body that claims row R may run in a context whose row covers R.
 template <class CtxT, class R>
-concept CtxAdmits = IsExecCtx<CtxT> && IsEffectRow<R> && Subrow<R, row_type_of_t<CtxT>>;
+concept CtxAdmits = IsCtx<CtxT> && IsEffectRow<R> && Subrow<R, row_type_of_t<CtxT>>;
 
 template <class CtxT, Effect Cap>
-concept CtxOwnsCapability = IsExecCtx<CtxT> && row_contains(^^row_type_of_t<CtxT>, Cap);
+concept CtxOwnsCapability = IsCtx<CtxT> && row_contains(^^row_type_of_t<CtxT>, Cap);
 
 // The two named lifts below cost exactly what writing the fold by hand
 // costs.  What they buy is that a reviewer recognizes the shape of an
 // authorization at a glance, and that a rename of the row extractor
 // reaches every site through one definition.
 template <class CtxT, Effect... Es>
-concept CtxOwnsAnyOf = IsExecCtx<CtxT> && (row_contains(^^row_type_of_t<CtxT>, Es) || ...);
+concept CtxOwnsAnyOf = IsCtx<CtxT> && (row_contains(^^row_type_of_t<CtxT>, Es) || ...);
 
 template <class CtxT, Effect... Es>
-concept CtxOwnsAllOf = IsExecCtx<CtxT> && (row_contains(^^row_type_of_t<CtxT>, Es) && ...);
+concept CtxOwnsAllOf = IsCtx<CtxT> && (row_contains(^^row_type_of_t<CtxT>, Es) && ...);
 
 // A context of a pure caller: its source permits no atom.  The row of a
 // context tells what one body does, and in_row drops atoms from the row with
@@ -667,8 +667,7 @@ concept CtxOwnsAllOf = IsExecCtx<CtxT> && (row_contains(^^row_type_of_t<CtxT>, E
 // source permit no atom.  The row of a context is a subrow of what its source
 // permits, so a context that passes has the empty row too.
 template <class CtxT>
-concept CtxHasPureSource =
-    IsExecCtx<CtxT> && Subrow<cap_permitted_row_t<cap_type_of_t<std::remove_cvref_t<CtxT>>>, Row<>>;
+concept CtxHasPureSource = IsCtx<CtxT> && Subrow<cap_permitted_row_t<cap_type_of_t<std::remove_cvref_t<CtxT>>>, Row<>>;
 
 // The bare tag of the value atom E, from a context whose row holds E.  The
 // read of a clock reader and the pop of a merge take cap::Nondet in this
@@ -676,7 +675,7 @@ concept CtxHasPureSource =
 // atom from the source of the context.  It makes no capability token, so it
 // holds no contract check, and a noexcept body that calls it needs no
 // terminate pad.  The definition is below the class.
-template <Effect E, IsExecCtx CtxT>
+template <Effect E, IsCtx CtxT>
     requires CtxOwnsCapability<CtxT, E> && HasBareTag<E>
 [[nodiscard]] constexpr bare_tag_t<E> extract_bare_from_ctx(CtxT const& ctx) noexcept;
 
@@ -694,21 +693,21 @@ template <Effect E, IsExecCtx CtxT>
 // takes the gate: the rostered source of CtxT under that level, and the row of
 // CtxT.  A context that held a gate before holds the new level, which is above
 // the level that it held.
-template <IsExecCtx CtxT, auto Level>
+template <IsCtx CtxT, auto Level>
 using held_context_t =
-    ExecCtx<ctx_cap::Held<typename[:rostered_source_of(^^cap_type_of_t<CtxT>):], Level>, row_type_of_t<CtxT>>;
+    Ctx<ctx_cap::Held<typename[:rostered_source_of(^^cap_type_of_t<CtxT>):], Level>, row_type_of_t<CtxT>>;
 
 // The context holds no gate, or only gates of levels below Level (the level
 // of a gate).
 template <class CtxT, auto Level>
-concept CtxHoldsBelow = IsExecCtx<CtxT> && IsGateLevel<decltype(Level)>
+concept CtxHoldsBelow = IsCtx<CtxT> && IsGateLevel<decltype(Level)>
                      && (!IsHeldSource<cap_type_of_t<CtxT>> || GateLevelBelow<cap_type_of_t<CtxT>::level, Level>);
 
 // A context that may hold a gate of the level Level: a context of a rostered
 // source or of a held source, which holds no gate or only gates below Level.
 template <class CtxT, auto Level>
 concept CtxMayHoldLevel =
-    IsExecCtx<CtxT>
+    IsCtx<CtxT>
     && (IsContext<cap_type_of_t<CtxT>> || IsThreadSource<cap_type_of_t<CtxT>> || IsHeldSource<cap_type_of_t<CtxT>>)
     && CtxHoldsBelow<CtxT, Level>;
 
@@ -740,28 +739,28 @@ concept CtxMayHoldLevel =
 }
 
 // The brand of the thread of a context.
-template <IsExecCtx CtxT>
+template <IsCtx CtxT>
 using brand_of_t = typename[:thread_brand_of(^^cap_type_of_t<std::remove_cvref_t<CtxT>>):];
 
 // A context of the thread of the brand Brand.
 template <class CtxT, class Brand>
-concept CtxOfThread = IsExecCtx<CtxT> && std::same_as<brand_of_t<CtxT>, Brand>;
+concept CtxOfThread = IsCtx<CtxT> && std::same_as<brand_of_t<CtxT>, Brand>;
 
 // A context from which a door that starts a thread mints the context of a
 // child thread: its source is a rostered source (Bg, Init or Test), a thread
 // source over one, or a held source over one of the two.
 template <class CtxT>
 concept CtxGivesThreadContexts =
-    IsExecCtx<CtxT> && IsContext<typename[:thread_base_source_of(^^cap_type_of_t<std::remove_cvref_t<CtxT>>):]>;
+    IsCtx<CtxT> && IsContext<typename[:thread_base_source_of(^^cap_type_of_t<std::remove_cvref_t<CtxT>>):]>;
 
 // The context of a child thread of the brand ChildBrand, from the context CtxT
 // of the thread that starts it: a thread source over the rostered source of
 // CtxT, and the row of CtxT.  A child thread holds no gate, so the level of a
 // held source does not go to the child.
 template <CtxGivesThreadContexts CtxT, class ChildBrand>
-using child_context_t = ExecCtx<
-    ctx_cap::OnThread<typename[:thread_base_source_of(^^cap_type_of_t<std::remove_cvref_t<CtxT>>):], ChildBrand>,
-    row_type_of_t<std::remove_cvref_t<CtxT>>>;
+using child_context_t =
+    Ctx<ctx_cap::OnThread<typename[:thread_base_source_of(^^cap_type_of_t<std::remove_cvref_t<CtxT>>):], ChildBrand>,
+        row_type_of_t<std::remove_cvref_t<CtxT>>>;
 
 namespace detail {
 
@@ -787,10 +786,10 @@ template <auto Level, class CtxT>
 [[nodiscard]] constexpr auto mint_held_context(CtxT const& ctx) noexcept -> held_context_t<CtxT, Level>;
 
 template <class Cap = ctx_cap::Fg, class Row = ::foundation::effects::Row<>>
-class [[nodiscard]] ExecCtx {
+class [[nodiscard]] Ctx {
 public:
-    static_assert(WellFormedExecCtx<Cap, Row>,
-                  "One argument to ExecCtx is not a member of its axis, or the row exceeds what the "
+    static_assert(WellFormedCtx<Cap, Row>,
+                  "One argument to Ctx is not a member of its axis, or the row exceeds what the "
                   "capability source permits.  The axes are a capability source (ctx_cap::Fg, Bg, Init, "
                   "Test) and an effect Row that is a subrow of what the source permits.");
 
@@ -818,9 +817,9 @@ public:
     // claims something, though: that the caller runs on the thread that
     // won the producer claim, and a default constructor let any thread
     // make that claim.  An older form of it was public for every
-    // specialization, and `ExecCtx<Init, Row<Init, Alloc, IO>>{}` then
+    // specialization, and `Ctx<Init, Row<Init, Alloc, IO>>{}` then
     // built an init context without the init key.
-    constexpr explicit ExecCtx(Cap cap) noexcept
+    constexpr explicit Ctx(Cap cap) noexcept
         requires(!IsBrandedForeground<Cap> && !IsKernelSource<Cap> && !IsHeldSource<Cap>)
         : cap_{cap} {}
 
@@ -831,7 +830,7 @@ private:
     // This constructor is private, so only mint_held_context, in_row and
     // detail::mint_thread_context_ build a held context or a thread context.
     template <class Fields>
-    constexpr ExecCtx(ctx_cap::HeldBuild tag, Fields const& fields) noexcept
+    constexpr Ctx(ctx_cap::HeldBuild tag, Fields const& fields) noexcept
         requires IsHeldSource<Cap> || IsThreadSource<Cap>
         : cap_{tag, fields} {}
 
@@ -841,7 +840,7 @@ private:
 
     // in_row of one context builds a context of another row.
     template <class, class>
-    friend class ExecCtx;
+    friend class Ctx;
 
     template <auto Level, class CtxT>
         requires CtxMayHoldLevel<CtxT, Level>
@@ -850,7 +849,7 @@ private:
     // A branded source has no copy, so the context builds it in place from
     // the key.  This constructor is private, so only a producer claim and
     // the test witness build a branded context.
-    constexpr explicit ExecCtx(detail::ctx_mint::fg_key key) noexcept
+    constexpr explicit Ctx(detail::ctx_mint::fg_key key) noexcept
         requires IsBrandedForeground<Cap>
         : cap_{key} {}
 
@@ -859,7 +858,7 @@ private:
     // constructor.
     template <::foundation::core::FpMode Mode>
         requires IsKernelSource<Cap> && ::foundation::os::EncodableFpMode<Mode>
-    constexpr ExecCtx(::foundation::os::FpScope<Mode> const& scope, ::foundation::core::ThreadIdentity thread) noexcept
+    constexpr Ctx(::foundation::os::FpScope<Mode> const& scope, ::foundation::core::ThreadIdentity thread) noexcept
         : cap_{scope, thread} {}
 
     template <class Brand>
@@ -869,11 +868,11 @@ private:
     template <class Brand, ::foundation::core::FpMode Mode>
         requires ::foundation::os::EncodableFpMode<Mode>
     friend auto mint_kernel_context(::foundation::os::FpScope<Mode> const& scope) noexcept
-        -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, ::foundation::effects::Row<>>;
+        -> Ctx<ctx_cap::KernelSource<Brand, Mode>, ::foundation::effects::Row<>>;
 
     // The tag door reads the source of a context whose row does not claim
     // each atom of the source.  It copies only the atom that the row claims.
-    template <Effect E, IsExecCtx CtxT>
+    template <Effect E, IsCtx CtxT>
         requires CtxOwnsCapability<CtxT, E> && HasBareTag<E>
     friend constexpr bare_tag_t<E> extract_bare_from_ctx(CtxT const& ctx) noexcept;
 
@@ -899,18 +898,18 @@ public:
     // Promoting the capability axis takes the capability itself, not
     // merely its name.  This used to be `with_cap<NewCap>()`, naming
     // the type and handing back a context that owned one, which is how
-    // `ExecCtx<>{}.with_cap<Init>()` climbed from a foreground context
+    // `Ctx<>{}.with_cap<Init>()` climbed from a foreground context
     // to an init context in a single call with no evidence at all.
     template <class NewCap>
         requires IsCapType<NewCap> && Subrow<Row, cap_permitted_row_t<NewCap>>
-    [[nodiscard]] constexpr auto with_cap(NewCap cap) const noexcept -> ExecCtx<NewCap, Row> {
-        return ExecCtx<NewCap, Row>{cap};
+    [[nodiscard]] constexpr auto with_cap(NewCap cap) const noexcept -> Ctx<NewCap, Row> {
+        return Ctx<NewCap, Row>{cap};
     }
 
     // A context narrows its row with no evidence, because the narrower row
     // claims less.  It never widens.  A wider row claims an atom that this
     // context does not, and the evidence for that atom is the source
-    // itself, held by value: ExecCtx<Cap, Wider>{source}.  cap() lends the
+    // itself, held by value: Ctx<Cap, Wider>{source}.  cap() lends the
     // source only from a context that already claims every atom of it, so
     // that evidence never comes out of a narrower context.
     //
@@ -921,11 +920,11 @@ public:
     // narrow its row and take a spin gate of a deeper level.
     template <class NewRow>
         requires IsEffectRow<NewRow> && Subrow<NewRow, Row>
-    [[nodiscard]] constexpr auto in_row() const noexcept -> ExecCtx<Cap, NewRow> {
+    [[nodiscard]] constexpr auto in_row() const noexcept -> Ctx<Cap, NewRow> {
         if constexpr (IsHeldSource<Cap>) {
-            return ExecCtx<Cap, NewRow>{ctx_cap::HeldBuild{}, cap_};
+            return Ctx<Cap, NewRow>{ctx_cap::HeldBuild{}, cap_};
         } else {
-            return ExecCtx<Cap, NewRow>{cap_};
+            return Ctx<Cap, NewRow>{cap_};
         }
     }
 
@@ -933,10 +932,10 @@ public:
     // of each row (erase_thread below).
     template <class NewRow, class Source, class Brand, class FromRow>
         requires IsEffectRow<NewRow> && Subrow<NewRow, FromRow>
-    friend constexpr auto erase_thread(ExecCtx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
-        -> ExecCtx<Source, NewRow>;
+    friend constexpr auto erase_thread(Ctx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
+        -> Ctx<Source, NewRow>;
 
-    [[nodiscard]] static consteval std::string_view kind_name() noexcept { return "ExecCtx"; }
+    [[nodiscard]] static consteval std::string_view kind_name() noexcept { return "Ctx"; }
 };
 
 // The erase of the brand: the context of calling_thread over the bare source
@@ -950,23 +949,22 @@ public:
 // silence.  No route goes from calling_thread back to a named brand.
 template <class NewRow, class Source, class Brand, class FromRow>
     requires IsEffectRow<NewRow> && Subrow<NewRow, FromRow>
-[[nodiscard]] constexpr auto erase_thread(ExecCtx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
-    -> ExecCtx<Source, NewRow> {
-    return ExecCtx<Source, NewRow>{detail::ctx_mint::EraseDoor::bare_source_of(named.cap_)};
+[[nodiscard]] constexpr auto erase_thread(Ctx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
+    -> Ctx<Source, NewRow> {
+    return Ctx<Source, NewRow>{detail::ctx_mint::EraseDoor::bare_source_of(named.cap_)};
 }
 
 // The erase with the row of the named context.
 template <class Source, class Brand, class FromRow>
-[[nodiscard]] constexpr auto erase_thread(ExecCtx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
-    -> ExecCtx<Source, FromRow> {
+[[nodiscard]] constexpr auto erase_thread(Ctx<ctx_cap::OnThread<Source, Brand>, FromRow> const& named) noexcept
+    -> Ctx<Source, FromRow> {
     return erase_thread<FromRow>(named);
 }
 
 // The one door of the foreground context.  The key is the evidence: its
 // constructor is private to the foreground owner and to the test witness.
-[[nodiscard]] constexpr auto mint_foreground_context(detail::ctx_mint::fg_key key) noexcept
-    -> ExecCtx<ctx_cap::Fg, Row<>> {
-    return ExecCtx<ctx_cap::Fg, Row<>>{ctx_cap::Fg{key}};
+[[nodiscard]] constexpr auto mint_foreground_context(detail::ctx_mint::fg_key key) noexcept -> Ctx<ctx_cap::Fg, Row<>> {
+    return Ctx<ctx_cap::Fg, Row<>>{ctx_cap::Fg{key}};
 }
 
 // The held source copies the value atoms of the source of ctx, so the held
@@ -1087,10 +1085,10 @@ public:
     // question of the claim cell if the calling thread holds the claim.  The
     // claim and the failure report sit out of line and cold.  The body reads
     // the thread identity and an atomic, so it is not constexpr.
-    [[nodiscard]] CRUCIBLE_INLINE auto mint_producer_context() noexcept -> ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> {
+    [[nodiscard]] CRUCIBLE_INLINE auto mint_producer_context() noexcept -> Ctx<ctx_cap::BrandedFg<Brand>, Row<>> {
         if (!holder_.is_held_by_caller()) [[unlikely]]
             claim_or_reject_();
-        return ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>>{ForegroundOwner::key()};
+        return Ctx<ctx_cap::BrandedFg<Brand>, Row<>>{ForegroundOwner::key()};
     }
 
     // Claims this state for the calling thread, or gives false.  True when the
@@ -1167,7 +1165,7 @@ private:
     // next one.
     template <class Role>
     [[nodiscard]] CRUCIBLE_INLINE ::foundation::SoleWriterProof<ProducerClaim, Role>
-    prove_sole_writer(ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> const& /*context*/) const noexcept {
+    prove_sole_writer(Ctx<ctx_cap::BrandedFg<Brand>, Row<>> const& /*context*/) const noexcept {
         return ::foundation::SoleWriterProof<ProducerClaim, Role>{};
     }
 
@@ -1311,7 +1309,7 @@ private:
 // brand is live and the calling thread does not hold it.  It reads the
 // thread identity, so a gate that runs for each op does not call it.
 template <class Brand>
-void require_brand_thread(ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> const&) noexcept {
+void require_brand_thread(Ctx<ctx_cap::BrandedFg<Brand>, Row<>> const&) noexcept {
     CRUCIBLE_FATAL_INVARIANT(ProducerClaim<Brand>::can_caller_use_brand());
 }
 
@@ -1322,7 +1320,7 @@ void require_brand_thread(ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> const&) noex
 // it, so a kernel allocates nothing, does no IO, does not block, and reads
 // no clock, no merge and no peer.  Two modes are two types.
 template <class Brand, ::foundation::core::FpMode Mode>
-using KernelCtx = ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>;
+using KernelCtx = Ctx<ctx_cap::KernelSource<Brand, Mode>, Row<>>;
 
 // The one door of a kernel context.  The context keeps the address of the
 // scope and the thread of the caller, so the mode in its type is the mode of
@@ -1331,8 +1329,8 @@ using KernelCtx = ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>;
 template <class Brand, ::foundation::core::FpMode Mode>
     requires ::foundation::os::EncodableFpMode<Mode>
 [[nodiscard]] auto mint_kernel_context(::foundation::os::FpScope<Mode> const& scope CRUCIBLE_LIFETIMEBOUND) noexcept
-    -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>> {
-    return ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>>{scope, ::foundation::core::calling_thread_identity()};
+    -> Ctx<ctx_cap::KernelSource<Brand, Mode>, Row<>> {
+    return Ctx<ctx_cap::KernelSource<Brand, Mode>, Row<>>{scope, ::foundation::core::calling_thread_identity()};
 }
 
 // The context holds the address of the scope, so the mint takes the scope only
@@ -1340,9 +1338,9 @@ template <class Brand, ::foundation::core::FpMode Mode>
 template <class Brand, ::foundation::core::FpMode Mode>
     requires ::foundation::os::EncodableFpMode<Mode>
 auto mint_kernel_context(::foundation::os::FpScope<Mode> const&&) noexcept
-    -> ExecCtx<ctx_cap::KernelSource<Brand, Mode>, Row<>> = delete("a kernel context holds the address of its scope, "
-                                                                   "so it takes the scope that the body of "
-                                                                   "with_fp_scope names");
+    -> Ctx<ctx_cap::KernelSource<Brand, Mode>, Row<>> = delete("a kernel context holds the address of its scope, "
+                                                               "so it takes the scope that the body of "
+                                                               "with_fp_scope names");
 
 namespace host {
 
@@ -1502,13 +1500,13 @@ void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... ar
 namespace testing {
 
 struct ForegroundWitness {
-    [[nodiscard]] static constexpr auto fg() noexcept -> ExecCtx<ctx_cap::Fg, Row<>> {
+    [[nodiscard]] static constexpr auto fg() noexcept -> Ctx<ctx_cap::Fg, Row<>> {
         return mint_foreground_context(detail::ctx_mint::fg_key{});
     }
 
     template <class Brand>
-    [[nodiscard]] static constexpr auto branded_fg() noexcept -> ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>> {
-        return ExecCtx<ctx_cap::BrandedFg<Brand>, Row<>>{detail::ctx_mint::fg_key{}};
+    [[nodiscard]] static constexpr auto branded_fg() noexcept -> Ctx<ctx_cap::BrandedFg<Brand>, Row<>> {
+        return Ctx<ctx_cap::BrandedFg<Brand>, Row<>>{detail::ctx_mint::fg_key{}};
     }
 };
 
@@ -1542,7 +1540,7 @@ template <OtherThanMainThread Brand, CtxGivesThreadContexts CtxT>
 // permits as a field.  So the source has the field of E, and the door copies
 // it.  The copy of an atom is an empty body, so the door costs no
 // instruction in each build.
-template <Effect E, IsExecCtx CtxT>
+template <Effect E, IsCtx CtxT>
     requires CtxOwnsCapability<CtxT, E> && HasBareTag<E>
 [[nodiscard]] constexpr bare_tag_t<E> extract_bare_from_ctx(CtxT const& ctx) noexcept {
     if constexpr (E == Effect::Alloc) {
@@ -1569,17 +1567,16 @@ namespace detail::ctx_witnesses {
 // assertions, which are invariants of the shipped concepts read against
 // these shapes.  test/foundation/test_ctx.cpp builds a promotion chain,
 // probes with_cap and drives every operation at run time.
-using FgWitness = ExecCtx<ctx_cap::Fg, Row<>>;
-using BgWitness = ExecCtx<Bg, Row<Effect::Bg, Effect::Alloc>>;
-using BgIoWitness = ExecCtx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO>>;
-using BgBlockWitness =
-    ExecCtx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>;
-using BgNondetWitness = ExecCtx<Bg, Row<Effect::Bg, Effect::Nondet>>;
-using InitWitness = ExecCtx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO>>;
+using FgWitness = Ctx<ctx_cap::Fg, Row<>>;
+using BgWitness = Ctx<Bg, Row<Effect::Bg, Effect::Alloc>>;
+using BgIoWitness = Ctx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO>>;
+using BgBlockWitness = Ctx<Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>;
+using BgNondetWitness = Ctx<Bg, Row<Effect::Bg, Effect::Nondet>>;
+using InitWitness = Ctx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO>>;
 using InitBlockWitness =
-    ExecCtx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>;
+    Ctx<Init, Row<Effect::Init, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>;
 using TestWitnessCtx =
-    ExecCtx<Test, Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>;
+    Ctx<Test, Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>;
 
 // The eight named contexts.  Each has two axes, the capability source
 // and the row.  Each is one witness above.  The check file of this

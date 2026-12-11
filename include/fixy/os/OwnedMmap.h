@@ -451,7 +451,7 @@ namespace mmap {
 // page fault and on write-back, so the atoms of the mapping lift to IO and
 // Block, and the context must admit that row.
 template <typename Ctx, typename Prot, typename Share, typename... Modifiers>
-concept CtxAdmitsMapping = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxAdmitsMapping = ::foundation::effects::IsCtx<Ctx>
                         && ::foundation::effects::CtxAdmits<Ctx, detail::mapping_row_t<Prot, Share, Modifiers...>>;
 
 // W^X, read off the bits.  A protection that writes and executes is
@@ -1122,7 +1122,7 @@ public:
     // The return type is Result<OwnedMmap, Errno>, and the body deduces it.
     // A declaration of a member is part of the class, so a Result of the
     // class in the declaration names a class that is not yet complete.
-    template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx>
+    template <typename... Modifiers, ::foundation::effects::IsCtx Ctx>
         requires mmap::CtxFitsAnonRegionMint<Ctx, Prot, Share, Modifiers...>
     [[nodiscard]] static auto mint_region(Ctx const& ctx,
                                           ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
@@ -1135,7 +1135,7 @@ public:
     // end of a shared file).  The handle holds the rights that file_map_rights names (the
     // source of a map).  The borrow of an empty handle gives ebadf.  The
     // permission is read as in the anonymous form.
-    template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx, class Kind, ::fixy::os::RightSet Rights>
+    template <typename... Modifiers, ::foundation::effects::IsCtx Ctx, class Kind, ::fixy::os::RightSet Rights>
         requires mmap::CtxFitsFileRegionMint<Ctx, Prot, Share, Kind, Rights, Modifiers...>
     [[nodiscard]] static auto
     mint_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
@@ -1155,7 +1155,7 @@ public:
     // an empty handle gives ebadf, and a file that ends before the range gives
     // enxio.  The permission is read as in the anonymous form.  Complexity:
     // linear in length.
-    template <::foundation::effects::IsExecCtx Ctx, ::fixy::os::RightSet Rights>
+    template <::foundation::effects::IsCtx Ctx, ::fixy::os::RightSet Rights>
         requires mmap::CtxFitsFileCopyMint<Ctx, Prot, Share, Rights>
     [[nodiscard]] static auto
     mint_file_copy(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
@@ -1174,7 +1174,7 @@ public:
     // BPF object, from the byte at offset (the source of a map).  A negative
     // descriptor gives ebadf with no call to the kernel.  The permission is
     // read as in the anonymous form.
-    template <typename... Modifiers, ::foundation::effects::IsExecCtx Ctx>
+    template <typename... Modifiers, ::foundation::effects::IsCtx Ctx>
         requires mmap::CtxFitsForeignRegionMap<Ctx, Prot, Share, Modifiers...>
     [[nodiscard]] static auto
     map_foreign_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,

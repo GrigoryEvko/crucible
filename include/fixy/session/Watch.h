@@ -999,7 +999,7 @@ public:
 
 // A context that can install the hooks: one that owns Effect::Init.
 template <class Ctx>
-concept CtxFitsWatchHooks = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsWatchHooks = ::foundation::effects::IsCtx<Ctx>
                          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 /// Installs the report at exit, the report at each fatal signal and the
@@ -1009,7 +1009,7 @@ concept CtxFitsWatchHooks = ::foundation::effects::IsExecCtx<Ctx>
 /// completes the install, so call the mint from main before main starts a
 /// thread.  The hooks and the alternate signal stack of the calling thread
 /// stay until the process ends.  A refused install ends the process.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsWatchHooks<Ctx>
 [[nodiscard]] WatchHooks mint_watch_hooks(Ctx const& /*init*/) noexcept {
     return detail::install_hooks_();

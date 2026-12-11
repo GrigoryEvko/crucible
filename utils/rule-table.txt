@@ -691,7 +691,7 @@ witness <foundation/os/PageSource.h> private | foundation::os::CommittedRange | 
 witness <foundation/os/Syscall.h> private | foundation::os::SyscallKey<foundation::os::Syscall::getpid> | foundation::os::SyscallKey<foundation::os::Syscall::getpid>{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ctx_cap::Fg | foundation::effects::ctx_cap::Fg{}
 witness <foundation/effects/Ctx.h> no-match | foundation::effects::ctx_cap::BrandedFg<int> | foundation::effects::ctx_cap::BrandedFg<int>{}
-witness <foundation/effects/Ctx.h> no-match | foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>> | foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>>{}
+witness <foundation/effects/Ctx.h> no-match | foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>> | foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg>>{}
 witness <foundation/effects/Capability.h> private | foundation::effects::cap_mint_key | foundation::effects::cap_mint_key{}
 witness <foundation/effects/Capability.h> no-match | foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Bg> | foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Bg>{}
 # The base of each context befriends the context that derives from it,
@@ -1338,7 +1338,7 @@ witness <fixy/EpochVersioned.h> private | fixy::VersionSource | fixy::VersionSou
 witness <fixy/EpochVersioned.h> private | fixy::VersionStamp | fixy::VersionStamp{forge::rvalue<foundation::algebra::lattices::Epoch>(), forge::rvalue<foundation::algebra::lattices::Generation>()}
 witness <fixy/Stale.h> private | fixy::SequenceSource | fixy::SequenceSource{}
 witness <fixy/Stale.h> private | fixy::SequenceStamp | fixy::SequenceStamp{forge::rvalue<unsigned long>()}
-witness <fixy/Budgeted.h> private | fixy::BudgetAuthority | fixy::BudgetAuthority{forge::lvalue<const foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::IO>>>()}
+witness <fixy/Budgeted.h> private | fixy::BudgetAuthority | fixy::BudgetAuthority{forge::lvalue<const foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::IO>>>()}
 witness <fixy/Budgeted.h> private | fixy::BudgetStamp | fixy::BudgetStamp{forge::rvalue<foundation::algebra::lattices::BitsBudget>(), forge::rvalue<foundation::algebra::lattices::PeakBytes>()}
 
 # -- Branded regions and borrows -------------------------------------

@@ -222,7 +222,7 @@ namespace detail {
         fact.target = refl::bare_type(pointee);
         fact.kind = std::meta::is_const_type(pointee) ? CaptureKind::BorrowConst : CaptureKind::BorrowMut;
     }
-    fact.is_context = ::foundation::effects::is_exec_ctx(fact.target);
+    fact.is_context = ::foundation::effects::is_ctx(fact.target);
     return fact;
 }
 

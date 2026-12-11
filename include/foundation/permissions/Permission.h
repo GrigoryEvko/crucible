@@ -456,7 +456,7 @@ using permission_row_t = [:detail::permission_row_of(^^Tag):];
 }
 
 template <typename Tag, typename CtxT>
-concept CtxAdmitsPermission = ::foundation::effects::IsExecCtx<CtxT> && has_permission_row(^^Tag)
+concept CtxAdmitsPermission = ::foundation::effects::IsCtx<CtxT> && has_permission_row(^^Tag)
                            && ::foundation::effects::is_subrow(^^permission_row_t<Tag>, ^^typename CtxT::row_type);
 
 // The concepts below carry an Is prefix because a concept and a class
@@ -646,7 +646,7 @@ using perm_brand_t = typename std::remove_cvref_t<A>::brand_type;
 [[nodiscard]] consteval std::size_t leading_ctx_count(std::initializer_list<std::meta::info> args) {
     std::size_t count = 0;
     for (const std::meta::info arg : args) {
-        if (!::foundation::effects::is_exec_ctx(arg)) break;
+        if (!::foundation::effects::is_ctx(arg)) break;
         ++count;
     }
     return count;
@@ -1161,7 +1161,7 @@ mint_permission_root(Args const&...) noexcept {
                                                  "explicitly.");
     } else if constexpr (!facts.empty) {
         static_assert(!has_permission_row(^^Tag) || sizeof...(Args) == 1 || permission_row_empty(^^Tag),
-                      "mint_permission_root<Tag>() without an ExecCtx is only valid for "
+                      "mint_permission_root<Tag>() without a Ctx is only valid for "
                       "permission_row<Tag> == Row<>.  Effectful permission tags must be "
                       "minted with mint_permission_root<Tag>(ctx) so CtxT admits the tag's row.");
     }
@@ -1352,7 +1352,7 @@ consteval void check_singleton_rows_() noexcept {
                                                  "explicitly.");
     } else if constexpr (!facts.empty) {
         static_assert(!has_permission_row(^^Tag) || CtxCount == 1 || permission_row_empty(^^Tag),
-                      "with_singleton_root<Tag>(body) without an ExecCtx is only valid for permission_row<Tag> == "
+                      "with_singleton_root<Tag>(body) without a Ctx is only valid for permission_row<Tag> == "
                       "Row<>.  Claim an effectful tag with with_singleton_root<Tag>(ctx, body) so CtxT admits the "
                       "row.");
     }
@@ -1440,7 +1440,7 @@ void with_singleton_root(CtxT const& ctx, Body&& body) =
     delete("the body of with_singleton_root gives the root back: return the root alone, or a Record of a value "
            "and the root, so the door ends the claim");
 
-template <typename Tag, typename Brand, ::foundation::effects::IsExecCtx CtxT>
+template <typename Tag, typename Brand, ::foundation::effects::IsCtx CtxT>
     requires CtxAdmitsPermission<Tag, CtxT>
 [[nodiscard]] constexpr Permission<Tag, Brand> admit_permission(CtxT const&, Permission<Tag, Brand>&& perm) noexcept {
     return std::move(perm);
@@ -1472,7 +1472,7 @@ mint_permission_split(Args&&...) noexcept {
         static_assert(!(has_permission_row(^^In) && has_permission_row(^^L) && has_permission_row(^^R))
                           || detail::leading_ctx_count({^^Args...}) != 0
                           || (permission_row_empty(^^In) && permission_row_empty(^^L) && permission_row_empty(^^R)),
-                      "mint_permission_split<L, R>(Permission<In>&&) without ExecCtx is "
+                      "mint_permission_split<L, R>(Permission<In>&&) without Ctx is "
                       "only valid when parent and child permission rows are Row<>.  Use "
                       "the ctx-bound split overload for row-bearing permission tags.");
     }
@@ -1519,7 +1519,7 @@ template <typename In, typename... Args>
                           || detail::leading_ctx_count({^^Args...}) != 0
                           || (permission_row_empty(^^In) && permission_row_empty(^^L) && permission_row_empty(^^R)),
                       "mint_permission_combine<In>(Permission<L>&&, Permission<R>&&) "
-                      "without ExecCtx is only valid for Row<> permission tags.");
+                      "without Ctx is only valid for Row<> permission tags.");
     }
     // The tags are a split of the parent.
     if constexpr (!SplitsInto<In, L, R>) {
@@ -1555,7 +1555,7 @@ template <typename... Children, typename... Args>
         static_assert(!(has_permission_row(^^In) && (has_permission_row(^^Children) && ...))
                           || detail::leading_ctx_count({^^Args...}) != 0
                           || (permission_row_empty(^^In) && (permission_row_empty(^^Children) && ...)),
-                      "mint_permission_split_n<Children...>(Permission<In>&&) without ExecCtx "
+                      "mint_permission_split_n<Children...>(Permission<In>&&) without Ctx "
                       "is only valid when every permission row is Row<>.  Use the ctx-bound "
                       "split_n overload for row-bearing permission tags.");
     }
@@ -1635,7 +1635,7 @@ mint_permission_combine_n(Args&&...) noexcept {
                                           "foundation::permissions::permission_rows or a permission_row "
                                           "member on the tag.");
     static_assert(!manifest.rows_declared || detail::leading_ctx_count({^^Args...}) != 0 || manifest.rows_empty,
-                  "mint_permission_combine_n<Parent, Children...>(...) without ExecCtx "
+                  "mint_permission_combine_n<Parent, Children...>(...) without Ctx "
                   "is only valid when every permission row is Row<>.");
     if constexpr (!manifest.is_split) {
         detail::refuse_split_of_<Parent>(detail::perm_children_t<Args...>{});

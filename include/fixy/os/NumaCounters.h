@@ -57,7 +57,7 @@ read_allocation_counters_(::foundation::effects::cap::IO io, ::foundation::effec
 // that the file door gives.
 //
 // Not a mint: the read synthesizes no authority.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsNumaQuery<Ctx>
 [[nodiscard]] Result<NodeAllocationCounters, NumaQueryError> read_allocation_counters(Ctx const& ctx,
                                                                                       NumaNodeId node) noexcept {

@@ -100,7 +100,7 @@ inline constexpr std::size_t kLoaderDiagnosticBytes = 512;
 
 // A context that can load a library and look up its functions.
 template <typename Ctx>
-concept CtxFitsLibraryLoad = eff::IsExecCtx<Ctx> && eff::CtxOwnsAllOf<Ctx, eff::Effect::IO, eff::Effect::Block>;
+concept CtxFitsLibraryLoad = eff::IsCtx<Ctx> && eff::CtxOwnsAllOf<Ctx, eff::Effect::IO, eff::Effect::Block>;
 
 // What failed in a call of the loader door (the loader door).
 enum class LoaderFailure : std::uint8_t {
@@ -272,7 +272,7 @@ concept StoringLibraryScopeBody = std::is_nothrow_invocable_v<Body&&, Library<Br
 
 // The scope door of a library.  LoaderDoor names it as a friend, and this
 // header defines it after the door.
-template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body,
+template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && LibraryScopeBody<Body, Fresh>
 [[nodiscard]] auto with_library(Ctx const& ctx, ::foundation::core::CText path,
@@ -282,7 +282,7 @@ template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Bod
         Fresh, ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>>;
 
 // The lookup door of a function, declared here for the same reason.
-template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
+template <class Signature, eff::IsCtx Ctx, class Brand, class DiagnosticBrand>
     requires CtxFitsLibraryLoad<Ctx> && NoexceptFunction<Signature>
 [[nodiscard]] auto find_function(Ctx const& ctx, Library<Brand> const& library, ::foundation::core::CText name,
                                  ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic) noexcept
@@ -296,8 +296,7 @@ namespace detail {
 // closes the library, so no other code builds a library or a function from a
 // word, ends a library, or closes a handle.
 class LoaderDoor final : ::foundation::NoObject<LoaderDoor> {
-    template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body,
-              ::foundation::brand::IsBrand Fresh>
+    template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && LibraryScopeBody<Body, Fresh>
     friend auto ::fixy::os::with_library(Ctx const& ctx, ::foundation::core::CText path,
                                          ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic,
@@ -305,7 +304,7 @@ class LoaderDoor final : ::foundation::NoObject<LoaderDoor> {
         -> ::foundation::core::scope_result_t<
             Fresh, ::foundation::core::Result<detail::library_scope_value_t<Body, Fresh>, LoaderFailure>>;
 
-    template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
+    template <class Signature, eff::IsCtx Ctx, class Brand, class DiagnosticBrand>
         requires CtxFitsLibraryLoad<Ctx> && NoexceptFunction<Signature>
     friend auto ::fixy::os::find_function(
         Ctx const& ctx, Library<Brand> const& library, ::foundation::core::CText name,
@@ -374,7 +373,7 @@ Library<Brand>::~Library() noexcept {
 // loader door).  A refused load gives refused_open and calls no body, and the
 // diagnostic holds the text of the loader.  The pack refuses each explicit
 // argument, so no caller names the brand.
-template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body, ::foundation::brand::IsBrand Fresh>
+template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && LibraryScopeBody<Body, Fresh>
 auto with_library(Ctx const& /*ctx*/, ::foundation::core::CText path,
                   ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic, Body&& body) noexcept
@@ -390,7 +389,7 @@ auto with_library(Ctx const& /*ctx*/, ::foundation::core::CText path,
 
 // A body whose result holds a borrow or names the brand of the scope binds to
 // this overload, so the refusal gives its reason.
-template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body,
+template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && RefusedLibraryScopeBody<Body, Fresh>
 void with_library(Ctx const& ctx, ::foundation::core::CText path,
@@ -401,7 +400,7 @@ void with_library(Ctx const& ctx, ::foundation::core::CText path,
 
 // A body that stores a borrow outside the scope binds to this overload, so
 // the refusal gives its reason.
-template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body,
+template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && StoringLibraryScopeBody<Body, Fresh>
 void with_library(Ctx const& ctx, ::foundation::core::CText path,
@@ -410,7 +409,7 @@ void with_library(Ctx const& ctx, ::foundation::core::CText path,
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason.
-template <class... Refused, eff::IsExecCtx Ctx, class DiagnosticBrand, class Body,
+template <class... Refused, eff::IsCtx Ctx, class DiagnosticBrand, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && CtxFitsLibraryLoad<Ctx> && LinearLibraryScopeBody<Body, Fresh>
 void with_library(Ctx const& ctx, ::foundation::core::CText path,
@@ -422,7 +421,7 @@ void with_library(Ctx const& ctx, ::foundation::core::CText path,
 // noexcept.  The function carries the brand of the library.  A name with no
 // function gives refused_symbol, and the diagnostic holds the text of the
 // loader.
-template <class Signature, eff::IsExecCtx Ctx, class Brand, class DiagnosticBrand>
+template <class Signature, eff::IsCtx Ctx, class Brand, class DiagnosticBrand>
     requires CtxFitsLibraryLoad<Ctx> && NoexceptFunction<Signature>
 auto find_function(Ctx const& /*ctx*/, Library<Brand> const& library, ::foundation::core::CText name,
                    ::foundation::core::Ref<LoaderDiagnostic, DiagnosticBrand> diagnostic) noexcept

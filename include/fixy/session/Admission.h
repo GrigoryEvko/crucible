@@ -966,7 +966,7 @@ using protocol_delivered_permission_row_t = [:detail::permission_rows_of_set(^^p
 // the row walk cannot classify stops the build.
 template <typename Ctx, typename Proto>
 concept CtxAdmitsProtocolRow =
-    ::foundation::effects::IsExecCtx<Ctx> && ProtocolPayloadsTransfer<Proto>
+    ::foundation::effects::IsCtx<Ctx> && ProtocolPayloadsTransfer<Proto>
     && ::foundation::effects::is_subrow(^^protocol_payload_row_t<Proto>, ^^typename Ctx::row_type)
     && ::foundation::effects::is_subrow(^^protocol_delivered_permission_row_t<Proto>, ^^typename Ctx::row_type);
 
@@ -997,7 +997,7 @@ concept RecoverAdmitted =
 // the brand of the token that it moves.
 template <typename Ctx, typename Proto, typename Resource, typename... Tokens>
 concept CtxFitsSessionFrom =
-    ::foundation::effects::IsExecCtx<Ctx> && (::foundation::permissions::IsPermission<Tokens> && ...)
+    ::foundation::effects::IsCtx<Ctx> && (::foundation::permissions::IsPermission<Tokens> && ...)
     && ::foundation::permissions::DistinctTags<::foundation::permissions::permission_tag_t<Tokens>...>
     && (::foundation::permissions::CtxAdmitsPermission<::foundation::permissions::permission_tag_t<Tokens>, Ctx> && ...)
     && WellFormedRunnableProtocol<Proto> && PlainSessionResource<Resource>
@@ -1183,7 +1183,7 @@ using pole_peer_protocol_t = typename pole_table_t<Pole>::peer_protocol;
 
 // The table of the pole writes a value of type T in the context Ctx.
 template <typename Pole, typename Ctx, typename T>
-concept PoleWritesIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsExecCtx<Ctx>
+concept PoleWritesIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
                     && requires(Ctx const& ctx, Pole& pole, T& value) {
                            { pole_table_t<Pole>::write(ctx, pole, value) } noexcept -> std::same_as<bool>;
                        };
@@ -1192,7 +1192,7 @@ concept PoleWritesIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::
 // such as the marker of a token: the write takes the value by move, and it
 // gives the value back while the pole has no room.
 template <typename Pole, typename Ctx, typename T>
-concept PoleWritesByMoveIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsExecCtx<Ctx>
+concept PoleWritesByMoveIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
                           && requires(Ctx const& ctx, Pole& pole, T&& value) {
                                  {
                                      pole_table_t<Pole>::write(ctx, pole, static_cast<T&&>(value))
@@ -1206,7 +1206,7 @@ concept PoleWritesByMoveIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::founda
 // context holds only its capability and its row, so each context passes
 // them.
 template <typename Pole, typename Ctx, typename T>
-concept PoleReadsIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsExecCtx<Ctx>
+concept PoleReadsIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
                    && ::foundation::core::FrameGates<Ctx> && requires(Ctx const& ctx, Pole& pole) {
                           {
                               pole_table_t<Pole>::read(ctx, pole)
@@ -1218,7 +1218,7 @@ concept PoleReadsIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::e
 // a word is the member read_word.  The write of a word is an overload of
 // write that takes a LabelWord (PoleWritesIn with T = LabelWord).
 template <typename Pole, typename Ctx>
-concept PoleReadsWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsExecCtx<Ctx>
+concept PoleReadsWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
                        && ::foundation::core::FrameGates<Ctx> && requires(Ctx const& ctx, Pole& pole) {
                               {
                                   pole_table_t<Pole>::read_word(ctx, pole)
@@ -1229,7 +1229,7 @@ concept PoleReadsWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundatio
 // value, which a table knows, two protocols of the table whose sides agree,
 // and the gate of a session of one end for the protocol of the pole.
 template <typename Ctx, typename Pole>
-concept CtxFitsPoleSession = ::foundation::effects::IsExecCtx<Ctx> && ChannelPole<Pole> && SessionResource<Pole>
+concept CtxFitsPoleSession = ::foundation::effects::IsCtx<Ctx> && ChannelPole<Pole> && SessionResource<Pole>
                           && HasPoleTable<Pole> && WellFormedRunnableProtocol<pole_protocol_t<Pole>>
                           && PermissionFlowCloses<pole_protocol_t<Pole>, ::foundation::permissions::EmptyPermSet>
                           && CtxAdmitsProtocolRow<Ctx, pole_protocol_t<Pole>>

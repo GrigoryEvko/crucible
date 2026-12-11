@@ -467,7 +467,7 @@ concept CtxFitsSafeAdvise = CtxAdmitsAdvise<Ctx> && KnownAdvice<Advice> && !Disc
 // file).  A private map takes a regular file with the atom unchanged_file (the
 // private map of a file), and mint_file_copy is the form with no atom.  The map
 // reads the file from the byte at offset.
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Tag, typename Brand, class Kind,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Tag, typename Brand, class Kind,
           ::fixy::os::RightSet Rights>
     requires CtxFitsFileMmapMint<Ctx, Kind, Rights, Atoms...>
 [[nodiscard]] inline ::foundation::core::Result<
@@ -492,7 +492,7 @@ mint_mmap(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> cons
 // because the reads are positioned, and they leave the position of the file.  A
 // file that ends before the range gives enxio, and an empty handle gives ebadf.
 // The permission is read as in mint_mmap.  Complexity: linear in length.
-template <::foundation::effects::IsExecCtx Ctx, typename Tag, typename Brand, ::fixy::os::RightSet Rights>
+template <::foundation::effects::IsCtx Ctx, typename Tag, typename Brand, ::fixy::os::RightSet Rights>
     requires CtxFitsFileCopyMint<Ctx, prot::ReadOnly, share::Anonymous, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<OwnedMmap<Tag, prot::ReadOnly, share::Anonymous, Brand>>,
                                                 ::foundation::os::Errno>
@@ -523,7 +523,7 @@ concept CtxFitsFrozenMapMint = FrozenFileKind<Kind>
 // an end.  The permission is read as in mint_mmap.  A reader of the map can
 // keep a value across a check and its use, hash the bytes one time, read
 // them with vector loads, and give the map to each thread with no lock.
-template <::foundation::effects::IsExecCtx Ctx, typename Tag, typename Brand, class Kind, ::fixy::os::RightSet Rights>
+template <::foundation::effects::IsCtx Ctx, typename Tag, typename Brand, class Kind, ::fixy::os::RightSet Rights>
     requires CtxFitsFrozenMapMint<Ctx, Kind, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FrozenMmap<Tag, Brand>>, ::foundation::os::Errno>
 mint_frozen_map(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& owner,
@@ -535,7 +535,7 @@ mint_frozen_map(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand
 
 // An anonymous mapping maps no file.  The permission is read as in
 // mint_mmap.
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Tag, typename Brand>
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Tag, typename Brand>
     requires CtxFitsAnonMmapMint<Ctx, Atoms...>
 [[nodiscard]] inline ::foundation::core::Result<
     Linear<OwnedMmap<Tag, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Brand>>,
@@ -552,7 +552,7 @@ mint_mmap_anon(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand>
 // advice of this door changes a byte of the region, so it takes a region
 // that is const.  The region of a LockedMmap gives these advices to a reader.
 template <typename Advice, typename Tag, typename Prot, typename Share, typename Brand,
-          ::foundation::effects::IsExecCtx Ctx>
+          ::foundation::effects::IsCtx Ctx>
     requires CtxFitsSafeAdvise<Ctx, Advice>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 advise(Ctx const& ctx, OwnedMmap<Tag, Prot, Share, Brand> const& region) noexcept {

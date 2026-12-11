@@ -142,12 +142,12 @@ struct ProbeStats {
 
 template <class Ctx>
 concept CtxFitsSyntheticProbeMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsSyntheticProbeRecord =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 namespace detail {
@@ -323,7 +323,7 @@ public:
     // outcome is what makes scheduled minus succeeded minus failed a real
     // loss rate. One shared counter would hide a probe that never reports
     // back.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsSyntheticProbeRecord<Ctx>
     [[nodiscard]] bool schedule_probe(Ctx const&, cog::CogIdentity const& peer, TransportProbeKind kind) noexcept {
         return find_enabled_(peer, kind)
@@ -343,7 +343,7 @@ public:
                 []() noexcept { return false; });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsSyntheticProbeRecord<Ctx>
     [[nodiscard]] bool record_outcome(Ctx const&, cog::CogIdentity const& peer, ProbeOutcome outcome) noexcept {
         return record_counters_(peer, outcome).is_some();
@@ -351,7 +351,7 @@ public:
 
     // The same, and the latency and the bits of the outcome go into
     // observations too.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsSyntheticProbeRecord<Ctx>
     [[nodiscard]] bool record_outcome(Ctx const&, cog::CogIdentity const& peer, ProbeOutcome outcome,
                                       observe::ObservationSink::Writer& observations) noexcept {
@@ -394,7 +394,7 @@ public:
 
 // The caller names MaxPeers, and the mint deduces Ctx from its argument, so
 // the clause reads the context that the caller holds.
-template <std::size_t MaxPeers, ::foundation::effects::IsExecCtx Ctx>
+template <std::size_t MaxPeers, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsSyntheticProbeMint<Ctx>
 [[nodiscard]] constexpr SyntheticProbeRunner<MaxPeers> mint_synthetic_probes(Ctx const&,
                                                                              ProbeConfig config = {}) noexcept {

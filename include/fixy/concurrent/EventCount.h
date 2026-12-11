@@ -321,7 +321,7 @@ concept WaitPolicy = detail::is_wait_policy<Policy>;
 // A context that may wait by POLICY: each context for Spin, and a context
 // that owns Nondet and Block for a policy that parks.
 template <class Ctx, class Policy>
-concept CtxFitsWaitPolicy = ::foundation::effects::IsExecCtx<Ctx> && WaitPolicy<Policy>
+concept CtxFitsWaitPolicy = ::foundation::effects::IsCtx<Ctx> && WaitPolicy<Policy>
                          && (!Policy::should_park
                              || ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Block,
                                                                     ::foundation::effects::Effect::Nondet>);

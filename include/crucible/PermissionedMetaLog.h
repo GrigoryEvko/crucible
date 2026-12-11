@@ -205,7 +205,7 @@ public:
         // no append with no context, so no caller skips the gate.  The body
         // calls MetaLog::try_append on the producer end, so the gate does not
         // depend on the gate of MetaLog itself.
-        template <::foundation::effects::IsExecCtx Ctx>
+        template <::foundation::effects::IsCtx Ctx>
             requires ::fixy::IsPure<::foundation::effects::row_type_of_t<Ctx>>
                   && ::foundation::effects::CtxHasPureSource<Ctx>
         [[nodiscard, gnu::hot]] ::crucible::MetaIndex try_append_pure(Ctx const&,
@@ -222,7 +222,7 @@ public:
         // The append of one record, with the same gate.  The record goes into
         // an array of one record, whose View of a fixed extent the log copies
         // with no check of its count.
-        template <::foundation::effects::IsExecCtx Ctx>
+        template <::foundation::effects::IsCtx Ctx>
             requires ::fixy::IsPure<::foundation::effects::row_type_of_t<Ctx>>
                   && ::foundation::effects::CtxHasPureSource<Ctx>
         [[nodiscard, gnu::hot]] bool try_append_one_pure(Ctx const&, const value_type& meta) {

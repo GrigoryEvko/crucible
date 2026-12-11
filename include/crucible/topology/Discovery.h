@@ -162,12 +162,12 @@ concept DiscoveryShape = MaxNodes > 0 && (MaxNodes <= cog::snapshot_node_room) &
 
 template <class Ctx>
 concept CtxFitsDiscoveryInit =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsDiscoveryBg =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 // foundation::core::enum_name_text gives the log spelling of the four enums

@@ -574,7 +574,7 @@ public:
     // an init step or a background stage permits atoms, so it fails the
     // source test (CtxHasPureSource).  The plain try_append stays for a
     // caller that holds no context.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::fixy::IsPure<::foundation::effects::row_type_of_t<Ctx>>
               && ::foundation::effects::CtxHasPureSource<Ctx>
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static bool
@@ -657,7 +657,7 @@ public:
     // row of the context of the caller is empty, and its source permits no
     // atom.  A background stage holds a source that permits atoms, so it
     // drains with try_pop_batch, and not here.
-    template <::foundation::effects::IsExecCtx Ctx, class Brand, std::size_t Extent, class... Parallel>
+    template <::foundation::effects::IsCtx Ctx, class Brand, std::size_t Extent, class... Parallel>
         requires ::fixy::IsPure<::foundation::effects::row_type_of_t<Ctx>>
               && ::foundation::effects::CtxHasPureSource<Ctx> && detail::is_drain_prefix_v<Parallel...>
     [[nodiscard, gnu::hot]] static uint32_t drain_pure(Ctx const&, Consumer& consumer,

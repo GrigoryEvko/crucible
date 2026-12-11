@@ -50,7 +50,7 @@ concept CtxFitsEndpointHandle = CtxFitsEndpointMint<Substr, Dir, CtxT> && FrameH
 
 class EndpointDoor;
 
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, class Handle>
+template <class Substr, Direction Dir, ::foundation::effects::IsCtx CtxT, class Handle>
     requires CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>
 class [[nodiscard]] Endpoint {
 public:
@@ -148,7 +148,7 @@ public:
     [[nodiscard]] constexpr CtxT ctx() const noexcept { return ctx_; }
 };
 
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, class Handle>
+template <class Substr, Direction Dir, ::foundation::effects::IsCtx CtxT, class Handle>
     requires CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>
 [[nodiscard]] constexpr auto mint_endpoint(CtxT const& ctx, Handle&& handle) noexcept {
     return ::fixy::session::detail::late_door_t<EndpointDoor, Substr>::template make_<Substr, Dir>(ctx,
@@ -163,7 +163,7 @@ template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, cl
 // member.  The member does that check again and builds the endpoint.  The
 // class is final, and no object of it exists.
 class EndpointDoor final : ::foundation::NoObject<EndpointDoor> {
-    template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx CtxT, class Handle>
+    template <class Substr, Direction Dir, ::foundation::effects::IsCtx CtxT, class Handle>
         requires CtxFitsEndpointHandle<Substr, Dir, CtxT, Handle>
     friend constexpr auto mint_endpoint(CtxT const& ctx, Handle&& handle) noexcept;
 
@@ -185,7 +185,7 @@ class EndpointDoor final : ::foundation::NoObject<EndpointDoor> {
 namespace endpoint_witness {
 struct UserTag {};
 struct UserBrand {};
-using FgCtx = ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
+using FgCtx = ::foundation::effects::Ctx<::foundation::effects::ctx_cap::Fg, ::foundation::effects::Row<>>;
 }  // namespace endpoint_witness
 
 }  // namespace fixy::channels

@@ -347,7 +347,7 @@ private:
     // evidence of being off the replay path was not checked.
     constexpr explicit ClockReader(ClockReadKey key) noexcept : last_{make_clamp_state()}, key_{key} {}
 
-    template <ClockSource_v S, eff::IsExecCtx Ctx>
+    template <ClockSource_v S, eff::IsCtx Ctx>
         requires CtxFitsClockReaderMint<Ctx, S>
     friend constexpr ClockReader<S> mint_clock_reader(Ctx const&) noexcept;
 
@@ -427,7 +427,7 @@ private:
     // the only friend.
     explicit constexpr TscReader(PinT&& pin) noexcept : pin_{std::move(pin)} {}
 
-    template <TscMode FriendMode, eff::IsExecCtx FriendCtx, typename FriendPinT>
+    template <TscMode FriendMode, eff::IsCtx FriendCtx, typename FriendPinT>
         requires CtxFitsTscReaderMint<FriendCtx, FriendMode, FriendPinT>
     friend auto mint_tsc_reader(FriendCtx const&, FriendPinT&&) noexcept
         -> ::foundation::core::Result<TscReader<FriendMode, std::remove_cvref_t<FriendPinT>>, ::foundation::os::Errno>;
@@ -573,12 +573,12 @@ private:
 // itself, so a caller cannot point it at a file that is not a PTP device
 // node.
 class PtpDeviceDoor final : ::foundation::NoObject<PtpDeviceDoor> {
-    template <eff::IsExecCtx Ctx>
+    template <eff::IsCtx Ctx>
         requires CtxFitsPtpClockReaderMint<Ctx>
     friend ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
     mint_ptp_clock_reader(Ctx const&, PtpDeviceIndex) noexcept;
 
-    template <eff::IsExecCtx Ctx>
+    template <eff::IsCtx Ctx>
         requires CtxFitsEmptyPtpClockReaderMint<Ctx>
     friend PtpClockReader mint_empty_ptp_clock_reader(Ctx const&) noexcept;
 
@@ -687,12 +687,12 @@ private:
 
     constexpr explicit BoundedSleeper(ClockWaitKeys keys) noexcept : keys_{keys} {}
 
-    template <std::uint64_t FriendMaxNanos, eff::IsExecCtx FriendCtx>
+    template <std::uint64_t FriendMaxNanos, eff::IsCtx FriendCtx>
         requires CtxFitsBoundedSleepMint<FriendCtx, FriendMaxNanos>
     friend constexpr auto mint_bounded_sleep(FriendCtx const&) noexcept -> BoundedSleeper<FriendMaxNanos>;
 };
 
-template <ClockSource_v Source, eff::IsExecCtx Ctx>
+template <ClockSource_v Source, eff::IsCtx Ctx>
     requires CtxFitsClockReaderMint<Ctx, Source>
 [[nodiscard]] constexpr ClockReader<Source> mint_clock_reader(Ctx const& ctx) noexcept {
     return ClockReader<Source>{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx)};
@@ -701,7 +701,7 @@ template <ClockSource_v Source, eff::IsExecCtx Ctx>
 // Gives a reader that owns the pin, or Errno::eperm when the pin is not in
 // force on the calling thread.  A pin that another thread earned, and a
 // pin whose thread pinned again, are refused.
-template <TscMode Mode, eff::IsExecCtx Ctx, typename PinT>
+template <TscMode Mode, eff::IsCtx Ctx, typename PinT>
     requires CtxFitsTscReaderMint<Ctx, Mode, PinT>
 [[nodiscard]] ::foundation::core::Result<TscReader<Mode, std::remove_cvref_t<PinT>>, ::foundation::os::Errno>
 mint_tsc_reader(Ctx const&, PinT&& pin) noexcept {
@@ -711,7 +711,7 @@ mint_tsc_reader(Ctx const&, PinT&& pin) noexcept {
     return TscReader<Mode, std::remove_cvref_t<PinT>>{std::forward<PinT>(pin)};
 }
 
-template <std::uint64_t MaxNanos, eff::IsExecCtx Ctx>
+template <std::uint64_t MaxNanos, eff::IsCtx Ctx>
     requires CtxFitsBoundedSleepMint<Ctx, MaxNanos>
 [[nodiscard]] constexpr BoundedSleeper<MaxNanos> mint_bounded_sleep(Ctx const& ctx) noexcept {
     return BoundedSleeper<MaxNanos>{
@@ -721,7 +721,7 @@ template <std::uint64_t MaxNanos, eff::IsExecCtx Ctx>
 
 // Opens /dev/ptpN read-only through PtpDeviceDoor and returns its reader,
 // or the error of a failed open.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPtpClockReaderMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<PtpClockReader, ::foundation::os::Errno>
 mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
@@ -734,7 +734,7 @@ mint_ptp_clock_reader(Ctx const& ctx, PtpDeviceIndex index) noexcept {
 // The reader of no device.  It is the state of a reader that a move emptied:
 // each call gives ebadf and makes no system call.  A test of the code that
 // holds a reader takes it on a host with no /dev/ptpN.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsEmptyPtpClockReaderMint<Ctx>
 [[nodiscard]] PtpClockReader mint_empty_ptp_clock_reader(Ctx const& ctx) noexcept {
     return PtpDeviceDoor::empty_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(ctx));

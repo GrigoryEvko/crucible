@@ -162,7 +162,7 @@ inline constexpr std::size_t counter_read_bytes = 64;
 // the base, with the tags IO and Block of the context.  The gate of this
 // function holds the row of the read.  The path stays in the sysfs directory
 // of the interface, because a NicInterfaceName is not "." or "..".
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
 [[nodiscard]] ::fixy::Result<std::uint64_t, RoceError>
 read_counter(Ctx const& ctx, NicInterfaceName iface,
@@ -276,7 +276,7 @@ parse_pfc_pause_counters(::fixy::TextView rx_text, ::fixy::TextView tx_text) noe
 
 // The two counters are files under sysfs.  The open and the read of a file
 // count as IO and Block, so only a context that carries both can read them.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxFitsFileMint<Ctx, ProcFileReadMode>
 [[nodiscard]] ::fixy::Result<PfcPauseStats, RoceError> query_pfc_pause_counters(Ctx const& ctx,
                                                                                 NicInterfaceName iface) noexcept {

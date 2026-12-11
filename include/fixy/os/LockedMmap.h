@@ -241,7 +241,7 @@ public:
     }
 
     // An advice that discards no page (fixy::mmap::advise).
-    template <typename Advice, ::foundation::effects::IsExecCtx Ctx>
+    template <typename Advice, ::foundation::effects::IsCtx Ctx>
         requires CtxFitsSafeAdvise<Ctx, Advice>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     advise(Ctx const& ctx) const noexcept {
@@ -259,7 +259,7 @@ public:
     // and no door puts an existing mapping into a LockedMmap.  A mapping goes to
     // a placement only after end_lock, and then no body gets its region.  So no
     // placement states a claim about the pages that this call moves.
-    template <NumaPolicy Policy, ::foundation::effects::IsExecCtx Ctx>
+    template <NumaPolicy Policy, ::foundation::effects::IsCtx Ctx>
         requires CtxFitsRegionPolicy<Ctx, Share>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     set_memory_policy(Ctx const& ctx, NumaNodeMask const& nodes) & noexcept {
@@ -346,7 +346,7 @@ public:
     // is out, and then no call of the kernel.  The Errno of the kernel for an
     // advice that it refused.  Complexity: one compare-exchange and one system
     // call.
-    template <typename Advice, ::foundation::effects::IsExecCtx Ctx>
+    template <typename Advice, ::foundation::effects::IsCtx Ctx>
         requires mmap::CtxFitsReleaseAwareAdvise<Ctx, Advice, Tag>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, mmap::ReleaseRefusal>
     advise_release_aware(Ctx const& ctx) noexcept {
@@ -374,7 +374,7 @@ public:
     // and the exclusive out.  The lock gives no value for ever after that.
     // ReadersLive for a share or a lease that is out, and then the lock goes
     // on.  Complexity: one compare-exchange.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::permissions::PoolCtx<Tag, Ctx>
     [[nodiscard]] ::foundation::core::Result<ended_type, mmap::ReadersLive> end_lock(Ctx const& ctx) noexcept {
         return Lock::end_lock(ctx).ok_or(mmap::ReadersLive{});
@@ -464,7 +464,7 @@ concept CtxFitsLockedForeignMint =
     && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::munmap, Ctx>
     && ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstatfs, Ctx>;
 
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand, class Kind, ::fixy::os::RightSet Rights>
     requires CtxFitsLockedFileMint<Ctx, Marker, Kind, Rights, Atoms...>
 [[nodiscard]] auto mint_locked_mmap(Ctx const& ctx, Marker allocation,
@@ -473,7 +473,7 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
                                     ::fixy::fs::FileOffset offset = ::fixy::fs::FileOffset{0}) noexcept
     -> LockedMint<Tag, Brand, Atoms...>;
 
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand>
     requires CtxFitsLockedAnonMint<Ctx, Marker, Atoms...>
 [[nodiscard]] auto mint_locked_mmap_anon(Ctx const& ctx, Marker allocation,
@@ -481,7 +481,7 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
                                          ::foundation::core::ByteCount length) noexcept
     -> LockedMint<Tag, Brand, Atoms...>;
 
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand>
     requires CtxFitsLockedForeignMint<Ctx, Marker, Atoms...>
 [[nodiscard]] auto mint_locked_mmap_foreign(Ctx const& ctx, Marker allocation,
@@ -535,7 +535,7 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
                                                     std::move(mapping));
     }
 
-    template <typename... FriendAtoms, ::foundation::effects::IsExecCtx FriendCtx, typename FriendMarker,
+    template <typename... FriendAtoms, ::foundation::effects::IsCtx FriendCtx, typename FriendMarker,
               typename FriendTag, ::foundation::brand::IsFreshBrand FriendBrand, class FriendKind,
               ::fixy::os::RightSet FriendRights>
         requires CtxFitsLockedFileMint<FriendCtx, FriendMarker, FriendKind, FriendRights, FriendAtoms...>
@@ -544,7 +544,7 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
                                  ::fixy::os::HandleRef<FriendKind, FriendRights>, ::foundation::core::ByteCount,
                                  ::fixy::fs::FileOffset) noexcept -> LockedMint<FriendTag, FriendBrand, FriendAtoms...>;
 
-    template <typename... FriendAtoms, ::foundation::effects::IsExecCtx FriendCtx, typename FriendMarker,
+    template <typename... FriendAtoms, ::foundation::effects::IsCtx FriendCtx, typename FriendMarker,
               typename FriendTag, ::foundation::brand::IsFreshBrand FriendBrand>
         requires CtxFitsLockedAnonMint<FriendCtx, FriendMarker, FriendAtoms...>
     friend auto mint_locked_mmap_anon(FriendCtx const&, FriendMarker,
@@ -552,7 +552,7 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
                                       ::foundation::core::ByteCount) noexcept
         -> LockedMint<FriendTag, FriendBrand, FriendAtoms...>;
 
-    template <typename... FriendAtoms, ::foundation::effects::IsExecCtx FriendCtx, typename FriendMarker,
+    template <typename... FriendAtoms, ::foundation::effects::IsCtx FriendCtx, typename FriendMarker,
               typename FriendTag, ::foundation::brand::IsFreshBrand FriendBrand>
         requires CtxFitsLockedForeignMint<FriendCtx, FriendMarker, FriendAtoms...>
     friend auto mint_locked_mmap_foreign(FriendCtx const&, FriendMarker,
@@ -566,7 +566,7 @@ class LockedMmapDoor final : ::foundation::NoObject<LockedMmapDoor> {
 // atoms, the context, the kind of the file and the rights are those of
 // mint_mmap (fixy/os/Mmap.h).  The mint reads the exclusive for the map, and
 // the pool of the object then holds it.  The object takes one allocation.
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand, class Kind, ::fixy::os::RightSet Rights>
     requires CtxFitsLockedFileMint<Ctx, Marker, Kind, Rights, Atoms...>
 [[nodiscard]] auto mint_locked_mmap(Ctx const& ctx, Marker allocation,
@@ -589,7 +589,7 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
 }
 
 // The map of no file in a LockedMmap, as mint_mmap_anon maps it.
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand>
     requires CtxFitsLockedAnonMint<Ctx, Marker, Atoms...>
 [[nodiscard]] auto mint_locked_mmap_anon(Ctx const& ctx, Marker allocation,
@@ -607,7 +607,7 @@ template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Mark
 // the descriptor open for the call.  The mint tests the object (the test of a
 // foreign object), and a refusal gives its cause, the mapping and the
 // exclusive.  A negative descriptor gives ebadf with no call to the kernel.
-template <typename... Atoms, ::foundation::effects::IsExecCtx Ctx, typename Marker, typename Tag,
+template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, typename Tag,
           ::foundation::brand::IsFreshBrand Brand>
     requires CtxFitsLockedForeignMint<Ctx, Marker, Atoms...>
 [[nodiscard]] auto mint_locked_mmap_foreign(Ctx const& ctx, Marker allocation,

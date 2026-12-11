@@ -15,12 +15,12 @@
 namespace crucible::cntp {
 
 template <class Ctx>
-concept CtxFitsBackpressureMint = ::foundation::effects::IsExecCtx<Ctx>
+concept CtxFitsBackpressureMint = ::foundation::effects::IsCtx<Ctx>
                                && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 template <class Ctx>
 concept CtxFitsBackpressureRuntime =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Test>;
 
 // Starting a flow waits on the start gate, and that wait is a block.

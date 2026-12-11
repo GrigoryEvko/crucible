@@ -102,7 +102,7 @@ public:
     // observer can poll.  The load of the slot is an acquire, so the
     // session sees the resource as establish left it.  The claim is an
     // exchange, so two observers that race get one handle between them.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::fixy::session::CtxFitsSession<Ctx, Proto, Resource&>
     [[nodiscard]] auto mint_established_session(Ctx const& ctx, ::fixy::session::MintSite site = {}) noexcept
         -> ::foundation::core::Result<

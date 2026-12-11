@@ -149,7 +149,7 @@ public:
     }
 
 private:
-    using AuthorityCtx = ::foundation::effects::ExecCtx<
+    using AuthorityCtx = ::foundation::effects::Ctx<
         ::foundation::effects::Init,
         ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::IO>>;
 

@@ -199,7 +199,7 @@ inline void unregister_hot_region(::fixy::pages::PageRange range) noexcept {
 
 template <class Ctx>
 concept CtxFitsHotRegionRegistryMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
 class HotRegionRegistryHandle final : public ::foundation::Pinned<HotRegionRegistryHandle> {
@@ -207,7 +207,7 @@ class HotRegionRegistryHandle final : public ::foundation::Pinned<HotRegionRegis
     // hold a handle, and the handle proves what the mint checked.
     HotRegionRegistryHandle() noexcept = default;
 
-    template <::foundation::effects::IsExecCtx FriendCtx>
+    template <::foundation::effects::IsCtx FriendCtx>
         requires CtxFitsHotRegionRegistryMint<FriendCtx>
     friend constexpr HotRegionRegistryHandle mint_hot_region_registry_handle(FriendCtx const&) noexcept;
 
@@ -227,7 +227,7 @@ public:
     [[nodiscard]] size_t size() const noexcept { return HotRegionRegistry::instance().size(); }
 };
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsHotRegionRegistryMint<Ctx>
 [[nodiscard]] constexpr HotRegionRegistryHandle mint_hot_region_registry_handle(Ctx const&) noexcept {
     return HotRegionRegistryHandle{};

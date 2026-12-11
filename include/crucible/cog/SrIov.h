@@ -225,7 +225,7 @@ class VfHandleDoor {
 
 template <class Ctx>
 concept CtxFitsSrIovMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 [[nodiscard]] constexpr ::fixy::Result<VfCount, SrIovError> admit_vf_count(std::uint16_t count) noexcept {

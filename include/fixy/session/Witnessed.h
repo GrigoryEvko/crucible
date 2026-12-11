@@ -54,7 +54,7 @@
 //     nor include/fixy has a replay engine to drive that advance.
 //
 //   The residency is not built.  It needs the execution context to carry a
-//     node, a heat and a residency, and foundation::effects::ExecCtx
+//     node, a heat and a residency, and foundation::effects::Ctx
 //     has two axes, a capability source and a row.  So a borrow here
 //     has no node to inherit and no node to compare against.
 //

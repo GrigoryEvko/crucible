@@ -137,13 +137,13 @@ struct bridged_pole_protocols {
     using self_protocol = default_proto_for_t<typename Pole::channel_type, direction>;
     using peer_protocol = default_proto_for_t<typename Pole::channel_type, other_direction>;
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires(direction == Direction::Producer)
     [[nodiscard]] static constexpr bool write(Ctx const& /*ctx*/, Pole& pole, value_type& value) noexcept {
         return pole.try_push(value);
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires(direction == Direction::Consumer)
              && (!::fixy::concurrent::is_merge_consumer_handle_v<Pole>
                  || ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>)
@@ -165,7 +165,7 @@ struct bridged_pole_protocols {
 // holds Nondet.
 template <class Substr, Direction Dir, class Ctx>
 concept CtxFitsSubstrateSessionMint =
-    ::foundation::effects::IsExecCtx<Ctx> && IsBridgeableDirection<Substr, Dir>
+    ::foundation::effects::IsCtx<Ctx> && IsBridgeableDirection<Substr, Dir>
     && ::fixy::session::CtxFitsPoleSession<Ctx, end_for_t<Substr, Dir>>
     && (!::fixy::concurrent::is_merge_consumer_handle_v<end_for_t<Substr, Dir>>
         || ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>);
@@ -186,7 +186,7 @@ concept CtxFitsSubstrateSessionHandle =
 // which reaches no channel, so the session and the caller never act on the
 // channel at the same time.  The pole door takes the protocol of the handle
 // from the table above.
-template <class Substr, Direction Dir, ::foundation::effects::IsExecCtx Ctx, class Handle>
+template <class Substr, Direction Dir, ::foundation::effects::IsCtx Ctx, class Handle>
     requires CtxFitsSubstrateSessionHandle<Substr, Dir, Ctx, Handle>
 [[nodiscard]] constexpr auto mint_substrate_session(Ctx const& ctx, Handle&& handle) noexcept {
     return ::fixy::session::SessionMintDoor::open_pole<::fixy::session::DefaultAbandonmentPolicy>(ctx,

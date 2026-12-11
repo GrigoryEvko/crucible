@@ -106,7 +106,7 @@ using ::foundation::core::for_each_value;
 
 // A context of a test: an execution context that owns the Test capability.
 template <typename Ctx>
-concept TestContext = eff::IsExecCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Test>;
+concept TestContext = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, eff::Effect::Test>;
 
 namespace detail {
 

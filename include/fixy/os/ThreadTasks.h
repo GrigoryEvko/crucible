@@ -355,7 +355,7 @@ struct ThreadOptions {
 // from which a door mints the context of each child thread.
 template <typename Ctx>
 concept CtxStartsThreads =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>
     && ::foundation::effects::CtxGivesThreadContexts<Ctx>;
 

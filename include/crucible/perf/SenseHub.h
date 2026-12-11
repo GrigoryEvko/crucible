@@ -211,10 +211,10 @@ using sense_hub_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsSenseHubMint = ::foundation::effects::IsExecCtx<Ctx>
-                           && ::foundation::effects::Subrow<sense_hub_required_row, typename Ctx::row_type>;
+concept CtxFitsSenseHubMint =
+    ::foundation::effects::IsCtx<Ctx> && ::foundation::effects::Subrow<sense_hub_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSenseHubMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<SenseHub> mint_sense_hub(Ctx const&, ::fixy::InitLoadCtx const& init) noexcept {
     return load_sense_hub(init);

@@ -904,7 +904,7 @@ concept CtxFitsFileCallWith = CtxFitsFileCall<Ctx, Calls...> && ::fixy::os::Hold
 // of a test only for a context of the test source.
 template <typename Ctx>
 concept CtxHasTestSource =
-    eff::IsExecCtx<Ctx> && eff::row_contains(^^eff::cap_permitted_row_t<eff::cap_type_of_t<Ctx>>, eff::Effect::Test);
+    eff::IsCtx<Ctx> && eff::row_contains(^^eff::cap_permitted_row_t<eff::cap_type_of_t<Ctx>>, eff::Effect::Test);
 
 // The open of a file with no name under a directory with the rights Held,
 // which needs the create right.  The open makes its file, so it reads no type.
@@ -987,7 +987,7 @@ concept CtxFitsImmutableMemoryAdopt = CtxFitsFileCall<Ctx, ::fixy::atom::syscall
 //
 // Declared here and defined below FileDoor, because FileDoor names it as a
 // friend, and a friend must already have been declared.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRootOpen<Ctx>
 [[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
 open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
@@ -997,34 +997,34 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 // pack precedes Ctx because every explicit template argument fills the pack
 // and Ctx deduces from the first function argument.  The default argument
 // belongs to this declaration.
-template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileMintAt<Ctx, Rights, Atoms...>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
 mint_file_at(Ctx const&, DirectoryRef<Rights> dir, ::foundation::core::CText path,
              FileMode perms = FileMode::owner_read_write_others_read) noexcept;
 
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectoryOpenAt<Ctx, Rights>
 [[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
 open_directory_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept;
 
 // The open of a file with no name under a directory (the temporary file
 // below), declared here and defined below FileDoor for the same reason.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsTemporaryMint<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<TemporaryFile>, ::foundation::os::Errno>
 mint_temporary_file_at(Ctx const&, DirectoryRef<Rights> dir, FileMode perms = FileMode::owner_read_write) noexcept;
 
 // The mint of sealed memory (below), declared here and defined below FileDoor
 // for the same reason.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsSealedMemoryMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<SealedMemory>, ::foundation::os::Errno>
 mint_sealed_memory(Ctx const& ctx, FileOffset length) noexcept;
 
 // The open of a character device (below), declared here and defined below
 // FileDoor for the same reason.
-template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDeviceOpenAt<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
 mint_character_device_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept;
@@ -1032,17 +1032,17 @@ mint_character_device_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation:
 // The open of a file with fs-verity, the mint of immutable memory and its
 // adopt (below), declared here and defined below FileDoor for the same
 // reason.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsVerityOpenAt<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>
 mint_verity_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept;
 
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsImmutableMemoryMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
 mint_immutable_memory(Ctx const& ctx, ::foundation::core::View<std::byte const> bytes) noexcept;
 
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsImmutableMemoryAdopt<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
 adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descriptor) noexcept;
@@ -1063,48 +1063,48 @@ adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descripto
 // The trailing return types are necessary: fixy/os/CpuPinned.h gives the
 // parse reason.
 class FileDoor final : ::foundation::NoObject<FileDoor> {
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsRootOpen<FriendCtx>
     friend auto open_root_directory(FriendCtx const&, AbsolutePath const&) noexcept
         -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
 
-    template <typename... FriendAtoms, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+    template <typename... FriendAtoms, ::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsFileMintAt<FriendCtx, FriendRights, FriendAtoms...>
     friend auto mint_file_at(FriendCtx const&, DirectoryRef<FriendRights>, ::foundation::core::CText, FileMode) noexcept
         -> ::foundation::core::Result<Linear<FileOf<FriendAtoms...>>, ::foundation::os::Errno>;
 
-    template <::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+    template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsDirectoryOpenAt<FriendCtx, FriendRights>
     friend auto open_directory_at(FriendCtx const&, DirectoryRef<FriendRights>, ::foundation::core::CText) noexcept
         -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
 
-    template <::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+    template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsTemporaryMint<FriendCtx, FriendRights>
     friend auto mint_temporary_file_at(FriendCtx const&, DirectoryRef<FriendRights>, FileMode) noexcept
         -> ::foundation::core::Result<Linear<TemporaryFile>, ::foundation::os::Errno>;
 
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsSealedMemoryMint<FriendCtx>
     friend auto mint_sealed_memory(FriendCtx const&, FileOffset) noexcept
         -> ::foundation::core::Result<Linear<SealedMemory>, ::foundation::os::Errno>;
 
-    template <DeviceAccess FriendAccess, ::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+    template <DeviceAccess FriendAccess, ::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsDeviceOpenAt<FriendCtx, FriendRights>
     friend auto mint_character_device_at(FriendCtx const&, DirectoryRef<FriendRights>,
                                          ::foundation::core::CText) noexcept
         -> ::foundation::core::Result<Linear<CharacterDevice<FriendAccess>>, ::foundation::os::Errno>;
 
-    template <::fixy::os::RightSet FriendRights, eff::IsExecCtx FriendCtx>
+    template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsVerityOpenAt<FriendCtx, FriendRights>
     friend auto mint_verity_file_at(FriendCtx const&, DirectoryRef<FriendRights>, ::foundation::core::CText) noexcept
         -> ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>;
 
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsImmutableMemoryMint<FriendCtx>
     friend auto mint_immutable_memory(FriendCtx const&, ::foundation::core::View<std::byte const>) noexcept
         -> ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>;
 
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsImmutableMemoryAdopt<FriendCtx>
     friend auto adopt_immutable_memory(FriendCtx const&, ::fixy::mmap::ForeignDescriptor) noexcept
         -> ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>;
@@ -1224,7 +1224,7 @@ namespace detail {
 // can call again after a failed sync would report success for bytes that are
 // not on the disk.  A writer outside the base syncs through the durable file
 // or the durable log, whose types end a file after a failed sync.
-template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDescriptorSync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync_file_(Ctx const& ctx, FileRef<Rights> file) noexcept {
@@ -1242,7 +1242,7 @@ sync_file_(Ctx const& ctx, FileRef<Rights> file) noexcept {
 // takes the borrow of a directory by its own kind, so a file cannot be
 // handed in where an entry flush was meant.  The door gives EBADF for the
 // borrow of an empty handle.
-template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectorySync<Ctx, SyncOp, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
@@ -1250,7 +1250,7 @@ sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
     return detail::sync_all_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx), directory);
 }
 
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsRootOpen<Ctx>
 [[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
 open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept {
@@ -1294,7 +1294,7 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept {
 // perms only for a mode that creates the file.  A path
 // that names no regular file gives eftype, or eisdir for a directory and a mode
 // that creates.
-template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileMintAt<Ctx, Rights, Atoms...>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
 mint_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path, FileMode perms) noexcept {
@@ -1316,7 +1316,7 @@ mint_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText
 }
 
 // Opens the directory at path under dir.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectoryOpenAt<Ctx, Rights>
 [[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
 open_directory_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
@@ -1337,7 +1337,7 @@ open_directory_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::
 //   the process ends with no close.  The file system of the directory must
 //   give O_TMPFILE: a file system that does not gives eopnotsupp.  The borrow
 //   of an empty handle gives ebadf, and the call makes no system call.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsTemporaryMint<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<TemporaryFile>, ::foundation::os::Errno>
 mint_temporary_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, FileMode perms) noexcept {
@@ -1366,7 +1366,7 @@ mint_temporary_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, FileMode perms)
 //   A length that is not above zero gives einval, and a kernel with no memory
 //   files gives enosys.  On Linux 6.3 or a subsequent version no program of
 //   the memory can start (MFD_NOEXEC_SEAL).
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsSealedMemoryMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<SealedMemory>, ::foundation::os::Errno>
 mint_sealed_memory(Ctx const& ctx, FileOffset length) noexcept {
@@ -1388,7 +1388,7 @@ mint_sealed_memory(Ctx const& ctx, FileOffset length) noexcept {
 //   the driver of the node and can wait for the device.
 
 // Opens the character device at path under dir (the calls under a directory).
-template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <DeviceAccess Access, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDeviceOpenAt<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<CharacterDevice<Access>>, ::foundation::os::Errno>
 mint_character_device_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
@@ -1423,7 +1423,7 @@ mint_character_device_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation:
 //   map, as for each map of a device page.  The producer of the file enables
 //   fs-verity (FS_IOC_ENABLE_VERITY, the tool fsverity enable), on ext4 and
 //   f2fs since Linux 5.4 and on btrfs since 5.15.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsVerityOpenAt<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<VerityFile>, ::foundation::os::Errno>
 mint_verity_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
@@ -1460,7 +1460,7 @@ mint_verity_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core
 //   the seals gives eperm, also one with F_SEAL_FUTURE_WRITE in place of
 //   F_SEAL_WRITE.  A negative descriptor gives ebadf.  The number of the caller
 //   stays open, and its owner closes it.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsImmutableMemoryMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
 mint_immutable_memory(Ctx const& ctx, ::foundation::core::View<std::byte const> bytes) noexcept {
@@ -1470,7 +1470,7 @@ mint_immutable_memory(Ctx const& ctx, ::foundation::core::View<std::byte const> 
         first_of_(::foundation::core::detail::BaseLayerRead{}, bytes), bytes.size()));
 }
 
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsImmutableMemoryAdopt<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>
 adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descriptor) noexcept {
@@ -1502,7 +1502,7 @@ namespace detail {
 // of a test).  The door is in detail: a rename checks no sync of the file at
 // from, so a writer outside the base commits through the durable file, whose
 // commit takes only a synced file.
-template <typename Atomicity, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <typename Atomicity, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsCommitAtomicAt<Ctx, Atomicity, Rights>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 commit_atomic_at_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText from,
@@ -1525,7 +1525,7 @@ commit_atomic_at_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::
 }  // namespace detail
 
 // Removes the file at path under dir.  A directory at path gives eisdir.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::remove, ::fixy::atom::syscall::SyscallId::openat2,
                                  ::fixy::atom::syscall::SyscallId::unlinkat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1542,7 +1542,7 @@ unlink_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText pa
 
 // Makes the directory at path under dir, with the permission bits perms.
 // An entry at path gives eexist.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::create, ::fixy::atom::syscall::SyscallId::openat2,
                                  ::fixy::atom::syscall::SyscallId::mkdirat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1560,7 +1560,7 @@ make_directory_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::
 
 // True when an entry is at path under dir, and false when no entry is
 // there.  A symbolic link is an entry, and the call does not follow it.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::lookup, ::fixy::atom::syscall::SyscallId::openat2>
 [[nodiscard]] inline ::foundation::core::Result<bool, ::foundation::os::Errno>
 has_entry_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
@@ -1608,7 +1608,7 @@ has_entry_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText
 
 // Removes the entry at path under dir, and first each entry below it when it
 // is a directory (the tree removal).
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::remove,
                                  ::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::unlinkat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1625,7 +1625,7 @@ remove_tree_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CTe
 
 // Removes each entry below dir, and dir stays as an empty directory (the tree
 // removal).
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::remove,
                                  ::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::unlinkat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1808,7 +1808,7 @@ concept CtxFitsTemporaryDirectoryMint =
 // fixy/os/Process.h).  The door reads the status of the namespace file
 // /proc/self/ns/pid, so its context admits the file call as well as an
 // identity read.  A host with no /proc gives enoent.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPidNamespaceRead<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::fixy::process::PidNamespaceId, ::foundation::os::Errno>
 read_pid_namespace(Ctx const& ctx) noexcept {
@@ -1892,7 +1892,7 @@ private:
 
 // Declared here and defined below TemporaryDirectoryDoor, because the door
 // names it as a friend, and a friend must already have been declared.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
 mint_temporary_directory(Ctx const& ctx) noexcept;
@@ -1901,7 +1901,7 @@ mint_temporary_directory(Ctx const& ctx) noexcept;
 // member is private, and its friend is mint_temporary_directory, so an owner
 // that holds a directory comes only from the mint, after its gate.
 class TemporaryDirectoryDoor final : ::foundation::NoObject<TemporaryDirectoryDoor> {
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsTemporaryDirectoryMint<FriendCtx>
     friend auto mint_temporary_directory(FriendCtx const& ctx) noexcept
         -> ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>;
@@ -1912,7 +1912,7 @@ class TemporaryDirectoryDoor final : ::foundation::NoObject<TemporaryDirectoryDo
     make_(Ctx const& ctx) noexcept;
 };
 
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
 mint_temporary_directory(Ctx const& ctx) noexcept {
@@ -2052,7 +2052,7 @@ template <class Ctx>
 
 // Removes each tree of an ended process under the temporary directory of the
 // host (the sweep).  Not a mint: the door makes nothing.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<SweepReport, ::foundation::os::Errno>
 sweep_temporary_directories(Ctx const& ctx) noexcept {
@@ -2095,7 +2095,7 @@ sweep_temporary_directories(Ctx const& ctx) noexcept {
 // The door gives EBADF for the borrow of an empty handle.
 //
 // Not mints: these act on an existing handle and synthesize nothing.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
 file_size(Ctx const& ctx, FileRef<Rights> file) noexcept {
@@ -2112,7 +2112,7 @@ file_size(Ctx const& ctx, FileRef<Rights> file) noexcept {
 // an offset is a positioned access, so it asks for the read and the seek
 // rights.  A file of an append open holds no seek right, and a reader of
 // such a file opens it again for reading.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::size_t Extent>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Brand, std::size_t Extent>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::read | ::fixy::os::RightSet::seek,
                                  ::fixy::atom::syscall::SyscallId::pread>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
@@ -2128,7 +2128,7 @@ read_full_at(Ctx const& ctx, FileRef<Rights> file, ::foundation::core::ViewMut<s
 // length or after it, and a shorter file gets zero bytes up to length.  The
 // call changes the bytes of the file, so it asks for the write right.  A file
 // of an append open holds it, and the next append writes at the new end.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::ftruncate>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_file_size(Ctx const& ctx, FileRef<Rights> file, FileOffset length) noexcept {
@@ -2140,7 +2140,7 @@ set_file_size(Ctx const& ctx, FileRef<Rights> file, FileOffset length) noexcept 
 // Sets the size of sealed memory to length bytes.  The seal of the shrink
 // lives on the memory, so the kernel refuses a decrease with eperm through
 // each descriptor, this one too.  An increase adds zero bytes.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::ftruncate>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_file_size(Ctx const& ctx, ::fixy::os::HandleRef<::fixy::os::kind::SealedMemory, Rights> memory,
@@ -2154,7 +2154,7 @@ set_file_size(Ctx const& ctx, ::fixy::os::HandleRef<::fixy::os::kind::SealedMemo
 // right: a file, a socket or a perf event.  A directory holds neither right.
 // The read takes the ViewMut of a frame by value, as fill does, so the read
 // is the one writer of the run.
-template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Brand, std::size_t Extent>
+template <class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Brand, std::size_t Extent>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::read, ::fixy::atom::syscall::SyscallId::read>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
 read_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle,
@@ -2185,7 +2185,7 @@ write_full_of_(WriteKey key, ::foundation::os::OpenNumber descriptor, void const
 
 }  // namespace detail
 
-template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle,
@@ -2196,7 +2196,7 @@ write_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle,
                                              buffer.size());
 }
 
-template <class Kind, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 write_full(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> handle, ::foundation::core::TextView text) noexcept {
@@ -2251,7 +2251,7 @@ class [[nodiscard]] WriteFaultScope {
 public:
     // Starts the write fault of the calling thread.  A thread that holds a
     // fault ends the process.
-    template <eff::IsExecCtx Ctx>
+    template <eff::IsCtx Ctx>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
     [[nodiscard]] static WriteFaultScope arm(Ctx const&, ::foundation::core::ByteCount budget,
                                              WriteFailure failure) noexcept {
@@ -2316,7 +2316,7 @@ class [[nodiscard]] RenameFaultScope {
 public:
     // Starts the rename fault of the calling thread.  A thread that holds a
     // rename fault ends the process.
-    template <eff::IsExecCtx Ctx>
+    template <eff::IsCtx Ctx>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
     [[nodiscard]] static RenameFaultScope arm(Ctx const&, RenameFailure failure) noexcept {
         detail::arm_rename_fault_(failure);
@@ -2365,7 +2365,7 @@ class [[nodiscard]] SyncFaultScope {
 public:
     // Starts the sync fault of the calling thread.  A thread that holds a
     // rename fault or a sync fault ends the process.
-    template <eff::IsExecCtx Ctx>
+    template <eff::IsCtx Ctx>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
     [[nodiscard]] static SyncFaultScope arm(Ctx const&) noexcept {
         detail::arm_sync_fault_();
@@ -2396,7 +2396,7 @@ using read_only = ::fixy::atom::fs::mode<open_mode::ReadOnly>;
 // A failed read leaves the bytes that it put before the failure in text, and
 // a caller treats them as no file.  Complexity: linear in the size of the
 // file.
-template <class Marker, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <class Marker, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::read>
           && ::foundation::core::AllocationCapability<Marker>
 [[nodiscard]] inline ::foundation::core::Result<std::size_t, ::foundation::os::Errno>
@@ -2989,7 +2989,7 @@ private:
 
 // Opens a durable file with the commit Commit under dir (the durable file).
 // The file has the permission bits perms.
-template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
 mint_durable_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
@@ -2999,7 +2999,7 @@ mint_durable_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
 
 // Writes the bytes at the end of the bytes of file (the durable file).  An
 // error ends the file and gives its fault.
-template <DurableWritable State, ReplaceCommit Commit, eff::IsExecCtx Ctx>
+template <DurableWritable State, ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Written, Commit>, DurableFault>
 write_full(Ctx const& ctx, DurableFile<State, Commit>&& file,
@@ -3009,7 +3009,7 @@ write_full(Ctx const& ctx, DurableFile<State, Commit>&& file,
 
 // Writes the characters of text at the end of the bytes of file (the durable
 // file).  An error ends the file and gives its fault.
-template <DurableWritable State, ReplaceCommit Commit, eff::IsExecCtx Ctx>
+template <DurableWritable State, ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Written, Commit>, DurableFault>
 write_full(Ctx const& ctx, DurableFile<State, Commit>&& file, ::foundation::core::TextView text) noexcept {
@@ -3018,7 +3018,7 @@ write_full(Ctx const& ctx, DurableFile<State, Commit>&& file, ::foundation::core
 
 // Syncs the data of file (fdatasync, the durable file).  An error ends the
 // file and gives its fault, and no door syncs its descriptor again.
-template <ReplaceCommit Commit, eff::IsExecCtx Ctx>
+template <ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fdatasync>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Synced, Commit>, DurableFault>
 sync(Ctx const& ctx, DurableFile<durable_state::Written, Commit>&& file) noexcept {
@@ -3028,7 +3028,7 @@ sync(Ctx const& ctx, DurableFile<durable_state::Written, Commit>&& file) noexcep
 // Puts file at name under the directory of its mint, and syncs the directory
 // (the durable file).  name is one final name: a name that is empty, that
 // holds a slash, or that is "." or ".." gives einval.
-template <ReplaceCommit Commit, eff::IsExecCtx Ctx>
+template <ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxFitsDurableCommit<Ctx, Commit>
 [[nodiscard]] inline ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
 commit_at(Ctx const& ctx, DurableFile<durable_state::Synced, Commit>&& file, ::foundation::core::CText name) noexcept {
@@ -3037,7 +3037,7 @@ commit_at(Ctx const& ctx, DurableFile<durable_state::Synced, Commit>&& file, ::f
 
 // Ends file with no commit (the durable file).  A writer whose source failed
 // gives its file here.
-template <DurableState State, ReplaceCommit Commit, eff::IsExecCtx Ctx>
+template <DurableState State, ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxAdmitsFs<Ctx>
 inline void abandon(Ctx const&, DurableFile<State, Commit>&& file) noexcept {
     static_cast<void>(detail::DurableFileDoor::end_(std::move(file), DurableFault{}));
@@ -3293,7 +3293,7 @@ private:
 // Opens or makes the durable log name under dir, and syncs dir (the durable
 // log).  The file has the permission bits perms when the mint makes it.  A
 // file that a failed sync of this process poisoned gives the step poisoned.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableLogAt<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
 mint_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
@@ -3302,7 +3302,7 @@ mint_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core
 }
 
 // The size in bytes of the file of log (the durable log).
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
 log_size(Ctx const& ctx, DurableLog const& log) noexcept {
@@ -3311,7 +3311,7 @@ log_size(Ctx const& ctx, DurableLog const& log) noexcept {
 
 // Cuts the file of log to size bytes, and syncs it (the durable log).  An
 // error ends the log and gives its fault.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsLogCut<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault> cut_log(Ctx const& ctx, DurableLog&& log,
                                                                                   FileOffset size) noexcept {
@@ -3320,7 +3320,7 @@ template <eff::IsExecCtx Ctx>
 
 // Appends bytes to log, and syncs its data (the durable log).  An error ends
 // the log and gives its fault.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
 append(Ctx const& ctx, DurableLog&& log, ::foundation::core::View<std::byte const> bytes) noexcept {
@@ -3329,7 +3329,7 @@ append(Ctx const& ctx, DurableLog&& log, ::foundation::core::View<std::byte cons
 
 // Appends the characters of text to log, and syncs its data (the durable
 // log).  An error ends the log and gives its fault.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DurableLog, DurableFault>
 append(Ctx const& ctx, DurableLog&& log, ::foundation::core::TextView text) noexcept {
@@ -3337,7 +3337,7 @@ append(Ctx const& ctx, DurableLog&& log, ::foundation::core::TextView text) noex
 }
 
 // Closes log (the durable log).
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxAdmitsFs<Ctx>
 inline void close_log(Ctx const&, DurableLog&& log) noexcept {
     static_cast<void>(detail::DurableLogDoor::close_(std::move(log), DurableFault{}));
@@ -3346,7 +3346,7 @@ inline void close_log(Ctx const&, DurableLog&& log) noexcept {
 // Unit when the file at name under dir is no poisoned log of the process (the
 // durable log).  A poisoned file gives the step poisoned, and an open that
 // fails gives the step open with its errno, enoent for a missing file.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, DurableFault>
 check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name) noexcept {
@@ -3955,7 +3955,7 @@ private:
 // the log (the framed log).  The file has the permission bits perms when the
 // mint makes it.  A damaged frame with data after it gives the step corrupt,
 // and a file of another form gives the step format.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFramedLogAt<Ctx, Rights>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
 mint_framed_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
@@ -3967,7 +3967,7 @@ mint_framed_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core:
 // payload of no byte, or of more than kMaxFramePayload bytes, gives the step
 // frame_size with no write.  A file that a second writer grew gives the step
 // corrupt with no write.  An error ends the log and gives its fault.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
 append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte const> payload) noexcept {
@@ -3976,7 +3976,7 @@ append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte
 
 // Appends the characters of text to log as one frame (the framed log), as
 // the append of a View of bytes does.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
 append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::TextView text) noexcept {
@@ -3984,7 +3984,7 @@ append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::TextView text)
 }
 
 // Closes log (the framed log).
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxAdmitsFs<Ctx>
 inline void close_framed_log(Ctx const& ctx, FramedLog&& log) noexcept {
     detail::FramedLogDoor::close_(ctx, std::move(log));
@@ -3999,7 +3999,7 @@ inline void close_framed_log(Ctx const& ctx, FramedLog&& log) noexcept {
 // with enoent.  The read calls visit for each frame with no consume, so visit
 // holds no linear value by value (HoldsNoLinearValue of foundation/Linear.h).
 // Complexity: linear in the bytes of the file.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Visit>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
           && std::is_invocable_r_v<::foundation::os::Visit, Visit&, ::foundation::core::View<std::byte const>>
@@ -4011,7 +4011,7 @@ read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CTe
 
 // A visit that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx, class Visit>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only>
               && std::is_invocable_r_v<::foundation::os::Visit, Visit&, ::foundation::core::View<std::byte const>>
               && ::foundation::core::LinearBody<Visit>
@@ -4071,7 +4071,7 @@ replace_result_(::foundation::core::Result<ReplaceOutcome, ::foundation::os::Err
 // Puts bytes in place of the file name under dir with the commit Commit (the
 // durable replace).  Not a mint: the door writes and renames files, and it
 // gives no handle.
-template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights> && CtxFitsDurableCommit<Ctx, Commit>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync>
 [[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
@@ -4083,7 +4083,7 @@ template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
 
 // Puts the characters of text in place of the file name under dir with the
 // commit Commit (the durable replace).
-template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights> && CtxFitsDurableCommit<Ctx, Commit>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync>
 [[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,

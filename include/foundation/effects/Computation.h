@@ -164,7 +164,7 @@ template <Effect Cap, class Source>
 struct conveys_authority_listed<Capability<Cap, Source>> : std::true_type {};
 
 template <class Cap, class R>
-struct conveys_authority_listed<ExecCtx<Cap, R>> : std::true_type {};
+struct conveys_authority_listed<Ctx<Cap, R>> : std::true_type {};
 
 template <typename T>
 inline constexpr bool conveys_authority_listed_v = conveys_authority_listed<T>::value;

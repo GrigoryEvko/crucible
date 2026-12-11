@@ -177,7 +177,7 @@ public:
     //
     // Comparison is exact and case-sensitive. The whole table fits in a couple
     // of cache lines, so a linear scan beats hashing the name.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] ::fixy::Result<RecipeRef, RecipeError> by_name(Ctx const&,
                                                                             ::fixy::TextView name) const noexcept;
@@ -186,7 +186,7 @@ public:
     // this process. Substituting a default on a miss is wrong: it silently
     // replays the run under different numerics. The miss has to abort the load
     // and say which recipe could not be resolved.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] ::fixy::Result<RecipeRef, RecipeError> by_hash(Ctx const&, RecipeHash hash) const noexcept;
 
@@ -196,13 +196,13 @@ public:
     // The view points into a member of the registry.  A temporary registry
     // releases that member at the end of the statement, and the deleted
     // `const&&` twin refuses the read.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] Entries entries(Ctx const&) const& noexcept {
         return ::fixy::mint_tagged<::fixy::tags::source::JsonRegistry>(entries_.view());
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     auto entries(Ctx const&) const&& = delete("a temporary registry releases its entries at the end of the statement. "
                                               "Use a registry that has a name");
@@ -219,7 +219,7 @@ public:
     // bottom always succeeds. A failure to resolve the name or hash is
     // reported ahead of any tier mismatch.
 
-    template <::fixy::Tolerance T, ::foundation::effects::IsExecCtx Ctx>
+    template <::fixy::Tolerance T, ::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] ::fixy::Result<::fixy::NumericalTier<T, RecipeRef>, RecipeError>
     by_name_pinned(Ctx const&, ::fixy::TextView name) const noexcept {
@@ -227,7 +227,7 @@ public:
             find_name_(name), RecipeError::NameNotFound, [](RecipeRef recipe) noexcept { return pin_<T>(recipe); });
     }
 
-    template <::fixy::Tolerance T, ::foundation::effects::IsExecCtx Ctx>
+    template <::fixy::Tolerance T, ::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] ::fixy::Result<::fixy::NumericalTier<T, RecipeRef>, RecipeError>
     by_hash_pinned(Ctx const&, RecipeHash hash) const noexcept {
@@ -241,7 +241,7 @@ public:
     // and still use different reduction algorithms, and a consumer that needs
     // a specific one gets the wrong answer with no numerical warning.
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] ::fixy::Result<::fixy::RecipeSpec<RecipeRef>, RecipeError>
     by_name_spec(Ctx const&, ::fixy::TextView name) const noexcept {
@@ -249,7 +249,7 @@ public:
             find_name_(name), RecipeError::NameNotFound, [](RecipeRef recipe) noexcept { return spec_(recipe); });
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>, pure_projection_row>
     [[nodiscard, gnu::pure]] ::fixy::Result<::fixy::RecipeSpec<RecipeRef>, RecipeError>
     by_hash_spec(Ctx const&, RecipeHash hash) const noexcept {
@@ -455,7 +455,7 @@ inline RecipeRegistry::RecipeRegistry(erased_door_, PoolBorrow pool, ::foundatio
                intern_starter_<3>(pool, a), intern_starter_<4>(pool, a), intern_starter_<5>(pool, a),
                intern_starter_<6>(pool, a), intern_starter_<7>(pool, a)} {}
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>,
                                            RecipeRegistry::pure_projection_row>
 inline ::fixy::Result<RecipeRegistry::RecipeRef, RecipeError>
@@ -464,7 +464,7 @@ RecipeRegistry::by_name(Ctx const&, ::fixy::TextView name) const noexcept {
                                                              [](RecipeRef recipe) noexcept { return recipe; });
 }
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::foundation::effects::Subrow<::foundation::effects::row_type_of_t<Ctx>,
                                            RecipeRegistry::pure_projection_row>
 inline ::fixy::Result<RecipeRegistry::RecipeRef, RecipeError> RecipeRegistry::by_hash(Ctx const&,

@@ -390,7 +390,7 @@ struct gate_substrate<WaitStrategy::AcquireWait> {
 // takes the blocking gate, or narrows its row before it takes the spin
 // gate.
 template <typename CtxT>
-concept CtxMayAcquireSpin = eff::IsExecCtx<CtxT> && eff::CtxOwnsCapability<CtxT, eff::Effect::Div>
+concept CtxMayAcquireSpin = eff::IsCtx<CtxT> && eff::CtxOwnsCapability<CtxT, eff::Effect::Div>
                          && !eff::CtxOwnsAnyOf<CtxT, eff::Effect::IO, eff::Effect::Block>;
 
 // A context that may wait on a blocking gate: one that may use the futex door
@@ -457,8 +457,8 @@ struct ReachesGateContext {
     static constexpr ::foundation::core::detail::WalkRegion reached = ::foundation::core::detail::WalkRegion::first;
 
     // True for an execution context, whose row tells if it can take a gate.
-    [[nodiscard]] static consteval bool is_exec_ctx_type_(std::meta::info type) {
-        return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^eff::ExecCtx;
+    [[nodiscard]] static consteval bool is_ctx_type_(std::meta::info type) {
+        return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^eff::Ctx;
     }
 
     // True for a source of a context that can take a gate.
@@ -476,8 +476,8 @@ struct ReachesGateContext {
     // A class with no part reaches nothing, unless it is a context or a
     // source itself.
     [[nodiscard]] consteval bool is_free(::foundation::core::detail::WalkNode const& node) const {
-        return ::foundation::core::detail::is_class_or_union_(node.type) && node.may_read
-            && !is_exec_ctx_type_(node.type) && !is_gate_source_(node.type)
+        return ::foundation::core::detail::is_class_or_union_(node.type) && node.may_read && !is_ctx_type_(node.type)
+            && !is_gate_source_(node.type)
             && std::meta::is_convertible_type(std::meta::add_pointer(node.type),
                                               ^^::foundation::core::detail::NoPartTest);
     }
@@ -497,7 +497,7 @@ struct ReachesGateContext {
             return false;
         }
         if (!core::is_class_or_union_(type)) return false;
-        if (is_exec_ctx_type_(type)) return can_wait_(type);
+        if (is_ctx_type_(type)) return can_wait_(type);
         if (is_gate_source_(type)) return true;
         bool const is_closure = core::is_closure_class_(type);
         if (!is_closure && !(node.may_read && core::is_plain_class_(type))) {

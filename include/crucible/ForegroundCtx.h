@@ -17,7 +17,7 @@ namespace crucible {
 class Vigil;
 
 using VigilFgCtx =
-    ::foundation::effects::ExecCtx<::foundation::effects::ctx_cap::BrandedFg<Vigil>, ::foundation::effects::Row<>>;
+    ::foundation::effects::Ctx<::foundation::effects::ctx_cap::BrandedFg<Vigil>, ::foundation::effects::Row<>>;
 
 // The role of the producer of the record path: the writer of the head of the
 // trace ring and of the head of the metadata log.

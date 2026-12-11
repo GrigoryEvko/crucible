@@ -25,7 +25,7 @@ namespace crucible::topology {
 // crucible/topology/Discovery.h): a context with the Init row.
 template <class Ctx>
 concept CtxFitsTopologyGraph =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 class TopologyGraphDoor;

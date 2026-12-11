@@ -196,7 +196,7 @@ read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
 using perf_event_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::perf_event_open>>;
 
 template <typename Ctx>
-concept CtxFitsPerfEventMint = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, perf_event_row_t>;
+concept CtxFitsPerfEventMint = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, perf_event_row_t>;
 
 // The rights of an event: the read of its count, and the family of the
 // ioctls of a perf event.
@@ -210,7 +210,7 @@ using PerfEventRef = ::fixy::os::HandleRef<::fixy::os::kind::PerfEvent, Rights>;
 
 // Declared here and defined below PerfEventDoor, because PerfEventDoor names
 // it as its friend, and a friend must already have been declared.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
 mint_perf_event(Ctx const&, Event event, SamplePeriod period, Task task) noexcept;
@@ -220,7 +220,7 @@ mint_perf_event(Ctx const&, Event event, SamplePeriod period, Task task) noexcep
 // class, so the handle of an event comes only from mint_perf_event, after
 // its gate.
 class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
-    template <eff::IsExecCtx FriendCtx>
+    template <eff::IsCtx FriendCtx>
         requires CtxFitsPerfEventMint<FriendCtx>
     friend auto mint_perf_event(FriendCtx const&, Event, SamplePeriod, Task) noexcept
         -> ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>;
@@ -244,7 +244,7 @@ class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
 // capabilities refuse the event, enoent or eopnotsupp for an event that no
 // PMU of the host has, esrch for no such task, and enosys for a kernel with
 // no perf events.
-template <eff::IsExecCtx Ctx>
+template <eff::IsCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
 mint_perf_event(Ctx const& ctx, Event event, SamplePeriod period, Task task) noexcept {
@@ -260,12 +260,12 @@ mint_perf_event(Ctx const& ctx, Event event, SamplePeriod period, Task task) noe
 using perf_count_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::read>>;
 
 template <typename Ctx>
-concept CtxFitsPerfCountRead = eff::IsExecCtx<Ctx> && eff::CtxAdmits<Ctx, perf_count_row_t>;
+concept CtxFitsPerfCountRead = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, perf_count_row_t>;
 
 // The count of a counter that mint_perf_event opened with a period of zero:
 // the events of its task in user space since the open.  The borrow of an
 // empty handle gives ebadf.
-template <::fixy::os::RightSet Rights, eff::IsExecCtx Ctx>
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 read_count(Ctx const& ctx, PerfEventRef<Rights> counter) noexcept {

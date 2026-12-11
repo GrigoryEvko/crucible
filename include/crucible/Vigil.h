@@ -103,7 +103,7 @@ struct VigilLogSides final {
 // the Init atom.  A hot foreground context and a background context start no
 // Vigil.
 template <class Ctx>
-concept CtxFitsVigil = ::foundation::effects::IsExecCtx<Ctx> && std::same_as<Ctx, ::fixy::InitLoadCtx>;
+concept CtxFitsVigil = ::foundation::effects::IsCtx<Ctx> && std::same_as<Ctx, ::fixy::InitLoadCtx>;
 
 class Vigil {
 public:
@@ -219,11 +219,11 @@ private:
     // store need.  The transaction log reads no clock and takes no context.
     Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept;
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
     friend auto mint_vigil(Ctx const& startup, Config&& config) noexcept -> Vigil;
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
     friend auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Config&& config, warden::Policy policy) noexcept
         -> Vigil;
@@ -2278,7 +2278,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // `Vigil vigil = mint_vigil(startup, Vigil::Config{});`, or in a Box through
 // mint_box_built.  The mint takes the configuration by an rvalue reference:
 // the Vigil consumes it, and the result borrows no part of it.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil(Ctx const& startup, Vigil::Config&& config) noexcept -> Vigil {
     // The record path reads the host facts of fixy/concurrent/ParallelismRule.h
@@ -2297,7 +2297,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // tracepoint.  A load that fails is no error, but each observation then gives
 // InsufficientData.  Only the deadline-miss budget and the window length of
 // the policy are read.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Vigil::Config&& config,
                                                      warden::Policy policy) noexcept -> Vigil {

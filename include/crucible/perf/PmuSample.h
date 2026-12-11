@@ -167,10 +167,10 @@ using pmu_sample_required_row =
                                ::foundation::effects::Effect::Block>;
 
 template <class Ctx>
-concept CtxFitsPmuSampleMint = ::foundation::effects::IsExecCtx<Ctx>
-                            && ::foundation::effects::Subrow<pmu_sample_required_row, typename Ctx::row_type>;
+concept CtxFitsPmuSampleMint =
+    ::foundation::effects::IsCtx<Ctx> && ::foundation::effects::Subrow<pmu_sample_required_row, typename Ctx::row_type>;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsPmuSampleMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<PmuSample> mint_pmu_sample(Ctx const&, ::fixy::InitLoadCtx const& init) noexcept {
     return load_pmu_sample(init);

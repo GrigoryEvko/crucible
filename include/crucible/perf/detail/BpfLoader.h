@@ -115,7 +115,7 @@ struct ForeignBytes {
 // through a Once, whose loser spins with no exit, so the context owns Div.
 template <class Ctx>
 concept CtxFitsBpfLoad =
-    ::foundation::effects::IsExecCtx<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx> && ::fixy::process::CtxFitsIdentityRead<Ctx>
+    ::foundation::effects::IsCtx<Ctx> && ::fixy::fs::CtxAdmitsFs<Ctx> && ::fixy::process::CtxFitsIdentityRead<Ctx>
     && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
 
 [[nodiscard]] inline Fd map_fd(bpf_map* m) noexcept { return ::fixy::mint_tagged<source::BpfMap>(bpf_map__fd(m)); }
@@ -201,7 +201,7 @@ inline constexpr std::size_t kTracepointPathBytes = 512;
 
 // The probe opens the events directory root, and checks the id file of the
 // event beneath it.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
 [[nodiscard]] bool has_tracepoint_id(Ctx const& ctx, ::fixy::AbsolutePath const& root,
                                      ::fixy::TextView event) noexcept {
@@ -218,7 +218,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // True when the kernel carries the tracepoint category_slash_event, at the
 // tracefs path or at the debugfs path.  A probe that the kernel refuses
 // reads as a missing tracepoint.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
 [[nodiscard]] bool tracepoint_exists(Ctx const& ctx, ::fixy::TextView category_slash_event) noexcept {
     return has_tracepoint_id(ctx, ::fixy::absolute_path("/sys/kernel/tracing/events"), category_slash_event)
@@ -228,7 +228,7 @@ template <::foundation::effects::IsExecCtx Ctx>
 // A load fails for the whole object when any one program names a
 // tracepoint this kernel does not carry, so the missing ones lose
 // their autoload flag before the load rather than after it.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxAdmitsFs<Ctx>
 void disable_unavailable_programs(Ctx const& ctx, bpf_object* obj) noexcept {
     constexpr ::fixy::TextView kPrefix = "tracepoint/";

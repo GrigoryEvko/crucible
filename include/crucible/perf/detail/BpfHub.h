@@ -99,7 +99,7 @@ public:
     // section names.  False means that the facade is unavailable, and the
     // reason is already reported.  What a failed load opened is released
     // by the destructor.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsBpfLoad<Ctx>
     [[nodiscard]] bool load(Ctx const& ctx, const LoadSpec& spec) noexcept {
         return open_and_load(ctx, spec) && attach_all_(spec);
@@ -110,7 +110,7 @@ public:
     // the calling thread to our_tids.  A facade whose programs need an
     // attach target that the section cannot name, such as a perf event fd,
     // calls this and then settles each program itself.
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsBpfLoad<Ctx>
     [[nodiscard]] bool open_and_load(Ctx const& ctx, const LoadSpec& spec) noexcept {
         install_libbpf_log_cb_once(ctx);
@@ -286,7 +286,7 @@ concept CtxFitsMapArray =
 // rounded up to whole pages.  Tag keeps one facade's mapping from passing
 // for another facade's.  An empty result means that the facade is
 // unavailable, and the reason is already reported.
-template <class Tag, int MaxLinks, ::foundation::effects::IsExecCtx Ctx>
+template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx>
 [[nodiscard]] ::fixy::Option<ReadOnlyMapping<Tag>> map_array(Ctx const& ctx, const BpfObject<MaxLinks>& object,
                                                              ::fixy::TextView facade, ForeignName map_name,
@@ -446,7 +446,7 @@ struct FacadeDoor {
     // Builds the state of a facade with the allocation capability of ctx,
     // and gives the facade when fill(state) is true.  An empty result means
     // that the facade is unavailable, and fill already reported the reason.
-    template <class Facade, ::foundation::effects::IsExecCtx Ctx, class Fill>
+    template <class Facade, ::foundation::effects::IsCtx Ctx, class Fill>
     [[nodiscard]] static ::fixy::Option<Facade> load(Ctx const& ctx, Fill fill) noexcept {
         auto [is_filled, state] = ::fixy::with_mut(::fixy::mint_box<State<Facade>>(ctx.cap().alloc),
                                                    [&fill](State<Facade>& held) noexcept { return fill(held); });
@@ -482,7 +482,7 @@ template <class Owner, class State, class Value, class Read>
 
 // Loads a ring facade.  An empty result means that the facade is
 // unavailable, and the reason is already reported.
-template <class Facade, ::foundation::effects::IsExecCtx Ctx>
+template <class Facade, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx> && CtxFitsBpfLoad<Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;

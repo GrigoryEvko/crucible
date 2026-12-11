@@ -88,12 +88,12 @@ struct AsymmetricFailureEvent {
 
 template <class Ctx>
 concept CtxFitsAsymmetricFailureMint =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init>>;
 
 template <class Ctx>
 concept CtxFitsAsymmetricFailureRecord =
-    ::foundation::effects::IsExecCtx<Ctx>
+    ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxAdmits<Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 namespace detail {
@@ -419,21 +419,21 @@ class AsymmetricFailureDetector
 public:
     [[nodiscard]] constexpr AsymmetricFailurePolicy policy() const noexcept { return policy_; }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsAsymmetricFailureRecord<Ctx>
     [[nodiscard]] constexpr bool record_outbound(Ctx const&, cog::CogIdentity const& peer, bool success,
                                                  std::uint64_t sequence) noexcept {
         return record_probe(peer, true, success, sequence);
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsAsymmetricFailureRecord<Ctx>
     [[nodiscard]] constexpr bool record_inbound(Ctx const&, cog::CogIdentity const& peer, bool success,
                                                 std::uint64_t sequence) noexcept {
         return record_probe(peer, false, success, sequence);
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsAsymmetricFailureRecord<Ctx>
     [[nodiscard]] constexpr bool record_synthetic_round(Ctx const& ctx, cog::CogIdentity const& peer,
                                                         observe::ProbeOutcome outbound,
@@ -442,7 +442,7 @@ public:
             && record_inbound(ctx, peer, inbound.ok(), ::fixy::max(outbound.sequence, inbound.sequence));
     }
 
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsAsymmetricFailureRecord<Ctx>
     [[nodiscard]] constexpr bool record_witness(Ctx const&, cog::CogIdentity const& target,
                                                 cog::CogIdentity const& witness, bool witness_reaches_target,

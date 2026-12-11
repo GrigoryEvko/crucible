@@ -1543,7 +1543,7 @@ public:
     // context of calling_thread names no thread, so it pins nothing.
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS,
               typename Body>
-        requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>)
+        requires ::foundation::effects::IsCtx<Ctx> && (!is_terminal_state_v<Proto>)
               && ::foundation::effects::SoleThreadBrand<::foundation::effects::brand_of_t<Ctx>> && PinBody<Body>
               && ::foundation::core::FrameGates<Body>
               && detail::PinBodyGivesAPinnedHandle<Body, pinned_at_t<Ctx, Proto, Resource, LoopCtx, Action, PS>>
@@ -1589,7 +1589,7 @@ public:
     // cross a thread.  The bound handle carries the brand of the thread of the
     // context, which names one thread.
     template <typename Ctx, typename Proto, typename Resource, typename LoopCtx, AbandonAction Action, typename PS>
-        requires ::foundation::effects::IsExecCtx<Ctx> && (!is_terminal_state_v<Proto>)
+        requires ::foundation::effects::IsCtx<Ctx> && (!is_terminal_state_v<Proto>)
               && ::foundation::effects::SoleThreadBrand<::foundation::effects::brand_of_t<Ctx>>
     [[nodiscard]] static constexpr auto
     bind(Ctx const&, SessionHandle<Proto, Resource, LoopCtx, check::detail::tracked_policy<Action>, PS>&&
