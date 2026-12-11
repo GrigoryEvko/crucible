@@ -1965,6 +1965,13 @@ class Gate:
     gives the count of the kills of the kernel for lack of memory (the kill for memory).  `cited` gives the name of each
     ended run that an unread verdict cites, which the sweep of the runs keeps (the logs).  `test_timeout_s` is the wall
     guard of one test (the hang guard).  `is_v4` adds each configuration of ON_REQUEST, as --v4 does (the selection).
+
+    The last four fields let a different caller, such as `loop preflight` (assay.loop.preflight), run the steps of a
+    check in a tree of its own.  `own_tree` is that tree in place of the warm tree of the lane.  `is_gate_lease` gives
+    each lease the priority of the gate (the priority of the gate of assay.loop.heavy), and a lease with no such
+    priority never grows past `jobs`.  `parallel` bounds the count of
+    the leases of the check that hold slots at the same time, or None for no bound.  `is_stop_on_problem` sets the
+    stop at the first problem of a configuration (the stop).  The gate keeps each default.
     """
 
     root: Path
@@ -1980,6 +1987,10 @@ class Gate:
     cited: Callable[[], frozenset[str]] = no_cited_runs
     test_timeout_s: int = TEST_TIMEOUT_S
     is_v4: bool = False
+    own_tree: Path | None = None
+    is_gate_lease: bool = True
+    parallel: threading.BoundedSemaphore | None = field(default=None, compare=False)
+    is_stop_on_problem: bool = True
 
     @property
     def guard_words(self) -> list[str]:
@@ -1993,8 +2004,8 @@ class Gate:
 
     @property
     def tree(self) -> Path:
-        """The warm tree of the lane of the gate (the lanes)."""
-        return self.work / tree_name(self.lane)
+        """The tree of the check: the own tree of a different caller, else the warm tree of the lane (the lanes)."""
+        return self.own_tree if self.own_tree is not None else self.work / tree_name(self.lane)
 
     @property
     def logs(self) -> Path:
@@ -2093,13 +2104,14 @@ class Gate:
     def plan_of(self, candidate: Candidate, based: Mapping[str, str]) -> Plan:
         """Return the selection of a candidate in the tree of the gate, which holds its commit (the selection).
 
-        The candidate of the plan also names each built file that the change can change (the built files).  A
+        The candidate of the plan also names each built file that the change can change (the built files).  A change
+        that no commit holds yet, as in `loop preflight`, has its base as its commit, and it names them too.  A
         candidate with a focus gives the runs of its focus (the run of the base).  The function writes the line of the
         runs and the line of the built files.  `based` is the environment of `loop syntax --changed`, with the variable
         of the commit that the change starts from.  Each read of the selection that gives an error gives its widest
         result (the careful selection).
         """
-        if candidate.commit != candidate.head:
+        if candidate.commit != candidate.head or (candidate.changed and not candidate.focus):
             built = careful(
                 lambda: built_selection(self.tree, candidate.changed),
                 tuple(BUILT_FILES),
@@ -2380,23 +2392,35 @@ class Step:
         `weight` multiplies the fair share of the lease among the leases of the gate (the pool, the memory and the
         weight of assay.loop.heavy).
 
+        A gate with `parallel` holds one place of that bound for the block, and the wait for it watches the stop event.
+        A lease with no priority of the gate never grows past its slice, as the lease of a plain heavy step.
+
         Raises:
             Stopped: If the stop event is set before the lease holds a slot
         """
-        with heavy.leased(
-            self.gate.root,
-            self.gate.slice * weight,
-            self.gate.pool,
-            self.gate.read,
-            self.stop,
-            is_gate=True,
-            gb_per_job=gb_per_job,
-            is_capped=is_capped,
-            weight=weight,
-        ) as share:
-            if share is None:
-                raise Stopped
-            yield share
+        bound = self.gate.parallel
+        if bound is not None:
+            while not bound.acquire(timeout=STOP_POLL_S):
+                if self.stop.is_set():
+                    raise Stopped
+        try:
+            with heavy.leased(
+                self.gate.root,
+                self.gate.slice * weight,
+                self.gate.pool,
+                self.gate.read,
+                self.stop,
+                is_gate=self.gate.is_gate_lease,
+                gb_per_job=gb_per_job,
+                is_capped=is_capped or not self.gate.is_gate_lease,
+                weight=weight,
+            ) as share:
+                if share is None:
+                    raise Stopped
+                yield share
+        finally:
+            if bound is not None:
+                bound.release()
 
     def concurrently[Item, Result](self, items: Sequence[Item], work: Callable[[Item], Result]) -> list[Result]:
         """Run the work of each item in a thread of its own, and return the results in the sequence of the items.
@@ -3327,7 +3351,7 @@ class Step:
         items = self.red_items(run, red, is_again) if red else ()
         outcome = Outcome(name, tuple(problems), red, seconds, False, flaky, wait_s, slot_seconds, items)
         is_raisable = self.candidate.has_budget_reason and not is_again and is_budget_outcome(outcome)
-        if problems and not self.candidate.focus and not is_raisable:
+        if problems and not self.candidate.focus and not is_raisable and self.gate.is_stop_on_problem:
             self.stop.set()
         return outcome
 

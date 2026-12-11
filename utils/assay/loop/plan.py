@@ -377,7 +377,7 @@ MANUAL = {
         "tree names that source tree.  A person runs it with --torch-dir and --pytorch-src"
     ),
 }
-ENTRY_COMMANDS = ("land", "nightly", "release", "syntax", "test")
+ENTRY_COMMANDS = ("land", "nightly", "preflight", "release", "syntax", "test")
 TOOL_COMMANDS = ("audit", "heavy", "history", "plan")
 ITEM_COMMANDS = ("bench", "derive")
 

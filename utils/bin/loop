@@ -70,6 +70,7 @@ SUBCOMMANDS = {
     "bench": ("assay.loop.bench", "build and run benches on an isolated core: loop bench [TARGET]... [-- ARG...]"),
     "fuzz": ("assay.loop.fuzz", "run an AFL++ campaign: loop fuzz BUILD_DIR OUT_DIR HARNESS CPU_LIST SECONDS"),
     "land": ("assay.loop.land", "land a change on main by compare-and-swap: loop land -m TEXT --patch FILE --"),
+    "preflight": ("assay.loop.preflight", "run the plan of the gate here, with no commit: loop preflight [-j N]"),
     "heavy": ("assay.loop.heavy", "run one command under the lock of the heavy steps: loop heavy -- COMMAND..."),
     "plan": ("assay.loop.plan", "print each item of the plan with its tier and its entry: loop plan [--build-dir DIR]"),
     "evidence": ("assay.loop.evidence", "give the evidence of the sampled checks, or add to it: loop evidence status"),
@@ -89,7 +90,7 @@ SUBCOMMANDS = {
 # The subcommands that start compiles, links or tests, and the OOM score of
 # their process (THE OOM SCORE).  The kernel takes a score from -1000 to 1000.
 EXPENDABLE = frozenset({"test", "gauge", "derive", "pgo", "syntax", "bench", "fuzz", "land", "heavy", "nightly",
-                        "release", "levels"})
+                        "release", "levels", "preflight"})
 OOM_SCORE_ADJ = 800
 
 if __name__ == "__main__":
