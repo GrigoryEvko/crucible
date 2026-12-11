@@ -257,6 +257,12 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     set_target_properties(test_generation_allocator PROPERTIES BUILD_RPATH "${TORCH_DIR}/torch/lib")
     add_dependencies(crucible_vessel_tests test_generation_allocator)
 
+    # The CPython extension modules of the vessel.  The vessel step of the
+    # gate builds this target too (VESSEL_TARGETS), so each extension module
+    # of the vessel joins this target with add_dependencies.  A module links
+    # the two libraries, and no library waits for a module.
+    add_custom_target(crucible_vessel_modules)
+
     message(STATUS "Crucible: building native dispatch library (TORCH_DIR=${TORCH_DIR})")
 elseif(TORCH_DIR)
     message(WARNING "TORCH_DIR set but ${TORCH_DIR}/torch/include not found — "

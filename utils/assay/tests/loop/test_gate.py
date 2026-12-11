@@ -1387,6 +1387,7 @@ def counted_cases(expect: testing.Expect) -> None:
     else:
         vessel_words = ["--build-dir", str(gate.build_directory(tree, vessel)), "--target", "crucible_vessel"]
         vessel_words += ["--target", "crucible_dispatch", "--target", "crucible_vessel_tests"]
+        vessel_words += ["--target", "crucible_vessel_modules"]
         plain = gate.reduce_words(tree, "quarantine")
         expect(
             "the reduce of a rule of the vessel reads the objects of the vessel targets in the vessel build when the "
