@@ -54,7 +54,8 @@ Count use_pattern_doors(::fixy::Table const& table, Count first) { return patter
 
 // A count of elements from a raw product, at a door that takes the count and
 // in a template body, is raw-size-arithmetic.  A product with a constant
-// operand gives no finding.
+// operand gives no finding.  A count of bytes from a raw sum is
+// raw-size-arithmetic too.
 namespace planted {
 
 ::fixy::Room counted_product(Count rows, Count columns) {
@@ -66,5 +67,6 @@ template <class T>
 }
 ::fixy::Room use_pattern_counted(Count rows) { return pattern_counted<int>(rows, rows); }
 ::fixy::Room constant_count(Count rows) { return ::fixy::mint_counted(::foundation::core::ElementCount{rows * 4}); }
+::fixy::Room byte_sum(Count head, Count body) { return ::fixy::mint_bytes(::foundation::core::ByteCount{head + body}); }
 
 }  // namespace planted

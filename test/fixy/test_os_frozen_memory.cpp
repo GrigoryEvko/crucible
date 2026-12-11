@@ -104,7 +104,8 @@ template <class Value>
 template <class Kind, ::fixy::os::RightSet Rights, class Brand>
 [[nodiscard]] bool reads_back(perm::Permission<FrozenRegion, Brand> const& owner,
                               ::fixy::os::HandleRef<Kind, Rights> file, ::fixy::View<std::byte const> expected) {
-    auto const mapping = value_of(mm::mint_frozen_map(kCtx, owner, file, expected.size())).expect("the frozen map");
+    auto const mapping =
+        value_of(mm::mint_frozen_map(kCtx, owner, file, ::fixy::ByteCount{expected.size()})).expect("the frozen map");
     bool is_same = false;
     for (::fixy::View<std::byte const> const bytes : mapping.template view<std::byte const>()) {
         is_same = ::fixy::ct::eq(bytes, expected);
@@ -118,7 +119,8 @@ void maps_the_bytes_of_the_mint(perm::Permission<FrozenRegion, Brand> const& own
     MemoryBytes const bytes = memory_bytes();
     fs::ImmutableMemory const memory =
         value_of(fs::mint_immutable_memory(kCtx, bytes.view())).expect("the immutable memory");
-    auto const first = value_of(mm::mint_frozen_map(kCtx, owner, memory.ref(), kMemoryBytes)).expect("a frozen map");
+    auto const first = value_of(mm::mint_frozen_map(kCtx, owner, memory.ref(), ::fixy::ByteCount{kMemoryBytes}))
+                           .expect("a frozen map");
     CRUCIBLE_TEST_ASSERT(kCtx, reads_back(owner, memory.ref(), bytes.view()));
     for (::fixy::View<std::byte const> const read : first.template view<std::byte const>()) {
         CRUCIBLE_TEST_ASSERT(kCtx, ::fixy::ct::eq(read, bytes.view()));
@@ -142,7 +144,8 @@ void refuses_a_map_past_the_end(perm::Permission<FrozenRegion, Brand> const& own
     fs::ImmutableMemory const memory =
         value_of(fs::mint_immutable_memory(kCtx, bytes.view())).expect("the immutable memory");
     auto const error_at = [&owner, &memory](std::size_t length, std::int64_t offset) {
-        return error_of(mm::mint_frozen_map(kCtx, owner, memory.ref(), length, fs::FileOffset{offset}));
+        return error_of(
+            mm::mint_frozen_map(kCtx, owner, memory.ref(), ::fixy::ByteCount{length}, fs::FileOffset{offset}));
     };
     CRUCIBLE_TEST_ASSERT(kCtx, error_at(kMemoryBytes + 1, 0) == Errno::enxio);
     CRUCIBLE_TEST_ASSERT(kCtx, error_at(8192, 0) == Errno::enxio);
@@ -150,7 +153,8 @@ void refuses_a_map_past_the_end(perm::Permission<FrozenRegion, Brand> const& own
     CRUCIBLE_TEST_ASSERT(kCtx, error_at(4096, -4096) == Errno::enxio);
     CRUCIBLE_TEST_ASSERT(kCtx, error_at(kMemoryBytes - 4096, 4096) == Errno{});
     fs::ImmutableMemory const empty{};
-    CRUCIBLE_TEST_ASSERT(kCtx, error_of(mm::mint_frozen_map(kCtx, owner, empty.ref(), 4096)) == Errno::ebadf);
+    CRUCIBLE_TEST_ASSERT(kCtx, error_of(mm::mint_frozen_map(kCtx, owner, empty.ref(), ::fixy::ByteCount{4096}))
+                                   == Errno::ebadf);
     ::fixy::check::pass(kCtx, "  refuses_a_map_past_the_end: PASSED\n");
 }
 
@@ -223,7 +227,8 @@ void refuses_each_change_of_the_memory(perm::Permission<FrozenRegion, Brand> con
     MemoryBytes const bytes = memory_bytes();
     fs::ImmutableMemory const memory =
         value_of(fs::mint_immutable_memory(kCtx, bytes.view())).expect("the immutable memory");
-    auto const mapping = value_of(mm::mint_frozen_map(kCtx, owner, memory.ref(), kMemoryBytes)).expect("a frozen map");
+    auto const mapping = value_of(mm::mint_frozen_map(kCtx, owner, memory.ref(), ::fixy::ByteCount{kMemoryBytes}))
+                             .expect("a frozen map");
     refuses_each_change(memory);
     for (::fixy::View<std::byte const> const read : mapping.template view<std::byte const>()) {
         CRUCIBLE_TEST_ASSERT(kCtx, ::fixy::ct::eq(read, bytes.view()));

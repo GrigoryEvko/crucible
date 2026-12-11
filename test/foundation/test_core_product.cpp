@@ -421,7 +421,7 @@ void test_a_split_of_the_rows_changes_no_bit() {
                 auto target = ::fixy::mint_strided_view_mut(std::move(chunk), sizes.view(), strides.view(), 0)
                                   .expect("a block fits its chunk");
                 auto const rows_of_block = left.view()
-                                               .slice(::fixy::index<0>(), first_row, count)
+                                               .slice(::fixy::index<0>(), first_row, ::fixy::ElementCount{count})
                                                .expect("the block is inside the left factor");
                 CRUCIBLE_TEST_ASSERT(
                     kTest, ::fixy::multiply_by_tree(target, ::fixy::side_as<::fixy::side::LeftFactor>(rows_of_block),

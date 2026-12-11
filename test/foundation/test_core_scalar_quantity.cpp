@@ -188,6 +188,31 @@ void test_products_of_two_quantities(Test const& test, PropertyPlan const& plan)
     CRUCIBLE_FATAL_INVARIANT(core::checked_div(lowest, Seconds{opaque(std::int32_t{0})}).is_none());
 }
 
+// The bytes of a count of elements agree with the checked product of the two
+// numbers, and an overflow gives no value.
+void test_bytes_of_a_count(Test const& test, PropertyPlan const& plan) {
+    property(test, plan, "the bytes of a count of elements", RunCount{100000}, [](Draw& draw) noexcept {
+        std::uint64_t const count = draw.magnitude<std::uint64_t>();
+        std::uint64_t const per_element = draw.magnitude<std::uint64_t>();
+        core::Option<core::ByteCount> const bytes =
+            core::bytes_of(core::ElementCount{opaque(count)}, core::ByteCount{opaque(per_element)});
+        core::Option<std::uint64_t> const product = core::checked_mul(count, per_element);
+        return bytes.is_some() == product.is_some()
+            && bytes.is_none_or([&product](core::ByteCount const& total) noexcept {
+                   return product.is_some_and(
+                       [&total](std::uint64_t const& number) noexcept { return total.raw() == number; });
+               });
+    });
+    CRUCIBLE_FATAL_INVARIANT(core::bytes_of(core::ElementCount{opaque(std::uint64_t{1} << 33)},
+                                            core::ByteCount{opaque(std::uint64_t{1} << 31)})
+                                 .is_none());
+    CRUCIBLE_FATAL_INVARIANT(
+        core::bytes_of(core::ElementCount{opaque(std::uint64_t{0})}, core::ByteCount{opaque(~std::uint64_t{0})})
+            .expect("zero elements take zero bytes")
+            .raw()
+        == 0);
+}
+
 [[nodiscard]] std::uint64_t bits_of_number(double value) noexcept { return core::bit_cast<std::uint64_t>(value); }
 
 // The bits that one IEEE operation gives, with the canonical quiet NaN.
@@ -256,6 +281,7 @@ void test_round_to_float_is_one_conversion(Test const& test, PropertyPlan const&
 int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_convert_agrees_with_the_model(test, plan);
     test_convert_round_trips(test, plan);
+    test_bytes_of_a_count(test, plan);
     test_arithmetic_keeps_the_unit(test, plan);
     test_products_of_two_quantities(test, plan);
     test_float_set_is_one_operation(test, plan);

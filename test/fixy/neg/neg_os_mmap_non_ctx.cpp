@@ -24,6 +24,7 @@ int main() {
     auto const token = eff::testing::test();
     auto const owner = perm::mint_permission_root<FileRegion>();
     fixy::fs::TemporaryFile const file{};
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(token, owner, file.ref(), 4096);
+    [[maybe_unused]] auto refused =
+        fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(token, owner, file.ref(), foundation::core::ByteCount{4096});
     return 0;
 }

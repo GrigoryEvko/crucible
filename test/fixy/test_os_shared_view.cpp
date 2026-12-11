@@ -500,7 +500,8 @@ template <class Brand, class Check>
         fixy::report(fixy::Sink::Out, "[skipped] the kernel gives no sealed memory\n");
         return 0;
     }
-    auto mapped = region_of(fixy::mmap::mint_mmap<ReadWrite, Shared>(ctx, owner, memory.ref(), kPageBytes));
+    auto mapped =
+        region_of(fixy::mmap::mint_mmap<ReadWrite, Shared>(ctx, owner, memory.ref(), ::fixy::ByteCount{kPageBytes}));
     if (mapped.is_err()) {
         fixy::report(fixy::Sink::Err, "a shared mapping of a page of the memory failed\n");
         return 1;

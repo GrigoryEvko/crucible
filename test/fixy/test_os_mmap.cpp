@@ -83,7 +83,8 @@ region_of(fixy::Result<fixy::Linear<Region>, foundation::os::Errno> minted) {
     IoBlockCtx ctx{eff::testing::test()};
 
     const auto owner = perm::mint_permission_root<AnonRegion>();
-    auto mapped = region_of(fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, kPageBytes));
+    auto mapped =
+        region_of(fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, ::fixy::ByteCount{kPageBytes}));
     if (mapped.is_err()) {
         std::fprintf(stderr, "an anonymous mapping of one page failed (errno %d)\n",
                      foundation::os::error_number_of(mapped));
@@ -157,9 +158,11 @@ region_of(fixy::Result<fixy::Linear<Region>, foundation::os::Errno> minted) {
     }
 
     const auto owner = perm::mint_permission_root<FileRegion>();
-    auto mapped = region_of(fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, owner, file.ref(), kPageBytes));
-    auto second = region_of(fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(
-        ctx, owner, file.ref(), kPageBytes, fixy::fs::FileOffset{static_cast<std::int64_t>(kPageBytes)}));
+    auto mapped = region_of(
+        fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, owner, file.ref(), ::fixy::ByteCount{kPageBytes}));
+    auto second = region_of(
+        fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, owner, file.ref(), ::fixy::ByteCount{kPageBytes},
+                                                        fixy::fs::FileOffset{static_cast<std::int64_t>(kPageBytes)}));
     // The file is not needed once the mapping exists: the mapping holds its
     // own reference to the file.
     file = fixy::fs::TemporaryFile{};
@@ -226,7 +229,8 @@ template <class Brand>
         fixy::report(fixy::Sink::Err, "the write of the words into the file failed\n");
         return 1;
     }
-    auto mapped = region_of(fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, owner, file.ref(), kPageBytes));
+    auto mapped = region_of(
+        fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, owner, file.ref(), ::fixy::ByteCount{kPageBytes}));
     file = fixy::fs::TemporaryFile{};
     if (mapped.is_err()) {
         fixy::report(fixy::Sink::Err, "a shared read-only mapping of the file failed (errno {})\n",
@@ -275,7 +279,8 @@ template <class Brand>
     IoBlockCtx ctx{eff::testing::test()};
 
     const auto owner = perm::mint_permission_root<LeakedRegion>();
-    auto mapped = region_of(fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, kPageBytes));
+    auto mapped =
+        region_of(fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, ::fixy::ByteCount{kPageBytes}));
     if (mapped.is_err()) {
         std::fprintf(stderr, "an anonymous mapping for the leak leg failed (errno %d)\n",
                      foundation::os::error_number_of(mapped));

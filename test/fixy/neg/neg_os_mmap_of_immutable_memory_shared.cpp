@@ -23,6 +23,7 @@ int main() {
     IoBlockCtx ctx{eff::testing::test()};
     auto const owner = foundation::permissions::mint_permission_root<ImmutableRegion>();
     fs::ImmutableMemory const memory{};
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap<ReadOnly, Shared>(ctx, owner, memory.ref(), 4096);
+    [[maybe_unused]] auto refused =
+        fixy::mmap::mint_mmap<ReadOnly, Shared>(ctx, owner, memory.ref(), foundation::core::ByteCount{4096});
     return 0;
 }

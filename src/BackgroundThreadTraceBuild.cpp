@@ -205,13 +205,25 @@ BackgroundThread::build_trace_columns_(TraceBuildState& state, MetaLogConsumerVi
         alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(OpIndex) + alignof(SlotId)
         + alignof(TensorSlot) + alignof(ScalarTailSlot) + sizeof(RegionNode) + alignof(RegionNode) + sizeof(MemoryPlan)
         + alignof(MemoryPlan)}};
-    const size_t run_bytes = size_t{count} * sizeof(TraceEntry) + size_t{total_metas} * sizeof(TensorMeta)
-                           + size_t{total_scalars} * sizeof(int64_t) + size_t{total_inputs} * sizeof(OpIndex)
-                           + (size_t{total_inputs} + total_outputs) * sizeof(SlotId)
-                           + size_t{slot_cap} * sizeof(TensorSlot)
-                           + size_t{total_tail_scalars} * sizeof(ScalarTailSlot);
-    ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena = ::fixy::mint_box<::fixy::BumpArena<DagArena>>(
-        a, kRegionFixedBytes.plus(::fixy::Quantity<::fixy::unit::Byte, size_t>{run_bytes}));
+    // Each count is a uint32_t and each element holds less than 2^32 bytes, so
+    // each run and the sum of the runs fit in 64 bits.
+    auto const run_of = [](uint32_t elements, size_t element_bytes) noexcept {
+        return ::fixy::bytes_of(::fixy::ElementCount{elements}, ::fixy::ByteCount{element_bytes})
+            .expect("a run of a uint32_t count of elements fits in 64 bits");
+    };
+    auto const plus_run = [](::fixy::ByteCount bytes, ::fixy::ByteCount run) noexcept {
+        return ::fixy::checked_add(bytes, run).expect("the runs of a region fit in 64 bits");
+    };
+    ::fixy::ByteCount run_bytes = run_of(count, sizeof(TraceEntry));
+    run_bytes = plus_run(run_bytes, run_of(total_metas, sizeof(TensorMeta)));
+    run_bytes = plus_run(run_bytes, run_of(total_scalars, sizeof(int64_t)));
+    run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(OpIndex)));
+    run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(SlotId)));
+    run_bytes = plus_run(run_bytes, run_of(total_outputs, sizeof(SlotId)));
+    run_bytes = plus_run(run_bytes, run_of(slot_cap, sizeof(TensorSlot)));
+    run_bytes = plus_run(run_bytes, run_of(total_tail_scalars, sizeof(ScalarTailSlot)));
+    ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena =
+        ::fixy::mint_box<::fixy::BumpArena<DagArena>>(a, kRegionFixedBytes.plus(run_bytes));
 
     // The edges of the build are a run of the scratch arena, which ends with
     // its epoch.  Each input and each output adds at most one edge, and

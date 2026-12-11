@@ -317,7 +317,8 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
         // The map door refuses a negative descriptor with ebadf.
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: libbpf opened the descriptor of the BPF map, and the map door maps it")
         ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> map = ReadOnlyMapping<Tag>::map_foreign_region(
-            ctx, owner, ::fixy::mmap::ForeignDescriptor{map_descriptor.value()}, length, ::fixy::fs::FileOffset{0});
+            ctx, owner, ::fixy::mmap::ForeignDescriptor{map_descriptor.value()}, ::fixy::ByteCount{length},
+            ::fixy::fs::FileOffset{0});
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         return ::foundation::core::Record{std::move(map), std::move(owner)};
     };

@@ -533,6 +533,7 @@ using ::foundation::core::Philox4x32;
 // saturating_* for an Integer Rep, and add, subtract, multiply and divide for
 // a Float Rep.  The units, Product and Quotient keep their namespace unit.
 using ::foundation::core::ByteCount;
+using ::foundation::core::bytes_of;
 using ::foundation::core::convert;
 
 // The layout of an allocation: a count of bytes above zero at an Alignment

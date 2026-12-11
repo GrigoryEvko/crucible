@@ -266,8 +266,8 @@ that the axis does not apply to the row.
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
 | `OwnedMmap::mint_file_copy` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, fixy::os::HandleRef<T1_2, T1_3>, std::size_t, fixy::fs::FileOffset)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
-| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, std::size_t)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
+| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, fixy::os::HandleRef<T1_2, T1_3>, foundation::core::ByteCount, fixy::fs::FileOffset)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
+| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, foundation::core::ByteCount)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_affinity` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bounded_sleep` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_character_device_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |

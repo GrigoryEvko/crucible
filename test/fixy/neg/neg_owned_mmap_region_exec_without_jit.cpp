@@ -25,6 +25,6 @@ int main() {
     using ExecRegion = fixy::OwnedMmap<Region, fixy::mmap::prot::Exec, fixy::mmap::share::Private, Brand>;
     fixy::fs::TemporaryFile const file{};
     [[maybe_unused]] auto refused = ExecRegion::mint_region<fixy::atom::mmap::unchanged_file>(
-        ctx, owner, file.ref(), 4096, fixy::fs::FileOffset{0});
+        ctx, owner, file.ref(), foundation::core::ByteCount{4096}, fixy::fs::FileOffset{0});
     return 0;
 }

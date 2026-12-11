@@ -21,7 +21,9 @@ int main() {
     IoBlockCtx ctx{eff::testing::test()};
     auto const owner = foundation::permissions::mint_permission_root<ImmutableRegion>();
     fs::ImmutableMemory const memory{};
-    auto mapping = fixy::mmap::mint_frozen_map(ctx, owner, memory.ref(), 4096).expect("a frozen map").consume();
+    auto mapping = fixy::mmap::mint_frozen_map(ctx, owner, memory.ref(), foundation::core::ByteCount{4096})
+                       .expect("a frozen map")
+                       .consume();
     [[maybe_unused]] auto refused = mapping.view<std::byte>();
     return 0;
 }

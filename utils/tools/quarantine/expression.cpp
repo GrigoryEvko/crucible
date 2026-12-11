@@ -267,12 +267,13 @@
 // Raw sizes (the rule quarantine)
 //     A size door takes a size or an index as one argument: a function of a
 //     size-door row of the rule table, at the position of its row, the
-//     constructor of a count of elements (a Quantity of the unit Element,
-//     such as ElementCount) from its number, and the subscript operator of a
-//     class of a base file, at its index.  So each door that takes an
-//     ElementCount reads its count at the constructor, and the pattern of a
-//     template keeps ElementCount{a * b} as a functional cast that the walk
-//     reads the same way.  A sum or a
+//     constructor of a count of elements or of bytes (a Quantity of the unit
+//     Element or Byte, such as ElementCount and ByteCount) from its number,
+//     and the subscript operator of a class of a base file, at its index.  So
+//     each door that takes an ElementCount or a ByteCount reads its count at
+//     the constructor, and the pattern of a template keeps
+//     ElementCount{a * b} as a functional cast that the walk reads the same
+//     way.  A sum or a
 //     product of an unsigned type of 64 bits with no constant operand as that
 //     argument is the kind raw-size-arithmetic, in a quarantined file only.
 //     Such a sum can wrap with no report, and the door then sizes an
@@ -420,7 +421,8 @@ struct Names {
     // compares before it makes a qualified name (the grants).
     std::unordered_set<tree> primitive_last_names;
     // The name of the template Quantity of foundation/core/Quantity.h, whose
-    // instance with the unit Element is a count of elements (the raw sizes).
+    // instance with the unit Element or Byte is a count of elements or of
+    // bytes (the raw sizes).
     tree quantity = NULL_TREE;
 };
 
@@ -2468,9 +2470,10 @@ void collect_macro_facts(tree node, location_t location) {
 // ── The raw sizes (the rule quarantine) ─────────────────────────────────
 
 // True when TYPE is a Quantity of foundation/core/Quantity.h whose unit is
-// unit::Element, such as ElementCount: a count of elements (the raw sizes).
-// A class that is no instance of a template named Quantity costs one compare.
-bool is_element_quantity(tree type) {
+// unit::Element or unit::Byte, such as ElementCount and ByteCount: a count of
+// elements or of bytes (the raw sizes).  A class that is no instance of a
+// template named Quantity costs one compare.
+bool is_size_quantity(tree type) {
     type = type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
     if (type == NULL_TREE || !CLASS_TYPE_P(type) || CLASSTYPE_TEMPLATE_INFO(type) == NULL_TREE) {
         return false;
@@ -2482,23 +2485,28 @@ bool is_element_quantity(tree type) {
         return false;
     }
     tree unit = TREE_VEC_ELT(arguments, 0);
-    return TYPE_P(unit) && TYPE_NAME(unit) != NULL_TREE && qualified_name(template_decl) == "foundation::core::Quantity"
-        && qualified_name(TYPE_NAME(unit)) == "foundation::core::unit::Element";
+    if (!TYPE_P(unit) || TYPE_NAME(unit) == NULL_TREE
+        || qualified_name(template_decl) != "foundation::core::Quantity") {
+        return false;
+    }
+    std::string const unit_name = qualified_name(TYPE_NAME(unit));
+    return unit_name == "foundation::core::unit::Element" || unit_name == "foundation::core::unit::Byte";
 }
 
 // The entity of a finding of the kind raw-size-arithmetic at the number of a
-// count of elements of the type TYPE: the class and the operator.
+// count of elements or of bytes of the type TYPE: the class and the operator.
 std::string count_entity(tree type, const char* operation) {
     return qualified_name(TYPE_MAIN_DECL(TYPE_MAIN_VARIANT(type))) + " (" + operation + ")";
 }
 
 // The place of the size or index argument of FUNCTION, from 0 and with no
 // object of a member function, or -1 when FUNCTION is no size door (the raw
-// sizes).  The constructor of a count of elements from its number is a size
-// door, so each door that takes an ElementCount reads its count there.  A
+// sizes).  The constructor of a count of elements or of bytes from its number
+// is a size door, so each door that takes an ElementCount or a ByteCount
+// reads its count there.  A
 // function whose last name no size-door row has costs one lookup.
 int size_argument_of(tree function) {
-    if (DECL_CONSTRUCTOR_P(function) && is_element_quantity(DECL_CONTEXT(function))) {
+    if (DECL_CONSTRUCTOR_P(function) && is_size_quantity(DECL_CONTEXT(function))) {
         tree first = FUNCTION_FIRST_USER_PARM(function);
         return first != NULL_TREE && INTEGRAL_TYPE_P(TREE_TYPE(first)) ? 0 : -1;
     }
@@ -2645,13 +2653,13 @@ void check_raw_size(tree call, location_t location, const BodyWalk& walk) {
 }
 
 // A sum or a product of the kind raw-size-arithmetic as the one value of a
-// functional cast to a count of elements, in a quarantined file (the raw
+// functional cast to a count of elements or of bytes, in a quarantined file (the raw
 // sizes).  The pattern of a template keeps ElementCount{a * b} with a
 // dependent operand as a functional cast or as a braced list of the type, and
 // a body that is no template holds a call of the constructor, which
 // check_raw_size reads.
 void check_raw_count(tree node, location_t location, const BodyWalk& walk) {
-    if (!is_element_quantity(TREE_TYPE(node)) || !is_quarantined(location)) {
+    if (!is_size_quantity(TREE_TYPE(node)) || !is_quarantined(location)) {
         return;
     }
     tree value = node;

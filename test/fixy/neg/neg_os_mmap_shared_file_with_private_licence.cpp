@@ -23,6 +23,7 @@ int main() {
     IoBlockCtx ctx{eff::testing::test()};
     auto const owner = foundation::permissions::mint_permission_root<FileRegion>();
     fixy::fs::TemporaryFile const file{};
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap<ReadOnly, Shared, Unchanged>(ctx, owner, file.ref(), 4096);
+    [[maybe_unused]] auto refused =
+        fixy::mmap::mint_mmap<ReadOnly, Shared, Unchanged>(ctx, owner, file.ref(), foundation::core::ByteCount{4096});
     return 0;
 }

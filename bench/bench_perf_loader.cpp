@@ -284,8 +284,8 @@ run_on_sealed_ring(::foundation::permissions::Permission<SealedRingRegion, Brand
         ::fixy::fs::mint_sealed_memory(startup, length)
             .match([](::fixy::Linear<::fixy::fs::SealedMemory> made) { return std::move(made).consume(); },
                    [](::foundation::os::Errno) { return ::fixy::fs::SealedMemory{}; });
-    auto mapped =
-        region_of(::fixy::mmap::mint_mmap<ReadWriteRing, SharedRing>(startup, owner, memory.ref(), kRingBytes));
+    auto mapped = region_of(::fixy::mmap::mint_mmap<ReadWriteRing, SharedRing>(startup, owner, memory.ref(),
+                                                                               ::fixy::ByteCount{kRingBytes}));
     if (mapped.is_err()) {
         bench::print("[note] no ring of sealed memory for the row '{}', so it times an empty view\n", name);
         return on_view(RingOf{});

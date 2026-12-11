@@ -88,7 +88,10 @@ constexpr std::size_t kFreshPageCount = 8;
 template <class Owner>
 [[nodiscard]] auto map_fresh_pages(Owner const& owner) {
     IoBlockCtx const ctx{::foundation::effects::testing::test()};
-    return ::fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, kFreshPageCount * page_size())
+    ::fixy::ByteCount const bytes =
+        ::fixy::bytes_of(::fixy::ElementCount{kFreshPageCount}, ::fixy::ByteCount{page_size()})
+            .expect("the fresh pages fit in 64 bits");
+    return ::fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, bytes)
         .expect("an anonymous mapping of the fresh pages works")
         .consume();
 }

@@ -24,6 +24,8 @@
 //                                Quantity<unit::Element, std::size_t>
 //   ByteCount                    a count of bytes of memory:
 //                                Quantity<unit::Byte, std::size_t>
+//   bytes_of(count, per_element) the bytes of count elements of per_element
+//                                bytes each, or no value on an overflow
 //
 // The float set, for a Float Rep:
 //
@@ -533,6 +535,14 @@ template <class LeftUnit, class RightUnit, Integer Rep>
 [[nodiscard]] constexpr Option<Quantity<unit::Product<LeftUnit, RightUnit>, Rep>>
 checked_mul(Quantity<LeftUnit, Rep> left, Quantity<RightUnit, Rep> right) noexcept {
     return detail::quantity_of<unit::Product<LeftUnit, RightUnit>>(checked_mul(left.raw(), right.raw()));
+}
+
+// The bytes of count elements of per_element bytes each, or no value when the
+// product does not fit in std::size_t.  A caller that sizes a run of memory
+// from a count and the size of one element computes the bytes here, so it
+// writes no raw product of two sizes.  Complexity: constant.
+[[nodiscard]] constexpr Option<ByteCount> bytes_of(ElementCount count, ByteCount per_element) noexcept {
+    return checked_mul(per_element, count.raw());
 }
 
 template <class LeftUnit, class RightUnit, Integer Rep>

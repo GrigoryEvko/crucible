@@ -584,7 +584,7 @@ template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, 
         return ::foundation::core::err(MapRefusal<Tag, Brand>{LockedMapFault::huge_page_file,
                                                               ::foundation::os::Errno::einval, std::move(exclusive)});
     auto mapped = detail::mint_region_with_<typename Locked::mapping_type>(detail::region_modifiers_t<Atoms...>{}, ctx,
-                                                                           exclusive, file, length.raw(), offset);
+                                                                           exclusive, file, length, offset);
     return LockedMmapDoor::lock_<Locked>(allocation, std::move(exclusive), std::move(mapped));
 }
 
@@ -598,7 +598,7 @@ template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, 
     -> LockedMint<Tag, Brand, Atoms...> {
     using Locked = locked_mmap_of_t<Tag, Brand, Atoms...>;
     auto mapped = detail::mint_region_with_<typename Locked::mapping_type>(detail::region_modifiers_t<Atoms...>{}, ctx,
-                                                                           exclusive, length.raw());
+                                                                           exclusive, length);
     return LockedMmapDoor::lock_<Locked>(allocation, std::move(exclusive), std::move(mapped));
 }
 
@@ -627,7 +627,7 @@ template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Marker, 
         return ::foundation::core::err(Refusal{ForeignMapFault::huge_page_file, ::foundation::os::Errno::einval,
                                                Held{::foundation::core::none}, std::move(exclusive)});
     auto mapped = detail::map_foreign_region_with_<typename Locked::mapping_type>(
-        detail::region_modifiers_t<Atoms...>{}, ctx, exclusive, descriptor, length.raw(), offset);
+        detail::region_modifiers_t<Atoms...>{}, ctx, exclusive, descriptor, length, offset);
     detail::ForeignTestKeys const keys{.map = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::mmap>(ctx),
                                        .advise = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::madvise>(ctx),
                                        .unmap = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::munmap>(ctx)};

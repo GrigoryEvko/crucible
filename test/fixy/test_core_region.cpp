@@ -67,7 +67,7 @@ struct Tint {
 
 template <class Owner>
 [[nodiscard]] auto map_region(IoBlockCtx const& ctx, Owner const& owner, std::size_t bytes) {
-    return fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, bytes)
+    return fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, ::fixy::ByteCount{bytes})
         .expect("an anonymous mapping of the test region succeeds")
         .consume();
 }

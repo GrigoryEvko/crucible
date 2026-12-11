@@ -147,8 +147,8 @@ void refuses_a_map_past_the_end(IoBlockCtx const& ctx, perm::Permission<SealedRe
     Minted const minted = mint_memory(ctx, kMemoryBytes);
     CRUCIBLE_TEST_ASSERT(kTest, minted.memory.is_open());
     auto const error_at = [&ctx, &owner, &minted](std::size_t length, std::int64_t offset) {
-        return error_of(
-            mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), length, fs::FileOffset{offset}));
+        return error_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), ::fixy::ByteCount{length},
+                                                         fs::FileOffset{offset}));
     };
     constexpr std::int64_t kPage = static_cast<std::int64_t>(kPageBytes);
     CRUCIBLE_TEST_ASSERT(kTest, error_at(3 * kPageBytes, 0) == Errno::enxio);
@@ -161,8 +161,9 @@ void refuses_a_map_past_the_end(IoBlockCtx const& ctx, perm::Permission<SealedRe
     CRUCIBLE_TEST_ASSERT(kTest, error_at(2 * kPageBytes, 0) == Errno{});
     CRUCIBLE_TEST_ASSERT(kTest, error_at(kPageBytes, kPage) == Errno{});
     fs::SealedMemory const empty{};
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, empty.ref(), kPageBytes))
-                                    == Errno::ebadf);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, error_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, empty.ref(), ::fixy::ByteCount{kPageBytes}))
+                   == Errno::ebadf);
     fixy::check::pass(kTest, "  refuses_a_map_past_the_end: PASSED\n");
 }
 
@@ -175,10 +176,12 @@ template <class Brand>
 void refuses_a_second_open_through_its_link(IoBlockCtx const& ctx, perm::Permission<SealedRegion, Brand> const& owner) {
     Minted const minted = mint_memory(ctx, kMemoryBytes);
     CRUCIBLE_TEST_ASSERT(kTest, minted.memory.is_open());
-    auto first = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
-                     .expect("the map of the memory");
-    auto second = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
-                      .expect("the second map of the memory");
+    auto first =
+        region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), ::fixy::ByteCount{2 * kPageBytes}))
+            .expect("the map of the memory");
+    auto second =
+        region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), ::fixy::ByteCount{2 * kPageBytes}))
+            .expect("the second map of the memory");
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 11) && shares_a_word(second, first, 1, 13));
 
     fs::DirectoryHandle const descriptors =
@@ -204,10 +207,12 @@ template <class Brand>
 void keeps_its_size_for_each_descriptor(IoBlockCtx const& ctx, perm::Permission<SealedRegion, Brand> const& owner) {
     Minted const minted = mint_memory(ctx, kMemoryBytes);
     CRUCIBLE_TEST_ASSERT(kTest, minted.memory.is_open());
-    auto first = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
-                     .expect("the map of the memory");
-    auto second = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 2 * kPageBytes))
-                      .expect("the second map of the memory");
+    auto first =
+        region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), ::fixy::ByteCount{2 * kPageBytes}))
+            .expect("the map of the memory");
+    auto second =
+        region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), ::fixy::ByteCount{2 * kPageBytes}))
+            .expect("the second map of the memory");
     for (std::int64_t const shorter : fixy::FixedArray<std::int64_t, 3>{0, 1, kMemoryBytes - 1}) {
         Errno const refused =
             fs::set_file_size(ctx, minted.memory.ref(), fs::FileOffset{shorter}).err().value_or(Errno{});
@@ -216,8 +221,9 @@ void keeps_its_size_for_each_descriptor(IoBlockCtx const& ctx, perm::Permission<
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(first, second, 0, 17) && shares_a_word(second, first, 1, 19));
     CRUCIBLE_TEST_ASSERT(kTest,
                          fs::set_file_size(ctx, minted.memory.ref(), fs::FileOffset{kMemoryBytes + 4096}).is_ok());
-    auto longer = region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), 3 * kPageBytes))
-                      .expect("the map of the longer memory");
+    auto longer =
+        region_of(mm::mint_mmap<ReadWrite, Shared>(ctx, owner, minted.memory.ref(), ::fixy::ByteCount{3 * kPageBytes}))
+            .expect("the map of the longer memory");
     CRUCIBLE_TEST_ASSERT(kTest, shares_a_word(longer, first, 1, 23) && shares_a_word(longer, longer, 2, 29));
     fixy::check::pass(kTest, "  keeps_its_size_for_each_descriptor: PASSED\n");
 }
@@ -237,8 +243,9 @@ void shows_the_risk_of_the_licence(IoBlockCtx const& ctx, perm::Permission<FileR
         return;
     }
     CRUCIBLE_TEST_ASSERT(kTest, fs::set_file_size(ctx, file.ref(), fs::FileOffset{kMemoryBytes}).is_ok());
-    auto mapping = region_of(mm::mint_mmap<ReadWrite, Shared, Faults>(ctx, owner, file.ref(), 2 * kPageBytes))
-                       .expect("the map of the file");
+    auto mapping =
+        region_of(mm::mint_mmap<ReadWrite, Shared, Faults>(ctx, owner, file.ref(), ::fixy::ByteCount{2 * kPageBytes}))
+            .expect("the map of the file");
     CRUCIBLE_TEST_ASSERT(kTest, fs::set_file_size(ctx, file.ref(), fs::FileOffset{0}).is_ok());
     fixy::check::expect_dies_by(
         kTest,

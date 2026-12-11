@@ -28,6 +28,7 @@ int main() {
     const eff::Ctx<eff::Test, eff::Row<eff::Effect::Nondet>> pool_ctx{eff::testing::test()};
     auto guard = pool.lend(pool_ctx).expect("an idle pool lends a share");
     auto const share = guard.token();
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, share, 4096);
+    [[maybe_unused]] auto refused =
+        fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, share, foundation::core::ByteCount{4096});
     return 0;
 }

@@ -218,7 +218,8 @@ void test_a_refused_copy_unmaps_its_memory(IoBlockCtx const& ctx, perm::Permissi
 template <class Brand>
 void test_a_copy_is_read_only(IoBlockCtx const& ctx, perm::Permission<FileRegion, Brand> const& owner,
                               fs::TemporaryFile const& file) {
-    auto writable = region_of(mm::mint_mmap_anon<WriteCopy, Anonymous>(ctx, owner, kPageBytes)).expect("a page maps");
+    auto writable = region_of(mm::mint_mmap_anon<WriteCopy, Anonymous>(ctx, owner, ::fixy::ByteCount{kPageBytes}))
+                        .expect("a page maps");
     auto const copy =
         region_of(mm::mint_file_copy(ctx, owner, file.ref(), ByteCount{kPageBytes})).expect("the copy of a page");
     bool is_writable_populated = false;
@@ -269,7 +270,8 @@ template <class Brand>
 void shows_the_risks_of_the_licence(IoBlockCtx const& ctx, perm::Permission<FileRegion, Brand> const& owner) {
     fs::TemporaryFile const file = temporary_file(ctx);
     CRUCIBLE_TEST_ASSERT(kTest, file.is_open() && fill(ctx, file));
-    auto mapping = region_of(mm::mint_mmap<WriteCopy, Private, Unchanged>(ctx, owner, file.ref(), 2 * kPageBytes))
+    auto mapping = region_of(mm::mint_mmap<WriteCopy, Private, Unchanged>(ctx, owner, file.ref(),
+                                                                          ::fixy::ByteCount{2 * kPageBytes}))
                        .expect("the private map of the file");
     CRUCIBLE_TEST_ASSERT(kTest, first_word(mapping, 0) == word_of_file(0, 0));
     // The second page is a private copy from here on.

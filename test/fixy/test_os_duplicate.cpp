@@ -115,7 +115,7 @@ void test_a_duplicate_of_sealed_memory_maps() {
     CRUCIBLE_TEST_ASSERT(kTest, mapper.is_open() && mapper.ref().is_open());
     auto owner = perm::mint_permission_root<FileRegion>();
     {
-        auto mapped = fixy::mmap::mint_mmap<ReadOnly, Shared>(ctx, owner, mapper.ref(), kPageBytes);
+        auto mapped = fixy::mmap::mint_mmap<ReadOnly, Shared>(ctx, owner, mapper.ref(), ::fixy::ByteCount{kPageBytes});
         CRUCIBLE_TEST_ASSERT(kTest, mapped.is_ok());
         static_cast<void>(std::move(mapped).expect("the map of the duplicate succeeded").consume());
     }

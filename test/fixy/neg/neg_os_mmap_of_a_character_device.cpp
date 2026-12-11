@@ -24,6 +24,7 @@ int main() {
     IoBlockCtx ctx{eff::testing::test()};
     auto const owner = foundation::permissions::mint_permission_root<DeviceRegion>();
     fs::CharacterDevice<fs::DeviceAccess::read_only> const device{};
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap<ReadOnly, Private, Unchanged>(ctx, owner, device.ref(), 4096);
+    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap<ReadOnly, Private, Unchanged>(
+        ctx, owner, device.ref(), foundation::core::ByteCount{4096});
     return 0;
 }

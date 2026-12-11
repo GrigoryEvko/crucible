@@ -22,6 +22,7 @@ using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 int main() {
     BlockOnlyCtx ctx{eff::testing::test()};
     auto const owner = perm::mint_permission_root<AnonRegion>();
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, 4096);
+    [[maybe_unused]] auto refused =
+        fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, foundation::core::ByteCount{4096});
     return 0;
 }

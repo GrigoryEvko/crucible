@@ -28,7 +28,9 @@ using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 int main() {
     MapCtx const ctx{eff::testing::test()};
     auto token = perm::mint_permission_root<MappedRegion>();
-    auto plain = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, token, 4096).expect("one page").consume();
+    auto plain = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, token, foundation::core::ByteCount{4096})
+                     .expect("one page")
+                     .consume();
     auto locked = fixy::mmap::mint_locked_mmap_anon<WriteAnon, Anonymous>(
                       ctx, eff::testing::test().alloc, std::move(token), foundation::core::ByteCount{4096})
                       .expect("one page");

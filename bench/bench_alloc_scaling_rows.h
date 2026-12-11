@@ -924,14 +924,16 @@ template <std::size_t Low, std::size_t High>
     std::uint32_t const doubling = static_cast<std::uint32_t>(::fixy::countr_zero(draw | (std::uint32_t{1} << 6)));
     if (doubling == 6) return ByteCount{1024};
     std::size_t const low = std::size_t{16} << doubling;
-    return ByteCount{low + 16 * ((draw >> 8) % (std::uint32_t{1} << doubling))};
+    std::size_t const step = (draw >> 8) % (std::uint32_t{1} << doubling);
+    return ByteCount{::fixy::strict_add(low, ::fixy::strict_mul(std::size_t{16}, step))};
 }
 
 // A size of a log-uniform distribution of 16 bytes to 16 KiB (rptest).
 [[nodiscard, gnu::always_inline]] inline ByteCount log_uniform_bytes(std::uint32_t draw) noexcept {
     std::uint32_t const doubling = draw % 10;
     std::size_t const low = std::size_t{16} << doubling;
-    return ByteCount{low + 16 * ((draw >> 8) % (std::uint32_t{1} << doubling))};
+    std::size_t const step = (draw >> 8) % (std::uint32_t{1} << doubling);
+    return ByteCount{::fixy::strict_add(low, ::fixy::strict_mul(std::size_t{16}, step))};
 }
 
 // ── The hand-off ───────────────────────────────────────────────────────
@@ -1670,9 +1672,9 @@ inline void print_memory(MemoryReading const& memory) noexcept {
                                              ::fixy::side_as<bench::side::ReadingBefore>(memory.start));
     MebibyteText const live = mebibytes_of(::fixy::side_as<bench::side::ReadingAfter>(memory.live),
                                            ::fixy::side_as<bench::side::ReadingBefore>(ByteCount{0}));
-    MebibyteText const end =
-        mebibytes_of(::fixy::side_as<bench::side::ReadingAfter>(memory.end),
-                     ::fixy::side_as<bench::side::ReadingBefore>(ByteCount{memory.start.raw() + memory.harness.raw()}));
+    MebibyteText const end = mebibytes_of(::fixy::side_as<bench::side::ReadingAfter>(memory.end),
+                                          ::fixy::side_as<bench::side::ReadingBefore>(
+                                              ByteCount{::fixy::strict_add(memory.start.raw(), memory.harness.raw())}));
     std::size_t const live_raw = memory.live.raw();
     std::size_t const growth = memory.steady.raw() > memory.start.raw() ? memory.steady.raw() - memory.start.raw() : 0;
     std::uint64_t const centi_ratio = live_raw == 0 ? 0 : (growth * 100 + live_raw / 2) / live_raw;

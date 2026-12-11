@@ -814,10 +814,11 @@ public:
         return Permuted::some(StridedView{first_, lanes});
     }
 
-    // The count positions start, start + step, ... of the axis, or no value
-    // when step is zero or when the last position is at or past the size.  A
-    // count of zero fits at each start up to the size.  O(rank).
-    [[nodiscard]] constexpr auto slice(Axis axis, std::size_t start, std::size_t count,
+    // The positions start, start + step, ... of the axis, as many as the
+    // count of positions, or no value when step is zero or when the last
+    // position is at or past the size.  A count of zero fits at each start up
+    // to the size.  O(rank).
+    [[nodiscard]] constexpr auto slice(Axis axis, std::size_t start, ElementCount positions,
                                        std::size_t step = 1) const noexcept
         requires(Rank != 0)
     {
@@ -825,6 +826,7 @@ public:
         if (!holds_axis_(axis) || step == 0) return Sliced{none};
         std::size_t const number = axis_number_(axis);
         std::size_t const size = lanes_.sizes[number];
+        std::size_t const count = positions.raw();
         if (count == 0) {
             if (start > size) return Sliced{none};
         } else {

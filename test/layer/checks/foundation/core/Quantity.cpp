@@ -296,4 +296,11 @@ static_assert(!multiplies<FloatByteRate, FloatSeconds> && !multiplies<ByteRate, 
 static_assert(std::is_same_v<decltype(ByteCount{0}.raw()), std::uint64_t>);
 static_assert(std::is_same_v<decltype(ElementCount{0}.raw()), std::uint64_t>);
 
+// The bytes of a count: the product of the count and the bytes of one
+// element, and no value when the product does not fit.
+static_assert(bytes_of(ElementCount{3}, ByteCount{8}).expect("24 fits").raw() == 24);
+static_assert(bytes_of(ElementCount{0}, ByteCount{~std::uint64_t{0}}).expect("0 fits").raw() == 0);
+static_assert(bytes_of(ElementCount{std::uint64_t{1} << 33}, ByteCount{std::uint64_t{1} << 31}).is_none());
+static_assert(std::is_same_v<decltype(bytes_of(ElementCount{1}, ByteCount{1})), Option<ByteCount>>);
+
 }  // namespace foundation::core::detail::quantity_checks

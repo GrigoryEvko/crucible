@@ -496,7 +496,7 @@ void rank_zero_and_empty(::fixy::TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test,
                          ::fixy::walk([&visits](int const&) noexcept { ++visits; }, empty).is_ok() && visits == 0);
     ::fixy::StridedView<int const, 2> const slice =
-        empty.slice(::fixy::index<0>(), 1, 1).expect("one position of two fits");
+        empty.slice(::fixy::index<0>(), 1, ::fixy::ElementCount{1}).expect("one position of two fits");
     CRUCIBLE_TEST_ASSERT(test, slice.count() == 0 && slice.is_dense());
     pass(test, "  rank_zero_and_empty: PASSED\n");
 }
@@ -523,11 +523,13 @@ void mismatch_and_dynamic_axes(::fixy::TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test, is_refused);
 
     CRUCIBLE_TEST_ASSERT(test, matrix.transpose(0, 2).is_none() && matrix.transpose(1, 0).is_some());
-    CRUCIBLE_TEST_ASSERT(test, matrix.slice(2, 0, 1).is_none() && matrix.select(2, 0).is_none());
+    CRUCIBLE_TEST_ASSERT(test, matrix.slice(2, 0, ::fixy::ElementCount{1}).is_none() && matrix.select(2, 0).is_none());
     CRUCIBLE_TEST_ASSERT(test, matrix.permute(repeated.view()).is_none());
     CRUCIBLE_TEST_ASSERT(test, matrix.permute(swapped.view()).is_some());
-    CRUCIBLE_TEST_ASSERT(test, matrix.slice(0, 0, 2, 0).is_none() && matrix.slice(0, 1, 2, 2).is_none());
-    CRUCIBLE_TEST_ASSERT(test, matrix.slice(0, 0, 2, 2).is_some() && matrix.slice(0, 3, 0).is_some());
+    constexpr ::fixy::ElementCount kTwo{2};
+    CRUCIBLE_TEST_ASSERT(test, matrix.slice(0, 0, kTwo, 0).is_none() && matrix.slice(0, 1, kTwo, 2).is_none());
+    CRUCIBLE_TEST_ASSERT(test, matrix.slice(0, 0, kTwo, 2).is_some()
+                                   && matrix.slice(0, 3, ::fixy::ElementCount{0}).is_some());
     pass(test, "  mismatch_and_dynamic_axes: PASSED\n");
 }
 
@@ -1061,7 +1063,7 @@ void slice_and_select_agree_with_model(::fixy::TestRunnerCtx const& test, Proper
         set_lane(sliced.sizes, axis, count);
         set_lane(sliced.strides, axis, stride * step);
         sliced.offset = layout.offset + start * stride;
-        bool const is_sliced = view.slice(axis, start, count, step)
+        bool const is_sliced = view.slice(axis, start, ::fixy::ElementCount{count}, step)
                                    .match(
                                        [&sliced, &outcomes, fits](SharedView result) noexcept {
                                            ++outcomes.accepted;

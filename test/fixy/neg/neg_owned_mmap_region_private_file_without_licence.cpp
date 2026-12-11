@@ -23,6 +23,7 @@ int main() {
     using Brand = std::remove_cvref_t<decltype(owner)>::brand_type;
     using PrivateRegion = fixy::OwnedMmap<Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, Brand>;
     fixy::fs::TemporaryFile const file{};
-    [[maybe_unused]] auto refused = PrivateRegion::mint_region(ctx, owner, file.ref(), 4096, fixy::fs::FileOffset{0});
+    [[maybe_unused]] auto refused =
+        PrivateRegion::mint_region(ctx, owner, file.ref(), foundation::core::ByteCount{4096}, fixy::fs::FileOffset{0});
     return 0;
 }

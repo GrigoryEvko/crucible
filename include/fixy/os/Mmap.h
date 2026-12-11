@@ -372,7 +372,8 @@ mint_region_with_(region_modifiers<Modifiers...>, Ctx const& ctx, Owner const& o
 template <typename Region, typename... Modifiers, typename Ctx, typename Owner>
 [[nodiscard]] ::foundation::core::Result<Region, ::foundation::os::Errno>
 map_foreign_region_with_(region_modifiers<Modifiers...>, Ctx const& ctx, Owner const& owner,
-                         ForeignDescriptor descriptor, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
+                         ForeignDescriptor descriptor, ::foundation::core::ByteCount length,
+                         ::fixy::fs::FileOffset offset) noexcept {
     return Region::template map_foreign_region<Modifiers...>(ctx, owner, descriptor, length, offset);
 }
 
@@ -474,7 +475,7 @@ template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Tag, typ
     Linear<OwnedMmap<Tag, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Brand>>,
     ::foundation::os::Errno>
 mint_mmap(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& owner,
-          ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length,
+          ::fixy::os::HandleRef<Kind, Rights> file, ::foundation::core::ByteCount length,
           ::fixy::fs::FileOffset offset = ::fixy::fs::FileOffset{0}) noexcept {
     using Region = OwnedMmap<Tag, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Brand>;
     // The syscall lives with the region's only constructor, in
@@ -527,7 +528,7 @@ template <::foundation::effects::IsCtx Ctx, typename Tag, typename Brand, class 
     requires CtxFitsFrozenMapMint<Ctx, Kind, Rights>
 [[nodiscard]] inline ::foundation::core::Result<Linear<FrozenMmap<Tag, Brand>>, ::foundation::os::Errno>
 mint_frozen_map(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& owner,
-                ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length,
+                ::fixy::os::HandleRef<Kind, Rights> file, ::foundation::core::ByteCount length,
                 ::fixy::fs::FileOffset offset = ::fixy::fs::FileOffset{0}) noexcept {
     return mint_mmap<::fixy::atom::mmap::with_prot<prot::ReadOnly>, ::fixy::atom::mmap::with_share<share::Frozen>>(
         ctx, owner, file, length, offset);
@@ -541,7 +542,7 @@ template <typename... Atoms, ::foundation::effects::IsCtx Ctx, typename Tag, typ
     Linear<OwnedMmap<Tag, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Brand>>,
     ::foundation::os::Errno>
 mint_mmap_anon(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& owner,
-               std::size_t length) noexcept {
+               ::foundation::core::ByteCount length) noexcept {
     using Region = OwnedMmap<Tag, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>, Brand>;
     return detail::linear_region_<Region>(
         detail::mint_region_with_<Region>(detail::region_modifiers_t<Atoms...>{}, ctx, owner, length));

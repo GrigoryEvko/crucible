@@ -29,7 +29,9 @@ template <class... First>
 void discard_across_mappings(First&&... first) {
     IoBlockCtx ctx{eff::testing::test()};
     auto token = perm::mint_permission_root<MappedRegion>();
-    auto region = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, token, 4096).expect("one page").consume();
+    auto region = fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, token, foundation::core::ByteCount{4096})
+                      .expect("one page")
+                      .consume();
     if constexpr (sizeof...(First) == 0) {
         discard_across_mappings(token);
     } else {

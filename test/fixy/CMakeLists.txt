@@ -7827,7 +7827,7 @@ fixy_neg_compile_test(neg_os_locked_mmap_file_of_huge_pages
   "no matching function for call to .mint_locked_mmap<\\{anonymous\\}::ReadWrite, \\{anonymous\\}::Shared, \\{anonymous\\}::HugePages>\\("
   "required for the satisfaction of .LockHoldsNoHugePages<Atoms \\.\\.\\.>. .with Atoms = .*fixy::atom::mmap::with_share<fixy::mmap::share::HugeTLB>")
 fixy_neg_compile_test(neg_os_locked_mmap_discard_of_a_plain_mapping
-  "neg_os_locked_mmap_discard_of_a_plain_mapping\\.cpp:37:[0-9]+: error:"
+  "neg_os_locked_mmap_discard_of_a_plain_mapping\\.cpp:39:[0-9]+: error:"
   ".advise_release_aware. is not a member of .fixy::mmap.")
 fixy_neg_compile_test(neg_os_locked_mmap_built_without_mint
   "neg_os_locked_mmap_built_without_mint\\.cpp:22:[0-9]+: error:"
@@ -7836,7 +7836,7 @@ fixy_neg_compile_test(neg_os_locked_mmap_read_body_gives_a_view_out
   "use of deleted function .void fixy::SharedLocked<T, Tag, Brand>::with_read\\(const Ctx&, Body&&\\)"
   "the result of a body of a lock leaves the lock, so it holds no reference and no address")
 fixy_neg_compile_test(neg_os_locked_mmap_write_body_assigns_the_region
-  "neg_os_locked_mmap_write_body_assigns_the_region\\.cpp:36:[0-9]+: error: no match for .operator=."
+  "neg_os_locked_mmap_write_body_assigns_the_region\\.cpp:38:[0-9]+: error: no match for .operator=."
   "operand types are .fixy::mmap::LockedRegion<")
 fixy_neg_compile_test(neg_os_locked_mmap_safe_advice_on_release_door
   "advise_release_aware<fixy::mmap::advice::WillNeed>\\(const \\{anonymous\\}::MapCtx&\\)."

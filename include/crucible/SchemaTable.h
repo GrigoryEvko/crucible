@@ -871,7 +871,9 @@ private:
             .insert(::fixy::Index<Capacity>::check(position).expect("a table with room has a place for the entry"),
                     SchemaEntry{.hash = hash, .name = copy_name_(allocation, characters)})
             .expect("the test of the room above found a free entry");
-        name_bytes_ = ::fixy::ByteCount{name_bytes_.raw() + name_bytes.raw()};
+        name_bytes_ = ::fixy::checked_add(name_bytes_, name_bytes)
+                          .expect("a table holds at most LATE_SCHEMA_TABLE_CAP names of at most SCHEMA_NAME_MAX "
+                                  "bytes each, which fit in 64 bits");
         if (count() > SCHEMA_TABLE_CAP && ::fixy::has_single_bit(count())) [[unlikely]]
             report_growth_();
         CRUCIBLE_POST(0, is_registered_(hash));

@@ -1126,8 +1126,9 @@ public:
         requires mmap::CtxFitsAnonRegionMint<Ctx, Prot, Share, Modifiers...>
     [[nodiscard]] static auto mint_region(Ctx const& ctx,
                                           ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
-                                          std::size_t length) noexcept {
-        return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), -1, length, ::fixy::fs::FileOffset{0});
+                                          ::foundation::core::ByteCount length) noexcept {
+        return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), -1, length.raw(),
+                                                              ::fixy::fs::FileOffset{0});
     }
 
     // The map of the file of a handle from the byte at offset: a regular
@@ -1139,14 +1140,15 @@ public:
         requires mmap::CtxFitsFileRegionMint<Ctx, Prot, Share, Kind, Rights, Modifiers...>
     [[nodiscard]] static auto
     mint_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
-                ::fixy::os::HandleRef<Kind, Rights> file, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
+                ::fixy::os::HandleRef<Kind, Rights> file, ::foundation::core::ByteCount length,
+                ::fixy::fs::FileOffset offset) noexcept {
         int const descriptor = ::fixy::os::detail::HandleDoor::descriptor_of(file);
         if constexpr (std::same_as<Kind, ::fixy::os::kind::SealedMemory> || mmap::FrozenFileKind<Kind>) {
             mmap::detail::SealedMapKeys const keys{
                 .map = map_key_(ctx), .status = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx)};
-            return map_<&mmap::detail::map_sealed_region_, Modifiers...>(keys, descriptor, length, offset);
+            return map_<&mmap::detail::map_sealed_region_, Modifiers...>(keys, descriptor, length.raw(), offset);
         } else {
-            return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor, length, offset);
+            return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor, length.raw(), offset);
         }
     }
 
@@ -1178,12 +1180,13 @@ public:
         requires mmap::CtxFitsForeignRegionMap<Ctx, Prot, Share, Modifiers...>
     [[nodiscard]] static auto
     map_foreign_region(Ctx const& ctx, ::foundation::permissions::Permission<Tag, Brand> const& /*owner*/,
-                       mmap::ForeignDescriptor descriptor, std::size_t length, ::fixy::fs::FileOffset offset) noexcept {
+                       mmap::ForeignDescriptor descriptor, ::foundation::core::ByteCount length,
+                       ::fixy::fs::FileOffset offset) noexcept {
         using Mapped = ::foundation::core::Result<OwnedMmap, ::foundation::os::Errno>;
         if (!descriptor.is_open()) {
             return Mapped{::foundation::core::err(::foundation::os::Errno::ebadf)};
         }
-        return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor.abi_descriptor(), length,
+        return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor.abi_descriptor(), length.raw(),
                                                               offset);
     }
 

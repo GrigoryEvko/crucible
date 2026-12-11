@@ -32,6 +32,7 @@ int main() {
     const eff::Ctx<eff::Test, eff::Row<eff::Effect::Nondet>> pool_ctx{eff::testing::test()};
     auto guard = pool.lend(pool_ctx).expect("an idle pool lends a share");
     fixy::fs::TemporaryFile const file{};
-    [[maybe_unused]] auto refused = fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, guard, file.ref(), 4096);
+    [[maybe_unused]] auto refused =
+        fixy::mmap::mint_mmap<ReadOnly, Shared, Faults>(ctx, guard, file.ref(), foundation::core::ByteCount{4096});
     return 0;
 }

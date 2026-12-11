@@ -48,7 +48,7 @@ using Anonymous = fixy::atom::mmap::with_share<fixy::mmap::share::Anonymous>;
 
 template <class Owner>
 [[nodiscard]] auto map_pages(IoBlockCtx const& ctx, Owner const& owner, std::size_t bytes) {
-    return fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, bytes)
+    return fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, ::fixy::ByteCount{bytes})
         .expect("an anonymous mapping of the test pages succeeds")
         .consume();
 }

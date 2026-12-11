@@ -183,8 +183,10 @@ struct RowBlock {
         ::fixy::FixedArray<std::size_t, 2> const strides{columns, 1};
         auto target = ::fixy::mint_strided_view_mut(std::move(chunk), sizes.view(), strides.view(), 0)
                           .expect("a block fits its chunk");
-        auto const left_rows = left.slice(::fixy::index<0>(), first_row, rows).expect("the block is inside the left");
-        auto const bias_rows = bias.slice(::fixy::index<0>(), first_row, rows).expect("the block is inside the bias");
+        auto const left_rows = left.slice(::fixy::index<0>(), first_row, ::fixy::ElementCount{rows})
+                                   .expect("the block is inside the left");
+        auto const bias_rows = bias.slice(::fixy::index<0>(), first_row, ::fixy::ElementCount{rows})
+                                   .expect("the block is inside the bias");
         with_kernel_context([&](KernelCtx const& ctx) noexcept {
             ::fixy::run_kernel(
                 ctx, cpu::multiply_add_bias, target, ::fixy::side_as<::fixy::side::LeftFactor>(left_rows),

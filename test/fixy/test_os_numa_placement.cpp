@@ -70,7 +70,7 @@ using foundation::os::Errno;
 // tests.
 [[nodiscard]] auto map_two_pages(BgCtx const& ctx) noexcept {
     auto const owner = foundation::permissions::mint_permission_root<BoundRegion>();
-    return fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, 2 * page_bytes())
+    return fixy::mmap::mint_mmap_anon<WriteAnon, Anonymous>(ctx, owner, ::fixy::ByteCount{2 * page_bytes()})
         .expect("an anonymous mapping of two pages succeeds");
 }
 
