@@ -1731,8 +1731,12 @@ target_link_options(crucible_dialect INTERFACE
   "LINKER:-z,pack-relative-relocs"     # 240  compact relocations
   "LINKER:-z,nodump"                   # 241  DF_1_NODUMP: dldump(3) must not dump the object.  A core dump does not change
   "LINKER:--gc-sections"               # 242  garbage-collect sections
-  "LINKER:-z,defs"                     # 243  no undefined symbols
 )
+# No undefined symbols, for each link but a CPython extension module (the
+# replay module of the vessel), which takes the symbols of CPython from the
+# interpreter that imports it.
+target_link_options(crucible_dialect INTERFACE
+  "$<$<NOT:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>:LINKER:-z,defs>")
 
 # Vessel adapter (shared library for Python/ctypes)
 add_subdirectory(vessel/torch)
