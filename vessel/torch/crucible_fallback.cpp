@@ -182,14 +182,6 @@ constexpr ::fixy::FixedArray<const char*, crucible::vessel::kTensorKindCount> kT
     read_tensor_kind_names();
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// The count of the refused tensors of each kind in the process.  Each
-// recording thread adds to it, and the C entry reads it with acquire order.
-// constinit: the table has no dynamic initializer.  Only
-// libcrucible_dispatch.so compiles this unit, and the object has internal
-// linkage, so each count is one counter of the process.
-static constinit ::fixy::FixedArray<::fixy::Atomic<uint64_t>, crucible::vessel::kTensorKindCount>
-    tensor_refusal_counts{};
-
 // =====================================================================
 // The bridge this path shares with the unboxed kernels
 //
@@ -1274,6 +1266,17 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // CrucibleState thread_local).  Python calls these after dlopen to
 // set the Vigil handle and mode without additional fork modifications.
 // =====================================================================
+
+namespace crucible::vessel {
+
+// The count of the refused tensors of each kind in the process: one table for
+// the process (CRUCIBLE_PROCESS_WIDE).  Each count is an Atomic: each
+// recording thread adds to it with a fetch_add, and the C entry reads it with
+// acquire order.  constinit: the table has no dynamic initializer.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Atomic<uint64_t>, kTensorKindCount>
+    tensor_refusal_counts{};
+
+}  // namespace crucible::vessel
 
 void crucible::vessel::count_tensor_refusal(TensorKind kind) noexcept {
     tensor_refusal_counts.with_element(
@@ -2625,7 +2628,7 @@ CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle
 CRUCIBLE_API uint32_t crucible_dispatch_tensor_refusal_entry(uint32_t i, uint64_t* out_count,
                                                              const char** out_name) noexcept {
     CRUCIBLE_LET_ELSE(index, ::fixy::Index<crucible::vessel::kTensorKindCount>::check(i), 0);
-    if (out_count != nullptr) *out_count = tensor_refusal_counts.at(index).load_acquire();
+    if (out_count != nullptr) *out_count = crucible::vessel::tensor_refusal_counts.at(index).load_acquire();
     if (out_name != nullptr) *out_name = kTensorKindNames.at(index);
     return 1;
 }
