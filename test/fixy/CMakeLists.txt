@@ -6475,6 +6475,22 @@ fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_not_a_ctx
 fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_plain_struct
   "no matching function for call to .mint_fenced_fence"
   "IsCtx")
+
+# test_concurrent_park_word runs one consumer that parks with no deadline
+# against three notifiers, two that notify and one that wakes, on the kind of
+# fence of the host and on the fenced kind.  Two runs share one word, so the
+# second starts on the word that the first left.  A lost wake leaves the
+# consumer parked, and the timeout of the test reports it.  mint_park_seed has
+# two fixtures that its constraint refuses: the foreground context and a test
+# context, which own no Block.
+fixy_test(test_concurrent_park_word)
+set_tests_properties(test_concurrent_park_word PROPERTIES PROCESSORS 4)
+fixy_neg_compile_test(neg_concurrent_park_seed_mint_foreground_ctx
+  "no matching function for call to .mint_park_seed"
+  "CtxMayUseFutex")
+fixy_neg_compile_test(neg_concurrent_park_seed_mint_test_ctx
+  "no matching function for call to .mint_park_seed"
+  "CtxMayUseFutex")
 fixy_neg_compile_test(neg_event_count_park_from_the_foreground
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")

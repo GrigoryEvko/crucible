@@ -26,12 +26,17 @@ using ::fixy::concurrent::with_end_pair;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
+// The seed of the parked word of a test ring.
+[[nodiscard]] ::fixy::concurrent::ParkSeed make_ring_seed() noexcept {
+    return TraceRing::make_park_seed(::fixy::BgLoadCtx{::foundation::effects::testing::bg()});
+}
+
 // Runs body with two rings of one mint site that are alive at one time, and
 // their tokens.  The template calls itself one time, so its two
 // instantiations run one call of the mint, and the two splits have one type.
 template <class Body, class... First>
 void with_two_rings(Body& body, First&... first) noexcept {
-    auto [split, producer_token, consumer_token] = mint_spsc_split<TraceRing>(kAlloc);
+    auto [split, producer_token, consumer_token] = mint_spsc_split<TraceRing>(kAlloc, make_ring_seed());
     if constexpr (sizeof...(First) == 0) {
         with_two_rings(body, split, producer_token, consumer_token);
     } else {
@@ -58,7 +63,7 @@ void tokens_of_two_rings_end_the_process() {
 
 // The pair of the two ends of one split resets it.
 void pair_of_one_split_resets_it() {
-    auto [ring, ring_producer, ring_consumer] = mint_spsc_split<TraceRing>(kAlloc);
+    auto [ring, ring_producer, ring_consumer] = mint_spsc_split<TraceRing>(kAlloc, make_ring_seed());
     with_end_pair(ring, ring_producer, ring_consumer,
                   [](TraceRing::EndPair& ends) noexcept { TraceRing::reset(ends); });
     auto [log, log_producer, log_consumer] = mint_spsc_split<MetaLog>(kAlloc, kAlloc);

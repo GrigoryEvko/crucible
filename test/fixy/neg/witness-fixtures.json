@@ -297,6 +297,11 @@
       "constructor": "(?<!~)\\bParkedProducerHandle\\("
     },
     {
+      "name": "neg_witness_concurrent_parkseed_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bParkSeed\\("
+    },
+    {
       "name": "neg_witness_concurrent_permissionedchannel_consumerend_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bConsumerEnd\\("
@@ -2314,6 +2319,10 @@
     {
       "type": "fixy::membarrier::BarrierDoor",
       "header": "fixy/os/Membarrier.h"
+    },
+    {
+      "type": "fixy::concurrent::ParkSeed",
+      "header": "fixy/concurrent/ParkWord.h"
     },
     {
       "type": "fixy::concurrent::AsymmetricFence",

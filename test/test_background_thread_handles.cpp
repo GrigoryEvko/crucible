@@ -92,7 +92,7 @@ void check_each_door(BackgroundThread const& bt, Stopped stopped) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, target.rank == 3 && target.world_size == 5);
 
     stopped_again.rearm_stop();
-    bt.stop_requested.signal();
+    bt.signal_stop();
     stopped_again.run_in_row(background());
     CRUCIBLE_TEST_ASSERT(kTest, stopped_again.pending_op_count() == 0);
 }

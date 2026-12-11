@@ -63,6 +63,7 @@
 #include <fixy/Stale.h>
 #include <fixy/Tagged.h>
 #include <fixy/atoms/Hw.h>
+#include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <fixy/os/Pages.h>
 #include <foundation/Platform.h>
@@ -509,6 +510,12 @@ private:
     ::fixy::FixedArray<CallsiteHash, CAPACITY> callsite_hashes_{};
     ::fixy::FixedArray<OpDepth, CAPACITY> depths_{};
 
+    // The word on which the consumer parks with no deadline when the ring is
+    // empty (fixy/concurrent/ParkWord.h).  The producer reads it with one load
+    // after each publish of the head, on its own cache line, which only a park
+    // or a wake writes.
+    alignas(64)::fixy::concurrent::ParkWord park_;
+
     // The slot of a counter of the ring: its low bits.  The mask keeps the
     // slot below CAPACITY, so the optimizer removes the check.
     using RingSlot = ::fixy::Index<CAPACITY>;
@@ -517,7 +524,19 @@ private:
     }
 
 public:
-    TraceRing() noexcept {
+    // The seed of the word of the parked consumer, for the constructor: the
+    // asymmetric fence, which falls back to the fenced kind when the kernel
+    // refuses the expedited barrier, and the futex key.  The creator of the
+    // ring calls it in a context that may use the futex and the barrier.
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx> && ::fixy::membarrier::CtxAdmitsMembarrier<Ctx>
+    [[nodiscard]] static ::fixy::concurrent::ParkSeed make_park_seed(Ctx const& ctx) noexcept {
+        return ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx));
+    }
+
+    // The seed gives the word of the parked consumer its fence and its futex
+    // key (make_park_seed, and fixy/concurrent/ParkWord.h for the seed).
+    explicit TraceRing(::fixy::concurrent::ParkSeed seed) noexcept : park_{seed} {
         crucible::warden::register_hot_region(::fixy::pages::storage_of(*this), crucible::warden::RegionShape::stable);
     }
     ~TraceRing() { crucible::warden::unregister_hot_region(::fixy::pages::storage_of(*this)); }
@@ -640,6 +659,29 @@ public:
             },
             [] noexcept { return ReservedEnd::full; });
     }
+
+    // Parks the consumer with no deadline while the ring holds no published
+    // entry and stop() does not hold (fixy/concurrent/ParkWord.h, the
+    // protocol).  Each publish of the producer reads the word of the park,
+    // and a cause that no publish carries, such as a stop, ends the park
+    // through wake_consumer.  True when the ring held an entry or stop() held,
+    // and the consumer did not wait.
+    template <class Ctx, class Stop>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+    static bool park_consumer(Consumer& consumer, Ctx const& ctx, Stop&& stop) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        TraceRing& ring = *consumer.owner_;
+        uint64_t const own_tail = consumer.state_.own_tail.get();
+        return ring.park_.park_unless(
+            ctx, [&ring, own_tail, &stop]() noexcept { return ring.head_.get() != own_tail || stop(); });
+    }
+
+    // Wakes a parked consumer for a cause that the caller stored first, such
+    // as a stop, from any thread.
+    void wake_consumer() const noexcept { park_.wake(); }
+
+    // The seed of the word of the parked consumer, for a second parked word of
+    // the owner of the ring (fixy/concurrent/ParkWord.h, the seed).
+    [[nodiscard]] ::fixy::concurrent::ParkSeed park_seed() const noexcept { return park_.seed(); }
 
     // Drains at most out.size() entries into out.  The parallel outputs are
     // a prefix of the four parallel arrays, in their order: the meta starts,
@@ -836,6 +878,9 @@ private:
         ring.fill_columns_(reserved, columns);
         ring.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), producer.state_.own_head,
                                                     ::fixy::WideStep<1>::one());
+        // The light side of the parked consumer: one load of its word after
+        // the publish, and the cold wake only when the consumer parks.
+        ring.park_.notify();
     }
 
     // The proofs of the writers of the two counters.  The doors of a side

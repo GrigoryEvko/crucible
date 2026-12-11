@@ -1230,9 +1230,13 @@ private:
         // (serve_owner_mailbox_), or it swaps the mailbox for the closed mark
         // first (close_owner_mailbox_).  So the door of the posted link finds
         // no link of request in the mailbox after the wait.  The wait reads
-        // only the cell done, so it reaches no borrow of the request.
+        // only the cell done, so it reaches no borrow of the request.  The
+        // post calls the wait after it stores the link, so the wait first
+        // wakes a parked publish stage (publish_park_).
         ::fixy::Atomic<bool> const& done = request.done;
-        auto const wait_for_done = [&done] noexcept {
+        ::fixy::concurrent::ParkWord const& publish_park = publish_park_;
+        auto const wait_for_done = [&done, &publish_park] noexcept {
+            publish_park.notify();
             while (!done.load_acquire()) {
                 CRUCIBLE_SPIN_PAUSE;
             }
@@ -1493,14 +1497,35 @@ private:
     UncompiledRegions uncompiled_regions_;
 
 public:
-    // A one-way signal for a single run of the pipeline.  A start re-arms it
-    // before it starts the next run.
-    // It is mutable, because a shared reference can signal it, and two threads
-    // can write the flag (the doors of a synchronized class of
-    // foundation/Transfer.h).
-    alignas(64) mutable ::fixy::handle::OneShotFlag stop_requested;
+    // Signals the stop of the run of the pipeline, and wakes the parked drain
+    // stage, so it reads the signal at once.  The drain stage then closes its
+    // output, and each close wakes the stage after it, up to the publish
+    // stage (the notify of the build stage after its close).  A shared
+    // reference can signal it, and two threads can (the doors of a
+    // synchronized class of foundation/Transfer.h).
+    void signal_stop() const noexcept {
+        stop_requested.signal();
+        ring_->with_owner([](TraceRing const& ring) noexcept { ring.wake_consumer(); });
+    }
 
 private:
+    // A one-way signal for a single run of the pipeline.  A start re-arms it
+    // before it starts the next run.  Only signal_stop signals it, so each
+    // signal wakes the parked drain stage.  It is mutable, because a shared
+    // reference can signal it.
+    alignas(64) mutable ::fixy::handle::OneShotFlag stop_requested;
+
+    // The word on which the publish stage parks with no deadline
+    // (fixy/concurrent/ParkWord.h).  The build stage notifies it after each
+    // push into the channel of the publish stage and after its close, and the
+    // post of an owner job notifies it after the post.  The word takes the
+    // seed of the word of the trace ring, which the creator of the ring
+    // minted in a context that may use the futex.  So the word is
+    // built before any thread of the pipeline starts, it does not change for
+    // the life of this object, and a pipeline that starts again parks on the
+    // same word.
+    alignas(64)::fixy::concurrent::ParkWord publish_park_;
+
     // Takes the stop signal down for the next run (Stopped).  It reads the
     // owner of the pipeline thread, which a start and a stop write.  So no
     // shared reference calls it.
@@ -1808,6 +1833,14 @@ private:
                                             [](MailboxMark marked) noexcept { refuse_mark_beside_the_stage_(marked); });
     }
 
+    // Whether the owner mailbox holds a posted job, with an acquire read, so
+    // a park of the stage reads a job that a post stored before its notify.
+    [[nodiscard]] bool has_owner_job_(PublishStage const&) const noexcept {
+        return owner_mailbox_.load_acquire().match([] noexcept { return false; },
+                                                   [](JobLink::LinkRef) noexcept { return true; },
+                                                   [](MailboxMark) noexcept { return false; });
+    }
+
     void close_owner_mailbox_(PublishStage const&) noexcept {
         owner_mailbox_.exchange_acq_rel(JobLink::mark(MailboxMark::closed))
             .match([] noexcept {},
@@ -1983,9 +2016,8 @@ private:
     // joins the pipeline thread, through request_stop_ and the join of
     // thread_.  The end of this object does the same when the thread still
     // runs.  The pipeline joins its stage threads before the thread ends.  The
-    // signal does not wake a sleeping drain stage, so the stage reads it at the
-    // end of its sleep, within RING_MAX_SLEEP_NANOS (0.2 ms).  That bound comes
-    // from the margin of the trace ring, which a sleep must not fill.
+    // signal wakes a parked drain stage (signal_stop), so the stage reads it
+    // at once.
     void stop_() CRUCIBLE_NO_THREAD_SAFETY;
 
 public:
@@ -2707,8 +2739,8 @@ public:
 private:
     // The stop hook of the pipeline thread (the thread of an owner of
     // fixy/os/OwnedThread.h).  It signals the drain stage to stop, and it does
-    // not join.  The stage reads the signal at the end of its sleep.
-    void request_stop_() noexcept { stop_requested.signal(); }
+    // not join (signal_stop).
+    void request_stop_() noexcept { signal_stop(); }
 
     // Whether a run of the pipeline is active, for a flush on each thread: a
     // start stores running before it starts the thread, and run_in_row stores
@@ -2870,7 +2902,7 @@ public:
         };
         auto beside = [&thread, owned = std::move(continuation)]() mutable noexcept {
             std::move(owned)(static_cast<BackgroundThread const&>(thread));
-            thread.stop_requested.signal();
+            thread.request_stop_();
         };
         return ::fixy::thread::run_beside(ctx, options, std::move(run), std::move(beside));
     }

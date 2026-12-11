@@ -31,6 +31,8 @@
 #include <crucible/Vigil.h>
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <foundation/effects/Effect.h>
 
@@ -100,12 +102,18 @@ struct RigLogSides final {
     using consumer_proof = BackgroundThread::PublishStage;
 };
 
+// The seed of the parked word of a test ring, from the background load
+// context of the test witness, which may use the futex and the barrier.
+[[nodiscard]] inline ::fixy::concurrent::ParkSeed make_test_ring_seed() noexcept {
+    return TraceRing::make_park_seed(::fixy::BgLoadCtx{::foundation::effects::testing::bg()});
+}
+
 // The trace ring of a rig.
 class RigRing final {
 public:
     RigRing() noexcept
         : ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, RigRingSides>(
-              ::foundation::effects::testing::test().alloc)} {}
+              ::foundation::effects::testing::test().alloc, make_test_ring_seed())} {}
 
     RigRing(RigRing const&) = delete("a BackgroundThread holds the side of a ring, so the ring does not copy");
     RigRing(RigRing&&) = delete("a BackgroundThread holds the side of a ring, so the ring does not move");
@@ -412,7 +420,7 @@ private:
         });
     }
 
-    Local<TraceRing> local_{};
+    Local<TraceRing> local_{make_test_ring_seed()};
 };
 
 // A local log with a door of the test for each door of a side and each read

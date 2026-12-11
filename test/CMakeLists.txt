@@ -4836,10 +4836,10 @@ crucible_neg_compile_test(neg_metalog_nested_frames_of_two_logs
 # the reset takes only a pair, which a pair door builds from one split.  The
 # door of two held sides of two holders of one class gives no pair either.
 crucible_neg_compile_test(neg_tracering_nested_frames_of_two_rings
-  "neg_tracering_nested_frames_of_two_rings\\.cpp:24:[0-9]+: error: no matching function for call to .crucible::TraceRing::reset\\(crucible::TraceRing::Producer&, crucible::TraceRing::Consumer&\\)."
+  "neg_tracering_nested_frames_of_two_rings\\.cpp:28:[0-9]+: error: no matching function for call to .crucible::TraceRing::reset\\(crucible::TraceRing::Producer&, crucible::TraceRing::Consumer&\\)."
   "candidate expects 1 argument, 2 provided")
 crucible_neg_compile_test(neg_tracering_reset_of_two_rings
-  "neg_tracering_reset_of_two_rings\\.cpp:56:[0-9]+: error: no matching function for call to .crucible::TraceRing::reset\\(crucible::TraceRing::Producer&, crucible::TraceRing::Consumer&\\)."
+  "neg_tracering_reset_of_two_rings\\.cpp:58:[0-9]+: error: no matching function for call to .crucible::TraceRing::reset\\(crucible::TraceRing::Producer&, crucible::TraceRing::Consumer&\\)."
   "candidate expects 1 argument, 2 provided")
 
 # Each pure gate also reads the source of the context (CtxHasPureSource).

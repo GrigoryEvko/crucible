@@ -36,6 +36,7 @@ using crucible::MetaLog;
 using crucible::TraceRing;
 using crucible::test::LocalLog;
 using crucible::test::LocalRing;
+using crucible::test::make_test_ring_seed;
 
 namespace {
 
@@ -85,7 +86,7 @@ constexpr uint32_t kFillRecords = 4096;
 }
 
 void test_full_ring_leaves_no_record_in_the_log() {
-    LocalRing ring{};
+    LocalRing ring{make_test_ring_seed()};
     LocalLog log{::foundation::effects::testing::test().alloc};
     const OpMetas metas{};
 
@@ -103,7 +104,7 @@ void test_full_ring_leaves_no_record_in_the_log() {
 }
 
 void test_op_with_no_records_takes_no_index() {
-    LocalRing ring{};
+    LocalRing ring{make_test_ring_seed()};
     LocalLog log{::foundation::effects::testing::test().alloc};
 
     TraceRing::Entry entry{};
@@ -125,7 +126,7 @@ void test_op_with_no_records_takes_no_index() {
 }
 
 void test_op_names_the_records_it_appended() {
-    LocalRing ring{};
+    LocalRing ring{make_test_ring_seed()};
     LocalLog log{::foundation::effects::testing::test().alloc};
     const OpMetas metas{};
 
@@ -141,7 +142,7 @@ void test_op_names_the_records_it_appended() {
 }
 
 void test_full_log_records_the_op_with_no_index() {
-    LocalRing ring{};
+    LocalRing ring{make_test_ring_seed()};
     LocalLog log{::foundation::effects::testing::test().alloc};
 
     // No consumer releases the log, so the appends fill it.

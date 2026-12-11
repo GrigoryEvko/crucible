@@ -2319,6 +2319,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::EventCount, kDescriptor},
     {^^::fixy::concurrent::EventCountRow, kDescriptor},
     {^^::fixy::concurrent::AsymmetricFence, kDescriptor},
+    {^^::fixy::concurrent::ParkSeed, kDescriptor},
+    {^^::fixy::concurrent::ParkWord, kDescriptor},
     {^^::fixy::concurrent::EventWait,
      "the entry of one waiter in an event count: it lives in one frame, its destructor leaves the count, and it is "
      "never a template argument of a kernel signature"},

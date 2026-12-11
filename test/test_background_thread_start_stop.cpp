@@ -237,6 +237,63 @@ void test_start_again_continues_the_stream() {
                                     && "the second start moved the cursor of the log");
 }
 
+// Sleeps for ten polls, a time longer than the spin of a stage, so each stage
+// of an idle pipeline parks with no deadline before the sleep ends.
+void sleep_past_the_spin() {
+    const fixy::TestRunnerCtx runner{foundation::effects::testing::test()};
+    const auto pause = fixy::time::mint_bounded_sleep<kPollNanos>(runner);
+    for (uint32_t poll = 0; poll < 10; ++poll)
+        (void)pause.sleep_for(kPollNanos);
+}
+
+// Posts one job that counts its run.
+template <class Handle>
+void post_counted_job(Handle& handle, uint32_t& served) {
+    handle.run_on_publish_stage([&served](BackgroundThread::PublishStageView& /*view*/,
+                                          BackgroundThread::PublishStage const& /*stage*/) noexcept { ++served; });
+}
+
+// Each stage of an idle pipeline parks with no deadline.  A record wakes the
+// parked drain stage, a push of a stage wakes the parked stage after it, and
+// a post wakes the parked publish stage.  So after each idle time the ops of
+// a loop reach total_processed, and the post of a job returns.  A lost wake
+// leaves wait_for_pipeline or the post waiting, and the test times out.  A
+// start after a stop parks on the same words again, so the second run checks
+// that no stop leaves a stale parked word.
+void test_parked_stages_wake_for_records_and_jobs() {
+    constexpr uint32_t kRounds = 12;
+    TraceRig rig{};
+    crucible::with_background_thread(
+        kAlloc, rig.ring_side(), rig.log_side(), {}, [&rig](BackgroundThread const& bt, auto stopped) noexcept {
+            uint32_t served = 0;
+            uint64_t next = 0;
+            auto running = std::move(stopped).start(startup());
+            for (uint32_t round = 0; round < kRounds; ++round) {
+                sleep_past_the_spin();
+                next = record_loop(rig, next);
+                wait_for_pipeline(bt, rig);
+                sleep_past_the_spin();
+                post_counted_job(running, served);
+                CRUCIBLE_TEST_ASSERT(kTest, served == round + 1 && "a post to a parked publish stage was not served");
+            }
+            auto stopped_again = std::move(running).stop();
+            // With no publish stage, the post runs the job on the caller.
+            post_counted_job(stopped_again, served);
+            CRUCIBLE_TEST_ASSERT(kTest, served == kRounds + 1);
+
+            auto running_again = std::move(stopped_again).start(startup());
+            for (uint32_t round = 0; round < kRounds; ++round) {
+                sleep_past_the_spin();
+                post_counted_job(running_again, served);
+                next = record_loop(rig, next);
+                wait_for_pipeline(bt, rig);
+            }
+            static_cast<void>(std::move(running_again).stop());
+            CRUCIBLE_TEST_ASSERT(kTest, served == 2 * kRounds + 1);
+            CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == rig.ring_total_produced());
+        });
+}
+
 // The plan target of a thread that never started is PlanTarget{}, so a test
 // of a memory plan uses PlanTarget{} with no thread (PlanTarget of
 // BackgroundThread.h).
@@ -258,6 +315,7 @@ int main() {
     test_start_and_stop();
     test_end_joins_a_running_pipeline();
     test_start_again_continues_the_stream();
+    test_parked_stages_wake_for_records_and_jobs();
     test_plan_target_before_start_is_the_default();
     ::fixy::check::pass(test, "test_background_thread_start_stop: PASSED\n");
     return 0;

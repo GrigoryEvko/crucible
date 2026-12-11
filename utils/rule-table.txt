@@ -750,6 +750,7 @@ witness <fixy/os/LockedMmap.h> deleted | fixy::mmap::LockedMmapDoor | fixy::mmap
 # only from its two mints, which choose its kind.
 witness <fixy/os/Membarrier.h> private | fixy::membarrier::ExpeditedBarrier | fixy::membarrier::ExpeditedBarrier{forge::rvalue<fixy::membarrier::MembarrierKey>()}
 witness <fixy/os/Membarrier.h> deleted | fixy::membarrier::BarrierDoor | fixy::membarrier::BarrierDoor{}
+witness <fixy/concurrent/ParkWord.h> private | fixy::concurrent::ParkSeed | fixy::concurrent::ParkSeed{forge::rvalue<fixy::concurrent::AsymmetricFence>(), forge::rvalue<fixy::futex::FutexKey>()}
 witness <fixy/concurrent/AsymmetricFence.h> private | fixy::concurrent::AsymmetricFence | fixy::concurrent::AsymmetricFence{forge::rvalue<fixy::concurrent::FenceKind>(), forge::rvalue<foundation::core::Option<fixy::membarrier::ExpeditedBarrier>>()}
 # A Saturated value with the flag of a clamp comes only from the three checked
 # doors and the two clamped doors, so no caller states the flag.

@@ -11,6 +11,7 @@
 // Expected diagnostic: the reset takes a pair, not two ends.
 
 #include <crucible/TraceRing.h>
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <foundation/effects/Effect.h>
 
@@ -44,10 +45,11 @@ struct HeldBrand final {
 }  // namespace
 
 int main() {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto first = ::fixy::concurrent::mint_held_spsc_split<crucible::TraceRing, HeldBrand>(
-        ::foundation::effects::testing::test().alloc);
+        ::foundation::effects::testing::test().alloc, crucible::TraceRing::make_park_seed(bg));
     auto second = ::fixy::concurrent::mint_held_spsc_split<crucible::TraceRing, HeldBrand>(
-        ::foundation::effects::testing::test().alloc);
+        ::foundation::effects::testing::test().alloc, crucible::TraceRing::make_park_seed(bg));
     ProducerProof const producer = ProofDoor::producer();
     ConsumerProof const consumer = ProofDoor::consumer();
     ::fixy::concurrent::with_held_ends(

@@ -10,13 +10,17 @@
 // Expected diagnostic: the reset takes a pair, not two ends.
 
 #include <crucible/TraceRing.h>
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <foundation/effects/Effect.h>
 
 int main() {
     auto const test = ::foundation::effects::testing::test();
-    auto first = ::fixy::concurrent::mint_spsc_split<crucible::TraceRing>(test.alloc);
-    auto second = ::fixy::concurrent::mint_spsc_split<crucible::TraceRing>(test.alloc);
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto first =
+        ::fixy::concurrent::mint_spsc_split<crucible::TraceRing>(test.alloc, crucible::TraceRing::make_park_seed(bg));
+    auto second =
+        ::fixy::concurrent::mint_spsc_split<crucible::TraceRing>(test.alloc, crucible::TraceRing::make_park_seed(bg));
     ::fixy::concurrent::with_producer(
         first.split, first.producer_token, [&second](crucible::TraceRing::Producer& producer) noexcept {
             ::fixy::concurrent::with_consumer(second.split, second.consumer_token,

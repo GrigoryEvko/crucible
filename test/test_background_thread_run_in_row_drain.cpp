@@ -62,7 +62,7 @@ void test_t04_runtime_smoke() {
     crucible::test::TraceRig rig{};
     crucible::with_background_thread(
         kAlloc, rig.ring_side(), rig.log_side(), {}, [](BackgroundThread const& bt, auto stopped) noexcept {
-            bt.stop_requested.signal();
+            bt.signal_stop();
             CRUCIBLE_TEST_ASSERT(kTest, stopped
                                             .run_in_row_beside(bg_load_ctx(), ::fixy::thread::ThreadOptions{},
                                                                [](BackgroundThread const& /*shared*/) noexcept {})

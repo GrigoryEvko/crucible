@@ -9,6 +9,8 @@
 #include <crucible/MetaLog.h>
 #include <crucible/TraceRing.h>
 #include <crucible/ValidatedOp.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/ParkWord.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <foundation/effects/Effect.h>
 
@@ -27,15 +29,23 @@ inline TraceRing::SealedEntry const fixture_sealed_entry{::fixy::build_sealed, [
     return validate_entry(mint_ffi_entry(fixture_sealed_entry)).expect("the trust ladder admits the fixture entry");
 }
 
+// The seed of the parked word of a fixture ring, from the background load
+// context of the test witness.
+[[nodiscard]] inline ::fixy::concurrent::ParkSeed make_ring_seed() noexcept {
+    return TraceRing::make_park_seed(::fixy::BgLoadCtx{::foundation::effects::testing::bg()});
+}
+
 template <class Body>
 void with_ring_producer(Body&& body) noexcept {
-    auto minted = ::fixy::concurrent::mint_spsc_split<TraceRing>(::foundation::effects::testing::test().alloc);
+    auto minted =
+        ::fixy::concurrent::mint_spsc_split<TraceRing>(::foundation::effects::testing::test().alloc, make_ring_seed());
     ::fixy::concurrent::with_producer(minted.split, minted.producer_token, static_cast<Body&&>(body));
 }
 
 template <class Body>
 void with_ring_consumer(Body&& body) noexcept {
-    auto minted = ::fixy::concurrent::mint_spsc_split<TraceRing>(::foundation::effects::testing::test().alloc);
+    auto minted =
+        ::fixy::concurrent::mint_spsc_split<TraceRing>(::foundation::effects::testing::test().alloc, make_ring_seed());
     ::fixy::concurrent::with_consumer(minted.split, minted.consumer_token, static_cast<Body&&>(body));
 }
 

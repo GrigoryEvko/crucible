@@ -73,16 +73,20 @@ struct GraphPublishTag {};
 // each core: a PAUSE takes from about 10 cycles to about 140 cycles across
 // x86_64 cores.  80 microseconds are about 2048 pauses of an AMD Zen 4 core.
 // The end of the spin decides only when the stage parks, and each item comes
-// out of its channel in the same order.  The foreground puts ops into the trace
-// ring with no system call, so no thread wakes the drain stage.  It sleeps
-// with a bound, and it polls the ring again after each sleep.  The detect
-// stage and the build stage receive with receive_waiting of StagePolicy, so
-// they park until the stage before them pushes or closes.  A caller fills the
-// owner mailbox with no wake, so the publish stage parks with a bound.  A sleep
-// or a timed park starts at MIN_SLEEP_NANOS, and each one with no work between
-// doubles the bound up to the longest sleep of the stage.  A producer stage
-// that finds its output channel full parks by StagePolicy until the next stage
-// receives.
+// out of its channel in the same order.  No stage waits with a deadline:
+//   - The drain stage parks on the word of the trace ring
+//     (TraceRing::park_consumer, fixy/concurrent/ParkWord.h).  The record of
+//     each op reads that word with one load after its publish, and only the
+//     record that finds the stage parked makes a system call, which wakes it.
+//   - The detect stage and the build stage receive with receive_waiting of
+//     StagePolicy, so they park until the stage before them pushes or closes.
+//   - The publish stage parks on publish_park_ of BackgroundThread.  The build
+//     stage notifies the word after each push and after its close, and the post
+//     of an owner job notifies it after the post.
+//   - A stop wakes the drain stage (BackgroundThread::signal_stop), and the
+//     close of each stage wakes the stage after it.
+// A producer stage that finds its output channel full parks by StagePolicy
+// until the next stage receives.
 //
 // Each channel of the pipeline is a parked channel (fixy/concurrent/
 // ParkedChannel.h).  It owns the counts of its waits, and each door of its ends
@@ -90,17 +94,18 @@ struct GraphPublishTag {};
 // a count that no notify reaches.  Each door takes the context of its stage,
 // which the stage gives to its body (fixy/concurrent/StageShape.h).
 //
-// The drain stage sleeps only after a spin that found no op, so a steady
-// stream of records never meets a sleep.  A burst that starts in a sleep
-// fills the ring until the drain stage runs again.  A foreground that records
-// one op in each 10 ns puts 20000 ops into the ring in RING_MAX_SLEEP_NANOS,
-// less than a third of the CAPACITY of the ring.  But the scheduler can run
-// the drain stage later than its deadline when each core has work.  A burst
-// of more than CAPACITY ops then meets a full ring, and the ring refuses the
-// ops past it.  A refused op is the degrade path of the record.  The op leaves
-// no mark in the ring, so the stream that the detect stage reads has a gap.
-// The pipeline builds no region that holds the gap, and the whole iterations
-// after it give regions again (test_background_thread_refused_ops).
+// The drain stage parks only after a spin that found no op, so a steady
+// stream of records never meets a park.  A burst that starts in a park wakes
+// the stage at its first record, and it fills the ring only for the time of
+// the wake of a thread.  A foreground that records one op in each 10 ns puts
+// 6500 ops into the ring in 65 microseconds, a tenth of the CAPACITY of the
+// ring.  But the scheduler can run the drain stage late when each core has
+// work.  A burst of more than CAPACITY ops then meets a full ring, and the
+// ring refuses the ops past it.  A refused op is the degrade path of the
+// record.  The op leaves no mark in the ring, so the stream that the detect
+// stage reads has a gap.  The pipeline builds no region that holds the gap,
+// and the whole iterations after it give regions again
+// (test_background_thread_refused_ops).
 //
 // The wait policy of a stage: a spin of 80 microseconds, then a park.  The
 // load context of each stage owns Block and Nondet, so it takes the policy.
@@ -108,66 +113,25 @@ using StagePolicy = ::fixy::concurrent::SpinThenPark<80000>;
 static_assert(::fixy::concurrent::CtxFitsWaitPolicy<::fixy::BgLoadCtx, StagePolicy>,
               "a stage of the pipeline spins and then parks, so its context must own Block and Nondet");
 inline constexpr ::fixy::time::SpinBudget SPIN_BUDGET = StagePolicy::budget;
-inline constexpr uint64_t MIN_SLEEP_NANOS = 50000;
-// The longest sleep of the drain stage.
-inline constexpr uint64_t RING_MAX_SLEEP_NANOS = 200000;
-// The longest timed park of the publish stage.  It bounds only the wait of a
-// job in the owner mailbox.
-inline constexpr uint64_t MAILBOX_MAX_SLEEP_NANOS = 1000000;
 
-// The wait policy of a park after the spin of a stage (StageIdle).
+// The wait policy of a receive with no spin, for a stage that may share its
+// CPU with another thread.
 using ParkAtOnce = ::fixy::concurrent::SpinThenPark<0>;
 
-// The futex calls of the pipeline use words of the process that the pipeline
-// owns, so the kernel refuses a call only in a broken process.
-[[nodiscard]] inline ::fixy::futex::Deadline deadline_after(auto const& ctx, uint64_t nanos) noexcept {
-    const auto clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
-    const ::foundation::effects::cap::Nondet nondet =
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
-    return ::fixy::futex::Deadline::after(clock, nondet, nanos)
-        .expect("the monotonic clock gives the deadline of a park");
-}
-
-// The idle state of one stage: the end of the spin since the last work, the
-// bound of the next sleep, and the longest sleep.  A stage that may share its
-// CPU with another thread (BackgroundThread::can_stages_spin_) skips the spin
-// and sleeps or parks at once.
+// The spin of one stage with no work: the end of the spin since the last work.
+// A stage that may share its CPU with another thread
+// (BackgroundThread::can_stages_spin_) skips the spin and parks at once.
 class StageIdle {
 public:
-    StageIdle(uint64_t max_sleep_nanos, bool can_spin) noexcept
-        : max_sleep_nanos_{max_sleep_nanos}, can_spin_{can_spin} {}
+    explicit StageIdle(bool can_spin) noexcept : can_spin_{can_spin} {}
 
     // The stage found work.
-    void reset() noexcept {
-        is_spinning_ = false;
-        sleep_nanos_ = MIN_SLEEP_NANOS;
-    }
+    void reset() noexcept { is_spinning_ = false; }
 
-    // A poll found no work in the ring.  The stage spins, and then it sleeps
-    // for the bound.
-    void pause_or_sleep(auto const& ctx) noexcept {
-        if (should_spin_(ctx)) return;
-        const ::fixy::futex::FutexWord sleep_word{0};
-        (void)::fixy::futex::wait(ctx, sleep_word, 0, ::fixy::some(deadline_after(ctx, next_sleep_nanos_())))
-            .expect("the kernel parks a stage of the pipeline on its own word");
-    }
-
-    // A poll found the channel of input empty.  The stage spins, and then it
-    // parks until the channel holds an item or its end, or until the bound.
-    // The park takes no item, so the stage can do other work before its next
-    // poll.
-    template <class Input>
-    void pause_or_park(auto const& ctx, Input& input) noexcept {
-        if (should_spin_(ctx)) return;
-        static_cast<void>(
-            input.template wait_for_item_until<ParkAtOnce>(ctx, deadline_after(ctx, next_sleep_nanos_())));
-    }
-
-private:
-    // The first empty poll after work starts the spin budget.  Each empty
-    // poll after the end of the budget parks or sleeps, until the stage finds
-    // work again.
-    [[nodiscard]] bool should_spin_(auto const& ctx) noexcept {
+    // A poll found no work.  True while the spin budget lasts, after one pause:
+    // the stage polls again.  False after the budget: the stage parks.  The
+    // first empty poll after work starts the budget.
+    [[nodiscard]] bool spins(auto const& ctx) noexcept {
         if (!can_spin_) return false;
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
@@ -180,18 +144,9 @@ private:
         return true;
     }
 
-    // The double of a sleep clamps at the largest sleep, so a large bound of
-    // the caller gives that bound and not a wrapped short sleep.
-    [[nodiscard]] uint64_t next_sleep_nanos_() noexcept {
-        const uint64_t nanos = sleep_nanos_;
-        sleep_nanos_ = ::fixy::min(::fixy::saturating_mul(nanos, uint64_t{2}), max_sleep_nanos_);
-        return nanos;
-    }
-
+private:
     bool is_spinning_ = false;
     ::fixy::time::SpinDeadline spin_end_ = ::fixy::time::SpinDeadline::passed();
-    uint64_t sleep_nanos_ = MIN_SLEEP_NANOS;
-    uint64_t max_sleep_nanos_ = MIN_SLEEP_NANOS;
     bool can_spin_ = false;
 };
 
@@ -245,7 +200,7 @@ template <class Input>
 // regions that the foreground holds, which the marks call of the publish stage
 // reads one time and takes none of while the foreground writes them
 // (crucible/HeldRegions.h), and the stop signal, which the drain stage reads
-// after each sleep.
+// before each poll and in the check of each park.
 
 // The names of the processes of the loop.
 struct ForegroundName {
@@ -504,7 +459,8 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
           allocation, setup.limits.region_store)},
       swept_keys_{::fixy::mint_heap_array(allocation, ::fixy::ElementCount{setup.limits.region_store.raw()},
                                           ::fixy::Option<RegionKey>{})},
-      uncompiled_regions_{allocation, setup.limits.uncompiled_queue} {
+      uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
+      publish_park_{ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed(); })} {
     // No pipeline runs at the construction, so the constructor owns the state
     // of the build stage.
     build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
@@ -1037,17 +993,24 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
     ::fixy::Box<BgTraceBatch> batch = ::fixy::mint_box<BgTraceBatch>(alloc);
     const bool can_spin = owner.can_stages_spin_.load_acquire();
-    detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::RING_MAX_SLEEP_NANOS, can_spin};
+    detail::bg_pipeline::StageIdle idle{can_spin};
 
-    // A stop request does not wake a sleep of this stage, so the stage reads
-    // the request at the end of its sleep, at most RING_MAX_SLEEP_NANOS later.
-    // The stage opens the consumer side of the ring for each pop with its
-    // proof, which lives for the loop on the thread of the stage.
+    // After its spin, the stage parks on the word of the ring with no deadline
+    // (TraceRing::park_consumer).  A record wakes it, and a stop wakes it
+    // (signal_stop), so the stage reads the request at once.  The stage opens
+    // the consumer side of the ring for each pop and each park with its proof,
+    // which lives for the loop on the thread of the stage.
     TraceRingSide& ring_side = *owner.ring_;
     DrainStage const stage{};
     auto const pop = [&](BgTraceBatch& into) noexcept {
         return ring_side.with_end(stage, [&](TraceRing::Consumer& ring) noexcept {
             return detail::bg_pipeline::pop_trace_batch(ring, into);
+        });
+    };
+    ::fixy::handle::OneShotFlag const& stop = owner.stop_requested;
+    auto const park = [&ring_side, &stage, &ctx, &stop]() noexcept {
+        ring_side.with_end(stage, [&ctx, &stop](TraceRing::Consumer& ring) noexcept {
+            static_cast<void>(TraceRing::park_consumer(ring, ctx, [&stop]() noexcept { return stop.peek(); }));
         });
     };
     // The body of the frame of the batch: it fills the free rows of the batch
@@ -1061,7 +1024,7 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         batch = std::move(filled);
 
         if (count == 0) {
-            idle.pause_or_sleep(ctx);
+            if (!idle.spins(ctx)) park();
             continue;
         }
         idle.reset();
@@ -1262,8 +1225,14 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         detail::bg_pipeline::push_some(ctx, sink, std::move(publish), can_spin);
         return StageStep::Next;
     };
-    while (build_next(in, out) == StageStep::Next) {}
+    // The light side of the park of the publish stage follows each turn that
+    // can push, and the close of the output.  With no parked publish stage, a
+    // notify is one load.
+    ::fixy::concurrent::ParkWord const& publish_park = owner.publish_park_;
+    while (build_next(in, out) == StageStep::Next)
+        publish_park.notify();
     std::move(out).close(ctx);
+    publish_park.notify();
     std::move(in).close(ctx);
 }
 
@@ -1275,8 +1244,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     BackgroundThread& owner = in.owner();
     const OwnerMailboxScope mailbox{owner, PublishStage{}};
     using detail::bg_pipeline::StageStep;
-    detail::bg_pipeline::StageIdle idle{detail::bg_pipeline::MAILBOX_MAX_SLEEP_NANOS,
-                                        owner.can_stages_spin_.load_acquire()};
+    detail::bg_pipeline::StageIdle idle{owner.can_stages_spin_.load_acquire()};
 
     const auto publish_message = [&owner, &idle, &ctx](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
@@ -1330,14 +1298,35 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // of the start of the metadata log resident here, off the thread that
     // created the log (MetaLog::FIRST_SEGMENTS).
     owner.provision_meta_log(PublishStage{});
+    // A receive in the check of a park can take an item or the end of the
+    // channel.  The stage keeps it here, and the next turn handles it first.
+    using Received = decltype(in.try_receive(ctx));
+    ::fixy::Option<Received> stashed{};
+    // The check of a park, after the stage stores parked and runs the heavy
+    // side of the fence (fixy/concurrent/ParkWord.h): an item or the end of
+    // the input, or a posted owner job.  The build stage notifies the word
+    // after each push and after its close, and a post notifies it after the
+    // post.  So the stage cannot park while a cause of work waits, and each
+    // later cause wakes it.  The stage ends only at the end of its input, so
+    // the check does not read the stop: a stop reaches this stage as the close
+    // of the build stage.
+    auto const has_work = [&ctx, &stashed, &owner](Input& input) noexcept {
+        Received received = input.try_receive(ctx);
+        const bool is_item_or_end = received.match(
+            [](auto const&) noexcept { return true; },
+            [](::fixy::concurrent::NoItem refusal) noexcept { return refusal == ::fixy::concurrent::NoItem::Closed; });
+        if (is_item_or_end) stashed = ::fixy::some(std::move(received));
+        return is_item_or_end || owner.has_owner_job_(PublishStage{});
+    };
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});
         // The receive wakes the build stage when that stage waits for room.
-        step = in.try_receive(ctx).match(publish_message, park_or_end);
-        // A job in the owner mailbox gives no wake, so the park is timed, and
-        // the stage serves the mailbox after each park.
-        if (step == StageStep::Park) idle.pause_or_park(ctx, in);
+        Received received =
+            stashed.is_some() ? stashed.take().expect("the stage kept a receive of its park") : in.try_receive(ctx);
+        step = std::move(received).match(publish_message, park_or_end);
+        if (step == StageStep::Park && !idle.spins(ctx))
+            static_cast<void>(owner.publish_park_.park_unless(ctx, has_work, in));
     }
     // The sink takes each value at its first push.
     const bool is_taken = out.try_push(BgPipelineDone{});
