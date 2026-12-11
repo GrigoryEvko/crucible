@@ -765,7 +765,19 @@ Record
     It also holds the wall time, the time of each configuration in its heavy
     step and the logs.  It holds the focus of each configuration with a
     problem too.  The work directory is the directory land of the work root
-    of assay.core.cache.
+    of assay.core.cache.  The field admitted holds each admitted row of the
+    run (the admitted rows).
+
+Admitted rows
+    A row of the ledger of the rule quarantine of the kind region or
+    opted-out admits an opt-out region, a reviewed exception.  An agent
+    writes such a row with `guard admit` (assay.guard.admit), or by hand.
+    The verdict of each request that the gate accepts names each such row
+    that the commit of the request adds or raises over the commit before
+    it, with a line for review: "loop land: the change admits a row of an
+    opt-out region for review: DIRECTORY | KIND | OLD -> NEW | ENTITY |
+    REASON" (admitted_rows()).  The record of a run holds the rows of its
+    chain in the field admitted.
 
 Driver
     A landing runs the copy of this module in the main work tree of the
@@ -976,6 +988,11 @@ LEDGER_PREFIX = "utils/ledgers/"
 LEDGER_SUFFIX = ".txt"
 # The first words of a row of the registry, whose first two words are its key (the merge).
 REGISTRY_ROW_WORDS = ("rule", "path")
+# The ledger of the rule quarantine, the kinds of its rows of an opt-out region, and the cells of such a row (the
+# admitted rows).
+QUARANTINE_LEDGER = "utils/ledgers/quarantine.txt"
+ADMIT_KINDS = ("region", "opted-out")
+ADMIT_CELLS = 5
 # The files of the code of the writer of the witness fixtures, which the merge compares with this copy (the merge).
 WITNESS_WRITER = (
     "utils/assay/loop/derive/witness_fixtures.py",
@@ -1233,10 +1250,14 @@ class Run:
 
 @dataclass(frozen=True, slots=True)
 class RunRecord:
-    """One run of the gate with the result of each of its requests, in the sequence of its chain (the record)."""
+    """One run of the gate with the result of each of its requests, in the sequence of its chain (the record).
+
+    `admitted` holds each row of an opt-out region that the chain adds or raises (the admitted rows).
+    """
 
     run: Run
     results: tuple[str, ...]
+    admitted: tuple[str, ...] = ()
 
 
 # The check of the gate: the candidate and the retry flag give the verdict (the gate).
@@ -2474,6 +2495,47 @@ def store_problem(repository: Path, pause: Callable[[float], None] = time.sleep)
     )
 
 
+def opt_out_rows(text: str | None) -> dict[tuple[str, str, str], tuple[int, str]]:
+    """Return the count and the reason of each row of the kind region or opted-out of a quarantine ledger text.
+
+    A line that is no such row, such as a comment or a reason row, gives nothing.  Complexity: linear in the lines.
+    """
+    rows: dict[tuple[str, str, str], tuple[int, str]] = {}
+    for line in (text or "").splitlines():
+        cells = line.split(" | ")
+        if len(cells) == ADMIT_CELLS and cells[1] in ADMIT_KINDS and cells[2].isdigit():
+            rows[(cells[0], cells[1], cells[3])] = (int(cells[2]), cells[4])
+    return rows
+
+
+def admitted_rows(repository: Path, base: str, commit: str) -> tuple[str, ...]:
+    """Return each row of an opt-out region of the quarantine ledger that is new or rises from base to commit.
+
+    Each row reads "DIRECTORY | KIND | OLD -> NEW | ENTITY | REASON", with OLD 0 for a new row (the admitted rows).
+
+    Raises:
+        git.GitError: If git cannot read a commit
+    """
+    texts = [git.show(repository, revision, QUARANTINE_LEDGER) for revision in (base, commit)]
+    if texts[1] is None or texts[0] == texts[1]:
+        return ()
+    before, after = (opt_out_rows(None if text is None else text.decode("utf-8", "replace")) for text in texts)
+    found: list[str] = []
+    for key, (count, reason) in sorted(after.items()):
+        old = before.get(key, (0, ""))[0]
+        if count > old:
+            found.append(f"{key[0]} | {key[1]} | {old} -> {count} | {key[2]} | {reason}")
+    return tuple(found)
+
+
+def admitted_lines(repository: Path, link: Link) -> list[Line]:
+    """Return one line for review for each row of an opt-out region that the commit of a request adds or raises."""
+    return [
+        Line(f"loop land: the change admits a row of an opt-out region for review: {row}")
+        for row in admitted_rows(repository, link.parent, link.commit)
+    ]
+
+
 def merge_lines(link: Link) -> list[Line]:
     """Return the line that names each file of a request that the merge composed, and each file that the gate writes.
 
@@ -3335,7 +3397,13 @@ class BatchLanding:
         folded = written_text(verdict)
         for link in accepted:
             line = Line(f"loop land: the gate accepts the commit {final[:SHORT_HASH]}{folded}")
-            lines = (line, *merge_lines(link), *raised_of(verdict), *self.flaky_lines(link.queued.number))
+            lines = (
+                line,
+                *merge_lines(link),
+                *admitted_lines(self.repository, link),
+                *raised_of(verdict),
+                *self.flaky_lines(link.queued.number),
+            )
             self.decide(link.queued, Decision(ExitCode.OK, final, lines))
 
     def landed_decisions(
@@ -3368,6 +3436,7 @@ class BatchLanding:
                 lines.append(Line("loop land: the series changes these files:"))
             lines += [Line(f"  {path}") for path in changed]
             lines += merge_lines(link)
+            lines += admitted_lines(self.repository, link)
             lines += raised_of(verdict)
             if len(accepted) > 1:
                 lines.append(
@@ -3749,7 +3818,11 @@ class BatchLanding:
                     results.append(DROPPED)
                 else:
                     results.append(ACCEPTED if run.verdict.is_accepted else REJECTED)
-            found.append(RunRecord(run, tuple(results)))
+            admitted: tuple[str, ...] = ()
+            if run.numbers:
+                with contextlib.suppress(git.GitError):
+                    admitted = admitted_rows(self.repository, run.candidate.head, run.candidate.commit)
+            found.append(RunRecord(run, tuple(results), admitted))
         return found
 
 
@@ -3772,6 +3845,7 @@ def write_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int
                 "head": run.candidate.head,
                 "commit": run.candidate.commit,
                 "landed": LANDED in record.results,
+                "admitted": list(record.admitted),
                 "requests": [
                     {"number": number, "queued": entry_time, "subject": subject, "result": result}
                     for number, entry_time, subject, result in zip(

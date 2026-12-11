@@ -4441,6 +4441,45 @@ def journal_cases(expect: testing.Expect) -> None:
             )
 
 
+def admitted_cases(expect: testing.Expect) -> None:
+    """Hold the admitted rows: a landed request names each row of an opt-out region that it adds or raises."""
+    ledger = land.QUARANTINE_LEDGER
+    entity = "ABI: libbpf attaches a program to the raw descriptor of a perf event"
+    before = f"format 1\nrule quarantine\nsrc/perf/ | opted-out | 3 | {entity} | the first reason\n"
+    after = (
+        "format 1\nrule quarantine\n"
+        "src/new/ | region | 1 | C-HEADER: a header that a C compiler reads | a header of the C interface\n"
+        f"src/perf/ | opted-out | 4 | {entity} | the first reason\n"
+        "src/perf/ | std-object | 2 | - | -\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="land-admitted-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / ledger).parent.mkdir(parents=True, exist_ok=True)
+        (root / ledger).write_text(before, encoding="utf-8")
+        base = git.commit_all(root, "Add the quarantine ledger")
+        (root / ledger).write_text(after, encoding="utf-8")
+        request = request_of(("Admit a region",), own=(ledger,))
+        decisions, landing = batch_landing(root, [request], passing([]))
+        lines = [line.content for line in decisions[1].lines]
+        admitted = [line for line in lines if "admits a row of an opt-out region" in line]
+        records = landing.records()
+        rows = land.admitted_rows(root, base, git.head(root))
+    lead = "loop land: the change admits a row of an opt-out region for review: "
+    expected = (
+        "src/new/ | region | 0 -> 1 | C-HEADER: a header that a C compiler reads | a header of the C interface",
+        f"src/perf/ | opted-out | 3 -> 4 | {entity} | the first reason",
+    )
+    expect(
+        f"a landed request names each row of an opt-out region that it adds or raises, and no other row, and the "
+        f"record holds them: {admitted}",
+        decisions[1].status == 0
+        and admitted == [f"{lead}{row}" for row in expected]
+        and records[-1].admitted == rows
+        and len(rows) == 2,
+    )
+
+
 def record_cases(expect: testing.Expect) -> None:
     """Hold the record of the runs of the gate, and the driver of a tree with no copy of the module."""
     with tempfile.TemporaryDirectory(prefix="land-record-") as work_text:
@@ -4784,6 +4823,7 @@ def main(argv: list[str]) -> int:
             queue_defect_cases,
             journal_cases,
             record_cases,
+            admitted_cases,
             heavy_lock_cases,
             process_cases,
         ),
