@@ -457,8 +457,8 @@ int main() {
     bench::print("  sizeof(TraceRing::Entry) : {} B\n", sizeof(TraceRing::Entry));
     bench::print("  sizeof(TensorMeta)       : {} B\n\n", sizeof(TensorMeta));
 
-    // The 21 rows of this function.
-    ::fixy::FixedList<bench::Report, 21> reports{};
+    // The 23 rows of this function.
+    ::fixy::FixedList<bench::Report, 23> reports{};
 
     // ── Sub-component baselines ────────────────────────────────────
     bench::print("--- sub-component baselines ---\n");
@@ -499,9 +499,18 @@ int main() {
             make_meta(fake_address(IterationNumber{0}, OpPosition{0})),
             make_meta(fake_address(IterationNumber{0}, OpPosition{1})),
         };
+        // One lap of appends makes each page of the ring resident, as the
+        // provisioner of a Vigil does ahead of the head, and the reset
+        // empties the log again.
+        while (meta_log.try_append(crucible::mint_meta_run(metas.view())).is_valid()) {}
+        meta_log.reset();
+        // A full log refuses each append, so the row empties the log at the
+        // first refusal, and it times the append and not the refusal.
         return bench::run("MetaLog::try_append (2 metas)", [&] {
             bench::do_not_optimize(meta_log);
-            bench::do_not_optimize(meta_log.try_append(crucible::mint_meta_run(metas.view())));
+            auto idx = meta_log.try_append(crucible::mint_meta_run(metas.view()));
+            bench::do_not_optimize(idx);
+            if (!idx.is_valid()) meta_log.reset();
         });
     }());
 
@@ -1038,6 +1047,46 @@ int main() {
             bench::do_not_optimize(found);
         });
     }());
+
+    // ── The life of a Vigil ────────────────────────────────────────
+    //
+    // The create builds a Vigil in a Box, as crucible_create does: it makes
+    // its trace ring and its metadata log, and starts the background
+    // pipeline.  The destroy stops the pipeline and gives back the memory of
+    // the two rings.  The create row keeps each Vigil that it makes, and the
+    // destroy row ends them, one in each sample.  So each row times one of
+    // the two halves alone.
+    {
+        constexpr size_t kVigilSamples = 16;
+        constexpr size_t kVigilWarmup = 2;
+        ::fixy::FixedList<::fixy::Box<Vigil>, kVigilSamples + kVigilWarmup> made{};
+        bench::add_report(reports, [&made] {
+            return bench::Run("Vigil create (in a Box)")
+                .samples(kVigilSamples)
+                .warmup(kVigilWarmup)
+                .batch(1)
+                .fan_out()
+                .measure([&made] {
+                    ::fixy::Box<Vigil> vigil =
+                        ::fixy::mint_box_built<Vigil>(::foundation::effects::testing::test().alloc, []() noexcept {
+                            return crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                                                        Vigil::Config{});
+                        });
+                    static_cast<void>(made.append(std::move(vigil)).expect("the list holds each Vigil of the row"));
+                });
+        }());
+        bench::add_report(reports, [&made] {
+            return bench::Run("Vigil destroy (of a Box)")
+                .samples(kVigilSamples)
+                .warmup(kVigilWarmup)
+                .batch(1)
+                .fan_out()
+                .measure([&made] {
+                    ::fixy::Option<::fixy::Box<Vigil>> ended = made.take_last();
+                    bench::do_not_optimize(ended);
+                });
+        }());
+    }
 
     bench::emit_reports_text(reports.view());
 

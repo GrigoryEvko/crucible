@@ -50,12 +50,46 @@ struct PublishOwner final {
     [[nodiscard]] static constexpr Proof proof() noexcept { return {}; }
 };
 
+// Writes one lap of records into the log, then empties it.  A log makes the
+// pages of its ring resident ahead of the head only through the provisioner
+// of the background, which these rows have not.  After the lap, each page of
+// the ring has a frame, so a row measures the append into resident pages, as
+// the record path does behind the provisioner.  Complexity: one append for
+// each slot of the ring.
+void write_one_lap(crucible::test::OpenLog& log) {
+    const ::fixy::FixedArray<TensorMeta, 1> one{TensorMeta{}};
+    while (log.try_append(crucible::mint_meta_run(one.view())).is_valid()) {}
+    log.reset();
+}
+
+// Releases each record of the log, as a drain of the background does.  The
+// drain is cold and out of line, so the loop of a row holds only the append
+// and the count of the calls, and the inlined code of a release changes no
+// code of the measured loop.
+CRUCIBLE_COLD void release_each_record(crucible::test::OpenLog& log) { log.release_to(log.total_produced()); }
+
 // The report of a row on a log of its own.  The log is on the heap, and the
 // row runs in the frame with_mut(std::move(log_box), body) of its Box, with a
 // Ref of the log.  A report owns its samples, so it is no result of a frame:
-// the body moves it into report.
+// the body moves it into report.  The log holds one lap of resident pages
+// before the row (write_one_lap).
 template <class Row>
 [[nodiscard]] bench::Report report_on_log(Row const& row) {
+    ::fixy::Box<crucible::test::OpenLog> log_box = ::fixy::mint_box<crucible::test::OpenLog>(kAlloc);
+    bench::Report report{};
+    log_box = ::fixy::with_mut(std::move(log_box), [&row, &report](crucible::test::OpenLog& log) noexcept {
+        write_one_lap(log);
+        report = row(::fixy::to(log));
+    });
+    return report;
+}
+
+// The report of a row on a new log with no lap before it: the first appends
+// take the first-touch fault of each page past the two segments that the
+// constructor made resident, as a record path does when its provisioner is
+// late.
+template <class Row>
+[[nodiscard]] bench::Report report_on_new_log(Row const& row) {
     ::fixy::Box<crucible::test::OpenLog> log_box = ::fixy::mint_box<crucible::test::OpenLog>(kAlloc);
     bench::Report report{};
     log_box = ::fixy::with_mut(
@@ -191,7 +225,7 @@ int main() {
     //
     // All four buffers live heap-side; MetaLog's 168 MB allocation
     // would blow the stack.
-    ::fixy::FixedArray<bench::Report, 10> reports{
+    ::fixy::FixedArray<bench::Report, 11> reports{
         report_on_log([&](auto const log) {
             return bench::run("try_append(1 meta  = 168B)", [&] {
                 auto idx = log->try_append(crucible::mint_meta_run(meta1.view()));
@@ -220,6 +254,15 @@ int main() {
                 if (!idx.is_valid()) log->reset();
             });
         }),
+        // The first lap of a new log with no provisioner: the tail holds
+        // each first-touch fault of a page.
+        report_on_new_log([&](auto const log) {
+            return bench::run("try_append(3 metas) first lap, no provisioner", [&] {
+                auto idx = log->try_append(crucible::mint_meta_run(meta3.view()));
+                bench::do_not_optimize(idx);
+                if (!idx.is_valid()) log->reset();
+            });
+        }),
 
         // ── Throughput: sustained fill with batch drain ───────────────
         //
@@ -234,7 +277,7 @@ int main() {
                 auto idx = log->try_append(crucible::mint_meta_run(meta3.view()));
                 bench::do_not_optimize(idx);
                 if (++since_drain >= kD) [[unlikely]] {
-                    log->release_to(log->total_produced());
+                    release_each_record(*log);
                     since_drain = 0;
                 }
             });
