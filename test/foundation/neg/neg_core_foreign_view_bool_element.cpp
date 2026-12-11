@@ -4,6 +4,7 @@
 #include <foundation/core/Region.h>
 
 int main() {
-    auto const flags = ::foundation::core::mint_foreign_view(static_cast<bool const*>(nullptr), 0);
+    auto const flags =
+        ::foundation::core::mint_foreign_view(static_cast<bool const*>(nullptr), ::foundation::core::ElementCount{0});
     return static_cast<int>(flags.size());
 }

@@ -691,7 +691,8 @@ void test_heap_decode_refuses_more_than_the_cap() {
             .expect("a map of 4 GiB that no page backs");
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the kernel gives the pages of a map as a pointer to raw bytes and a count")
     View<std::byte const> const mapped = ::foundation::core::mint_foreign_view(
-        static_cast<std::byte const*>(static_cast<void const*>(region.data_mut())), cap + 1);
+        static_cast<std::byte const*>(static_cast<void const*>(region.data_mut())),
+        ::foundation::core::ElementCount{cap + 1});
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     CRUCIBLE_FATAL_INVARIANT((fault_of(mapped) == DecodeFault{DecodeRefusal::image_size, 0xFFFFFFFFU}));
     CRUCIBLE_FATAL_INVARIANT((fault_of(mapped.window(0, cap).expect("the cap is inside the map"))

@@ -88,8 +88,8 @@ void test_scope_of_an_empty_view() {
 void test_scope_past_32_bits() {
     constexpr std::size_t wide_count = std::size_t{0xFFFFFFFFu} + 2;
     FixedArray<float, 1> const storage{1.0f};
-    View<float const> const wide =
-        ::foundation::core::mint_foreign_view(&*storage.get(0).expect("one element"), wide_count);
+    View<float const> const wide = ::foundation::core::mint_foreign_view(&*storage.get(0).expect("one element"),
+                                                                         ::foundation::core::ElementCount{wide_count});
     std::size_t const last = mint_branded_scope(wide, [](auto view) noexcept {
         return view.index(wide_count - 1).expect("the last position is below the count").raw();
     });

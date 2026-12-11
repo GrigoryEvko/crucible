@@ -345,7 +345,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: fill_meta reads a tensor through the API of 
             // process, so it carries hash_family::FamilyB and must never key
             // anything that outlives the run.
             meta.grad_fn_hash = ::crucible::grad_fn_hash(
-                fnv1a_text(::fixy::mint_foreign_text(grad_fn_name.data(), grad_fn_name.size()).characters()));
+                fnv1a_text(::fixy::mint_foreign_text(grad_fn_name.data(), ::fixy::ElementCount{grad_fn_name.size()})
+                               .characters()));
         }
         // One call of PyTorch gives the metadata as its derived class.
         const torch::autograd::AutogradMeta& autograd = *torch::autograd::impl::get_autograd_meta(tensor);

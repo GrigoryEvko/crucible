@@ -34,7 +34,7 @@ namespace core = ::foundation::core;
     std::size_t count = 0;
     while (count < kLoaderDiagnosticBytes && text[count] != '\0')
         ++count;
-    return core::mint_foreign_text(text, count).characters();
+    return core::mint_foreign_text(text, core::ElementCount{count}).characters();
 }
 
 }  // namespace

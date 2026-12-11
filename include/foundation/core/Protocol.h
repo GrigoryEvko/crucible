@@ -1543,8 +1543,7 @@ template <class Marker>
 [[nodiscard]] GrowText grow_text_of_(Marker allocation, std::byte const* first, std::uint64_t count) noexcept {
     GrowText text = mint_grow_text(count);
     TextView const characters =
-        mint_foreign_text(static_cast<char const*>(static_cast<void const*>(first)), static_cast<std::size_t>(count))
-            .characters();
+        mint_foreign_text(static_cast<char const*>(static_cast<void const*>(first)), ElementCount{count}).characters();
     if (text.append(allocation, characters).is_err()) ::foundation::core::unreachable();
     return text;
 }

@@ -42,7 +42,8 @@ namespace detail {
     while (first[count] != '\0') {
         ++count;
     }
-    return ::foundation::core::mint_c_text(::foundation::core::mint_foreign_text(first, count + 1).characters())
+    return ::foundation::core::mint_c_text(
+               ::foundation::core::mint_foreign_text(first, ::foundation::core::ElementCount{count + 1}).characters())
         .expect("an argument of the process ends with its zero");
 }
 

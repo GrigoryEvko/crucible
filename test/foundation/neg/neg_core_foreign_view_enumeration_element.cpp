@@ -12,6 +12,7 @@ enum class Mode : std::uint8_t {
 };
 
 int main() {
-    auto const modes = ::foundation::core::mint_foreign_view(static_cast<Mode const*>(nullptr), 0);
+    auto const modes =
+        ::foundation::core::mint_foreign_view(static_cast<Mode const*>(nullptr), ::foundation::core::ElementCount{0});
     return static_cast<int>(modes.size());
 }

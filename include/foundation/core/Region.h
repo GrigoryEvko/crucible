@@ -165,6 +165,7 @@
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
@@ -224,7 +225,7 @@ concept ForeignElement = ViewElement<T> && !std::is_const_v<T> && BitValid<T>;
 // below.  View names it as a friend, and this header defines it.
 template <class T>
     requires ForeignElement<T>
-[[nodiscard]] View<T const> mint_foreign_view(T const* first, std::size_t count) noexcept;
+[[nodiscard]] View<T const> mint_foreign_view(T const* first, ElementCount count) noexcept;
 
 namespace detail {
 
@@ -918,7 +919,7 @@ class[[= ::foundation::transfer::refers{^^T}]] View {
         -> SplitParts<View<U>, Parts>;
     template <class U>
         requires ForeignElement<U>
-    friend View<U const> mint_foreign_view(U const* first, std::size_t count) noexcept;
+    friend View<U const> mint_foreign_view(U const* first, ElementCount count) noexcept;
     template <class U, std::size_t OtherExtent>
         requires std::same_as<std::remove_const_t<U>, unsigned char>
     friend View<std::conditional_t<std::is_const_v<U>, std::byte const, std::byte>, OtherExtent>
@@ -2549,17 +2550,18 @@ template <class Left, std::size_t LeftExtent, class Right, std::size_t RightExte
 // names it as a friend.
 template <class T>
     requires ForeignElement<T>
-View<T const> mint_foreign_view(T const* first, std::size_t count) noexcept {
-    if (count != 0 && (__builtin_bit_cast(std::uintptr_t, first) & (alignof(T) - 1)) != 0) [[unlikely]] {
+View<T const> mint_foreign_view(T const* first, ElementCount count) noexcept {
+    std::size_t const elements = count.raw();
+    if (elements != 0 && (__builtin_bit_cast(std::uintptr_t, first) & (alignof(T) - 1)) != 0) [[unlikely]] {
         fatal("mint_foreign_view got a pointer that is not aligned for its element of {} bytes", alignof(T));
     }
-    if (count > max_view_count(sizeof(T))) [[unlikely]] {
+    if (elements > max_view_count(sizeof(T))) [[unlikely]] {
         fatal("mint_foreign_view got a count past the largest count of a View");
     }
-    if (first == nullptr && count != 0) [[unlikely]] {
+    if (first == nullptr && elements != 0) [[unlikely]] {
         fatal("mint_foreign_view got a null pointer with a count");
     }
-    return View<T const>{first, count};
+    return View<T const>{first, elements};
 }
 
 // The door of mint_foreign_text to the raw constructors of a TextView and a
@@ -2570,7 +2572,7 @@ View<T const> mint_foreign_view(T const* first, std::size_t count) noexcept {
 // first byte and the count of a View.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class ForeignTextDoor final : ::foundation::NoObject<ForeignTextDoor> {
-    friend ForeignText mint_foreign_text(char const* first, std::size_t count) noexcept;
+    friend ForeignText mint_foreign_text(char const* first, ElementCount count) noexcept;
     friend ForeignText mint_foreign_text(View<std::byte const> bytes) noexcept;
 
     [[nodiscard]] static constexpr ForeignText text_(char const* first, std::size_t size) noexcept {
@@ -2591,14 +2593,15 @@ class ForeignTextDoor final : ::foundation::NoObject<ForeignTextDoor> {
 // The mint ends the process for a count past __PTRDIFF_MAX__ and for a null
 // pointer with a count.  As for mint_foreign_view, the caller keeps the run
 // alive, and a call stands only in an opt-out region of the class ABI.
-[[nodiscard]] inline ForeignText mint_foreign_text(char const* first, std::size_t count) noexcept {
-    if (count > max_view_count(1)) [[unlikely]] {
+[[nodiscard]] inline ForeignText mint_foreign_text(char const* first, ElementCount count) noexcept {
+    std::size_t const characters = count.raw();
+    if (characters > max_view_count(1)) [[unlikely]] {
         fatal("mint_foreign_text got a count past the largest count of a TextView");
     }
-    if (first == nullptr && count != 0) [[unlikely]] {
+    if (first == nullptr && characters != 0) [[unlikely]] {
         fatal("mint_foreign_text got a null pointer with a count");
     }
-    return ForeignTextDoor::text_(first, count);
+    return ForeignTextDoor::text_(first, characters);
 }
 
 // The ForeignText of the bytes of a View of data from outside the program,

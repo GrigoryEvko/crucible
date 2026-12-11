@@ -487,9 +487,10 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fold reads the three scalar arrays of a 
                                            crucible::vessel::TypedArray<const uint8_t> tags,
                                            crucible::vessel::TypedArray<const uint8_t> roles, uint16_t count,
                                            crucible::vessel::ScalarArgs<true>& scalars) noexcept {
-    const ::fixy::View<const int64_t> value_view = ::fixy::mint_foreign_view(values.value(), count);
-    const ::fixy::View<const uint8_t> tag_view = ::fixy::mint_foreign_view(tags.value(), count);
-    const ::fixy::View<const uint8_t> role_view = ::fixy::mint_foreign_view(roles.value(), count);
+    const ::fixy::View<const int64_t> value_view =
+        ::fixy::mint_foreign_view(values.value(), ::fixy::ElementCount{count});
+    const ::fixy::View<const uint8_t> tag_view = ::fixy::mint_foreign_view(tags.value(), ::fixy::ElementCount{count});
+    const ::fixy::View<const uint8_t> role_view = ::fixy::mint_foreign_view(roles.value(), ::fixy::ElementCount{count});
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     std::size_t position = 0;
     for (const int64_t value : value_view) {
@@ -776,7 +777,8 @@ uint32_t crucible_register_schema_name(CrucibleHandle h, uint64_t schema_hash, c
     // sanitize_schema_name, the sanitizer of the boundary.  A sealed global
     // table sends the name to the late table, so no seal drops it.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the C caller gives the name as a pointer, and strnlen gave its length")
-    const auto name_text = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(::fixy::mint_foreign_text(name, len));
+    const auto name_text = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
+        ::fixy::mint_foreign_text(name, ::fixy::ElementCount{len}));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     // The tables take names only from the thread that holds this Vigil.  A
@@ -844,8 +846,8 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: a C entry takes and gives the raw pointers o
     if (path == nullptr) return 0;
     const size_t path_len = ::strnlen(path, MAX_PATH_LEN + 1);
     if (path_len == 0 || path_len > MAX_PATH_LEN) return 0;
-    const auto path_text =
-        ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::mint_foreign_text(path, path_len));
+    const auto path_text = ::fixy::mint_tagged<::fixy::tags::source::External>(
+        ::fixy::mint_foreign_text(path, ::fixy::ElementCount{path_len}));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     // The path checks of the base refuse a ".." part and a relative path, as

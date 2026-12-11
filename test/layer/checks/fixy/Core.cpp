@@ -112,10 +112,12 @@ static_assert(
     std::is_same_v<::fixy::ArenaRunSet<std::uint16_t, CoreCheckArena, ::fixy::RunOf<int, 0>>,
                    ::foundation::core::ArenaRunSet<std::uint16_t, CoreCheckArena, ::foundation::core::RunOf<int, 0>>>);
 static_assert(::fixy::ForeignElement<float> && !::fixy::ForeignElement<bool>);
-static_assert(std::is_same_v<decltype(::fixy::mint_foreign_view(static_cast<float const*>(nullptr), 0)),
-                             ::fixy::View<float const>>);
 static_assert(
-    std::is_same_v<decltype(::fixy::mint_foreign_text(static_cast<char const*>(nullptr), 0)), ::fixy::ForeignText>);
+    std::is_same_v<decltype(::fixy::mint_foreign_view(static_cast<float const*>(nullptr), ::fixy::ElementCount{0})),
+                   ::fixy::View<float const>>);
+static_assert(
+    std::is_same_v<decltype(::fixy::mint_foreign_text(static_cast<char const*>(nullptr), ::fixy::ElementCount{0})),
+                   ::fixy::ForeignText>);
 static_assert(std::is_same_v<::fixy::ForeignText, ::foundation::core::ForeignText>);
 static_assert(std::is_same_v<::fixy::GrowText, ::foundation::core::GrowText>);
 static_assert(std::is_same_v<decltype(::fixy::mint_grow_text(std::size_t{4})), ::fixy::GrowText>);

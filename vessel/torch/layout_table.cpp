@@ -93,7 +93,8 @@ void write_type_word() noexcept {
         static_assert(std::meta::is_class_type(type),
                       "a type of the C ABI is a scalar, a pointer, an array or a struct");
         constexpr std::string_view name = identifier_text(type);
-        ::fixy::report(::fixy::Sink::Out, "{}", ::fixy::mint_foreign_text(name.data(), name.size()).characters());
+        ::fixy::report(::fixy::Sink::Out, "{}",
+                       ::fixy::mint_foreign_text(name.data(), ::fixy::ElementCount{name.size()}).characters());
     }
 }
 
@@ -109,9 +110,10 @@ void write_struct(::fixy::TextView name) noexcept {
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr std::meta::info member : members) {
         constexpr auto identifier = std::meta::identifier_of(member);
-        ::fixy::report(::fixy::Sink::Out, "field {} {} {} ", name,
-                       ::fixy::mint_foreign_text(identifier.data(), identifier.size()).characters(),
-                       static_cast<std::size_t>(std::meta::offset_of(member).bytes));
+        ::fixy::report(
+            ::fixy::Sink::Out, "field {} {} {} ", name,
+            ::fixy::mint_foreign_text(identifier.data(), ::fixy::ElementCount{identifier.size()}).characters(),
+            static_cast<std::size_t>(std::meta::offset_of(member).bytes));
         write_type_word<std::meta::type_of(member)>();
         ::fixy::report(::fixy::Sink::Out, "\n");
     }
@@ -153,8 +155,8 @@ void write_entries() noexcept {
         constexpr std::string_view library = library_of(entry);
         constexpr std::string_view name = identifier_text(entry);
         ::fixy::report(::fixy::Sink::Out, "entry {} {} ",
-                       ::fixy::mint_foreign_text(library.data(), library.size()).characters(),
-                       ::fixy::mint_foreign_text(name.data(), name.size()).characters());
+                       ::fixy::mint_foreign_text(library.data(), ::fixy::ElementCount{library.size()}).characters(),
+                       ::fixy::mint_foreign_text(name.data(), ::fixy::ElementCount{name.size()}).characters());
         write_type_word<std::meta::return_type_of(std::meta::type_of(entry))>();
         static constexpr auto parameters = std::define_static_array(std::meta::parameters_of(entry));
         template for (constexpr std::meta::info parameter : parameters) {
@@ -175,9 +177,10 @@ void write_constants() noexcept {
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr std::meta::info enumerator : enumerators) {
         constexpr auto identifier = std::meta::identifier_of(enumerator);
-        ::fixy::report(::fixy::Sink::Out, "constant {} {}\n",
-                       ::fixy::mint_foreign_text(identifier.data(), identifier.size()).characters(),
-                       static_cast<long long>([:enumerator:]));
+        ::fixy::report(
+            ::fixy::Sink::Out, "constant {} {}\n",
+            ::fixy::mint_foreign_text(identifier.data(), ::fixy::ElementCount{identifier.size()}).characters(),
+            static_cast<long long>([:enumerator:]));
     }
 #pragma GCC diagnostic pop
 }

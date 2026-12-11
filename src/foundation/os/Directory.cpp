@@ -84,7 +84,7 @@ enum class Walk : std::uint8_t {
         // record that fails the check is malformed.  next_buffer here means
         // that the walk goes to the next record.
         Walk const answer =
-            core::mint_c_text(core::mint_foreign_text(name, size + 1).characters())
+            core::mint_c_text(core::mint_foreign_text(name, core::ElementCount{size + 1}).characters())
                 .match(
                     [&visit](core::CText entry) noexcept {
                         return visit.call(visit.visitor, entry) == Visit::stop ? Walk::stopped : Walk::next_buffer;

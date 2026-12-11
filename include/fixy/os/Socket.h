@@ -1102,7 +1102,9 @@ read_tcp_congestion(Ctx const& ctx, Borrow socket) noexcept {
             // The kernel writes a name with its zero.  A name with no zero in
             // the bytes does not fit the text, and gives ERANGE.
             Name name{};
-            return name.append(::foundation::core::mint_foreign_text(bytes, count).characters())
+            return name
+                .append(
+                    ::foundation::core::mint_foreign_text(bytes, ::foundation::core::ElementCount{count}).characters())
                 .map([&name](::foundation::core::Unit) noexcept { return name; })
                 .map_err([](::foundation::core::Full<char>) noexcept { return ::foundation::os::Errno::erange; });
         });

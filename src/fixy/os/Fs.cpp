@@ -505,7 +505,8 @@ core::Result<std::size_t, os::Errno> read_all_into_(ReadKey key, os::OpenNumber 
             .match(
                 [&](std::size_t count) {
                     is_at_end = count < kChunkBytes;
-                    auto const put = text.try_append(allocation, core::mint_foreign_text(chunk, count).characters());
+                    auto const put = text.try_append(
+                        allocation, core::mint_foreign_text(chunk, core::ElementCount{count}).characters());
                     if (put.is_err()) {
                         failure = errno_of_refusal_(put.err().value_or(core::GrowRefusal::full));
                         has_failed = true;

@@ -32,7 +32,7 @@ constexpr std::size_t kSiteNameBound = 4096;
     while (size < kSiteNameBound && name[size] != '\0') {
         ++size;
     }
-    return core::mint_foreign_text(name, size).characters();
+    return core::mint_foreign_text(name, core::ElementCount{size}).characters();
 }
 
 [[noreturn]] void end_at(core::Site site) noexcept {

@@ -279,7 +279,7 @@ using Block = ::foundation::effects::cap::Block;
 // the searches of the Region family, which call no function of the C
 // library.
 [[nodiscard]] base_core::TextView text_of(std::string_view text) noexcept {
-    return base_core::mint_foreign_text(text.data(), text.size()).characters();
+    return base_core::mint_foreign_text(text.data(), base_core::ElementCount{text.size()}).characters();
 }
 
 // A path that the probe builds piece by piece, with the tags of the context
@@ -876,7 +876,7 @@ namespace {
 // std::string, which keeps a zero after its last character.
 [[nodiscard]] TextView probed_text(char const* first, std::size_t size) noexcept {
     if (size == 0) return TextView{"?"};
-    return ::foundation::core::mint_foreign_text(first, size).characters();
+    return ::foundation::core::mint_foreign_text(first, ::foundation::core::ElementCount{size}).characters();
 }
 
 }  // namespace

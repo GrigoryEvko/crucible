@@ -103,7 +103,7 @@ struct ForeignBytes {
 // static storage in their embed unit, so the View lives as long as the
 // process.
 [[nodiscard]] inline ::fixy::View<unsigned char const> view_bytes(ForeignBytes bytes) noexcept {
-    return ::fixy::mint_foreign_view(bytes.abi, bytes.size);
+    return ::fixy::mint_foreign_view(bytes.abi, ::fixy::ElementCount{bytes.size});
 }
 
 #define CRUCIBLE_PERF_FOREIGN_NAME(literal) \
@@ -138,7 +138,7 @@ concept CtxFitsBpfLoad =
     while (name[count] != '\0') {
         ++count;
     }
-    return ::fixy::mint_foreign_text(name, count).characters();
+    return ::fixy::mint_foreign_text(name, ::fixy::ElementCount{count}).characters();
 }
 
 // The switches CRUCIBLE_PERF_QUIET and CRUCIBLE_PERF_VERBOSE of the

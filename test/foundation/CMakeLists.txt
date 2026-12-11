@@ -6810,26 +6810,26 @@ foundation_neg_compile_test(neg_core_write_each_op_with_reference
 # enumeration with enumerators.  The text door takes a run of char, and its
 # result is the one TextView of the run.
 foundation_neg_compile_test(neg_core_foreign_view_bool_element
-  "no matching function for call to .mint_foreign_view\\(const bool\\*, int\\)."
+  "no matching function for call to .mint_foreign_view\\(const bool\\*, foundation::core::ElementCount\\)."
   "required for the satisfaction of .BitValid<T>. \\[with T = bool\\]")
 foundation_neg_compile_test(neg_core_foreign_view_enumeration_element
-  "no matching function for call to .mint_foreign_view\\(const Mode\\*, int\\)."
+  "no matching function for call to .mint_foreign_view\\(const Mode\\*, foundation::core::ElementCount\\)."
   "required for the satisfaction of .BitValid<T>. \\[with T = Mode\\]")
 # A polymorphic class and a class with a virtual base hold a pointer to a
 # virtual table that no member shows, so a foreign run of such a class would
 # forge an address.  The plain walk refuses the two.
 foundation_neg_compile_test(neg_core_foreign_view_polymorphic_element
-  "no matching function for call to .mint_foreign_view\\(const Record\\*, int\\)."
+  "no matching function for call to .mint_foreign_view\\(const Record\\*, foundation::core::ElementCount\\)."
   "the expression .is_plain_at\\(.*\\(\\^\\^ T\\) \\[with T = Record\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_foreign_view_virtual_base_element
-  "no matching function for call to .mint_foreign_view\\(const Record\\*, int\\)."
+  "no matching function for call to .mint_foreign_view\\(const Record\\*, foundation::core::ElementCount\\)."
   "the expression .is_plain_at\\(.*\\(\\^\\^ T\\) \\[with T = Record\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_foreign_text_result_dropped
-  "ignoring return value of .foundation::core::ForeignText foundation::core::mint_foreign_text\\(const char\\*, std::size_t\\)."
+  "ignoring return value of .foundation::core::ForeignText foundation::core::mint_foreign_text\\(const char\\*, ElementCount\\)."
   "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_foreign_text_byte_run
   "invalid conversion from .const unsigned char\\*. to .const char\\*."
-  "initializing argument 1 of .foundation::core::ForeignText foundation::core::mint_foreign_text\\(const char\\*, std::size_t\\).")
+  "initializing argument 1 of .foundation::core::ForeignText foundation::core::mint_foreign_text\\(const char\\*, ElementCount\\).")
 foundation_neg_compile_test(neg_core_foreign_text_word_view
   "no matching function for call to .mint_foreign_text\\(foundation::core::View<const short unsigned int>\\)."
   "no known conversion for argument 1 from .View<const short unsigned int>. to .View<const std::byte>.")

@@ -4,6 +4,6 @@
 #include <foundation/core/Region.h>
 
 int main() {
-    ::foundation::core::mint_foreign_text(static_cast<char const*>(nullptr), 0);
+    ::foundation::core::mint_foreign_text(static_cast<char const*>(nullptr), ::foundation::core::ElementCount{0});
     return 0;
 }

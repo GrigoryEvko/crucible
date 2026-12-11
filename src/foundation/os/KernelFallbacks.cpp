@@ -55,7 +55,7 @@ constexpr std::size_t kRowTextBound = kLineCapacity;
     while (size < kRowTextBound && literal[size] != '\0') {
         ++size;
     }
-    return core::mint_foreign_text(literal, size).characters();
+    return core::mint_foreign_text(literal, core::ElementCount{size}).characters();
 }
 
 }  // namespace

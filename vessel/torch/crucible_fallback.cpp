@@ -561,9 +561,9 @@ get_schema_info(crucible::Vigil& vigil, const c10::OperatorHandle& op, const c10
     // argument has AliasInfo with isWrite() == true.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: PyTorch gives the operator name in two std::string parts")
     const OperatorNamePart base_name = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
-        ::fixy::mint_foreign_text(name.name.data(), name.name.size()));
+        ::fixy::mint_foreign_text(name.name.data(), ::fixy::ElementCount{name.name.size()}));
     const OperatorNamePart overload = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
-        ::fixy::mint_foreign_text(name.overload_name.data(), name.overload_name.size()));
+        ::fixy::mint_foreign_text(name.overload_name.data(), ::fixy::ElementCount{name.overload_name.size()}));
     const bool mutable_op = schema.is_mutable();
     const DataArguments data_by_type = data_arguments_of(schema);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -1309,7 +1309,7 @@ using crucible::vessel::ForeignErrorSlot;
 
 // The text of an exception, which ends at its zero.
 [[nodiscard]] ::fixy::TextView text_of_exception(const char* text) noexcept {
-    return ::fixy::mint_foreign_text(text, __builtin_strlen(text)).characters();
+    return ::fixy::mint_foreign_text(text, ::fixy::ElementCount{__builtin_strlen(text)}).characters();
 }
 
 // Keeps the text of an error in the slot of the calling thread, cut to

@@ -13,6 +13,7 @@ struct Record {
 };
 
 int main() {
-    auto const records = ::foundation::core::mint_foreign_view(static_cast<Record const*>(nullptr), 0);
+    auto const records =
+        ::foundation::core::mint_foreign_view(static_cast<Record const*>(nullptr), ::foundation::core::ElementCount{0});
     return static_cast<int>(records.size());
 }

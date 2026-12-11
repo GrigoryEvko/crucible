@@ -6,6 +6,7 @@
 #include <foundation/core/Region.h>
 
 int main() {
-    auto const text = ::foundation::core::mint_foreign_text(static_cast<unsigned char const*>(nullptr), 0);
+    auto const text = ::foundation::core::mint_foreign_text(static_cast<unsigned char const*>(nullptr),
+                                                            ::foundation::core::ElementCount{0});
     return static_cast<int>(text.characters().size());
 }

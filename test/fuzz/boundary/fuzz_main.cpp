@@ -56,8 +56,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 
 // The input lives for the call, so its View is valid in the harness.
 int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    ::crucible::fuzz::boundary::run_input(
-        ::foundation::core::byte_view(::foundation::core::mint_foreign_view(data, size)));
+    ::crucible::fuzz::boundary::run_input(::foundation::core::byte_view(
+        ::foundation::core::mint_foreign_view(data, ::foundation::core::ElementCount{size})));
     return 0;
 }
 

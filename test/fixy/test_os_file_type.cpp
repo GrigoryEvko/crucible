@@ -92,7 +92,7 @@ public:
 
     // The path of the device node.  The text borrows the terminal.
     [[nodiscard]] ::fixy::TextView path() const& noexcept {
-        return ::fixy::mint_foreign_text(path_, length_).characters();
+        return ::fixy::mint_foreign_text(path_, ::fixy::ElementCount{length_}).characters();
     }
 
 private:
