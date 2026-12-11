@@ -592,7 +592,7 @@ void bench_products(View<float const> all) {
 }
 
 // The context of the parallel form: it owns Bg for the threads of its shards.
-using BgCtx = ::foundation::effects::ExecCtx<
+using BgCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
 

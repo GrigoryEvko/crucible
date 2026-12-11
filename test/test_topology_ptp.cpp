@@ -31,7 +31,7 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
 // A background context that may block on the file system, which is what
 // opening /dev/ptpN needs, and that reads a clock and a socket.
-using BgFsCtx = ::foundation::effects::ExecCtx<
+using BgFsCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO,
                                ::foundation::effects::Effect::Block, ::foundation::effects::Effect::Nondet>>;

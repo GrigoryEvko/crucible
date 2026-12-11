@@ -35,7 +35,7 @@ namespace state = ::fixy::fs::durable_state;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
 using IoBlockCtx =
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
 inline constexpr std::size_t kPayloadBytes = 4096;
 

@@ -19,7 +19,7 @@ struct Scope final {};
 
 // The handle is a parameter, so the fixture builds no ring and no log.
 [[maybe_unused]] void run_in_row_with(::crucible::BackgroundThread::Stopped<Scope>& stopped) {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>> ctx{
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>> ctx{
         eff::testing::bg()};
     stopped.run_in_row(ctx);
 }

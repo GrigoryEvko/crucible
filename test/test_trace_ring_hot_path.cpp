@@ -43,7 +43,7 @@ namespace eff = ::foundation::effects;
 namespace {
 
 using ForegroundCtx = decltype(eff::testing::foreground());
-using AllocCtx = eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc>>;
+using AllocCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc>>;
 
 // An entry carries no operation index of its own: its slot in the ring is
 // that index.  Only the two hashes need seeding here.

@@ -14,7 +14,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Block>> block_ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Block>> block_ctx{eff::testing::bg()};
     (void)::crucible::compute_fusion_benefit(block_ctx, 10.0, 5.0, 64u, 1u);
     return 0;
 }

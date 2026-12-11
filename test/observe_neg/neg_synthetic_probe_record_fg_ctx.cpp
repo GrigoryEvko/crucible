@@ -8,7 +8,7 @@
 
 namespace observe = crucible::observe;
 
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires observe::CtxFitsSyntheticProbeRecord<Ctx>
 constexpr int record_gate() noexcept {
     return 1;

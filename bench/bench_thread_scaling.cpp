@@ -170,7 +170,7 @@ namespace perm = ::foundation::permissions;
 
 // The context that starts the workers of a permissioned row: Bg for the
 // threads, Alloc for their frames.
-using Starter = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.

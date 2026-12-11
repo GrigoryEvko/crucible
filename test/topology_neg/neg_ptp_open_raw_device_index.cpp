@@ -8,7 +8,7 @@
 #include <crucible/topology/Ptp.h>
 
 int main() {
-    ::foundation::effects::ExecCtx<
+    ::foundation::effects::Ctx<
         ::foundation::effects::Bg,
         ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO,
                                    ::foundation::effects::Effect::Block, ::foundation::effects::Effect::Nondet>>

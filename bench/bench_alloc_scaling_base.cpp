@@ -18,7 +18,7 @@ static_assert(ConstantAdapter<BaseAdapter>, "the base adapter meets the concept 
 
 // The context that starts the worker of a box channel row: Bg for the
 // thread, Alloc for its frame.
-using Starter = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The message of the box channel row: 64 bytes, a stamp and its payload.
 struct Message {

@@ -1079,7 +1079,7 @@ static void test_permissioned_decode_tags_the_view() {
     namespace fp = ::foundation::permissions;
     namespace door = ::fixy::federation;
     using ::foundation::core::SipKeyBytes;
-    using IoCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::IO>>;
+    using IoCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::IO>>;
     using Admission = fp::FederationAdmission<FederationProtocolTestOrg>;
     using Policy = door::policy::admit_orgs<FederationProtocolTestOrg>;
 

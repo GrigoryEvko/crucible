@@ -176,8 +176,8 @@ bench::Report wrapped_mpsc_pop() {
 
 // A context that holds Nondet and no other atom: the context of an endpoint
 // whose pop is a merge.
-using MergeCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test,
-                                                ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>;
+using MergeCtx = ::foundation::effects::Ctx<::foundation::effects::Test,
+                                            ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>;
 
 // The door that ends the closure of a round, with the linear handle that the
 // closure owns.  The closure is linear by its capture, and the drop door of

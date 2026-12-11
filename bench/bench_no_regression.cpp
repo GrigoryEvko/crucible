@@ -42,7 +42,7 @@ struct PieceTableWhole {
 namespace {
 
 // mint_parallel_for can start threads, so its context owns Bg.
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The work divides into this many pieces, the top of the factor ladder
 // of fixy/concurrent/ParallelismRule.h.  Each piece is one shard of

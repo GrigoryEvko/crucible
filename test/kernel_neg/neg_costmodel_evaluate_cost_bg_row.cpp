@@ -15,7 +15,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>> bg_ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> bg_ctx{eff::testing::bg()};
     auto hw = ::crucible::blackwell_b200();
     ::crucible::KernelConfig cfg{};
     (void)::crucible::evaluate_cost(bg_ctx, ::crucible::FlopCount{1}, ::fixy::ByteCount{1}, ::fixy::ElementCount{1},

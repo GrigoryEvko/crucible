@@ -88,7 +88,7 @@ using BodyCoupling = ::fixy::spawn::BodyCoupling;
 using PlaneRead = ::fixy::StridedView<float const, 2>;
 using Storage = ::fixy::HeapArray<float, 64>;
 // The context of the parallel form: it owns Bg for the threads of the shards.
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The threads of the largest row, and the cores that the bench states: one for
 // each shard and one for the measuring thread.

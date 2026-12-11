@@ -105,7 +105,7 @@ using RFull = eff::Row<eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, 
 
 // The local cipher permission declares an IO row, so its root is minted
 // under a context that admits IO.
-using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 
 // Each use mints its own root and ends it with the drop door after the call,
 // so no token lives in an object of static storage duration.

@@ -34,7 +34,7 @@ using ScratchPath = ::foundation::os::AbsolutePathText<::fixy::kPathBytes>;
 // The scratch directory of a test (the comment at the top of this file).  The
 // sweep removes only the trees of other processes, so its error makes no
 // error of the scratch directory.
-template <::foundation::effects::IsExecCtx Ctx>
+template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::fs::CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::fs::TemporaryDirectory, ::foundation::os::Errno>
 make_scratch_directory(Ctx const& ctx) noexcept {
@@ -61,7 +61,7 @@ make_scratch_directory(Ctx const& ctx) noexcept {
 // cannot be made.
 class CacheHome final {
 public:
-    template <::foundation::effects::IsExecCtx Ctx>
+    template <::foundation::effects::IsCtx Ctx>
         requires ::fixy::fs::CtxFitsTemporaryDirectoryMint<Ctx>
     explicit CacheHome(Ctx const& ctx) noexcept
         : scratch_{make_scratch_directory(ctx).expect("the cache root makes its scratch directory")} {}

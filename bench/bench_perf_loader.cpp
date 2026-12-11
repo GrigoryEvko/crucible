@@ -976,7 +976,7 @@ int main() {
                 CRUCIBLE_SPIN_PAUSE;
             }
         };
-        using Starter = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+        using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
         ::fixy::thread::run_beside(Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(releaser),
                                    waiter)
             .expect("the thread door starts the releaser of the gate");

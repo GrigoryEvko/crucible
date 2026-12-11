@@ -17,7 +17,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Alloc>> alloc_ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::Alloc>> alloc_ctx{eff::testing::bg()};
     auto hw = ::crucible::blackwell_b200();
     const auto regs = ::fixy::mint_refined<::crucible::valid_regs_per_thread>(std::uint16_t{32});
     (void)::crucible::sm_occupancy(alloc_ctx, regs, 0u, std::uint16_t{8}, hw);

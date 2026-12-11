@@ -271,9 +271,9 @@ template <class CtxT>
 concept TakesAnyEvaluator = TakesWaveEfficiency<CtxT> || TakesSmOccupancy<CtxT> || TakesEvaluateCost<CtxT>
                          || TakesEvaluateCostDefault<CtxT> || TakesFusionBenefit<CtxT>;
 
-using BgIoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
-using AllocOnlyCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Alloc>>;
-using NarrowedBgCtx = eff::ExecCtx<eff::Bg, eff::Row<>>;
+using BgIoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
+using AllocOnlyCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Alloc>>;
+using NarrowedBgCtx = eff::Ctx<eff::Bg, eff::Row<>>;
 
 static_assert(CtxFitsCostModel<std::remove_cvref_t<decltype(pure_ctx)>> && CtxFitsCostModel<NarrowedBgCtx>);
 static_assert(!CtxFitsCostModel<BgIoCtx> && !CtxFitsCostModel<AllocOnlyCtx> && !CtxFitsCostModel<int>);

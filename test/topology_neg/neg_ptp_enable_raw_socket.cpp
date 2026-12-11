@@ -6,7 +6,7 @@
 
 #include <crucible/topology/Ptp.h>
 
-using IoBlockCtx = ::foundation::effects::ExecCtx<
+using IoBlockCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO,
                                ::foundation::effects::Effect::Block, ::foundation::effects::Effect::Nondet>>;

@@ -49,7 +49,7 @@ namespace eff = ::foundation::effects;
 namespace perm = ::foundation::permissions;
 
 // The context that starts the workers: Bg for the threads, Alloc for their frames.
-using Starter = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Item = std::uint64_t;
 
 constexpr std::size_t kCapacity = 4096;

@@ -15,7 +15,7 @@
 namespace cog = crucible::cog;
 namespace mimic = crucible::mimic;
 
-template <cog::CogKind K, ::foundation::effects::IsExecCtx Ctx>
+template <cog::CogKind K, ::foundation::effects::IsCtx Ctx>
     requires mimic::CtxFitsCogMimic<Ctx, K>
 constexpr int allocate_cog_mimic_slot() noexcept {
     return 1;

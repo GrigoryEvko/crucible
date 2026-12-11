@@ -14,7 +14,7 @@
 namespace eff = ::foundation::effects;
 
 int main() {
-    const eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::IO>> io_ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Bg, eff::Row<eff::Effect::IO>> io_ctx{eff::testing::bg()};
     auto hw = ::crucible::blackwell_b200();
     (void)::crucible::wave_efficiency(io_ctx, 1u, hw);
     return 0;

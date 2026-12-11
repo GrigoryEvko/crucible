@@ -31,7 +31,7 @@ namespace eff = ::foundation::effects;
 // A background context that opens a socket and makes its calls.  A socket
 // call reads the live state of the kernel, so the row holds Nondet.
 using SocketCtx =
-    eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 using TcpSocket = ::fixy::net::SocketHandle<::fixy::net::socket_kind::TcpStream>;
 

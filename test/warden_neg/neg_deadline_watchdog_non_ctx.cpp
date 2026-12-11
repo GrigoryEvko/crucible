@@ -1,6 +1,6 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// DeadlineWatchdog::observe is constrained on IsExecCtx.  A bare int is
+// DeadlineWatchdog::observe is constrained on IsCtx.  A bare int is
 // not an execution context, so the constrained template parameter
 // rejects it before the row check (CtxFitsDeadlineWatchdog) runs.  The
 // watchdog itself comes from the mint with a valid startup context, so

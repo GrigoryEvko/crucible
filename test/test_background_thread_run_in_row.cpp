@@ -101,10 +101,9 @@ void test_t02_context_matrix() {
     // Each background row below lacks one required atom or more.
     static_assert(!eff::CtxAdmits<::fixy::BgDrainCtx, Required>);  // lacks IO and Block
     static_assert(!eff::CtxAdmits<::fixy::BgCompileCtx, Required>);  // lacks Block
-    static_assert(
-        !eff::CtxAdmits<eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>,
-                        Required>);  // lacks Bg
-    static_assert(!eff::CtxAdmits<eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block>>,
+    static_assert(!eff::CtxAdmits<eff::Ctx<eff::Bg, eff::Row<eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>,
+                                  Required>);  // lacks Bg
+    static_assert(!eff::CtxAdmits<eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block>>,
                                   Required>);  // lacks Alloc
 
     // A start-up, a test and a foreground context each lack Bg.

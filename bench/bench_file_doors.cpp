@@ -22,7 +22,7 @@ namespace eff = ::foundation::effects;
 namespace fs = ::fixy::fs;
 
 // A background context that opens a file and writes to it.
-using FileCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block>>;
+using FileCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO, eff::Effect::Block>>;
 
 // The wall time of one row, in milliseconds.
 constexpr std::size_t kRowWallMs = 2000;

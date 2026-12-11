@@ -72,7 +72,7 @@ concept AppendsIn =
     ::fixy::session::PoleWritesIn<PermissionedLog::producer_handle<CheckScope>, CtxT, ms::MetaLogRecord>;
 static_assert(AppendsIn<FgCtx>);
 static_assert(!AppendsIn<::fixy::TestRunnerCtx>);
-static_assert(!AppendsIn<::foundation::effects::ExecCtx<::foundation::effects::Test, ::foundation::effects::Row<>>>);
+static_assert(!AppendsIn<::foundation::effects::Ctx<::foundation::effects::Test, ::foundation::effects::Row<>>>);
 static_assert(::fixy::session::PoleReadsIn<PermissionedLog::consumer_handle<CheckScope>, ::fixy::TestRunnerCtx,
                                            ms::MetaLogRecord>);
 

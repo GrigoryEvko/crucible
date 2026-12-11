@@ -41,8 +41,8 @@ namespace {
 // a context that holds Test, Alloc, IO, Block or Nondet does not pass, and a
 // test or background context narrowed to the empty row does not pass either.
 constexpr ::fixy::HotFgCtx kPure = ::foundation::effects::testing::foreground();
-using NarrowedTestCtx = ::foundation::effects::ExecCtx<::foundation::effects::Test, ::foundation::effects::Row<>>;
-using NarrowedBgCtx = ::foundation::effects::ExecCtx<::foundation::effects::Bg, ::foundation::effects::Row<>>;
+using NarrowedTestCtx = ::foundation::effects::Ctx<::foundation::effects::Test, ::foundation::effects::Row<>>;
+using NarrowedBgCtx = ::foundation::effects::Ctx<::foundation::effects::Bg, ::foundation::effects::Row<>>;
 
 template <typename CtxT>
 concept AppendsPure =

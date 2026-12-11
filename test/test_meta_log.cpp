@@ -402,8 +402,8 @@ concept AppendsPure =
 static_assert(AppendsPure<::fixy::HotFgCtx>);
 static_assert(!AppendsPure<::fixy::TestRunnerCtx>);
 static_assert(!AppendsPure<::fixy::BgDrainCtx>);
-static_assert(!AppendsPure<::foundation::effects::ExecCtx<::foundation::effects::Init, ::foundation::effects::Row<>>>);
-static_assert(!AppendsPure<::foundation::effects::ExecCtx<::foundation::effects::Test, ::foundation::effects::Row<>>>);
+static_assert(!AppendsPure<::foundation::effects::Ctx<::foundation::effects::Init, ::foundation::effects::Row<>>>);
+static_assert(!AppendsPure<::foundation::effects::Ctx<::foundation::effects::Test, ::foundation::effects::Row<>>>);
 
 static void test_try_append_pure() {
     namespace eff = ::fixy;

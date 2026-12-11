@@ -906,7 +906,7 @@ void test_fan_out_keeps_the_worker_affinity() {
 template <class Body>
 void run_on_own_thread(Body body) {
     namespace eff = ::foundation::effects;
-    using Starter = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
     ::fixy::thread::run_joined(Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(body))
         .expect("the thread door starts a thread with the default options");
 }
@@ -1581,7 +1581,7 @@ void test_planted_switches_replace_only_the_count() {
 // planted counts of voluntary switches in place of the counts of the kernel.
 [[nodiscard]] ::fixy::Option<bench::Report> measure_planted_pause(bench::PlantedSwitches planted) {
     namespace eff = ::foundation::effects;
-    using Starter = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
     constexpr std::uint64_t kHogNs = 2000000;
     constexpr std::uint64_t kPollNs = 50000;
     constexpr std::uint64_t kSleepNs = 50000;

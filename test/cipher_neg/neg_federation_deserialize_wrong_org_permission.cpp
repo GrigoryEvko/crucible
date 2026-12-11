@@ -19,7 +19,7 @@ int main() {
     namespace fp = ::foundation::permissions;
     namespace door = ::fixy::federation;
     using ::foundation::core::SipKeyBytes;
-    using IoCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::IO>>;
+    using IoCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::IO>>;
     using Admission = fp::FederationAdmission<OrgA>;
 
     const IoCtx ctx{fe::testing::bg()};

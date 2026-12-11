@@ -67,7 +67,7 @@ constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
 // this holds in each build: the allocator of ThreadSanitizer writes each
 // byte of a zeroed block, and AddressSanitizer writes the first page of a
 // block.
-using IoBlockCtx = ::foundation::effects::ExecCtx<
+using IoBlockCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Test,
     ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::Alloc,
                                ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>>;
@@ -624,8 +624,8 @@ struct RegistryRaceTag final {};
 using RaceWhole = ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, RegistryRaceTag>;
 using RaceWriter = ::fixy::concurrent::channel_tag::Producer<::fixy::concurrent::ChannelForm::wire, RegistryRaceTag>;
 using RaceReader = ::fixy::concurrent::channel_tag::Consumer<::fixy::concurrent::ChannelForm::wire, RegistryRaceTag>;
-using RaceCtx = ::foundation::effects::ExecCtx<::foundation::effects::Bg,
-                                               ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+using RaceCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
+                                           ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
 
 // The turns of the writer of the race.  Each turn registers and withdraws
 // two regions.
