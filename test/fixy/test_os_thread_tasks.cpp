@@ -102,6 +102,51 @@ namespace {
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE: the kernel reports and sets the scheduling policy of the calling thread")
+#include <sched.h>
+
+namespace {
+
+// The policy of the calling thread, as the kernel reports it.
+[[nodiscard]] int policy_of_calling_thread() noexcept { return ::sched_getscheduler(0); }
+
+// Sets the policy of the calling thread, with the priority that a real-time
+// policy takes and zero for each other policy.  True when the kernel took it.
+[[nodiscard]] bool set_policy_of_calling_thread(int policy, int priority) noexcept {
+    ::sched_param parameter{};
+    parameter.sched_priority = priority;
+    return ::sched_setscheduler(0, policy, &parameter) == 0;
+}
+
+// Raises the soft limit of the real-time priority to 1, when the hard limit
+// lets it.  True when the process may then take SCHED_FIFO at priority 1.
+[[nodiscard]] bool raise_real_time_limit() noexcept {
+    ::rlimit limit{};
+    if (::getrlimit(RLIMIT_RTPRIO, &limit) != 0) return false;
+    if (limit.rlim_cur >= 1) return true;
+    if (limit.rlim_max < 1) return false;
+    limit.rlim_cur = 1;
+    return ::setrlimit(RLIMIT_RTPRIO, &limit) == 0;
+}
+
+// Pins the calling thread to the CPU it runs on.  True when the kernel took
+// the pin.
+[[nodiscard]] bool pin_to_current_cpu() noexcept {
+    int const cpu = ::sched_getcpu();
+    if (cpu < 0) return false;
+    ::cpu_set_t set{};
+    CPU_SET(static_cast<std::size_t>(cpu), &set);
+    return ::sched_setaffinity(0, sizeof(set), &set) == 0;
+}
+
+constexpr int kPolicyOther = SCHED_OTHER;
+constexpr int kPolicyFifo = SCHED_FIFO;
+constexpr int kPolicyBatch = SCHED_BATCH;
+constexpr int kPolicyIdle = SCHED_IDLE;
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 namespace {
 
 namespace eff = ::foundation::effects;
@@ -611,6 +656,94 @@ void test_a_partial_start_gives_each_body_back() {
         ::foundation::core::TextView{"the partial start gave each body back, and no body ran"});
 }
 
+// The start policy of each policy word of a starter: a real-time word gives
+// SCHED_OTHER, and each other word keeps the policy of the starter.
+void test_the_start_policy_of_each_starter_policy() {
+    using ::fixy::thread::detail::start_policy_of;
+    using ::fixy::thread::detail::StartPolicy;
+    namespace os = ::foundation::os;
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedFifo)) == StartPolicy::ordinary);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedRoundRobin))
+                             == StartPolicy::ordinary);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedNormal)) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedBatch)) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedIdle)) == StartPolicy::inherit);
+    CRUCIBLE_FATAL_INVARIANT(start_policy_of(static_cast<std::uint32_t>(os::kSchedDeadline)) == StartPolicy::inherit);
+}
+
+// The exit code of a child whose host gives no real-time policy.
+constexpr std::uint8_t kNoRealTimeRight = 77;
+
+// The longest wait for a child of the tests of the policy.  A start that the
+// spin of a real-time thread holds never ends, and the limit ends the child.
+constexpr ::fixy::process::WaitLimit kPolicyChildLimit{30000};
+
+// Runs body in a child process with a limit, and gives its report.
+template <class Body>
+[[nodiscard]] ::fixy::process::ChildReport run_policy_child(Body&& body) noexcept {
+    return ::fixy::process::spawn_child(kTestRunner, static_cast<Body&&>(body))
+        .and_then([](::fixy::process::Child child) noexcept {
+            return ::fixy::process::wait_within(std::move(child), kPolicyChildLimit);
+        })
+        .expect("the child door starts and collects the child of a policy test");
+}
+
+// Four threads that a pinned SCHED_FIFO starter starts on its one CPU each
+// read SCHED_OTHER, and the start ends.  A new thread that took the policy
+// of its starter would read SCHED_FIFO, and its spin at the start gate could
+// hold the CPU of the starter.  A host that gives the process no real-time
+// policy runs no such start, and the child gives kNoRealTimeRight.
+void test_a_real_time_starter_starts_ordinary_threads() {
+    ::fixy::process::ChildReport const report = run_policy_child([] noexcept {
+        if (!raise_real_time_limit() || !set_policy_of_calling_thread(kPolicyFifo, 1)) {
+            ::fixy::process::exit_now(kTestRunner, kNoRealTimeRight);
+        }
+        if (!pin_to_current_cpu()) ::foundation::core::fatal("the kernel refused the pin of the starter");
+        WorkerCtx const ctx{eff::testing::bg()};
+        auto const read_policy = []() noexcept { return policy_of_calling_thread(); };
+        auto [first, second, third, fourth] =
+            ::fixy::thread::run_joined(ctx, ThreadOptions{}, auto{read_policy}, auto{read_policy}, auto{read_policy},
+                                       auto{read_policy})
+                .expect("a SCHED_FIFO starter starts four threads");
+        bool const is_ordinary =
+            first == kPolicyOther && second == kPolicyOther && third == kPolicyOther && fourth == kPolicyOther;
+        ::fixy::process::exit_now(kTestRunner, is_ordinary ? std::uint8_t{0} : std::uint8_t{1});
+    });
+    if (report.is_exit_with(kNoRealTimeRight)) {
+        ::fixy::report(::fixy::Sink::Err, "the host gives no real-time policy: the SCHED_FIFO start is not run\n");
+        return;
+    }
+    CRUCIBLE_FATAL_INVARIANT(!report.is_ended_at_limit());
+    CRUCIBLE_FATAL_INVARIANT(report.is_exit_with(0));
+}
+
+// A starter of the policy, which needs no right, starts two threads of that
+// policy.
+void expect_starter_keeps_policy(int policy) {
+    ::fixy::process::ChildReport const report = run_policy_child([policy] noexcept {
+        if (!set_policy_of_calling_thread(policy, 0)) {
+            ::foundation::core::fatal("the kernel refused a policy that needs no right");
+        }
+        auto const read_policy = []() noexcept { return policy_of_calling_thread(); };
+        auto [first, second] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{},
+                                                          auto{read_policy}, auto{read_policy})
+                                   .expect("a starter of an ordinary policy starts two threads");
+        bool const is_kept = first == policy && second == policy;
+        ::fixy::process::exit_now(kTestRunner, is_kept ? std::uint8_t{0} : std::uint8_t{1});
+    });
+    CRUCIBLE_FATAL_INVARIANT(!report.is_ended_at_limit());
+    CRUCIBLE_FATAL_INVARIANT(report.is_exit_with(0));
+}
+
+// A starter of SCHED_BATCH or SCHED_IDLE starts threads of its own policy.
+// The kernel refuses an unprivileged move from SCHED_IDLE to SCHED_OTHER, so
+// a door that gave each new thread SCHED_OTHER would refuse each start of an
+// idle starter.
+void test_an_ordinary_starter_keeps_its_policy() {
+    expect_starter_keeps_policy(kPolicyBatch);
+    expect_starter_keeps_policy(kPolicyIdle);
+}
+
 }  // namespace
 
 int main() {
@@ -629,5 +762,8 @@ int main() {
     test_a_body_moves_a_linear_capture_out();
     test_a_refused_start_gives_a_linear_body_back();
     test_a_partial_start_gives_each_body_back();
+    test_the_start_policy_of_each_starter_policy();
+    test_a_real_time_starter_starts_ordinary_threads();
+    test_an_ordinary_starter_keeps_its_policy();
     return 0;
 }

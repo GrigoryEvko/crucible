@@ -8,12 +8,16 @@
 
 #include <fixy/os/ThreadTasks.h>
 
+#include <fixy/atoms/Syscall.h>
+#include <fixy/os/GrantKey.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/SchedWords.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <pthread.h>
 
@@ -91,9 +95,10 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
 // The state of the start gate of a task once the door has opened or closed
 // it.  The thread spins with a pause between reads.  The door opens or
 // closes each gate when the last start of the call returns, and a start of a
-// thread takes some microseconds, so the wait is short.  No thread of the
-// door has a real-time policy, so a spin on the CPU of the door does not
-// stop the door.
+// thread takes some microseconds, so the wait is short.  A new thread starts
+// with no real-time policy (the scheduling policy of fixy/os/ThreadTasks.h),
+// so the scheduler preempts a spin on the CPU of the door, and the door runs
+// again to open the gate.
 [[nodiscard]] StartGate wait_at_start_gate(thread_task const& task) noexcept {
     StartGate gate = read_start_gate(task);
     while (gate == StartGate::wait) {
@@ -135,11 +140,29 @@ void* start_task(void* argument) noexcept {
     return nullptr;
 }
 
+// The calls that the door issues with no context: the read of the policy of
+// the starter at each start.  The keys come from this grant set.
+using start_syscall_atoms =
+    ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>>;
+
+// The start policy of the threads of one call, from the policy of the calling
+// thread (the scheduling policy of fixy/os/ThreadTasks.h), or the error of
+// the read.  The read asks the kernel, so a policy that a door of
+// fixy/os/Sched.h set with a raw call reads as it is.
+[[nodiscard]] ::foundation::core::Result<StartPolicy, ::foundation::os::Errno> read_start_policy() noexcept {
+    return ::fixy::sched::detail::sched_getattr_sys(
+               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getattr, start_syscall_atoms>())
+        .map([](::foundation::os::KernelSchedAttr attributes) noexcept { return start_policy_of(attributes.policy); });
+}
+
 // The attributes of each thread of one call, or the code of the call that
-// refused an option.  The destructor ends the attributes in each case.
+// refused an option.  The destructor ends the attributes in each case.  An
+// ordinary start policy sets SCHED_OTHER and the priority 0 in the
+// attributes.  The C library takes the policy and the priority of the
+// starter unless the attributes set both.
 class StartAttributes {
 public:
-    explicit StartAttributes(ThreadOptions const& options) noexcept {
+    StartAttributes(ThreadOptions const& options, StartPolicy policy) noexcept {
         code_ = ::pthread_attr_init(&attributes_);
         if (code_ != 0) return;
         is_initialized_ = true;
@@ -149,6 +172,12 @@ public:
             ::cpu_set_t set{};
             fill_cpu_set(options.affinity, set);
             code_ = ::pthread_attr_setaffinity_np(&attributes_, sizeof(set), &set);
+        }
+        if (code_ == 0 && policy == StartPolicy::ordinary) {
+            ::sched_param const ordinary{};
+            code_ = ::pthread_attr_setinheritsched(&attributes_, PTHREAD_EXPLICIT_SCHED);
+            if (code_ == 0) code_ = ::pthread_attr_setschedpolicy(&attributes_, SCHED_OTHER);
+            if (code_ == 0) code_ = ::pthread_attr_setschedparam(&attributes_, &ordinary);
         }
     }
 
@@ -187,7 +216,8 @@ void name_calling_thread(ThreadName const& name) noexcept {
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
-    StartAttributes attributes{options};
+    CRUCIBLE_TRY(policy, read_start_policy());
+    StartAttributes attributes{options, policy};
     if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
     std::size_t started = 0;
     for (thread_task& task : tasks) {
@@ -231,7 +261,8 @@ run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions cons
 ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
-    StartAttributes attributes{options};
+    CRUCIBLE_TRY(policy, read_start_policy());
+    StartAttributes attributes{options, policy};
     if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
     // One thread has no peer that can fail to start, so its gate is open.
     task.start_gate = StartGate::run;

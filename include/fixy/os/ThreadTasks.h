@@ -37,12 +37,25 @@
 //     call on more than one CPU.  The placement of an empty mask changes
 //     nothing.
 //
+// Scheduling policy
+//     A new thread takes the scheduling policy of the thread that starts it,
+//     apart from a real-time policy.  Under SCHED_FIFO or SCHED_RR of the
+//     starter, the new thread starts with SCHED_OTHER and the priority 0.  A
+//     new thread spins at its start gate, and it can share the one CPU of its
+//     starter.  With a real-time policy of equal priority, the spin would hold
+//     that CPU, and the starter could not run again to open the gate.  A body
+//     that needs a real-time policy sets it itself through fixy/os/Sched.h,
+//     after its gate.  SCHED_BATCH and SCHED_IDLE stay, because the kernel
+//     refuses an unprivileged move from SCHED_IDLE to SCHED_OTHER with eperm.
+//     The door reads the policy of the starter at each start (start_policy_of).
+//
 // Errors
 //     A start that fails before the first thread runs is the error of the
 //     Result, with the error number of the call that failed: eagain when the
 //     process or the host has no resources for one more thread, eperm when
-//     the caller has no permission for an option, and einval for an option
-//     that is not valid.  No thread of the call runs then.  When a body or a
+//     the caller has no permission for an option, einval for an option that
+//     is not valid, and the error of the read of the policy of the starter.
+//     No thread of the call runs then.  When a body or a
 //     continuation of the call holds a linear value, the error is a
 //     RefusedStart: the error number and each part of the call, which no door
 //     ran, so no door drops a linear value in silence.  The caller starts a
@@ -58,7 +71,7 @@
 //     the process, because the door started and joins each thread one time.
 //
 // Wait of the caller
-//     The door has no spin.  A start calls pthread_create, and a join calls
+//     The caller does not spin.  A start calls pthread_create, and a join calls
 //     pthread_join, which parks the caller until the thread ends.  run_joined
 //     holds the caller from the first start to the last join.  So the caller
 //     cannot open a gate of its bodies between the starts and the joins, and
@@ -253,6 +266,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/SchedWords.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -394,6 +408,23 @@ struct thread_task {
     // The four bytes after the gate, so the task holds no padding byte.
     std::uint32_t pad = 0;
 };
+
+// How a new thread takes its scheduling policy (the scheduling policy).
+enum class StartPolicy : std::uint8_t {
+    // The policy and the priority of the starter.
+    inherit,
+    // SCHED_OTHER with the priority 0.
+    ordinary,
+};
+
+// The start policy of a new thread for the policy word of its starter, a word
+// of foundation/os/SchedWords.h.  A real-time word gives ordinary, and each
+// other word gives inherit.
+[[nodiscard]] constexpr StartPolicy start_policy_of(std::uint32_t starter_policy) noexcept {
+    bool const is_real_time = starter_policy == static_cast<std::uint32_t>(::foundation::os::kSchedFifo)
+                           || starter_policy == static_cast<std::uint32_t>(::foundation::os::kSchedRoundRobin);
+    return is_real_time ? StartPolicy::ordinary : StartPolicy::inherit;
+}
 
 // Starts one thread for each task with the options, runs each task on its
 // thread, and joins each thread before it returns (the errors).
