@@ -29,7 +29,8 @@ public:
 
 int main() {
     ReadOnlyArena arena{};
-    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{2},
+    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{2},
                                                  ::foundation::permissions::mint_permission_root<Cache>());
     auto token = std::move(region).release();
     (void)token;

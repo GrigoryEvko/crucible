@@ -410,7 +410,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> firsts{};
     auto whole = spawn::mint_parallel_for<spawn::BodyCoupling::Independent, kShards>(
         ctx, dram_bound_budget(),
-        fixy::mint_owned_region<int const>(test_alloc(), arena, kCount, perm::mint_permission_root<ReadRegion>()),
+        fixy::mint_owned_region<int const>(test_alloc(), arena, ::fixy::ElementCount{kCount},
+                                           perm::mint_permission_root<ReadRegion>()),
         spawn::reads(), [&sums, &firsts](auto shard, auto place) noexcept {
             std::uint64_t sum = 0;
             for (int const element : shard) {

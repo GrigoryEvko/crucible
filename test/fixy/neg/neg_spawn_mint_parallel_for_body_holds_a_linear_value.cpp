@@ -31,7 +31,7 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 int main() {
     BgCtx ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};
-    auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, std::size_t{16},
+    auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{16},
                                                perm::mint_permission_root<RegionWhole>());
     auto spent = perm::mint_permission_root<Spent>();
     [[maybe_unused]] auto whole = fixy::spawn::mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 1>(

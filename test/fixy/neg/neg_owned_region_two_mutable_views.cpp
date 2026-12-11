@@ -19,7 +19,8 @@ struct RegionWhole {
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, 0uz,
+    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{0},
                                                  ::foundation::permissions::mint_permission_root<RegionWhole>());
     ::foundation::core::View<int> const first = ::fixy::mint_borrowed(region), second = ::fixy::mint_borrowed(region);
     *first.get(0).expect("a write through the first borrow") = 1;

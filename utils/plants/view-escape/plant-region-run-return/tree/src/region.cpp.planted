@@ -37,7 +37,7 @@ public:
 
 fc::View<int const> run_of_local_region(::foundation::effects::Alloc alloc) noexcept {
     LocalArena arena{};
-    auto region = ::fixy::mint_owned_region<int>(alloc, arena, 4,
+    auto region = ::fixy::mint_owned_region<int>(alloc, arena, fc::ElementCount{4},
                                                  ::foundation::permissions::mint_permission_root<RegionTag>());
     return ::fixy::mint_borrowed(region);
 }

@@ -23,9 +23,11 @@ constexpr void same_region(::fixy::OwnedRegion<int, Buffer, Brand>&,
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    auto first = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{4},
+    auto first = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                ::foundation::core::ElementCount{4},
                                                 ::foundation::permissions::mint_permission_root<Buffer>());
-    auto second = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{4},
+    auto second = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{4},
                                                  ::foundation::permissions::mint_permission_root<Buffer>());
     same_region(first, second);
     return 0;

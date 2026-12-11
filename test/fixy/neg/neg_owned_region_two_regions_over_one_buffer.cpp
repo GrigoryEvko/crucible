@@ -27,8 +27,8 @@ struct TagB {
 
 int main() {
     std::uint64_t storage[4]{};
-    auto first =
-        ::fixy::mint_owned_region(storage, std::size_t{4}, ::foundation::permissions::mint_permission_root<TagA>());
+    auto first = ::fixy::mint_owned_region(storage, ::foundation::core::ElementCount{4},
+                                           ::foundation::permissions::mint_permission_root<TagA>());
     static_cast<void>(first);
     return 0;
 }

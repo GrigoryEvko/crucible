@@ -23,7 +23,8 @@ struct Buffer {
 int main() {
     test_owned_region::UncheckedArena arena{};
     ::foundation::core::FixedArray<int, 1> const outside{7};
-    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{4},
+    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{4},
                                                  ::foundation::permissions::mint_permission_root<Buffer>());
     auto kept = ::fixy::split_in<2>(std::move(region), [&outside](auto shards) noexcept {
         return ::foundation::core::Record<::foundation::core::View<int const, 1>, decltype(shards)>{outside.view(),

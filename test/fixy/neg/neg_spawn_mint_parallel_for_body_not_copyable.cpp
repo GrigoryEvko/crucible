@@ -40,7 +40,7 @@ struct MoveOnlyBody {
 int main() {
     BgCtx ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};
-    auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, std::size_t{16},
+    auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{16},
                                                perm::mint_permission_root<RegionWhole>());
     [[maybe_unused]] auto whole = fixy::spawn::mint_parallel_for<fixy::spawn::BodyCoupling::Independent, 2>(
         ctx, fixy::concurrent::WorkBudget{}, std::move(region), fixy::spawn::reads(), MoveOnlyBody{});

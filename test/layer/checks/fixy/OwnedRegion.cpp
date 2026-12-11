@@ -206,7 +206,7 @@ static_assert(!ArrayArena<BumpArena, HoldsPermission>,
     using Brand = ::foundation::brand::brand_of_t<RootPermission>;
     using Region =
         decltype(mint_owned_region<int>(std::declval<::foundation::effects::Alloc>(), std::declval<BumpArena&>(),
-                                        std::size_t{4}, std::declval<RootPermission&&>()));
+                                        ::foundation::core::ElementCount{4}, std::declval<RootPermission&&>()));
     static_assert(std::is_same_v<Region, OwnedRegion<int, test_tag_a, Brand>>);
     static_assert(::foundation::brand::IsBranded<Region>);
     using Borrow = decltype(mint_borrowed(std::declval<Region const&>()));

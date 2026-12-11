@@ -20,7 +20,8 @@ struct Cache {
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    auto branded = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{2},
+    auto branded = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                  ::foundation::core::ElementCount{2},
                                                   ::foundation::permissions::mint_permission_root<Cache>());
     ::fixy::OwnedRegion<int, Cache> erased = std::move(branded);
     (void)erased;

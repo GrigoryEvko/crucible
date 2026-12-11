@@ -210,9 +210,9 @@ void test_each_region_reads_its_own_run(TestRunnerCtx const& test) {
     Arena arena;
     BgCtx ctx{eff::testing::bg()};
 
-    auto region_a = write_from(1, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{2},
+    auto region_a = write_from(1, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{2},
                                                                            perm::mint_permission_root<Cache>()));
-    auto region_b = write_from(3, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{2},
+    auto region_b = write_from(3, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{2},
                                                                            perm::mint_permission_root<Cache>()));
     static_assert(!::foundation::brand::SameBrand<decltype(region_a), decltype(region_b)>,
                   "two roots at two sites are two brands");
@@ -254,7 +254,7 @@ void test_a_read_holds_its_share(TestRunnerCtx const& test) {
     Arena arena;
     BgCtx ctx{eff::testing::bg()};
     ::fixy::SharedRegion shared{
-        write_from(5, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{2},
+        write_from(5, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{2},
                                                                perm::mint_permission_root<Cache>()))};
     {
         auto read = shared.read(ctx).expect("an idle region lends a read");
@@ -282,7 +282,7 @@ void test_the_erased_brand_reads_its_region(TestRunnerCtx const& test) {
     using test_shared_region_singleton::ErasedCache;
     perm::with_singleton_root<ErasedCache>([&](perm::ErasedPermission<ErasedCache>&& root) noexcept {
         ::fixy::SharedRegion<std::uint64_t, ErasedCache> shared{::fixy::OwnedRegion<std::uint64_t, ErasedCache>::adopt(
-            test_alloc(), arena, std::size_t{2}, std::move(root))};
+            test_alloc(), arena, ::fixy::ElementCount{2}, std::move(root))};
         {
             auto read = shared.read(ctx).expect("an idle region lends a read");
             static_assert(::foundation::brand::IsErased<decltype(read)>);
@@ -298,7 +298,7 @@ void test_the_erased_brand_reads_its_region(TestRunnerCtx const& test) {
 // own region, so the two read apart, with no check at run time.  Each region
 // takes a fresh run of the arena, and its elements hold first and first + 1.
 auto region_at_one_site(Arena& arena, std::uint64_t first) {
-    return write_from(first, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{2},
+    return write_from(first, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{2},
                                                                       perm::mint_permission_root<Cache>()));
 }
 
@@ -322,7 +322,7 @@ void test_two_regions_of_one_site_read_apart(TestRunnerCtx const& test) {
 // A region that kept them could write the bytes that every share reads.
 void test_the_consumed_region_is_empty(TestRunnerCtx const& test) {
     Arena arena;
-    auto region = ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, std::size_t{3},
+    auto region = ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{3},
                                                            perm::mint_permission_root<Cache>());
     ::fixy::SharedRegion shared{std::move(region)};
     CRUCIBLE_TEST_ASSERT(test, region.empty());

@@ -22,9 +22,9 @@ using BgCtx = ::foundation::effects::Ctx<
 
 // Each call returns a region of the same brand.
 auto region_over(test_owned_region::UncheckedArena& arena) {
-    return ::fixy::SharedRegion{
-        ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{2},
-                                       ::foundation::permissions::mint_permission_root<Cache>())};
+    return ::fixy::SharedRegion{::fixy::mint_owned_region<int>(
+        ::foundation::effects::testing::test().alloc, arena, ::foundation::core::ElementCount{2},
+        ::foundation::permissions::mint_permission_root<Cache>())};
 }
 }  // namespace
 

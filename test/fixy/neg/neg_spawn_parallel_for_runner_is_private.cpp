@@ -33,7 +33,7 @@ int main() {
     eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};
     auto whole =
-        fixy::split_in<2>(fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, 0uz,
+        fixy::split_in<2>(fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{0},
                                                        foundation::permissions::mint_permission_root<RegionWhole>()),
                           [&ctx](auto shards) noexcept {
                               [[maybe_unused]] auto started = fixy::spawn::ParallelForRunner::run_workers_<2, kWork>(

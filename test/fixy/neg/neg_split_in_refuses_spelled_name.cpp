@@ -24,7 +24,8 @@ struct HeldName {};
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{4},
+    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{4},
                                                  ::foundation::permissions::mint_permission_root<Buffer>());
     auto whole = ::fixy::split_in<2, HeldName>(std::move(region), [](auto shards) noexcept { return shards; });
     (void)whole;

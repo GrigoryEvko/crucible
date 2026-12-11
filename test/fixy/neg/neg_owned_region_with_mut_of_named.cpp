@@ -18,7 +18,8 @@ struct RegionWhole {
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, 0uz,
+    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{0},
                                                  ::foundation::permissions::mint_permission_root<RegionWhole>());
     ::fixy::with_mut(region, [](auto inner) noexcept { static_cast<void>(inner.size()); });
     ::foundation::linear::drop(std::move(region).release());

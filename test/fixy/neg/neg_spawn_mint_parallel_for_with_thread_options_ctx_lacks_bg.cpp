@@ -24,8 +24,8 @@ using TestCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>>;
 int main() {
     const TestCtx test{eff::testing::test()};
     test_owned_region::UncheckedArena arena{};
-    auto region =
-        fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, 0, perm::mint_permission_root<RegionWhole>());
+    auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{0},
+                                               perm::mint_permission_root<RegionWhole>());
     [[maybe_unused]] auto whole =
         fixy::spawn::mint_parallel_for_with_thread_options<fixy::spawn::BodyCoupling::Independent, 2>(
             test, test, fixy::concurrent::WorkBudget{}, std::move(region), fixy::spawn::reads(),

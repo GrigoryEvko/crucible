@@ -19,7 +19,8 @@ struct Buffer {
 };
 
 auto region_at_one_site(test_owned_region::UncheckedArena& arena) {
-    return ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{4},
+    return ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                          ::foundation::core::ElementCount{4},
                                           ::foundation::permissions::mint_permission_root<Buffer>());
 }
 }  // namespace

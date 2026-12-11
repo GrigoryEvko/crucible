@@ -26,7 +26,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the fixture stands for a buffer that a forei
 int main() {
     std::uint64_t foreign_buffer[4]{};
     auto token = ::foundation::permissions::mint_permission_root<ForeignRun>();
-    auto region = ::fixy::mint_foreign_owned_region(foreign_buffer, std::size_t{4}, token);
+    auto region = ::fixy::mint_foreign_owned_region(foreign_buffer, ::foundation::core::ElementCount{4}, token);
     static_cast<void>(region);
     return 0;
 }

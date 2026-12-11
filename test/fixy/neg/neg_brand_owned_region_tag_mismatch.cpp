@@ -23,7 +23,7 @@ struct OtherBuffer {
 int main() {
     test_owned_region::UncheckedArena arena{};
     auto region = ::fixy::mint_owned_region<int, test_owned_region::UncheckedArena, Buffer>(
-        ::foundation::effects::testing::test().alloc, arena, std::size_t{4},
+        ::foundation::effects::testing::test().alloc, arena, ::foundation::core::ElementCount{4},
         ::foundation::permissions::mint_permission_root<OtherBuffer>());
     (void)region;
     return 0;

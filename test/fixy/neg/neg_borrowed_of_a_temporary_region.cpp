@@ -19,8 +19,8 @@ struct Cache {
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    [[maybe_unused]] auto borrow = ::fixy::mint_borrowed(
-        ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{2},
-                                       ::foundation::permissions::mint_permission_root<Cache>()));
+    [[maybe_unused]] auto borrow = ::fixy::mint_borrowed(::fixy::mint_owned_region<int>(
+        ::foundation::effects::testing::test().alloc, arena, ::foundation::core::ElementCount{2},
+        ::foundation::permissions::mint_permission_root<Cache>()));
     return 0;
 }

@@ -276,7 +276,7 @@ public:
     View<Word const> const view{run.view()};
     HeldRun arena{view};
     ::fixy::Atomic<Word> equal{0};
-    auto region = ::fixy::mint_owned_region<Word const>(test_alloc(), arena, kCount,
+    auto region = ::fixy::mint_owned_region<Word const>(test_alloc(), arena, ::fixy::ElementCount{kCount},
                                                         ::foundation::permissions::mint_permission_root<ReadOnly>());
     auto const count_equal = [&equal](auto shard, auto place, auto same) noexcept {
         std::size_t position = place.first();

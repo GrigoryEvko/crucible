@@ -15,7 +15,8 @@ void test_split_into_chunk_math(TestRunnerCtx const& test) {
     Arena arena;
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
-    auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena, 1000, std::move(perm));
+    auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(
+        test_alloc_token(), arena, ::foundation::core::ElementCount{1000}, std::move(perm));
 
     // Each element holds its own index, so a shard's contents identify
     // the offset it was cut from.
@@ -56,7 +57,8 @@ void test_split_uneven(TestRunnerCtx const& test) {
     Arena arena;
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
-    auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena, 1001, std::move(perm));
+    auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(
+        test_alloc_token(), arena, ::foundation::core::ElementCount{1001}, std::move(perm));
     // Each element holds its own position, so the elements of a shard tell
     // the range that the split gave it.
     auto seeded = ::fixy::with_mut(std::move(region), [](auto run) noexcept {
@@ -89,7 +91,8 @@ void test_split_smaller_than_n(TestRunnerCtx const& test) {
     Arena arena;
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
-    auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena, 5, std::move(perm));
+    auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena,
+                                                                  ::foundation::core::ElementCount{5}, std::move(perm));
     auto seeded = ::fixy::with_mut(std::move(region), [](auto run) noexcept {
         std::uint64_t position = 0;
         for (std::uint64_t& element : run)
@@ -139,7 +142,7 @@ void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test) {
     constexpr std::size_t N = 800;  // 8 × 100, exact division
     auto perm = mint_permission_root<DataA>();
     using Whole = OwnedRegion<std::uint64_t, DataA, decltype(perm)::brand_type>;
-    auto region = Whole::adopt(test_alloc_token(), arena, N, std::move(perm));
+    auto region = Whole::adopt(test_alloc_token(), arena, ::foundation::core::ElementCount{N}, std::move(perm));
 
     // Each element holds its own position, so the elements of a shard tell
     // the range that the split gave it.
@@ -175,7 +178,7 @@ void test_split_in_rebuilds_the_region(TestRunnerCtx const& test) {
     constexpr std::size_t N = 800;
     auto perm = mint_permission_root<DataA>();
     using Whole = OwnedRegion<std::uint64_t, DataA, decltype(perm)::brand_type>;
-    auto region = Whole::adopt(test_alloc_token(), arena, N, std::move(perm));
+    auto region = Whole::adopt(test_alloc_token(), arena, ::foundation::core::ElementCount{N}, std::move(perm));
     ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(region);
 
     auto seeded = ::fixy::split_in<2>(std::move(region), [](auto shards) noexcept {

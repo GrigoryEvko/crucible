@@ -143,7 +143,8 @@ void test_adopt_and_view(TestRunnerCtx const& test) {
     Arena arena;
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
-    auto region = OwnedRegion<float, DataA, Brand>::adopt(test_alloc_token(), arena, 64, std::move(perm));
+    auto region =
+        OwnedRegion<float, DataA, Brand>::adopt(test_alloc_token(), arena, ::fixy::ElementCount{64}, std::move(perm));
 
     CRUCIBLE_TEST_ASSERT(test, region.size() == 64);
     CRUCIBLE_TEST_ASSERT(test, !region.empty());
@@ -180,7 +181,8 @@ void test_adopt_refuses_a_run_of_another_count(TestRunnerCtx const& test) {
             UncheckedArena arena{};
             auto perm = mint_permission_root<DataB>();
             using Brand = decltype(perm)::brand_type;
-            auto region = OwnedRegion<float, DataB, Brand>::adopt(test_alloc_token(), arena, 4, std::move(perm));
+            auto region = OwnedRegion<float, DataB, Brand>::adopt(test_alloc_token(), arena, ::fixy::ElementCount{4},
+                                                                  std::move(perm));
             ::foundation::linear::drop(std::move(region).release());
         },
         kRefusedRun);
@@ -228,7 +230,8 @@ void test_brand_travels_through_split_and_recombine(TestRunnerCtx const& test) {
     Arena arena;
     auto perm = mint_permission_root<DataA>();
     using Brand = ::foundation::brand::brand_of_t<decltype(perm)>;
-    auto region = ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, std::size_t{8}, std::move(perm));
+    auto region =
+        ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, ::fixy::ElementCount{8}, std::move(perm));
     static_assert(std::is_same_v<decltype(region), OwnedRegion<std::uint64_t, DataA, Brand>>);
     using Region = decltype(region);
 
@@ -265,8 +268,8 @@ void require_rebuild_aborts_without_shard(TestRunnerCtx const& test) {
             test,
             [] noexcept {
                 Arena arena;
-                auto region = ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, std::size_t{4},
-                                                                       mint_permission_root<DataA>());
+                auto region = ::fixy::mint_owned_region<std::uint64_t>(
+                    test_alloc_token(), arena, ::fixy::ElementCount{4}, mint_permission_root<DataA>());
                 auto whole = ::fixy::split_in<2>(std::move(region), [](auto shards) noexcept {
                     auto kept = std::move(shards.at(::foundation::core::index<KeptIndex>()));
                     ::foundation::linear::drop(std::move(kept).release());
@@ -285,7 +288,7 @@ void test_recombine_refuses_a_shard_moved_out_of_the_record(TestRunnerCtx const&
 
 // One mint site is one brand, so two regions from this helper are one
 // type and one can be assigned to the other.
-auto branded_at_one_site(Arena& arena, std::size_t count) {
+auto branded_at_one_site(Arena& arena, ::fixy::ElementCount count) {
     return ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, count, mint_permission_root<DataA>());
 }
 
@@ -295,7 +298,7 @@ auto branded_at_one_site(Arena& arena, std::size_t count) {
 // assignment would drop the token of the target.
 void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
     Arena arena;
-    auto source = branded_at_one_site(arena, 4);
+    auto source = branded_at_one_site(arena, ::fixy::ElementCount{4});
     using Branded = decltype(source);
     ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(source);
 
@@ -311,7 +314,7 @@ void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
     // run of the arena, which lies past the run of the released region.
     auto token = std::move(whole).release();
     CRUCIBLE_FATAL_INVARIANT(lies_outside(all, whole));
-    auto readopted = Branded::adopt(test_alloc_token(), arena, 4, std::move(token));
+    auto readopted = Branded::adopt(test_alloc_token(), arena, ::fixy::ElementCount{4}, std::move(token));
     CRUCIBLE_FATAL_INVARIANT(::foundation::core::offset_of(all, ::fixy::mint_borrowed(readopted)).is_none()
                              && readopted.size() == 4);
 }
@@ -324,7 +327,8 @@ void test_adopt_zero_length(TestRunnerCtx const& test) {
     Arena arena;
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
-    auto region = OwnedRegion<int, DataA, Brand>::adopt(test_alloc_token(), arena, 0, std::move(perm));
+    auto region =
+        OwnedRegion<int, DataA, Brand>::adopt(test_alloc_token(), arena, ::fixy::ElementCount{0}, std::move(perm));
 
     CRUCIBLE_TEST_ASSERT(test, region.empty());
     CRUCIBLE_TEST_ASSERT(test, region.size() == 0);

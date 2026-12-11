@@ -1158,8 +1158,9 @@ struct OwnedRegionProbe {
     // Moved-from: the target takes the run and the permission.
     static void moved_from() {
         ProbeRegionArena arena{};
-        auto source = ::fixy::mint_owned_region<std::uint64_t>(
-            kAlloc, arena, 4, ::foundation::permissions::mint_permission_root<ProbeRegionTag>());
+        auto source =
+            ::fixy::mint_owned_region<std::uint64_t>(kAlloc, arena, ::foundation::core::ElementCount{4},
+                                                     ::foundation::permissions::mint_permission_root<ProbeRegionTag>());
         using Region = decltype(source);
         static_assert(!MoveAssignable<Region>);
         Region taken{static_cast<Region&&>(source)};
@@ -1174,8 +1175,9 @@ struct OwnedRegionProbe {
     // move took.
     static void empty() {
         ProbeRegionArena arena{};
-        auto source = ::fixy::mint_owned_region<std::uint64_t>(
-            kAlloc, arena, 4, ::foundation::permissions::mint_permission_root<ProbeRegionTag>());
+        auto source =
+            ::fixy::mint_owned_region<std::uint64_t>(kAlloc, arena, ::foundation::core::ElementCount{4},
+                                                     ::foundation::permissions::mint_permission_root<ProbeRegionTag>());
         using Region = decltype(source);
         Region target{static_cast<Region&&>(through(source))};
         CRUCIBLE_FATAL_INVARIANT(target.size() == 4);

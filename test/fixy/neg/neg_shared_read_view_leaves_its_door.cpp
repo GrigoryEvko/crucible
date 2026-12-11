@@ -24,8 +24,9 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
 int main() {
     BgCtx const ctx{eff::testing::bg()};
     test_owned_region::UncheckedArena arena{};
-    ::fixy::SharedRegion shared{::fixy::mint_owned_region<int>(
-        eff::testing::test().alloc, arena, 0uz, ::foundation::permissions::mint_permission_root<Cache>())};
+    ::fixy::SharedRegion shared{
+        ::fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::foundation::core::ElementCount{0},
+                                       ::foundation::permissions::mint_permission_root<Cache>())};
     auto read = shared.read(ctx).expect("an idle region lends a read");
     ::foundation::core::View<int const> const kept =
         read.with_view([](::foundation::core::View<int const> run) noexcept { return run; });

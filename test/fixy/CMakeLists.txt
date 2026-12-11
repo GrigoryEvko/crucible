@@ -10417,7 +10417,7 @@ fixy_neg_compile_test(neg_shared_read_element_gives_a_ref
 # borrows of one region write no element.
 fixy_neg_compile_test(neg_owned_region_two_mutable_views
   "conversion from .View<const int,\\[\\.\\.\\.\\]>. to non-scalar type .View<int,\\[\\.\\.\\.\\]>. requested"
-  "neg_owned_region_two_mutable_views\\.cpp:24:")
+  "neg_owned_region_two_mutable_views\\.cpp:25:")
 # The frame door takes a region by move, so a body that opens the door of
 # the same named region gets the deleted twin of a named region.
 fixy_neg_compile_test(neg_owned_region_nested_frame_door
@@ -10430,7 +10430,7 @@ fixy_neg_compile_test(neg_owned_region_with_mut_of_named
 # No door builds a region over a raw address apart from the foreign door, so
 # no two regions cover one buffer.
 fixy_neg_compile_test(neg_owned_region_two_regions_over_one_buffer
-  "no matching function for call to .mint_owned_region\\(uint64_t \\[4\\], std::size_t"
+  "no matching function for call to .mint_owned_region\\(uint64_t \\[4\\], foundation::core::ElementCount"
   "candidate expects 4 arguments, 3 provided")
 # A region owns no storage, so the store check reads its run as a borrow, and
 # find_if refuses a body that captures by reference an Option of a region.

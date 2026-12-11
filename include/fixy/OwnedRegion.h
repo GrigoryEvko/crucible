@@ -221,13 +221,13 @@ class SharedRegion;
 template <typename T, typename Tag, typename Brand>
     requires std::is_object_v<T>
 [[nodiscard]] constexpr OwnedRegion<T, Tag, Brand>
-mint_foreign_owned_region(T* base, std::size_t count,
+mint_foreign_owned_region(T* base, ::foundation::core::ElementCount count,
                           ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept;
 
 template <typename T, typename Allocator, typename Tag, typename Brand>
     requires ArrayArena<Allocator, T>
 [[nodiscard]] OwnedRegion<T, Tag, Brand>
-mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, std::size_t count,
+mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, ::foundation::core::ElementCount count,
                   ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept;
 
 // The scope door of a region over the storage of a frame (with_region).  Only
@@ -297,13 +297,14 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]] OwnedRegion
     template <typename U, typename UTag, typename UBrand>
         requires std::is_object_v<U>
     friend constexpr OwnedRegion<U, UTag, UBrand>
-    mint_foreign_owned_region(U* base, std::size_t count,
+    mint_foreign_owned_region(U* base, ::foundation::core::ElementCount count,
                               ::foundation::permissions::Permission<UTag, UBrand>&& perm) noexcept;
 
     template <typename U, typename Allocator, typename UTag, typename UBrand>
         requires ArrayArena<Allocator, U>
     friend OwnedRegion<U, UTag, UBrand>
-    mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, std::size_t count,
+    mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena,
+                      ::foundation::core::ElementCount count,
                       ::foundation::permissions::Permission<UTag, UBrand>&& perm) noexcept;
 
 public:
@@ -342,7 +343,7 @@ public:
     template <typename Allocator>
         requires ArrayArena<Allocator, T>
     [[nodiscard]] static OwnedRegion adopt(::foundation::effects::Alloc alloc_token, Allocator& arena,
-                                           std::size_t count,
+                                           ::foundation::core::ElementCount count,
                                            ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
         return ::fixy::mint_owned_region<T>(alloc_token, arena, count, std::move(perm));
     }
@@ -442,7 +443,7 @@ private:
 template <typename T, typename Tag, typename Brand>
     requires std::is_object_v<T>
 [[nodiscard]] constexpr OwnedRegion<T, Tag, Brand>
-mint_foreign_owned_region(T* base, std::size_t count,
+mint_foreign_owned_region(T* base, ::foundation::core::ElementCount count,
                           ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
     // The base and the count come from the foreign side, so the mint checks
     // the two once, here: it ends the process on a count past the largest
@@ -450,27 +451,27 @@ mint_foreign_owned_region(T* base, std::size_t count,
     // no other region covers the run, and that the run lives: the caller at the
     // edge of the foreign ABI keeps both.  Each frame door and each borrow of
     // the region then makes its View with no check.
-    if (count > ::foundation::core::max_view_count(sizeof(T))) [[unlikely]] {
+    if (count.raw() > ::foundation::core::max_view_count(sizeof(T))) [[unlikely]] {
         ::foundation::core::fatal("mint_foreign_owned_region got a count past the largest count of a View");
     }
-    if (base == nullptr && count != 0) [[unlikely]] {
+    if (base == nullptr && count.raw() != 0) [[unlikely]] {
         ::foundation::core::fatal("mint_foreign_owned_region got a null pointer with a count");
     }
-    return OwnedRegion<T, Tag, Brand>{base, count, std::move(perm)};
+    return OwnedRegion<T, Tag, Brand>{base, count.raw(), std::move(perm)};
 }
 
 template <typename T, typename Allocator, typename Tag, typename Brand>
     requires ArrayArena<Allocator, T>
 [[nodiscard]] OwnedRegion<T, Tag, Brand>
-mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, std::size_t count,
+mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, ::foundation::core::ElementCount count,
                   ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
     T* base = nullptr;
-    if (count != 0) {
-        ::foundation::core::View<T> const run = arena.template alloc_array<T>(alloc_token, count);
-        CRUCIBLE_FATAL_INVARIANT(run.size() == count);
+    if (count.raw() != 0) {
+        ::foundation::core::View<T> const run = arena.template alloc_array<T>(alloc_token, count.raw());
+        CRUCIBLE_FATAL_INVARIANT(run.size() == count.raw());
         base = first_of_(::foundation::core::detail::BaseLayerRead{}, run);
     }
-    return OwnedRegion<T, Tag, Brand>{base, count, std::move(perm)};
+    return OwnedRegion<T, Tag, Brand>{base, count.raw(), std::move(perm)};
 }
 
 // A borrow of a region: a View of its const elements, which names no brand.

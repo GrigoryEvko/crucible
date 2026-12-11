@@ -32,9 +32,9 @@ struct HoldsProof {
 
 int main() {
     test_owned_region::UncheckedArena arena{};
-    auto region =
-        ::fixy::mint_owned_region<HoldsProof>(::foundation::effects::testing::test().alloc, arena, std::size_t{2},
-                                              ::foundation::permissions::mint_permission_root<Cache>());
+    auto region = ::fixy::mint_owned_region<HoldsProof>(::foundation::effects::testing::test().alloc, arena,
+                                                        ::foundation::core::ElementCount{2},
+                                                        ::foundation::permissions::mint_permission_root<Cache>());
     auto token = std::move(region).release();
     (void)token;
     return 0;

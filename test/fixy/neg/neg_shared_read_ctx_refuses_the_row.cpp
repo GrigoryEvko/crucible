@@ -28,7 +28,8 @@ int main() {
     IoCtx io{::foundation::effects::testing::bg()};
     FgCtx fg = ::foundation::effects::testing::foreground();
 
-    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena, std::size_t{2},
+    auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
+                                                 ::foundation::core::ElementCount{2},
                                                  ::foundation::permissions::mint_permission_root<Spilled>(io));
     ::fixy::SharedRegion shared{std::move(region)};
     auto guard = shared.lend(io).expect("an idle region lends a share");
