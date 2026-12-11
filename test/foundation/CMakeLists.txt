@@ -8367,6 +8367,12 @@ foundation_neg_compile_test(neg_core_fixed_array_enumerate_of_temporary
 # kernel floor judges each kind of release text.
 foundation_test(test_os_floor)
 
+# The two error doors of foundation/os/Errno.h: the error of each end of the
+# range of a word of the kernel and of a code of the C library, and the end of
+# a child for a number out of the range, so the test links fixy.
+foundation_test(test_os_errno)
+target_link_libraries(test_os_errno PRIVATE fixy)
+
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.
 # A request above the host ends the process in a child.
