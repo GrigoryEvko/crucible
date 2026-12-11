@@ -270,7 +270,6 @@ import math
 import os
 import random
 import secrets
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -278,7 +277,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from assay.core import cache, cli, git, jobserver, proc
+from assay.core import cache, cli, git, jobserver, proc, scratch
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.core.paths import REPO_ROOT
@@ -358,10 +357,11 @@ POOL_NAME = "slots"
 # 224 slots of one slot for each CPU, and the load of the host was 49.  With two slots for each CPU, 40 jobs at the same
 # time get approximately 11 slots each.
 SLOTS_PER_CPU = 2
-# The variable that names a different directory of the pool, and the prefix of the directory of a private pool (the
-# pool).
+# The variable that names a different directory of the pool, and the label of the directory of a private pool (the
+# pool).  A private pool is an owned directory of assay.core.scratch, so the next private pool removes the pool of a
+# process that a signal ended.
 POOL_VARIABLE = "CRUCIBLE_SLOT_POOL"
-PRIVATE_PREFIX = "crucible-slots-"
+PRIVATE_LABEL = "crucible-slots"
 LEASES_NAME = "leases"
 SLOT_WIDTH = 4
 MARKER_SUFFIX = ".lease"
@@ -793,10 +793,10 @@ def private_pool() -> Iterator[Path]:
         The directory of the pool
     """
     saved = os.environ.get(POOL_VARIABLE)
-    with tempfile.TemporaryDirectory(prefix=PRIVATE_PREFIX) as directory:
-        os.environ[POOL_VARIABLE] = directory
+    with scratch.owned_directory(PRIVATE_LABEL) as directory:
+        os.environ[POOL_VARIABLE] = str(directory)
         try:
-            yield Path(directory)
+            yield directory
         finally:
             if saved is None:
                 os.environ.pop(POOL_VARIABLE, None)

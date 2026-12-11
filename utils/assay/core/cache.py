@@ -257,13 +257,13 @@ def scratch_root() -> Iterator[Path]:
     Yields:
         The scratch root
     """
-    import tempfile
+    from assay.core import scratch
 
     saved = os.environ.get(root_rule.ROOT_VARIABLE)
-    with tempfile.TemporaryDirectory(prefix="crucible-cache-") as scratch:
-        os.environ[root_rule.ROOT_VARIABLE] = scratch
+    with scratch.owned_directory("crucible-cache") as root:
+        os.environ[root_rule.ROOT_VARIABLE] = str(root)
         try:
-            yield Path(scratch)
+            yield root
         finally:
             if saved is None:
                 os.environ.pop(root_rule.ROOT_VARIABLE, None)

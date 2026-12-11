@@ -475,7 +475,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
-from assay.core import cache, cost_store, git, jobserver, proc, testing
+from assay.core import cache, cost_store, git, jobserver, proc, scratch, testing
 from assay.core import cache_root as cache_rule
 from assay.core import digests as digest_memo
 from assay.core import meter as cost_meter
@@ -2916,7 +2916,8 @@ def call_cases(ctest: str, expect: DetailedExpect) -> None:
                status == 0 and fake.build_words() == (["--build", str(fake.build_dir)], "unset")
                and "memory: " in output, output)
         expect("the lease of the run is in the private pool of the self-test, not in the pool of the host",
-               private.name.startswith(heavy.PRIVATE_PREFIX) and any(private.glob("[0-9]" * heavy.SLOT_WIDTH)),
+               scratch.owner_of(private.name, heavy.PRIVATE_LABEL) is not None
+               and any(private.glob("[0-9]" * heavy.SLOT_WIDTH)),
                str(private))
 
         cmake.plant(fake.build_dir, cache={"CMAKE_HOME_DIRECTORY": str(fake.source_dir)})

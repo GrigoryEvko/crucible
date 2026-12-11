@@ -802,6 +802,7 @@ from assay.core import cache, git, paths, proc, ruletable
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
+from assay.core import scratch as owned_scratch
 from assay.core.exit import ExitCode
 from assay.loop import gate, heavy
 from assay.loop import history as loop_history
@@ -4611,9 +4612,10 @@ def main(argv: list[str]) -> int:
             current, words = plain_words(current)
         request, options = parse(words, current)
         root = request_tree(current, options)
-        with tempfile.TemporaryDirectory(prefix="loop-land-series-") as scratch:
+        # The next run sweeps the directory of a run that a signal ended (assay.core.scratch).
+        with owned_scratch.owned_directory("loop-land-series") as scratch:
             if options.series:
-                request = series_request(root, options.series, Path(scratch))
+                request = series_request(root, options.series, scratch)
             return landed_or_checked(root, request, options, argv)
     except LandError as problem:
         check_report.write_line(f"loop land: {problem}", is_error=True)

@@ -14,7 +14,8 @@ The protocol
     with -j N.
 
 The server
-    serving(jobs) makes the FIFO in a new private directory, and it writes
+    serving(jobs) makes the FIFO in a new private directory of the process,
+    after a sweep of the directories that ended servers left, and it writes
     jobs - 1 bytes into it.  The process of the server keeps the last slot
     as its own implicit slot.  The server keeps a descriptor of the FIFO open
     for the block.  Linux keeps the bytes of a FIFO only while a descriptor
@@ -70,6 +71,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assay.core import meter as cost_meter
+from assay.core import scratch
 
 # The byte of one token, as GNU make writes it.
 TOKEN = b"+"
@@ -77,9 +79,10 @@ TOKEN = b"+"
 VARIABLE = cost_meter.MAKEFLAGS_ENV
 AUTH_PREFIX = "--jobserver-auth="
 FIFO_PREFIX = "fifo:"
-# The directory and the FIFO of a server (the server).  A write of at most PIPE_BUF bytes to a pipe is atomic.  A server
-# then holds at most that many tokens.
-DIRECTORY_PREFIX = "crucible-jobserver-"
+# The label of the directory of a server and the FIFO in it (the server).  The directory is LABEL-PID-RANDOM, and a new
+# server sweeps the directories of the ended processes of the label (assay.core.scratch).  A write of at most PIPE_BUF
+# bytes to a pipe is atomic.  A server then holds at most that many tokens.
+DIRECTORY_LABEL = "crucible-jobserver"
 FIFO_NAME = "jobs.fifo"
 MAX_JOBS = 4096
 # The longest wait of select(2) for a token, in seconds.  A stop event and a free implicit slot get a look after it.
@@ -276,7 +279,9 @@ def serving(jobs: int, tokens: int | None = None) -> Iterator[Server]:
     written = jobs - 1 if tokens is None else tokens
     if not 0 <= written <= jobs - 1:
         raise ValueError(f"a jobserver of {jobs} jobs takes 0 to {jobs - 1} tokens, not {written}")
-    directory = Path(tempfile.mkdtemp(prefix=DIRECTORY_PREFIX))
+    # A process that a signal ended left its directory, and this sweep removes it.
+    scratch.sweep(DIRECTORY_LABEL)
+    directory = Path(tempfile.mkdtemp(prefix=scratch.owned_prefix(DIRECTORY_LABEL)))
     path = directory / FIFO_NAME
     descriptor = -1
     try:
