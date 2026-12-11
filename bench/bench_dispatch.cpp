@@ -49,7 +49,7 @@ constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foregrou
 // bench/CMakeLists.txt states CORES 6.  A run with no claim, such as the run
 // of ctest, has no core for slot 1, and the pipeline keeps the affinity of
 // the process.
-[[nodiscard]] Vigil make_vigil(crucible::warden::CpuSet const& pipeline_cores) {
+[[nodiscard]] Vigil make_vigil(::fixy::AffinityMask const& pipeline_cores) {
     return bench::run_on_cores(
         pipeline_cores, [] { return mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {}); });
 }
@@ -333,7 +333,7 @@ struct CompiledVigil {
     Ops ops;
     Cycle cycle;
 
-    CompiledVigil(InputSource source, crucible::warden::CpuSet const& pipeline_cores) noexcept
+    CompiledVigil(InputSource source, ::fixy::AffinityMask const& pipeline_cores) noexcept
         : vigil{make_vigil(pipeline_cores)},
           unexpected_results{setup_compiled_vigil(vigil, source)},
           ops{make_compiled_ops(source)},
@@ -364,7 +364,7 @@ struct CompiledWithOutput {
     VigilFgCtx fg;
     OpSlot slot;
 
-    explicit CompiledWithOutput(crucible::warden::CpuSet const& pipeline_cores) noexcept
+    explicit CompiledWithOutput(::fixy::AffinityMask const& pipeline_cores) noexcept
         : compiled{InputSource::PreviousOutput, pipeline_cores},
           fg{compiled.vigil.mint_producer_context()},
           slot{::fixy::index<0>()} {}
@@ -470,7 +470,7 @@ int main() {
     bench::elevate_priority();
     const bench::JsonTail json = bench::env_json();
     // The cores of the pipeline of each Vigil, read before the first Run (make_vigil).
-    const crucible::warden::CpuSet pipeline_cores = bench::Cores::of_calling_thread().from_slot(bench::ThreadSlot{1});
+    const ::fixy::AffinityMask pipeline_cores = bench::Cores::of_calling_thread().from_slot(bench::ThreadSlot{1});
 
     bench::print("=== dispatch ===\n");
     bench::print("  sizeof(Vigil)            : {} B\n", sizeof(Vigil));

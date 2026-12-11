@@ -118,7 +118,8 @@ enum class MergeForm : std::uint8_t {
     std::size_t const log_count = prefixes.size();
     bench::Run row{bench::format_name("merge {} logs of 10^4 events: {}", log_count,
                                       form == MergeForm::Scan ? ::fixy::TextView{"scan"} : ::fixy::TextView{"tree"})};
-    if (const int core = bench::env_core(); core >= 0) static_cast<void>(row.core(core));
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(row.core(core));
     static_cast<void>(row.samples(log_count >= 64 ? 9 : 31).warmup(1).batch(1));
     return row.measure([&prefixes, form] {
         ::fixy::HeapArray<s::SessionEvent> const merged =
@@ -134,7 +135,8 @@ constexpr std::size_t kWideBytes = kWideEvents * sizeof(s::SessionEvent);
 // A row of the pages of the output, with the samples of a wide merge.
 [[nodiscard]] bench::Run output_row(::fixy::TextView name) noexcept {
     bench::Run row{name};
-    if (const int core = bench::env_core(); core >= 0) static_cast<void>(row.core(core));
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(row.core(core));
     static_cast<void>(row.samples(9).warmup(1).batch(1));
     return row;
 }
