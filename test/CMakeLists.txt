@@ -853,8 +853,19 @@ set_tests_properties(test_warden_policy PROPERTIES ENVIRONMENT_MODIFICATION "CRU
 set(_past_capacity_root "${CMAKE_CURRENT_BINARY_DIR}/sysfs_cpu_past_capacity")
 crucible_planted_sysfs_cpu("${_past_capacity_root}" 0 0 0 "0")
 crucible_planted_sysfs_cpu("${_past_capacity_root}" 1024 0 1 "1024")
+# The trees of node254, the first number that no NumaNodeId holds, and of
+# node1023, the largest node number of the kernel.  The probe refuses each.
+foreach(_past_node 254 1023)
+  set(_past_node_root "${CMAKE_CURRENT_BINARY_DIR}/sysfs_node${_past_node}")
+  crucible_planted_sysfs_cpu("${_past_node_root}" 0 0 0 "0-1")
+  crucible_planted_sysfs_cpu("${_past_node_root}" 1 0 1 "0-1")
+  file(CONFIGURE OUTPUT "${_past_node_root}/devices/system/node/node0/cpulist" CONTENT "0\n")
+  file(CONFIGURE OUTPUT "${_past_node_root}/devices/system/node/node${_past_node}/cpulist" CONTENT "1\n")
+endforeach()
 target_compile_definitions(test_warden_policy PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}"
-                                                      PAST_CAPACITY_SYSFS_ROOT="${_past_capacity_root}")
+                                                      PAST_CAPACITY_SYSFS_ROOT="${_past_capacity_root}"
+                                                      NODE254_SYSFS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/sysfs_node254"
+                                                      NODE1023_SYSFS_ROOT="${CMAKE_CURRENT_BINARY_DIR}/sysfs_node1023")
 # qemu user mode refuses the THP knob with einval, and the warden test accepts
 # that refusal only under the emulator.
 crucible_test_reads_emulator(test_warden_policy)

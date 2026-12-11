@@ -458,37 +458,49 @@ enum class CpuListingRefusal : std::uint8_t {
 // The numbers of the NUMA nodes of a node directory, in ascending order.
 using NodeNumbers = base_core::FixedList<std::uint8_t, numa_node_capacity>;
 
+// Why the entries of a node directory give no list: the listing failed, or an
+// entry names a node at or past numa_node_capacity, which no NumaNodeId holds
+// (254 and 255 are None and Any).
+enum class NodeListingRefusal : std::uint8_t {
+    Unlisted,
+    NodePastCapacity,
+};
+
 // The numbers of the entries of a directory whose names are "node" and then a
-// number, in ascending order.  No value when the listing fails, and when a
-// number is past the last concrete NumaNodeId.  Complexity: linear in the
-// entries times the nodes.
-[[nodiscard]] base_core::Option<NodeNumbers> numbered_nodes(PathBuilder const& directory) noexcept {
-    if (!directory.is_whole()) return base_core::none;
+// number, in ascending order.  Unlisted when the listing fails.
+// NodePastCapacity for a number that no NumaNodeId holds, so no id is cut.
+// Complexity: linear in the entries times the nodes.
+[[nodiscard]] base_core::Result<NodeNumbers, NodeListingRefusal> numbered_nodes(PathBuilder const& directory) noexcept {
+    if (!directory.is_whole()) return base_core::err(NodeListingRefusal::Unlisted);
     NodeNumbers numbers{};
-    bool is_refused = false;
-    auto visit_entry = [&numbers, &is_refused](base_core::CText name) noexcept {
+    bool is_past_capacity = false;
+    auto visit_entry = [&numbers, &is_past_capacity](base_core::CText name) noexcept {
         for (int const id : id_of_entry(name, "node")) {
             base_core::Option<std::uint8_t> number = base_core::narrow<std::uint8_t>(id);
-            is_refused = number.is_none() || id >= int{numa_node_capacity};
-            if (is_refused) break;
+            is_past_capacity = number.is_none() || id >= int{numa_node_capacity};
+            if (is_past_capacity) break;
             std::uint8_t const node = std::move(number).value_or(0);
             std::size_t position = 0;
             for (std::uint8_t const held : numbers.view()) {
                 if (held >= node) break;
                 ++position;
             }
-            is_refused = base_core::Index<numa_node_capacity>::check(position).match(
+            // Each number is below numa_node_capacity and the list holds each
+            // number one time, so the list has room and the position fits.
+            bool const is_inserted = base_core::Index<numa_node_capacity>::check(position).match(
                 [&numbers, node](base_core::Index<numa_node_capacity> at) noexcept {
-                    return numbers.insert(at, node).is_err();
+                    return numbers.insert(at, node).is_ok();
                 },
-                [] noexcept { return true; });
+                [] noexcept { return false; });
+            CRUCIBLE_FATAL_INVARIANT(is_inserted);
         }
-        return is_refused ? os_door::Visit::stop : os_door::Visit::proceed;
+        return is_past_capacity ? os_door::Visit::stop : os_door::Visit::proceed;
     };
     bool const is_listed =
         os_door::for_each_entry(directory.io(), directory.block(), directory.path().c_text(), visit_entry).is_ok();
-    if (!is_listed || is_refused) return base_core::none;
-    return base_core::Option<NodeNumbers>::some(numbers);
+    if (is_past_capacity) return base_core::err(NodeListingRefusal::NodePastCapacity);
+    if (!is_listed) return base_core::err(NodeListingRefusal::Unlisted);
+    return numbers;
 }
 
 // The CPUs that the kernel reports ONLINE, from the CPU directory of the tree.
@@ -888,8 +900,7 @@ struct L3Groups {
 }
 
 // The three parallel tables of the NUMA nodes: the ids, the CPUs and the
-// distance rows.  No node when the tree names none or a node id past the
-// last concrete NumaNodeId.
+// distance rows.  No node when the tree names none.
 struct NumaTables {
     base_core::HeapArray<NumaNodeId> node_ids{};
     base_core::HeapArray<AffinityMask> cores_on_node{};
@@ -897,13 +908,14 @@ struct NumaTables {
 };
 
 // The node ids in ascending order.  They are ids, not positions: a host with
-// node0 and node2 gives {0, 2}.  Each node also counts for its packages (the
-// packages).  Complexity: linear in the nodes times their CPUs, and
-// quadratic in the nodes for the distances.
+// node0 and node2 gives {0, 2}.  The probe lists the node numbers first, so a
+// number past the capacity of a NumaNodeId refuses the tree before this
+// read.  Each node also counts for its packages (the packages).  Complexity:
+// linear in the nodes times their CPUs, and quadratic in the nodes for the
+// distances.
 [[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(Alloc alloc, PathBuilder const& root,
-                                                           PackageTable& table) noexcept {
+                                                           NodeNumbers const& nodes, PackageTable& table) noexcept {
     NumaTables tables{};
-    NodeNumbers const nodes = numbered_nodes(PathBuilder{root}.add("/devices/system/node")).value_or(NodeNumbers{});
     std::size_t const count = nodes.size();
     if (count == 0) return tables;
 
@@ -1003,6 +1015,7 @@ namespace {
 [[nodiscard]] TextView source_name(Topology::Source source) noexcept {
     if (source == Topology::Source::Sysfs) return TextView{"Sysfs"};
     if (source == Topology::Source::CpuPastCapacity) return TextView{"CpuPastCapacity"};
+    if (source == Topology::Source::NodePastCapacity) return TextView{"NodePastCapacity"};
     return TextView{"Fallback"};
 }
 
@@ -1094,6 +1107,19 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     AffinityMask const cpus = std::move(enumerated).value_or(AffinityMask{});
     if (cpus == AffinityMask{}) return;  // no sysfs: keep the fallback values
 
+    // A node past the capacity of a NumaNodeId refuses the tree in the same
+    // way, before the probe writes a fact.  A tree that lists no node gives
+    // the topology one node.
+    base_core::Result<NodeNumbers, NodeListingRefusal> listed_nodes =
+        numbered_nodes(PathBuilder{root}.add("/devices/system/node"));
+    bool const is_node_past_capacity = listed_nodes.is_err_and(
+        [](NodeListingRefusal refusal) noexcept { return refusal == NodeListingRefusal::NodePastCapacity; });
+    if (is_node_past_capacity) {
+        source_ = Source::NodePastCapacity;
+        return;
+    }
+    NodeNumbers const nodes = std::move(listed_nodes).value_or(NodeNumbers{});
+
     // Sysfs beats the count of the online CPUs when CPUs have been unplugged,
     // but only because `enumerate_cpus_` filters on `cpuN/online`.  The
     // directory glob on its own counts unplugged CPUs.
@@ -1125,7 +1151,7 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
         l3_group_count_ = groups.count;
     }
 
-    NumaTables numa = probe_numa_tables_(alloc, root, table);
+    NumaTables numa = probe_numa_tables_(alloc, root, nodes, table);
     if (numa.node_ids.size() != 0) {
         numa_node_ids_ = std::move(numa.node_ids);
         cores_on_node_ = std::move(numa.cores_on_node);

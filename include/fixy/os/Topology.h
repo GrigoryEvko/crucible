@@ -88,10 +88,13 @@ public:
     // refusal of a tree that names a CPU at or past cpu_capacity of
     // foundation/algebra/lattices/AffinityLattice.h: the topology then holds
     // the fallback values and no CPU, and never a cut set of the CPUs.
+    // NodePastCapacity is the same refusal of a tree that names a node at or
+    // past numa_node_capacity, which no NumaNodeId holds: no id is cut.
     enum class Source : std::uint8_t {
         Sysfs,
         Fallback,
         CpuPastCapacity,
+        NodePastCapacity,
     };
 
     struct Snapshot {

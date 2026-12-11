@@ -319,6 +319,27 @@ void test_topology_refuses_a_cpu_past_the_capacity() {
           "the summary names the refusal");
 }
 
+// A sysfs tree that names a node at or past numa_node_capacity gives a
+// topology with the source NodePastCapacity and no node, and never a node with
+// a cut id.  node254 is the first number past the field, and node1023 the
+// largest node of the kernel.
+void test_topology_refuses_a_node_past_the_capacity() {
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::fixy::FixedArray<::fixy::TextView, 2> const roots{::fixy::TextView{NODE254_SYSFS_ROOT},
+                                                        ::fixy::TextView{NODE1023_SYSFS_ROOT}};
+    for (::fixy::TextView const root : roots) {
+        ::fixy::topology::Topology const planted = ::fixy::topology::Topology::probe_tree(test, root);
+        CHECK(planted.source() == ::fixy::topology::Topology::Source::NodePastCapacity,
+              "the probe refuses a tree with a node past the capacity");
+        bool is_fallback_node = planted.numa_node_ids().size() == 1;
+        for (::fixy::topology::NumaNodeId const node : planted.numa_node_ids()) {
+            is_fallback_node = is_fallback_node && node == ::fixy::topology::NumaNodeId{0};
+        }
+        CHECK(is_fallback_node, "the refused tree keeps the one fallback node 0, and no node of the tree");
+        CHECK(planted.cache_clusters().size() == 0, "the refused tree gives no cache cluster");
+    }
+}
+
 // True when the choice is the CPU want.
 [[nodiscard]] bool is_cpu(::fixy::Option<::fixy::CpuIndex> const& choice, std::uint32_t want) {
     return choice.is_some_and([want](::fixy::CpuIndex cpu) noexcept { return cpu.raw() == want; });
@@ -879,6 +900,7 @@ int main() {
     test_cpulist_parser_refuses_malformed_text();
     test_cpulist_refuses_a_cpu_past_the_capacity();
     test_topology_refuses_a_cpu_past_the_capacity();
+    test_topology_refuses_a_node_past_the_capacity();
     test_core_selector(topology);
     test_core_selector_avoids_cpu0(topology);
     test_core_selector_avoids_exclude(topology);
