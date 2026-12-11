@@ -318,11 +318,14 @@ public:
     }
 
     // The one element of a wrapped number, of the element type T of its
-    // scalar type.  The data of a wrapped number is on the host.
+    // scalar type.  The data of a wrapped number is on the host.  The caller
+    // tests the scalar type first, so the typed read of PyTorch, which checks
+    // the type against T, does not throw, and it reads the const data, which
+    // never materializes the storage.
     template <class T>
     [[nodiscard]] T wrapped_value() const noexcept {
         CRUCIBLE_PRE(is_wrapped_number());
-        return *static_cast<T const*>(impl_().data());
+        return *tensor_->const_data_ptr<T>();
     }
 
 private:

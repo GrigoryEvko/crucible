@@ -5672,22 +5672,26 @@ crucible_neg_compile_test(neg_vessel_storage_generation_with_no_gil
 # Only mint_supported_tensor makes the proof that the record path can read a
 # tensor of PyTorch (vessel/torch/tensor_kind.h), and the reader of the meta
 # takes the proof, not a raw tensor.  The fixtures include the headers of
-# PyTorch, so only a build with the PyTorch header target compiles them, under
-# the label vessel.  Each other build keeps them as disabled tests.
-crucible_neg_compile_test(neg_vessel_supported_tensor_direct_construction
-    ".crucible::vessel::SupportedTensor::SupportedTensor\\(const at::Tensor&, crucible::vessel::TensorKind, bool\\). is private within this context"
-    "vessel/torch/tensor_kind.h:[0-9]+:[0-9]+: note: declared private here")
-crucible_neg_compile_test(neg_vessel_supported_tensor_from_raw_tensor
-    "invalid initialization of reference of type .const crucible::vessel::SupportedTensor&. from expression of type .const at::Tensor."
-    "in passing argument 1 of .uint8_t \\{anonymous\\}::rank_of\\(const crucible::vessel::SupportedTensor&\\).")
-foreach(_torch_fixture neg_vessel_supported_tensor_direct_construction neg_vessel_supported_tensor_from_raw_tensor)
-  if(TARGET crucible_torch_headers)
+# PyTorch, so only a build with the PyTorch header target registers and
+# compiles them, under the label vessel.  Each other build has no test of
+# them, and it counts their sources as registered, because the vessel preset
+# compiles them.
+if(TARGET crucible_torch_headers)
+  crucible_neg_compile_test(neg_vessel_supported_tensor_direct_construction
+      ".crucible::vessel::SupportedTensor::SupportedTensor\\(const at::Tensor&, crucible::vessel::TensorKind, bool\\). is private within this context"
+      "vessel/torch/tensor_kind.h:[0-9]+:[0-9]+: note: declared private here")
+  crucible_neg_compile_test(neg_vessel_supported_tensor_from_raw_tensor
+      "invalid initialization of reference of type .const crucible::vessel::SupportedTensor&. from expression of type .const at::Tensor."
+      "in passing argument 1 of .uint8_t \\{anonymous\\}::rank_of\\(const crucible::vessel::SupportedTensor&\\).")
+  foreach(_torch_fixture neg_vessel_supported_tensor_direct_construction neg_vessel_supported_tensor_from_raw_tensor)
     target_link_libraries(${_torch_fixture} PRIVATE crucible_torch_headers)
     set_tests_properties(${_torch_fixture} PROPERTIES LABELS "vessel_neg;vessel")
-  else()
-    set_tests_properties(${_torch_fixture} PROPERTIES DISABLED TRUE)
-  endif()
-endforeach()
+  endforeach()
+else()
+  set_property(DIRECTORY APPEND PROPERTY CRUCIBLE_NEG_REGISTERED_SOURCES
+    ${_crucible_neg_source_neg_vessel_supported_tensor_direct_construction}
+    ${_crucible_neg_source_neg_vessel_supported_tensor_from_raw_tensor})
+endif()
 
 # The data slots of an op and the data arguments of a schema key their bit
 # sets by the Side of their own role.  An Index<5> converts to an Index<32>, and
