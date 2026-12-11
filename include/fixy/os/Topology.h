@@ -395,8 +395,7 @@ public:
     [[nodiscard]] Option<CpuFacts> facts_of(CpuIndex cpu) const noexcept;
 
     // The CPUs of the map: the CPUs that were online at the probe.
-    [[nodiscard]] AffinityMask const& online_cpus() const& noexcept { return online_; }
-    void online_cpus() const&& = delete("the mask names a member of a temporary topology");
+    [[nodiscard]] AffinityMask online_cpus() const noexcept { return online_; }
 
     // The other hardware threads of the core of the CPU, as the probe read
     // them, or the empty mask for a CPU with no core or with no sibling.
@@ -406,10 +405,8 @@ public:
     // The CPUs that the kernel command line withheld from the scheduler
     // (isolcpus), and the CPUs with no periodic tick (nohz_full), of the
     // online CPUs of the probe.  Empty when the kernel names none.
-    [[nodiscard]] AffinityMask const& isolated_cpus() const& noexcept { return isolated_; }
-    [[nodiscard]] AffinityMask const& nohz_full_cpus() const& noexcept { return nohz_full_; }
-    void isolated_cpus() const&& = delete("the mask names a member of a temporary topology");
-    void nohz_full_cpus() const&& = delete("the mask names a member of a temporary topology");
+    [[nodiscard]] AffinityMask isolated_cpus() const noexcept { return isolated_; }
+    [[nodiscard]] AffinityMask nohz_full_cpus() const noexcept { return nohz_full_; }
 
     // How the L3 groups and the nodes of the host nest.
     [[nodiscard]] LevelOrder level_order() const noexcept { return level_order_; }
@@ -591,7 +588,9 @@ public:
                 std::size_t const index = low + (std::size_t{position} - low + step) % width;
                 if (index >= inner_low && index < inner_high) continue;
                 CpuIndex const cpu = *order_.view().get(index).expect("a ring lies in the order");
-                if (visit(Victim{.cpu = cpu, .ring = ring_names_.at(ring)}) == StealStep::stop) return true;
+                StealStep const answer =
+                    ::foundation::linear::call_lent(visit, Victim{.cpu = cpu, .ring = ring_names_.at(ring)});
+                if (answer == StealStep::stop) return true;
             }
             inner_low = low;
             inner_high = high;

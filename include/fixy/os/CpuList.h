@@ -16,6 +16,7 @@
 // file of this header tests the edges in a constant evaluation.
 
 #include <fixy/Core.h>
+#include <foundation/Linear.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 
 #include <cstddef>
@@ -89,7 +90,7 @@ template <class OnRange>
             CRUCIBLE_LET_ELSE(last_id, cpu_list_detail::parse_cpu_id(entry.suffix_after(dash + 1)), false);
             last = last_id;
         }
-        if (last < first || !on_range(first, last)) return false;
+        if (last < first || !::foundation::linear::call_lent(on_range, first, last)) return false;
     }
     return true;
 }
