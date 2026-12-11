@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include <crucible/BackgroundPipelineState.h>
 #include <crucible/IterationDetector.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
@@ -1482,15 +1483,14 @@ private:
     // shared reference calls it.
     void rearm_stop_() noexcept { stop_requested.reset_in_quiescent_context(thread_.quiescence(*this)); }
 
-    // The pipeline: its thread, the types of its four channels, the input
-    // end of each stage and the four stage functions.  src/BackgroundThread.cpp
-    // defines it, so no other translation unit compiles a channel type.  The
-    // class is nested, so its stage functions reach the private state of the
-    // thread that they serve.  The constructor makes the one object that
-    // holds the thread, a start starts the thread, and the destructor of this
-    // class joins it.
+    // The pipeline: the types of its four channels and the four stage
+    // functions.  src/BackgroundThread.cpp defines it, so no other translation
+    // unit compiles a channel type.  The class is nested, so its stage
+    // functions reach the private state of the thread that they serve.  The
+    // class holds no data.  Its data is pipeline_state_, a complete type in
+    // each unit (crucible/BackgroundPipelineState.h).
     struct Pipeline;
-    ::fixy::Box<Pipeline> pipeline_;
+    detail::BackgroundPipelineState pipeline_state_{};
 
 public:
     // Total entries fully processed.  Each write takes the PublishStage proof,

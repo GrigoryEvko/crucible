@@ -1998,10 +1998,11 @@ struct NoPayload final {};
 //     one thread at a time matches an owning sum:
 //       - The sum is not Shareable, because of the mutable count, so no
 //         second thread reads it through a reference to const.
-//       - The one class of the product that states synchronized{} and holds
-//         an owning sum, BackgroundThread, holds it in a ProofCell of
-//         fixy/handle/ProofCell.h, whose doors take the proof of the publish
-//         stage.
+//       - A class that states synchronized{} holds no such count in a plain
+//         private part, other than a cell whose doors take the one proof of
+//         its owner thread, such as ProofCell of fixy/handle/ProofCell.h, or
+//         a cell that hands a Sendable value across (the plain state of a
+//         synchronized class of foundation/Transfer.h).
 //     It holds 255 lends, and one more ends the process.  A plain or a niche
 //     sum has no destructor, so its match counts no lend (NoLendCount).
 

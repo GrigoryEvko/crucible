@@ -45,7 +45,18 @@ struct PlainWrapper {
     Counter value{};
 };
 static_assert(::foundation::transfer::Synchronized<Cell>);
+static_assert(::foundation::transfer::detail::is_proof_cell(^^Cell));
 static_assert(::foundation::core::detail::holds_one_proven_value_(^^Cell));
+
+// A cell holds plain state of its owner thread, such as the lend count of an
+// owning sum, because each door takes the proof of that thread (the plain
+// state of a synchronized class of foundation/Transfer.h).
+struct Owned {
+    int value = 0;
+    ~Owned() {}
+};
+using OwningCell = ProofCell<::fixy::Option<Owned>, ProbeProof>;
+static_assert(::foundation::transfer::Synchronized<OwningCell>);
 static_assert(::foundation::core::detail::proof_cell_value_(^^Cell) == ^^Counter);
 static_assert(!::foundation::core::detail::holds_one_proven_value_(^^PlainWrapper));
 static_assert(::foundation::core::detail::proof_cell_value_(^^PlainWrapper) == ^^PlainWrapper);

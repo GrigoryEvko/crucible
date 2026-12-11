@@ -388,10 +388,6 @@ public:
 }  // namespace detail::bg_pipeline
 
 struct BackgroundThread::Pipeline {
-    // True after the first start().  Only the thread that owns the
-    // BackgroundThread reads and writes it.
-    bool has_started = false;
-
     // Each channel is parked, so it owns the counts of its waits (the idle
     // wait of a stage).
     using StartChannel = ::fixy::concurrent::ParkedChannel<
@@ -485,8 +481,7 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
           allocation, setup.limits.region_store)},
       swept_keys_{::fixy::mint_heap_array(allocation, ::fixy::ElementCount{setup.limits.region_store.raw()},
                                           ::fixy::Option<RegionKey>{})},
-      uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
-      pipeline_{::fixy::mint_box<Pipeline>(allocation)} {
+      uncompiled_regions_{allocation, setup.limits.uncompiled_queue} {
     // No pipeline runs at the construction, so the constructor owns the state
     // of the build stage.
     build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
@@ -1329,12 +1324,8 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     world_size_ = target.world_size;
     device_capability_ = target.device_capability;
     rearm_stop_();
-    auto [is_first_start, pipeline] = ::fixy::with_mut(std::move(pipeline_), [](Pipeline& held) noexcept {
-        bool const is_first = !held.has_started;
-        held.has_started = true;
-        return is_first;
-    });
-    pipeline_ = std::move(pipeline);
+    bool const is_first_start = !pipeline_state_.has_started;
+    pipeline_state_.has_started = true;
     if (is_first_start) {
         // The first op of the ring owns the first record that the log has
         // not released.  A later start keeps the cursor, because the ring

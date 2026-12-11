@@ -438,6 +438,13 @@ struct names_one_object final {};
 struct refers_static final {};
 struct thread_bound final {};
 struct payload_cell final {};
+// A plain cell that the protocol of its holder hands from one thread to
+// another, as a cell of a ring is.  Its steps are plain, so the class states no
+// shared write, and each door of its holder takes a proof.  The check of the
+// plain state of a synchronized class reads the first type argument as a value
+// that moves between threads: it must be Sendable, and the walk reads no part
+// of it.
+struct handoff_cell final {};
 struct synchronized final {};
 struct shares final {};
 // An owner of a resource of the kernel by its number, and a borrow of such a
@@ -1680,9 +1687,195 @@ consteval void check_synchronized_doors(std::meta::info type, std::meta::info pl
     check_nested_doors(type, type, plain, closed_walk_depth);
 }
 
+// The plain state of a synchronized class
+//   A const door counts as proven, because it writes only the mutable members
+//   of its class, and the check requires that two threads can write each of
+//   them.  A plain private part can hold a mutable member deeper down, such as
+//   the lend count of an owning sum of foundation/core/Choice.h, or a cache.  A
+//   const door writes that member too, with no proof, so two threads that call
+//   the door race on it.  The check walks each plain private part by value:
+//   its bases, its members and the type arguments that it owns (by_arguments).
+//   It refuses a mutable member that two threads cannot write.  The walk stops
+//   at a reference, at a pointer, at a type that two threads can write and at
+//   a class that states synchronized{}, which has this check of its own.  A
+//   cell that states handoff_cell{} holds a value that its protocol hands from
+//   one thread to another, so the walk stops there too and refuses the cell
+//   when its value is not Sendable.
+//   A cell of one proven value (is_proof_cell) can hold such state, because
+//   each door of it takes the one proof of its owner thread.
+
+// The depth of the walk of a plain private part.  A walk deeper than it finds
+// the part itself, so the check fails closed.
+inline constexpr int plain_state_walk_depth = 24;
+
+// The first class that holds a mutable member that two threads cannot write,
+// and that a write through an object of the type reaches by value, or a null
+// reflection.  A cell of handoff_cell{} whose value is not Sendable answers
+// for itself, and so does a class that the walk cannot read or that lies
+// deeper than depth levels.  The walk enters each class one time, so a class
+// that two paths reach costs one walk.  It asks the shared write only of the
+// type of a mutable member.  Complexity: linear in the distinct parts of the
+// type, to depth levels.
+[[nodiscard]] consteval std::meta::info plain_state_in(std::meta::info type, int depth, GoalList& entered) {
+    namespace refl = ::foundation::reflect;
+    if (std::meta::is_reference_type(type) || std::meta::is_pointer_type(type)) return std::meta::info{};
+    const std::meta::info bare = refl::bare_type(std::meta::remove_all_extents(type));
+    if (!is_class_or_union(bare)) return std::meta::info{};
+    const Goal goal{bare, Property::Share};
+    if (entered.holds(goal)) return std::meta::info{};
+    entered.push(goal);
+    // A class that states synchronized{} answers for its own state through its
+    // own check, which can reach this class again through a type argument that
+    // it owns, as the owner of a thread does.  A cell of the Atomic family
+    // states payload_cell{}, and its steps are atomic.  So the walk stops at
+    // each of them.
+    const StatedMarks marks{bare};
+    if (marks.has(^^synchronized) || marks.has(^^payload_cell)) return std::meta::info{};
+    // A cell that hands its value across holds a value of one thread at a
+    // time, so the value must be Sendable, not Shareable (handoff_cell).
+    if (marks.has(^^handoff_cell)) {
+        const std::meta::info payload = payload_of_cell(bare);
+        if (payload == std::meta::info{} || !::foundation::transfer::holds(payload, Property::Send)) return bare;
+        return std::meta::info{};
+    }
+    if (depth <= 0 || !std::meta::is_complete_type(bare)) return bare;
+    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{bare, true})) {
+        if (part.member != std::meta::info{} && !part.is_held_by_value) continue;
+        if (part.is_mutable && !is_shared_writable(part.type)) return bare;
+        const std::meta::info found = plain_state_in(part.type, depth - 1, entered);
+        if (found != std::meta::info{}) return found;
+    }
+    if (std::meta::has_template_arguments(bare)) {
+        for (const refl::TypeNode& owned : owned_argument_nodes(bare, marks.owned())) {
+            const std::meta::info found = plain_state_in(owned.type, depth - 1, entered);
+            if (found != std::meta::info{}) return found;
+        }
+    }
+    return std::meta::info{};
+}
+
+// True when the door takes the proof as a parameter.  A template door reads
+// as its probe specialization, and a door that the probe cannot fill takes no
+// proof, so the test fails closed.
+[[nodiscard]] consteval bool door_takes_proof(std::meta::info door, std::meta::info proof) {
+    namespace refl = ::foundation::reflect;
+    std::meta::info function = door;
+    if (std::meta::is_function_template(door)) {
+        function = specialize_door(door, ^^door_probe_contexts);
+        if (function == std::meta::info{} || !std::meta::is_function(function)) return false;
+        if (std::meta::is_constructor(function) || std::meta::is_destructor(function)
+            || std::meta::is_deleted(function)) {
+            return true;
+        }
+    }
+    bool is_result = true;
+    for (const refl::TypeNode& part :
+         refl::argument_components_of(refl::TypeNode{std::meta::type_of(function), true})) {
+        if (is_result) {
+            is_result = false;
+            continue;
+        }
+        if (part.type == proof) return true;
+    }
+    return false;
+}
+
+// True when the class is a cell of one proven value (the plain state of a
+// synchronized class): each base is an empty class, it holds one data member,
+// which is no reference, its public alias proof_type names a token of one
+// thread that states thread_bound{}, and each door takes that token.  Such a
+// cell is ProofCell of fixy/handle/ProofCell.h.  Complexity: linear in the
+// members of the class, times the parameters of each door.
+[[nodiscard]] consteval bool is_proof_cell(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    std::size_t values = 0;
+    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
+        if (part.member == std::meta::info{}) {
+            if (!std::meta::is_empty_type(part.type)) return false;
+            continue;
+        }
+        if (!part.is_held_by_value) return false;
+        ++values;
+    }
+    if (values != 1) return false;
+    const std::meta::info alias =
+        refl::find_member(type, std::meta::access_context::unprivileged(), [](std::meta::info member) {
+            return std::meta::is_type_alias(member) && refl::has_identifier_named(member, "proof_type");
+        });
+    if (alias == std::meta::info{}) return false;
+    const std::meta::info proof = refl::bare_type(std::meta::dealias(alias));
+    if (!is_class_or_union(proof) || !states(proof, ^^thread_bound) || !is_door_token(proof)) return false;
+    // The walk is unchecked, as the check of the doors is, because a derived
+    // class can call a protected door, and is_door drops each private member.
+    const std::meta::info stray =
+        refl::find_member(type, std::meta::access_context::unchecked(), [proof](std::meta::info member) {
+            return is_door(member) && !door_takes_proof(member, proof);
+        });
+    return stray == std::meta::info{};
+}
+
+// The refusal of a plain private part that holds plain state (the plain state
+// of a synchronized class).
+template <std::meta::info Class, std::meta::info Part, std::meta::info State>
+consteval bool refuse_plain_state_part() {
+    static_assert(Class == std::meta::info{},
+                  "transfer: a class states synchronized{}, and a plain private part of it holds a mutable member "
+                  "that two threads cannot write, such as the lend count of an owning sum, or a cell that states "
+                  "handoff_cell{} with a value that is not Sendable.  A const door of the class writes such a member "
+                  "with no proof, and a cell hands its value to a second thread, so two threads race on it.  Hold "
+                  "the part in a ProofCell of fixy/handle/ProofCell.h, whose doors take the proof of one thread, "
+                  "give the member a type that two threads can write, or hand only Sendable values (the plain state "
+                  "of a synchronized class of foundation/Transfer.h).  The next three messages name the class, the "
+                  "part, and the class that holds the member or the cell");
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(Class));
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(Part));
+    static_assert(Class == std::meta::info{}, std::meta::display_string_of(State));
+    return false;
+}
+
+template <std::meta::info Class, std::meta::info Part, std::meta::info State>
+inline constexpr bool plain_state_part_refusal = refuse_plain_state_part<Class, Part, State>();
+
+// Stops the build at the first plain private part of the class that holds
+// plain state, unless the class is a cell of one proven value.  The parts of
+// one class share the list of the classes that the walk entered: a class that
+// an earlier part reached holds no plain state, or the build has stopped.
+consteval void check_plain_state(std::meta::info type, std::meta::info part, std::meta::info part_type,
+                                 GoalList& entered) {
+    const std::meta::info state = plain_state_in(part_type, plain_state_walk_depth, entered);
+    if (state == std::meta::info{} || is_proof_cell(type)) return;
+    const std::meta::info arguments[] = {std::meta::reflect_constant(type), std::meta::reflect_constant(part),
+                                         std::meta::reflect_constant(state)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^plain_state_part_refusal, arguments)));
+}
+
+// The check of the plain state of each private part that the class holds by
+// value and that is not mutable.  A part that two threads can write holds no
+// plain mutable state, so the walk asks no shared write of the part.
+consteval bool check_plain_state_of(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    GoalList entered;
+    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
+        if (part.member == std::meta::info{} || !std::meta::is_private(part.member) || part.is_mutable
+            || !part.is_held_by_value) {
+            continue;
+        }
+        check_plain_state(type, part.member, part.type, entered);
+    }
+    return true;
+}
+
+// The check of the plain state of one class, one time in a translation unit.
+// The check of the statement runs at each read of the shared write of the
+// class, and the variable keeps the walk to one run.
+template <std::meta::info Class>
+inline constexpr bool plain_state_checked = check_plain_state_of(Class);
+
 consteval void check_synchronized_statement(std::meta::info type) {
     namespace refl = ::foundation::reflect;
     std::meta::info plain{};
+    const std::meta::info checked[] = {std::meta::reflect_constant(type)};
+    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^plain_state_checked, checked)));
     for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
         // A node of a base names no member.  Each base, private or not, is
         // Synchronized, so a base that two threads cannot write refuses.
@@ -1695,7 +1888,8 @@ consteval void check_synchronized_statement(std::meta::info type) {
         if (std::meta::is_private(part.member)) {
             // A const door writes a mutable member (the doors of a
             // synchronized class).  The first plain member is enough for the
-            // check of the doors, so the walk stops there.
+            // check of the doors.  Each plain member that the class holds by
+            // value has the check of its plain state.
             if (part.is_mutable) {
                 if (!part.is_held_by_value || !is_shared_writable(part.type)) {
                     const std::meta::info arguments[] = {std::meta::reflect_constant(type),

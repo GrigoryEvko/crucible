@@ -34,4 +34,23 @@ template <class Cells>
 concept LoadsRaw = requires(Cells const& cells) { cells.load(std::size_t{0}); };
 static_assert(!LoadsRaw<RingCells<std::uint64_t, 16>>);
 
+// The cells hand each value from one thread to another (handoff_cell), and
+// they state no shared write, so a door of their holder takes a proof.  A
+// class that states synchronized{} holds cells of a Sendable value in a plain
+// private part, and the fixture neg_synchronized_ring_cell_of_unsendable
+// shows the refusal of a value that is not Sendable.
+static_assert(::foundation::transfer::detail::states(^^RingCells<std::uint64_t, 16>,
+                                                     ^^::foundation::transfer::handoff_cell));
+static_assert(!::foundation::transfer::Synchronized<RingCells<std::uint64_t, 16>>);
+class[[= ::foundation::transfer::synchronized{}]] SendableRing {
+public:
+    SendableRing() = default;
+    SendableRing(SendableRing const&) = delete("a ring of two threads does not copy");
+    SendableRing& operator=(SendableRing const&) = delete("a ring of two threads does not copy");
+
+private:
+    RingCells<std::uint64_t, 16> cells_{};
+};
+static_assert(::foundation::transfer::Synchronized<SendableRing>);
+
 }  // namespace foundation::core::detail::ring_cells_checks

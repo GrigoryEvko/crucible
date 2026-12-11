@@ -2146,6 +2146,23 @@ foundation_neg_compile_test(neg_synchronized_mutable_plain_member
   "a private member of it is mutable, but two threads cannot write the member"
   "failed: .anonymous.::Counter"
   "Counter::count_")
+# A plain private part with plain state deeper down, and a one-field class
+# with no thread proof, which is no cell of one proven value, each refuse.
+foundation_neg_compile_test(neg_synchronized_owning_sum_in_plain_part
+  "a plain private part of it holds a mutable member that two threads cannot write"
+  "failed: .anonymous.::HeldOnce"
+  "failed: .anonymous.::HeldOnce::held_"
+  "failed: foundation::core::detail::OptionSlot<.anonymous.::Held, foundation::core::detail::OptionForm::owning>")
+foundation_neg_compile_test(neg_synchronized_mutable_word_in_plain_part
+  "a plain private part of it holds a mutable member that two threads cannot write"
+  "failed: .anonymous.::CachedOnce"
+  "failed: .anonymous.::CachedOnce::holder_"
+  "failed: .anonymous.::Cached")
+foundation_neg_compile_test(neg_synchronized_ring_cell_of_unsendable
+  "a plain private part of it holds a mutable member that two threads cannot write"
+  "failed: .anonymous.::LocalRing"
+  "failed: .anonymous.::LocalRing::cells_"
+  "failed: foundation::core::RingCells<.anonymous.::LocalWord, 4>")
 foundation_neg_compile_test(neg_synchronized_door_unrelated_thread_token
   "but a door of it is not const, takes no proof of the class"
   "failed: .anonymous.::Counter"

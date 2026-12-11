@@ -24,9 +24,16 @@
 // A run holds at most Capacity items, because a run of more items would
 // write a cell two times.  The run doors end the process for a longer run,
 // in each build.
+//
+// The protocol hands each value of a cell from one thread to another, so
+// each class states handoff_cell{} of foundation/Transfer.h.  A class that
+// states synchronized{} and holds cells in a plain private part then needs a
+// value that is Sendable, and no value that two threads can match at the same
+// time (the plain state of a synchronized class).
 
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
@@ -45,7 +52,7 @@ concept RingCellValue = std::is_trivially_copyable_v<T> && std::is_object_v<T> &
 
 // One plain cell of a ring, beside the turn word that orders it.
 template <RingCellValue T>
-class RingCell : ::foundation::Pinned<RingCell<T>> {
+class[[= ::foundation::transfer::handoff_cell{}]] RingCell : ::foundation::Pinned<RingCell<T>> {
     T value_{};
 
 public:
@@ -62,7 +69,7 @@ public:
 // The plain cells of a ring.
 template <RingCellValue T, std::size_t Capacity>
     requires IndexCount<Capacity>
-class RingCells : ::foundation::Pinned<RingCells<T, Capacity>> {
+class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinned<RingCells<T, Capacity>> {
     T cells_[Capacity]{};
 
     static_assert(PaddedListFits<T, Capacity>,

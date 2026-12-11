@@ -160,6 +160,7 @@ foundation/core/LiveList.cpp | unmeasured | ::foundation::transfer::door_probe_c
 foundation/core/Owner.cpp | 0.1 | unknown
 foundation/core/Ref.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Region.cpp | 2.2 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/RingCells.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Sealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SegmentList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Strided.cpp | 0.2 | ::foundation::transfer::door_probe_contexts, unknown

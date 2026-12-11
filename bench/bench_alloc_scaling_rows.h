@@ -936,6 +936,32 @@ template <std::size_t Low, std::size_t High>
 
 // ── The hand-off ───────────────────────────────────────────────────────
 
+// A value that the protocol of its holder hands from one thread to another:
+// the mark of a cell of a Mailbox, or the claim of a cell of a bank.  One
+// thread at a time holds the value, and an acquire and a release of the
+// holder order each hand-off.  So the steps of the value are plain, such as
+// the lend count of an owning Option, and the class states handoff_cell{} of
+// foundation/Transfer.h.  The check of the plain state of a synchronized
+// holder then asks that the value is Sendable.
+template <class T>
+class[[= ::foundation::transfer::handoff_cell{}]] Handed {
+public:
+    Handed() noexcept = default;
+    explicit Handed(T value) noexcept : value_{std::move(value)} {}
+
+    Handed(Handed const&) = delete("a handed value stays in the cell of its holder");
+    Handed& operator=(Handed const&) = delete("a handed value stays in the cell of its holder");
+
+    // Gives the value to body, in place, for the thread that holds it now.
+    template <class Body>
+    [[gnu::always_inline]] decltype(auto) with(Body&& body) noexcept {
+        return static_cast<Body&&>(body)(value_);
+    }
+
+private:
+    T value_{};
+};
+
 }  // namespace bench_alloc
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE: the Mailbox moves an owner of a block from one thread to another")
@@ -1007,7 +1033,8 @@ public:
         [[nodiscard, gnu::always_inline]] ::fixy::Option<Item> try_claim_empty(Producer& /*producer*/,
                                                                                Item&& item) noexcept {
             if (is_full_.load_acquire()) return ::fixy::Option<Item>::some(std::move(item));
-            item_ = ::fixy::Option<Item>::some(std::move(item));
+            item_.with(
+                [&item](::fixy::Option<Item>& slot) noexcept { slot = ::fixy::Option<Item>::some(std::move(item)); });
             is_full_.store_release(true);
             return ::fixy::none;
         }
@@ -1016,8 +1043,9 @@ public:
         // when the cell is empty.
         [[nodiscard, gnu::always_inline]] ::fixy::Option<Item> try_claim_full(Consumer& /*consumer*/) noexcept {
             if (!is_full_.load_acquire()) return ::fixy::none;
-            ::fixy::Option<Item> taken =
-                ::fixy::Option<Item>::some(std::move(item_).expect("a full cell of a Mailbox holds an item"));
+            ::fixy::Option<Item> taken = item_.with([](::fixy::Option<Item>& slot) noexcept {
+                return ::fixy::Option<Item>::some(std::move(slot).expect("a full cell of a Mailbox holds an item"));
+            });
             is_full_.store_release(false);
             return taken;
         }
@@ -1028,10 +1056,12 @@ public:
         // the line, named, so the ring of cells holds no padding byte
         // (PaddedListFits of foundation/core/Scalar.h).  The members are
         // const, as the bytes after the flag of a ThreadLine.
-        const ::fixy::FixedArray<unsigned char, alignof(::fixy::Option<Item>) - sizeof(::fixy::Atomic<bool>)>
+        const ::fixy::FixedArray<unsigned char, alignof(Handed<::fixy::Option<Item>>) - sizeof(::fixy::Atomic<bool>)>
             pad_after_is_full{};
-        ::fixy::Option<Item> item_{};
-        const ::fixy::FixedArray<unsigned char, 64 - alignof(::fixy::Option<Item>) - sizeof(::fixy::Option<Item>)>
+        // The mark hands the item from the producer to the consumer and back.
+        Handed<::fixy::Option<Item>> item_{};
+        const ::fixy::FixedArray<unsigned char,
+                                 64 - alignof(Handed<::fixy::Option<Item>>) - sizeof(Handed<::fixy::Option<Item>>)>
             pad_after_item{};
     };
 
@@ -2338,12 +2368,14 @@ struct RoundWorkload {
         // claim.
         template <class Body>
         auto with_blocks(Claim& /*claim*/, Body&& body) noexcept {
-            return static_cast<Body&&>(body)(blocks_);
+            return blocks_.with(static_cast<Body&&>(body));
         }
 
     private:
         ::fixy::Atomic<bool> is_claimed_{false};
-        Blocks blocks_ = make_blocks();
+        // The claim hands the blocks from the thread of one round to the
+        // thread of the next.
+        Handed<Blocks> blocks_{make_blocks()};
     };
 
     struct Shared {
