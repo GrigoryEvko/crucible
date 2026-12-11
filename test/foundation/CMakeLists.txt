@@ -1609,6 +1609,15 @@ foundation_neg_compile_test(neg_linear_call_lent_closure_holds_linear
 foundation_neg_compile_test(neg_linear_call_lent_linear_functor
   "use of deleted function .constexpr void foundation::linear::call_lent"
   "the body holds a linear value by value, and the door calls it with no consume")
+# The lent door refuses a call whose reference result can name the storage of
+# a temporary argument: a member of a temporary record, and a temporary scalar
+# that the body takes by a reference.  Its deleted twin gives the reason.
+foundation_neg_compile_test(neg_linear_call_lent_reference_into_temporary
+  "use of deleted function .constexpr void foundation::linear::call_lent"
+  "the body returns a reference into the storage of an argument that the caller passes as an rvalue")
+foundation_neg_compile_test(neg_linear_call_lent_reference_into_temporary_scalar
+  "use of deleted function .constexpr void foundation::linear::call_lent"
+  "the body returns a reference into the storage of an argument that the caller passes as an rvalue")
 # The lent check lend_kept of a door that keeps a body refuses the same two
 # bodies.
 foundation_neg_compile_test(neg_linear_lend_kept_closure_holds_linear

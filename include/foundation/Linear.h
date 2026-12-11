@@ -74,6 +74,7 @@
 #include <foundation/Platform.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
+#include <foundation/reflect/ReflectionList.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstdint>
@@ -682,16 +683,120 @@ template <class Closure, class... Arguments>
 constexpr void call_once(Closure&, Arguments&&...) = delete("the once door takes the closure that the caller gives "
                                                             "up.  Pass it with std::move");
 
+// True when an object of the type OWNER holds an object of the type PART in
+// its own storage: OWNER itself, or a base or a member by value of OWNER or
+// of such a part, also an element of an array.  A member by reference names
+// an object outside the storage, so its referent does not count, and a
+// pointer is a value of its own.  Complexity: linear in the bases and the
+// members by value of the classes in the storage of OWNER.
+[[nodiscard]] consteval bool holds_in_storage(std::meta::info owner, std::meta::info part) {
+    const std::meta::info bare = std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(owner)));
+    if (bare == part) return true;
+    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return false;
+    for (const ::foundation::reflect::TypeNode& component :
+         ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
+        if (!component.was_reference && holds_in_storage(component.type, part)) return true;
+    }
+    return false;
+}
+
+// True when the body BODY can take its argument at POSITION by a reference:
+// the parameter at POSITION of a function, a pointer to a function, or the
+// one call operator of a class is a reference.  A call operator that is a
+// template, or a class with more than one, gives true, so the test fails
+// closed.  Complexity: linear in the members of the class of the body.
+[[nodiscard]] consteval bool takes_reference_at(std::meta::info body, std::size_t position) {
+    std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(body));
+    if (std::meta::is_pointer_type(bare)) bare = std::meta::remove_pointer(bare);
+    if (std::meta::is_function_type(bare)) {
+        const ::foundation::reflect::ReflectionList parameters =
+            ::foundation::reflect::reflection_list(std::meta::parameters_of(bare));
+        return position >= parameters.size() || std::meta::is_reference_type(parameters[position]);
+    }
+    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return true;
+    std::meta::info call{};
+    std::size_t calls = 0;
+    bool has_call_template = false;
+    static_cast<void>(::foundation::reflect::find_member(
+        bare, std::meta::access_context::unprivileged(), [&call, &calls, &has_call_template](std::meta::info member) {
+            if (std::meta::is_operator_function_template(member)
+                && std::meta::operator_of(member) == std::meta::operators::op_parentheses) {
+                has_call_template = true;
+            } else if (std::meta::is_operator_function(member)
+                       && std::meta::operator_of(member) == std::meta::operators::op_parentheses) {
+                call = member;
+                ++calls;
+            }
+            return false;
+        }));
+    if (has_call_template || calls != 1) return true;
+    const ::foundation::reflect::ReflectionList parameters =
+        ::foundation::reflect::reflection_list(std::meta::parameters_of(call));
+    return position >= parameters.size() || std::meta::is_reference_type(std::meta::type_of(parameters[position]));
+}
+
+// True when the argument at POSITION, of the reflected type ARGUMENT, is an
+// rvalue whose storage can hold the object that the reference RESULT names:
+// an argument of a class type that holds an object of the type of the result,
+// or a scalar of that type that the body takes by a reference.  A scalar that
+// the body takes by value, such as an index, is a copy, so the result cannot
+// name it.
+[[nodiscard]] consteval bool is_rvalue_storage_of(std::meta::info body, std::size_t position, std::meta::info argument,
+                                                  std::meta::info result) {
+    if (std::meta::is_lvalue_reference_type(argument)) return false;
+    const std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(argument));
+    if (!holds_in_storage(bare, result)) return false;
+    return std::meta::is_class_type(bare) || takes_reference_at(body, position);
+}
+
+// The test of ReturnsIntoRvalueArgument for a body whose result is a
+// reference.
+template <class Body, class... Arguments>
+[[nodiscard]] consteval bool returns_into_rvalue_argument() {
+    if constexpr (sizeof...(Arguments) == 0) {
+        return false;
+    } else {
+        const std::meta::info result =
+            std::meta::dealias(^^std::remove_cvref_t<std::invoke_result_t<Body&&, Arguments&&...>>);
+        std::size_t position = 0;
+        bool is_found = false;
+        ((is_found = is_found || is_rvalue_storage_of(^^Body, position, ^^Arguments, result), ++position), ...);
+        return is_found;
+    }
+}
+
+// True when a call of BODY with ARGUMENTS gives a reference into the storage
+// of an argument that the caller passes as an rvalue: a temporary, which ends
+// with the full expression of the call, or a moved object.  The result names
+// an object of its type in that storage (is_rvalue_storage_of), so the
+// reference can outlive its object.  The test reads the types only: a body
+// whose reference names another object of the same type passes its argument
+// as an lvalue.  A call with lvalue arguments only, the most common one,
+// stops at the first test of the pack, with no walk.
+template <class Body, class... Arguments>
+concept ReturnsIntoRvalueArgument =
+    (!std::is_lvalue_reference_v<Arguments> || ...) && std::is_reference_v<std::invoke_result_t<Body&&, Arguments&&...>>
+    && returns_into_rvalue_argument<Body, Arguments...>();
+
+// The reason of the deleted twin of the lent door for such a call.
+#define CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL                                                                    \
+    "the body returns a reference into the storage of an argument that the caller passes as an rvalue, and that " \
+    "argument can end before the reference: name the argument, pass it as an lvalue, and keep it while the "      \
+    "reference lives"
+
 // The lent door.  A door of the base calls a body that its caller lends
 // through this function, with the forwarded arguments, and it can call the
 // body more than one time or not at all.  A call is no consume, so the
 // constraint refuses a body that holds a linear value by value, and a door
 // that calls its body only here needs no gate of its own.  The body keeps its
 // value category: a door that passes the name of its body calls it as an
-// lvalue, as a call of the name does.  The door always inlines, so it costs
-// no instruction, also in a build with no optimization.
+// lvalue, as a call of the name does.  A reference result that can name the
+// storage of an rvalue argument has a deleted twin
+// (ReturnsIntoRvalueArgument).  The door always inlines, so it costs no
+// instruction, also in a build with no optimization.
 template <class Body, class... Arguments>
     requires HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Arguments&&...>
+          && (!ReturnsIntoRvalueArgument<Body, Arguments...>)
 [[= lent_door{}]] CRUCIBLE_INLINE constexpr decltype(auto)
     call_lent(Body&& body, Arguments&&... arguments) noexcept(std::is_nothrow_invocable_v<Body&&, Arguments&&...>) {
     return static_cast<Body&&>(body)(static_cast<Arguments&&>(arguments)...);
@@ -702,6 +807,14 @@ template <class Body, class... Arguments>
 template <class Body, class... Arguments>
     requires(!HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, Arguments&&...>
 constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A call whose reference result names the storage of an rvalue argument
+// binds to this overload (ReturnsIntoRvalueArgument), so the refusal gives
+// its reason.
+template <class Body, class... Arguments>
+    requires HoldsNoLinearValue<Body> && std::is_invocable_v<Body&&, Arguments&&...>
+              && ReturnsIntoRvalueArgument<Body, Arguments...>
+constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL);
 
 // The lent check of a door that keeps a body of its caller and calls it
 // later, such as the stage of a walk, a frame slot or a handle that a deeper

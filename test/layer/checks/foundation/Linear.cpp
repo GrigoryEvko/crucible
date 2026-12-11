@@ -365,4 +365,40 @@ static_assert(consumes_through_const(^^lc::ConstSink) && !consumes_through_const
 static_assert(borrows_linear_to_consume(^^lc::ReadsConstSink) && !HoldsNoLinearValue<lc::ReadsConstSink>);
 static_assert(!borrows_linear_to_consume(^^lc::ReadsCount) && HoldsNoLinearValue<lc::ReadsCount>);
 
+// The lent door refuses a call whose reference result can name the storage of
+// an rvalue argument: a member of a temporary of a class, and a temporary
+// scalar that the body takes by a reference.  An lvalue argument, an index
+// that the body takes by value (the leaves of foundation/core/Reduce.h), and
+// a scalar by value with a result of its type pass.
+namespace linear_checks {
+struct KeyedRecord {
+    int key = 0;
+    int tag = 0;
+};
+struct RecordKey {
+    int const& operator()(KeyedRecord const& held) const noexcept;
+};
+struct LargerOf {
+    int const& operator()(int const& left, int const& right) const noexcept;
+};
+struct LeafAt {
+    unsigned long const& operator()(unsigned long position) const noexcept;
+};
+struct ElementAt {
+    int const& operator()(int position) const noexcept;
+};
+}  // namespace linear_checks
+
+inline constexpr auto lent_probe = [](auto&& body, auto&&... arguments)
+    -> decltype(call_lent(static_cast<decltype(body)&&>(body), static_cast<decltype(arguments)&&>(arguments)...)) {};
+static_assert(!std::is_invocable_v<decltype(lent_probe), lc::RecordKey, lc::KeyedRecord&&>);
+static_assert(std::is_invocable_v<decltype(lent_probe), lc::RecordKey, lc::KeyedRecord&>);
+static_assert(!std::is_invocable_v<decltype(lent_probe), lc::LargerOf, int&&, int&&>);
+static_assert(!std::is_invocable_v<decltype(lent_probe), lc::LargerOf, int&, int&&>);
+static_assert(std::is_invocable_v<decltype(lent_probe), lc::LargerOf, int&, int&>);
+static_assert(std::is_invocable_v<decltype(lent_probe), lc::LeafAt&, unsigned long&&>);
+static_assert(std::is_invocable_v<decltype(lent_probe), lc::ElementAt, int&&>);
+static_assert(takes_reference_at(^^lc::LargerOf, 1) && !takes_reference_at(^^lc::LeafAt, 0));
+static_assert(holds_in_storage(^^lc::KeyedRecord, ^^int) && !holds_in_storage(^^lc::ReadsCount, ^^int));
+
 }  // namespace foundation::linear
