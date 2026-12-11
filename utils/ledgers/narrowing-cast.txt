@@ -89,4 +89,4 @@ test/tsan/ | sign-change | 1 | - | the tests build bit patterns, all-ones values
 test/tsan/ | width-cut | 1 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 utils/tools/lsp_code_action_plugin/ | sign-change | 1 | - | the code action plugin converts a byte of the text of the editor
 vessel/torch/ | sign-change | 13 | - | the adapter stores the rank, the counts and the priority of PyTorch in narrower fields after a bound check
-vessel/torch/ | width-cut | 15 | - | the adapter stores the rank, the counts and the priority of PyTorch in narrower fields after a bound check
+vessel/torch/ | width-cut | 12 | - | the adapter stores the rank, the counts and the priority of PyTorch in narrower fields after a bound check
