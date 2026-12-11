@@ -1363,14 +1363,12 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     // The start runs on the thread that records into the ring, so the CPU of
     // this read is the CPU of the producer.  The read gives the CPU of this
     // moment only: a producer with a wide mask can move later onto the CPU of
-    // a stage, and no stage then leaves that CPU.
+    // a stage, and no stage then leaves that CPU.  A CPU past the capacity of
+    // a mask gives the empty mask.
     producer_cpus_ = ::foundation::algebra::lattices::AffinityMask{};
-    for (::fixy::sched::CpuIndex const cpu : ::fixy::sched::read_current_cpu(startup)) {
-        for (uint16_t const core : ::fixy::narrow<uint16_t>(cpu.raw())) {
-            if (core <= ::foundation::algebra::lattices::AffinityMask::kMaxCore)
-                producer_cpus_ = ::foundation::algebra::lattices::AffinityMask::single(core);
-        }
-    }
+    for (::fixy::CpuIndex const cpu : ::fixy::sched::read_current_cpu(startup))
+        producer_cpus_ =
+            ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(::foundation::algebra::lattices::AffinityMask{});
     rearm_stop_();
     bool const is_first_start = !pipeline_state_.has_started;
     pipeline_state_.has_started = true;

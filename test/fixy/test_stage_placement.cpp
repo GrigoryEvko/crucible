@@ -32,21 +32,36 @@ using ::foundation::core::Index;
 using ::fixy::topology::Topology;
 
 [[nodiscard]] Topology planted_topology() noexcept {
-    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>> test_ctx{
-        eff::testing::test()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>
+        test_ctx{eff::testing::test()};
     return Topology::probe_tree(test_ctx, STAGE_CPUS_SYSFS_ROOT);
 }
 
+// The CPU of a stage that a plan pins, and the slot of a stage that runs
+// unpinned.
+[[nodiscard]] constexpr cc::StageCpu pinned_to(std::uint32_t cpu) noexcept {
+    return cc::StageCpu::some(::fixy::CpuIndex{cpu});
+}
+constexpr cc::StageCpu unpinned{};
+
+// The CPU of a slot for a report, or -1 for a stage with no CPU.
+[[nodiscard]] long long reported_cpu(cc::StageCpu const& cpu) noexcept {
+    for (::fixy::CpuIndex const held : cpu) {
+        return held.raw();
+    }
+    return -1;
+}
+
 // Zero when the plan is the expected plan.  Else it reports each stage that
-// differs and gives one.  -1 is no CPU.
+// differs and gives one.
 template <std::size_t Stages>
-[[nodiscard]] int expect_plan(::fixy::TextView what, ::fixy::View<int const, Stages> got,
-                              FixedArray<int, Stages> const& want) noexcept {
+[[nodiscard]] int expect_plan(::fixy::TextView what, ::fixy::View<cc::StageCpu const, Stages> got,
+                              FixedArray<cc::StageCpu, Stages> const& want) noexcept {
     int failures = 0;
-    for (Index<Stages> const stage : FixedArray<int, Stages>::indices()) {
+    for (Index<Stages> const stage : FixedArray<cc::StageCpu, Stages>::indices()) {
         if (got.at(stage) == want.at(stage)) continue;
-        ::fixy::report(::fixy::Sink::Err, "{}: stage {} got CPU {}, want CPU {}\n", what, stage.raw(), got.at(stage),
-                       want.at(stage));
+        ::fixy::report(::fixy::Sink::Err, "{}: stage {} got CPU {}, want CPU {}\n", what, stage.raw(),
+                       reported_cpu(got.at(stage)), reported_cpu(want.at(stage)));
         ++failures;
     }
     return failures == 0 ? 0 : 1;
@@ -60,7 +75,7 @@ template <std::size_t Stages>
     cc::StageCpuClaim<4> const plan = cc::claim_stage_cpus<4>(
         claims, cc::stage_mask_avoiding(AffinityMask::range(0, 7), AffinityMask{}), topology.cache_clusters());
     return expect_plan("four stages beside a producer that the run does not name", plan.cpus(),
-                       FixedArray<int, 4>{0, 1, 2, 3});
+                       FixedArray<cc::StageCpu, 4>{pinned_to(0), pinned_to(1), pinned_to(2), pinned_to(3)});
 }
 
 // For each CPU of the planted host as the CPU of the producer, no stage of a
@@ -73,9 +88,10 @@ template <std::size_t Stages>
         cc::StageCpuClaim<4> const plan = cc::claim_stage_cpus<4>(
             claims, cc::stage_mask_avoiding(AffinityMask::range(0, 7), AffinityMask::single(producer)),
             topology.cache_clusters());
-        for (int const cpu : plan.cpus()) {
-            if (cpu >= 0 && cpu != producer) continue;
-            ::fixy::report(::fixy::Sink::Err, "a stage beside the producer on CPU {} got CPU {}\n", producer, cpu);
+        for (cc::StageCpu const& cpu : plan.cpus()) {
+            if (cpu.is_some() && cpu != pinned_to(producer)) continue;
+            ::fixy::report(::fixy::Sink::Err, "a stage beside the producer on CPU {} got CPU {}\n", producer,
+                           reported_cpu(cpu));
             ++failures;
         }
         if (!cc::holds_cpu_for_each_stage<4>(AffinityMask::range(0, 7), AffinityMask::single(producer))) {
@@ -93,8 +109,8 @@ template <std::size_t Stages>
     cc::StageCpuClaims claims{};
     cc::StageCpuClaim<4> const plan = cc::claim_stage_cpus<4>(
         claims, cc::stage_mask_avoiding(AffinityMask::single(0), AffinityMask::single(0)), topology.cache_clusters());
-    int failures =
-        expect_plan("four stages on the one CPU of the producer", plan.cpus(), FixedArray<int, 4>{-1, -1, -1, -1});
+    int failures = expect_plan("four stages on the one CPU of the producer", plan.cpus(),
+                               FixedArray<cc::StageCpu, 4>{unpinned, unpinned, unpinned, unpinned});
     failures += cc::holds_cpu_for_each_stage<4>(AffinityMask::single(0), AffinityMask::single(0)) ? 1 : 0;
     return failures == 0 ? 0 : 1;
 }
@@ -107,7 +123,7 @@ template <std::size_t Stages>
     cc::StageCpuClaim<4> const plan = cc::claim_stage_cpus<4>(
         claims, cc::stage_mask_avoiding(AffinityMask::range(0, 1), AffinityMask::single(0)), topology.cache_clusters());
     int failures = expect_plan("four stages on two CPUs beside the producer on CPU 0", plan.cpus(),
-                               FixedArray<int, 4>{1, -1, -1, -1});
+                               FixedArray<cc::StageCpu, 4>{pinned_to(1), unpinned, unpinned, unpinned});
     failures += cc::holds_cpu_for_each_stage<4>(AffinityMask::range(0, 1), AffinityMask::single(0)) ? 1 : 0;
     return failures == 0 ? 0 : 1;
 }
@@ -120,7 +136,7 @@ template <std::size_t Stages>
     cc::StageCpuClaim<4> const plan = cc::claim_stage_cpus<4>(
         claims, cc::stage_mask_avoiding(AffinityMask::range(0, 5), AffinityMask::single(0)), topology.cache_clusters());
     int failures = expect_plan("four stages on six CPUs beside the producer on CPU 0", plan.cpus(),
-                               FixedArray<int, 4>{1, 2, 3, 4});
+                               FixedArray<cc::StageCpu, 4>{pinned_to(1), pinned_to(2), pinned_to(3), pinned_to(4)});
     failures += cc::holds_cpu_for_each_stage<4>(AffinityMask::range(0, 5), AffinityMask::single(0)) ? 0 : 1;
     return failures == 0 ? 0 : 1;
 }

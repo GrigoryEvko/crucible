@@ -897,7 +897,8 @@ private:
     }
 
     // The frame of one threaded stage: the stage in the Record of the runner,
-    // the context of the run, and the CPU that the stage takes, or -1.
+    // the context of the run, and the CPU that the stage takes, or none for a
+    // stage that runs unpinned.
     template <class Stage, class Ctx>
     struct stage_frame_ {
         Stage* stage = nullptr;
