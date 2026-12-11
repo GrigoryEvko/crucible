@@ -2066,16 +2066,26 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 3> kStatisticsWriterNames{
 // True when the op writes the running statistics of a batch norm with no
 // write in its schema: an op of kStatisticsWriterNames whose one bool
 // argument, training, is true, and with an external input past the first.
-// The record does not tell the running statistics from the weight and the
-// bias, so an external weight with no statistics gives true too, and the
-// forward runs eagerly.  Linear in kStatisticsWriterNames, the scalars and
-// the inputs of the op.
-[[nodiscard]] static bool writes_statistics(RecordedOpPod const& pod) noexcept {
+// An absent optional tensor takes a NONE scalar slot and no input, so the
+// first input is the input of the norm, and the inputs past it are the
+// weight, the bias and the statistics that the call gives.  The record does
+// not tell the running statistics from the weight and the bias, so an
+// external weight with no statistics gives true too, and the forward runs
+// eagerly.  A listed schema with another count of bool arguments gives true,
+// because the bool scalar then does not name training.  Linear in
+// kStatisticsWriterNames, the arguments of the schema, the scalars and the
+// inputs of the op.
+[[nodiscard]] static bool writes_statistics(RecordedOpPod const& pod, c10::FunctionSchema const& schema) {
     bool is_listed = false;
     for (::fixy::TextView const name : kStatisticsWriterNames) {
         if (schema_hash_of_name(name).value() == pod.schema_hash) is_listed = true;
     }
     if (!is_listed) return false;
+    uint32_t bool_arguments = 0;
+    for (c10::Argument const& argument : schema.arguments()) {
+        if (argument.real_type()->kind() == c10::TypeKind::BoolType) ++bool_arguments;
+    }
+    if (bool_arguments != 1) return true;
     bool is_training = false;
     for (uint32_t position = 0; position < pod.num_scalars; ++position) {
         if (scalar_tag_at(pod, position) == kTagBool && pod.scalars.at(scalar_index(position)) != 0) is_training = true;
@@ -2200,7 +2210,7 @@ enum class InputWrite : uint8_t {
     const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
     if (!handle.has_value()) return CRUCIBLE_REPLAY_DONE;
     if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
-    if (external_write_of(pod, handle->schema()) == InputWrite::external || writes_statistics(pod))
+    if (external_write_of(pod, handle->schema()) == InputWrite::external || writes_statistics(pod, handle->schema()))
         return CRUCIBLE_REPLAY_MUTATES_INPUT;
     return CRUCIBLE_REPLAY_DONE;
 }
@@ -2219,7 +2229,7 @@ enum class InputWrite : uint8_t {
     if (draws_random(*handle)) return CRUCIBLE_REPLAY_RANDOM;
     const InputWrite write = external_write_of(pod, handle->schema());
     if (write == InputWrite::external || (write == InputWrite::unknown && writes_any_argument(handle->schema()))
-        || writes_statistics(pod))
+        || writes_statistics(pod, handle->schema()))
         return CRUCIBLE_REPLAY_MUTATES_INPUT;
     return CRUCIBLE_REPLAY_DONE;
 }
