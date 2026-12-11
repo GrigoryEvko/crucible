@@ -3682,6 +3682,12 @@ fixy_neg_compile_test(neg_sess_unversioned_protocol_on_a_wire
 fixy_neg_compile_test(neg_sess_versioned_open_of_an_unversioned_protocol
   "no matching function for call to .mint_versioned_session<fixy::session::Send<int, fixy::session::End> >"
   "required for the satisfaction of .is_versioned_v<P>. \\[with P = fixy::session::Send<int, fixy::session::End>\\]")
+fixy_neg_compile_test(neg_sess_versioned_open_of_a_local_type_with_peers
+  "no matching function for call to .mint_versioned_session<neg_sess_versioned_open_of_a_local_type_with_peers_types::SenderLocal>"
+  "required for the satisfaction of .is_binary_protocol_v<P>.")
+fixy_neg_compile_test(neg_sess_pair_view_of_a_choice_with_two_views
+  "invalid use of incomplete type .struct fixy::session::detail::proj::one_view<"
+  "PeerMsg<neg_sess_pair_view_of_a_choice_with_two_views_types::Store, neg_sess_pair_view_of_a_choice_with_two_views_types::Load, int>")
 fixy_neg_compile_test(neg_sess_versioned_open_ill_formed_protocol
   "no matching function for call to .mint_versioned_session<Proto>"
   "required for the satisfaction of .CtxFitsSession<Ctx, P, Resource>.")

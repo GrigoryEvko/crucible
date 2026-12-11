@@ -30,6 +30,12 @@
 // it, and a change of a number or of the form of the protocol moves it.  It
 // reads the protocol and its dual in one order, so the two ends of a
 // channel, which run dual protocols, give the same digest.
+//
+// The door takes a binary protocol.  A role of a global type with three or
+// more roles opens one carrier for each peer.  The protocol of the carrier
+// is pair_view_t<P, Peer> of fixy/session/Projection.h: the local type P of
+// the role toward the role Peer.  So the door names the pair of roles, and
+// the two ends of the carrier find one digest.
 
 #include <fixy/session/Classification.h>
 #include <fixy/session/Entry.h>
@@ -66,9 +72,17 @@ namespace detail::versioned {
 
 }  // namespace detail::versioned
 
+// True when no message of P names a peer role.  The local type of one role
+// of a global type names its peers, and its dual is the local type of no
+// role, so the two ends of a carrier would find two digests.  Such a role
+// opens the view of its pair with the peer of the carrier, pair_view_t of
+// fixy/session/Projection.h, whose dual is the view of the peer.
+template <typename P>
+concept is_binary_protocol_v = detail::walks::named_peers_of(^^P).empty();
+
 // The digest of version V of P, the same at the two ends of a channel.
 template <typename P, std::uint32_t V>
-    requires speaks_version_v<P, V>
+    requires speaks_version_v<P, V> && is_binary_protocol_v<P>
 inline constexpr std::uint64_t version_digest_v = detail::versioned::digest_of_version(^^P, V);
 
 namespace detail::versioned {
@@ -89,7 +103,7 @@ template <typename P, std::uint32_t V>
 
 // The digest of P at a version among its versions.
 template <typename P>
-    requires is_versioned_v<P>
+    requires is_versioned_v<P> && is_binary_protocol_v<P>
 [[nodiscard]] constexpr std::uint64_t own_digest_at(std::uint32_t version) noexcept {
     CRUCIBLE_PRE(versions_of_v<P>.oldest <= version && version <= versions_of_v<P>.current);
     return detail::versioned::digest_from<P, versions_of_v<P>.oldest>(version);
@@ -124,7 +138,7 @@ struct VersionRefusal {
 // The digest of this end at the version of a refusal of the kind
 // digest_mismatch, beside the digest of the peer that it holds.
 template <typename P>
-    requires is_versioned_v<P>
+    requires is_versioned_v<P> && is_binary_protocol_v<P>
 [[nodiscard]] constexpr std::uint64_t own_digest_of(VersionRefusal refusal) noexcept {
     CRUCIBLE_PRE(refusal.kind == VersionRefusalKind::digest_mismatch);
     return own_digest_at<P>(refusal.version);
@@ -132,7 +146,7 @@ template <typename P>
 
 // Step 1: the offer frame of P.
 template <typename P>
-    requires is_versioned_v<P> && is_well_formed_v<P>
+    requires is_versioned_v<P> && is_well_formed_v<P> && is_binary_protocol_v<P>
 [[nodiscard]] constexpr HelloBytes hello_offer() noexcept {
     return encode_hello(
         HelloFrame{.versions = versions_of_v<P>, .digest = version_digest_v<P, versions_of_v<P>.current>});
@@ -142,7 +156,7 @@ template <typename P>
 // agreed version is the lower of the two current versions, and it is not
 // below the oldest version of either end.
 template <typename P>
-    requires is_versioned_v<P> && is_well_formed_v<P>
+    requires is_versioned_v<P> && is_well_formed_v<P> && is_binary_protocol_v<P>
 [[nodiscard]] constexpr ::foundation::core::Result<std::uint32_t, VersionRefusal>
 agree_version(::foundation::core::View<std::byte const> peer_offer) noexcept {
     auto const decoded = decode_hello(peer_offer);
@@ -162,7 +176,7 @@ agree_version(::foundation::core::View<std::byte const> peer_offer) noexcept {
 
 // Step 3: the accept frame of P at the agreed version.
 template <typename P>
-    requires is_versioned_v<P> && is_well_formed_v<P>
+    requires is_versioned_v<P> && is_well_formed_v<P> && is_binary_protocol_v<P>
 [[nodiscard]] constexpr HelloBytes hello_accept(std::uint32_t version) noexcept {
     CRUCIBLE_PRE(versions_of_v<P>.oldest <= version && version <= versions_of_v<P>.current);
     return encode_hello(
@@ -213,10 +227,10 @@ template <typename P, std::uint32_t V, typename Ctx, typename Resource>
 
 // Step 4: the handle of the agreed version over the carrier, after the
 // accept frame of the peer names the same version with the same digest.
-// The result type is deduced, so a protocol with no versions fails at the
-// constraint alone.
+// The result type is deduced, so a protocol with no versions, or a local
+// type that names its peers, fails at the constraint alone.
 template <typename P, typename Ctx, typename Resource>
-    requires is_versioned_v<P> && CtxFitsSession<Ctx, P, Resource>
+    requires is_versioned_v<P> && is_binary_protocol_v<P> && CtxFitsSession<Ctx, P, Resource>
 [[nodiscard]] constexpr auto mint_versioned_session(Ctx const& ctx, Resource carrier, std::uint32_t version,
                                                     ::foundation::core::View<std::byte const> peer_accept) noexcept {
     using Opened = ::foundation::core::Result<versioned_handles_t<P, Ctx, Resource>, VersionRefusal>;

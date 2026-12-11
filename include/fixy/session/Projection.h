@@ -1212,6 +1212,102 @@ template <typename Local>
     requires(local_peers_t<Local>::size <= 1)
 using strip_peers_t = typename detail::proj::strip<Local>::type;
 
+// ── The view of a pair of roles ──────────────────────────────────────
+//
+// pair_view_t<Local, Peer> is the binary protocol between the role of the
+// local type Local and the role Peer.  It keeps each message to or from
+// Peer, drops each message of another peer, and then strips the peers.  So
+// the views of the two roles of a pair are duals of each other, and the
+// two ends of one carrier between them run dual protocols.  This is the
+// protocol of a carrier that joins two roles of a global type with three
+// or more roles.
+//
+// A choice toward another peer goes when each of its branches gives one
+// view toward Peer, since Peer cannot see which branch the role took.  A
+// choice whose branches give two views has no pair view, and the alias
+// does not compile.  A loop with no message toward Peer is End.  A
+// Versioned root stays at the root of the view with its versions.
+
+namespace detail::proj {
+
+// The peer of a choice: the peer of the message of its first branch.
+template <typename Branch>
+struct choice_peer;
+template <typename Q, typename L, typename P, typename K>
+struct choice_peer<Send<PeerMsg<Q, L, P>, K>> {
+    using type = Q;
+};
+
+// The one view of the branches of a choice toward another peer.  Two
+// branches with two views have no definition.
+template <typename... Views>
+struct one_view;
+template <typename View, typename... Others>
+    requires(std::is_same_v<View, Others> && ...)
+struct one_view<View, Others...> {
+    using type = View;
+};
+
+template <typename T, typename Peer>
+struct toward;
+template <typename Peer>
+struct toward<End, Peer> {
+    using type = End;
+};
+template <typename Peer>
+struct toward<Continue, Peer> {
+    using type = Continue;
+};
+template <typename Q, typename L, typename P, typename K, typename Peer>
+struct toward<Send<PeerMsg<Q, L, P>, K>, Peer> {
+    using type = std::conditional_t<std::is_same_v<Q, Peer>, Send<PeerMsg<Q, L, P>, typename toward<K, Peer>::type>,
+                                    typename toward<K, Peer>::type>;
+};
+template <typename Q, typename L, typename P, typename K, typename Peer>
+struct toward<Recv<PeerMsg<Q, L, P>, K>, Peer> {
+    using type = std::conditional_t<std::is_same_v<Q, Peer>, Recv<PeerMsg<Q, L, P>, typename toward<K, Peer>::type>,
+                                    typename toward<K, Peer>::type>;
+};
+template <typename B, typename... Bs, typename Peer>
+    requires std::is_same_v<typename choice_peer<B>::type, Peer>
+struct toward<Select<B, Bs...>, Peer> {
+    using type = Select<typename toward<B, Peer>::type, typename toward<Bs, Peer>::type...>;
+};
+template <typename B, typename... Bs, typename Peer>
+    requires(!std::is_same_v<typename choice_peer<B>::type, Peer>)
+struct toward<Select<B, Bs...>, Peer> {
+    using type = typename one_view<typename toward<B, Peer>::type, typename toward<Bs, Peer>::type...>::type;
+};
+template <typename Role, typename... Bs, typename Peer>
+    requires std::is_same_v<Role, Peer>
+struct toward<Offer<Sender<Role>, Bs...>, Peer> {
+    using type = Offer<Sender<Role>, typename toward<Bs, Peer>::type...>;
+};
+template <typename Role, typename... Bs, typename Peer>
+    requires(!std::is_same_v<Role, Peer>)
+struct toward<Offer<Sender<Role>, Bs...>, Peer> {
+    using type = typename one_view<typename toward<Bs, Peer>::type...>::type;
+};
+template <typename B, typename Peer>
+struct toward<Loop<B>, Peer> {
+    using body = typename toward<B, Peer>::type;
+    using type = std::conditional_t<local_peers_t<body>::size == 0, End, Loop<body>>;
+};
+
+template <typename Local, typename Peer>
+struct pair_view {
+    using type = typename strip<typename toward<Local, Peer>::type>::type;
+};
+template <::fixy::session::Versions V, typename Local, typename Peer>
+struct pair_view<Versioned<V, Local>, Peer> {
+    using type = Versioned<V, typename pair_view<Local, Peer>::type>;
+};
+
+}  // namespace detail::proj
+
+template <typename Local, typename Peer>
+using pair_view_t = typename detail::proj::pair_view<Local, Peer>::type;
+
 // ── Liveness under crash-stop failures ───────────────────────────────
 //
 // Theorem 4.31 of the crash-stop paper: a typing context associated

@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace test_session_versioned_open_types {
@@ -55,6 +56,50 @@ static_assert(s::version_digest_v<NewBuild, 2> != s::version_digest_v<NewBuild, 
               "version 3 drops Shrink, so its digest moves");
 static_assert(s::version_digest_v<NewBuild, 2> != s::version_digest_v<OtherBuild, 2>,
               "a payload of another type moves the digest");
+
+// A global type with three roles.  The client asks the server, the server
+// loads from the store, and the server answers the client with a hit or a
+// miss.  The store does not see the answer, and the client and the store
+// never talk.
+struct Client {};
+struct Server {};
+struct Store {};
+struct[[= s::label_number{1}]] Ask {};
+struct[[= s::label_number{2}]] Load {};
+struct[[= s::label_number{3}]] Loaded {};
+struct[[= s::label_number{4}]] Hit {};
+struct[[= s::label_number{5}]] Miss {};
+
+namespace g = ::fixy::session::global;
+using Lookup =
+    g::Rec<g::Msg<Client, Server, Ask, int,
+                  g::Msg<Server, Store, Load, int,
+                         g::Msg<Store, Server, Loaded, int,
+                                g::Comm<Server, Client, g::Branch<Hit, int, g::Var>, g::Branch<Miss, int, g::Var>>>>>>;
+
+inline constexpr s::Versions kLookupVersions{.oldest = 1, .current = 1};
+template <class Role>
+using LookupOf = s::Versioned<kLookupVersions, typename s::project_t<Lookup, Role>::local>;
+
+// The local type of a role names its peers, so it opens only the view of a
+// pair.  The views of the two ends of a pair are duals, and the choice of
+// the server toward the client is one view toward the store.
+static_assert(!s::is_binary_protocol_v<LookupOf<Server>>);
+static_assert(s::is_binary_protocol_v<s::pair_view_t<LookupOf<Server>, Store>>);
+static_assert(
+    std::is_same_v<s::dual_of_t<s::pair_view_t<LookupOf<Server>, Store>>, s::pair_view_t<LookupOf<Store>, Server>>);
+static_assert(
+    std::is_same_v<s::dual_of_t<s::pair_view_t<LookupOf<Server>, Client>>, s::pair_view_t<LookupOf<Client>, Server>>);
+static_assert(std::is_same_v<s::pair_view_t<LookupOf<Client>, Store>, s::Versioned<kLookupVersions, s::End>>,
+              "a loop with no message toward the peer is End");
+
+// The two ends of each pair find one digest, and the two pairs differ.
+static_assert(s::version_digest_v<s::pair_view_t<LookupOf<Server>, Store>, 1>
+              == s::version_digest_v<s::pair_view_t<LookupOf<Store>, Server>, 1>);
+static_assert(s::version_digest_v<s::pair_view_t<LookupOf<Server>, Client>, 1>
+              == s::version_digest_v<s::pair_view_t<LookupOf<Client>, Server>, 1>);
+static_assert(s::version_digest_v<s::pair_view_t<LookupOf<Server>, Store>, 1>
+              != s::version_digest_v<s::pair_view_t<LookupOf<Server>, Client>, 1>);
 
 namespace {
 
