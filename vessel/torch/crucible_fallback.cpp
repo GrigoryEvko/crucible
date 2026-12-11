@@ -2088,8 +2088,8 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
     uint32_t next_input = 0;
     for (c10::Argument const& argument : schema.arguments()) {
         const ArgumentSource source = plan_of(argument).source;
-        const bool binds_input = source == ArgumentSource::Tensor
-                              || (source == ArgumentSource::OptionalTensor && are_optionals_present);
+        const bool binds_input =
+            source == ArgumentSource::Tensor || (source == ArgumentSource::OptionalTensor && are_optionals_present);
         if (!binds_input) continue;
         if (next_input >= pod.num_inputs) return false;
         const bool is_written = argument.alias_info() != nullptr && argument.alias_info()->isWrite();
@@ -2162,7 +2162,9 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
                 // so no op of the build reaches the Vigil.  The kernels read the
                 // tensor and write no byte of it, so each call takes the one
                 // tensor of the plan.
-                [&call](c10::Scalar const& value) { call.stack.emplace_back(at::native::wrapped_scalar_tensor(value)); },
+                [&call](c10::Scalar const& value) {
+                    call.stack.emplace_back(at::native::wrapped_scalar_tensor(value));
+                },
                 [&call](c10::IValue value) { call.stack.push_back(std::move(value)); });
             CRUCIBLE_FATAL_INVARIANT(is_built);
             for (uint32_t position = 0; position < pod.num_outputs; ++position)
@@ -2513,11 +2515,13 @@ template <class Body>
 ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound,
                             std::span<at::Tensor const> args) noexcept {
     crucible::SchemaHash refused_op{};
-    ReplayStatus status = enter_replay(handle, [handle, bound, args, &refused_op](crucible::Vigil& vigil,
-                                                                                  crucible::VigilFgCtx const& fg,
-                                                                                  uint64_t content_hash) -> uint32_t {
-        return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args}, content_hash, refused_op);
-    });
+    ReplayStatus status =
+        enter_replay(handle,
+                     [handle, bound, args, &refused_op](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+                                                        uint64_t content_hash) -> uint32_t {
+                         return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args},
+                                              content_hash, refused_op);
+                     });
     status.refused_op = refused_op;
     return status;
 }
