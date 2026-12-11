@@ -491,7 +491,7 @@ def case(name):
 report.write_text(f'<?xml version="1.0"?><testsuite name="planted">{"".join(case(name) for name in names)}</testsuite>')
 """
 PLANTED = {
-    ".gitignore": "build/\nbuild-*/\n.venv-torch\n",
+    ".gitignore": "build/\nbuild-*/\n" + "".join(f"{name}\n" for name in gate.TORCH_VENVS),
     "notes.txt": "notes at head\n",
     "utils/registry.txt": REGISTRY,
     DOOR_PATH: DOOR_LEDGER,
@@ -2895,23 +2895,68 @@ def vessel_listing(labelled: Sequence[str]) -> str:
     return json.dumps({"tests": tests})
 
 
+def vessel_presets(venv: str, build: str, through_parent: bool = False) -> str:
+    """Return a presets file whose preset VESSEL names the PyTorch of one virtual environment in TORCH_DIR.
+
+    With `through_parent`, the preset gets TORCH_DIR from a parent preset.
+    """
+    variables = {gate.TORCH_DIR: f"{gate.SOURCE_DIR_PREFIX}{venv}/lib/python3.14/site-packages"}
+    vessel: dict[str, object] = {"name": gate.VESSEL, "binaryDir": f"{gate.SOURCE_DIR_PREFIX}{build}"}
+    configure: list[dict[str, object]] = [vessel]
+    if through_parent:
+        configure.insert(0, {"name": "torch", "hidden": True, "cacheVariables": variables})
+        vessel["inherits"] = "torch"
+    else:
+        vessel["cacheVariables"] = variables
+    return json.dumps({"version": 6, "configurePresets": configure})
+
+
+def torch_venv_cases(expect: testing.Expect) -> None:
+    """Hold the name of the virtual environment that the preset VESSEL of a tree names (the vessel)."""
+    with tempfile.TemporaryDirectory(prefix="gate-torch-venv-") as root_text:
+        root = Path(root_text)
+        expect("a tree with no presets file names no virtual environment", gate.torch_venv_of(root) is None)
+        presets = root / "CMakePresets.json"
+        for venv in gate.TORCH_VENVS:
+            for through_parent in (False, True):
+                presets.write_text(vessel_presets(venv, "build-vessel", through_parent), encoding="utf-8")
+                expect(
+                    f"a preset {gate.VESSEL} with TORCH_DIR in {venv} names {venv}, also through a parent: "
+                    f"{through_parent}",
+                    gate.torch_venv_of(root) == venv,
+                )
+        presets.write_text(vessel_presets("elsewhere", "build-vessel"), encoding="utf-8")
+        expect("a TORCH_DIR out of each name of TORCH_VENVS names none", gate.torch_venv_of(root) is None)
+
+
 def vessel_run_cases(expect: testing.Expect) -> None:
     """Hold the run of the vessel (the vessel).
 
     A change of a header that renames a function that the vessel calls fails the build of the vessel, and the gate
     rejects it.  A gate with no vessel accepts the same commit.  A red vessel test, a build with no vessel test, and a
-    main work tree with no patched PyTorch reject a commit too.
+    main work tree with no patched PyTorch of the name that the preset names reject a commit too.  The gate links each
+    name of TORCH_VENVS that the main work tree holds, and a name that it lacks and the preset does not name gives no
+    problem.
     """
     vessel = gate.VESSEL_CONFIGURATION
     if vessel is None:
         expect("this tree gives the preset vessel", False)
         return
+    named, other = gate.TORCH_VENVS
     with tempfile.TemporaryDirectory(prefix="gate-vessel-") as work_text:
         work = Path(work_text)
         root = work / "repo"
-        head = planted_repository(root, {VESSEL_HEADER: "int lanes();\n", VESSEL_CALLS: "lanes\n"})
-        torch = root / gate.TORCH_VENV
+        head = planted_repository(
+            root,
+            {
+                VESSEL_HEADER: "int lanes();\n",
+                VESSEL_CALLS: "lanes\n",
+                "CMakePresets.json": vessel_presets(named, vessel.build),
+            },
+        )
+        torch = root / named
         torch.mkdir()
+        (root / other).mkdir()
         notes = commit_change(root, "notes.txt", "a change of the notes\n")
         script = "vessel/torch/crucible_mode.py"
         moded = commit_change(root, script, "MODE = 1\n", "Change a script of the vessel")
@@ -2938,12 +2983,15 @@ def vessel_run_cases(expect: testing.Expect) -> None:
                 for problem in verdict.problems
             )
             and gate.Focus(gate.VESSEL) in verdict.focus
-            and (tree / gate.TORCH_VENV).is_symlink()
-            and (tree / gate.TORCH_VENV).resolve() == torch.resolve()
+            and all(
+                (tree / name).is_symlink() and (tree / name).resolve() == (root / name).resolve()
+                for name in gate.TORCH_VENVS
+            )
         )
         label = (
             f"a change of a header that renames a function that the vessel calls fails the build of the vessel, and "
-            f"the gate rejects the commit with the focus of the vessel: {verdict.problems}"
+            f"the gate rejects the commit with the focus of the vessel.  The warm tree has a link for each name of "
+            f"TORCH_VENVS: {verdict.problems}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         blind, _ = checked(rename, has_vessel=False)
@@ -3025,14 +3073,22 @@ def vessel_run_cases(expect: testing.Expect) -> None:
             and empty_verdict.problems[0].startswith(f"vessel: no test with the label {gate.VESSEL_LABEL} runs"),
         )
         listing_of[0] = vessel_listing(("vessel_test_mlp",))
+        (root / other).rmdir()
+        silent_verdict, printed = checked(gate.Candidate(notes, moded, (script,)))
+        label = (
+            f"a main work tree with no {other}, which the preset does not name, gives no problem, and the gate "
+            f"accepts the commit: {silent_verdict.problems}"
+        )
+        holds = silent_verdict.is_accepted
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         torch.rmdir()
         bare_verdict, _ = checked(gate.Candidate(notes, moded, (script,)))
         expect(
-            f"a main work tree with no patched PyTorch rejects the commit, and the problem names the directory: "
-            f"{bare_verdict.problems}",
+            f"a main work tree with no patched PyTorch of the name that the preset names rejects the commit, and the "
+            f"problem names the directory: {bare_verdict.problems}",
             not bare_verdict.is_accepted
             and bare_verdict.problems[0].startswith("vessel: the main work tree ")
-            and f"has no directory {gate.TORCH_VENV}" in bare_verdict.problems[0]
+            and f"has no directory {named}" in bare_verdict.problems[0]
             and "refuses the commit" in bare_verdict.problems[0],
         )
 
@@ -3064,7 +3120,7 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         work = Path(work_text)
         root = work / "repo"
         head = planted_repository(root, {rule_registry.REGISTRY_PATH: VESSEL_REGISTRY})
-        (root / gate.TORCH_VENV).mkdir()
+        (root / gate.TORCH_VENVS[0]).mkdir()
         script = "vessel/torch/crucible_mode.py"
         moded = commit_change(root, script, "MODE = 1\n", "Change a script of the vessel")
         tree = work / "land" / gate.TREE
@@ -3384,6 +3440,7 @@ def main(argv: list[str]) -> int:
             base_run_cases,
             item_cases,
             vessel_select_cases,
+            torch_venv_cases,
             vessel_run_cases,
             vessel_check_cases,
             careful_cases,

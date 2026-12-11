@@ -143,12 +143,15 @@ Vessel
     run of the vessel tests.
 
     The run of the vessel has these steps:
-      1. link_torch() gives the warm tree the link TORCH_VENV to the
-         directory TORCH_VENV of the main work tree of the repository.
-         TORCH_DIR of the preset names a directory in TORCH_VENV of the
-         source tree, and git does not hold it.  When the main work tree has
-         no such directory, the vessel gets a problem that names it.  The
-         gate then refuses the commit, because it cannot build the vessel.
+      1. link_torch() gives the warm tree a link for each name of
+         TORCH_VENVS to the directory of that name in the main work tree of
+         the repository.  TORCH_DIR of the preset names a directory in one
+         of them, and git does not hold it.  When the main work tree has no
+         directory of the name that the preset of the commit names, the
+         vessel gets a problem that names it.  The gate then refuses the
+         commit, because it cannot build the vessel.  A name that the preset
+         does not name and that the main work tree lacks gets no link and
+         no problem.
          The preset sets CRUCIBLE_REQUIRE_VESSEL, so a TORCH_DIR with no
          PyTorch stops the configure with the reason
       2. The configure of the build directory, when it has no graph of Ninja
@@ -915,8 +918,9 @@ ALONE_TARGET = "layer_alone"
 # --all-configurations: release compiles for the level of the host, x86-64-v4 on luks-a (the selection).
 ON_REQUEST = frozenset({"release"})
 # The preset of the vessel, the targets that the gate builds in its build, the label of the vessel tests, and the
-# prefix of the paths of the vessel (the vessel).  TORCH_DIR of the preset names a directory in TORCH_VENV of the
-# source tree, which holds the patched PyTorch.
+# prefix of the paths of the vessel (the vessel).  TORCH_DIR of the preset names a directory in one name of TORCH_VENVS
+# of the source tree, which holds the patched PyTorch.  The gate links each name, so a commit can move the preset from
+# one name to the other.
 VESSEL = "vessel"
 VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch", "crucible_vessel_tests", "crucible_vessel_modules")
 # The counted plugin rules that the vessel step checks over VESSEL_TARGETS, and whose reduce reads the vessel build
@@ -927,7 +931,10 @@ VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch", "crucible_vessel_tests
 VESSEL_COUNTED_RULES = ("narrowing-cast", "process-wide-state", "proof-routes", "quarantine")
 VESSEL_LABEL = "vessel"
 VESSEL_PREFIX = "vessel/"
-TORCH_VENV = ".venv-torch"
+TORCH_VENVS = (".venv-torch", ".venv-torch-gen")
+# The cache variable of the preset VESSEL that names the patched PyTorch, and the prefix of a path in the source tree.
+TORCH_DIR = "TORCH_DIR"
+SOURCE_DIR_PREFIX = "${sourceDir}/"
 # The file of the work directory with one JSON line for each kill for lack of memory (the kill for memory).
 KILL_LOG = "oom-kills.jsonl"
 # The file whose first line gives the CPU times of all CPUs of the host, in jiffies, the count of its fields that hold
@@ -1369,31 +1376,61 @@ def built_selection(tree: Path, changed: Sequence[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
-def link_torch(root: Path, tree: Path) -> str | None:
-    """Give the warm tree the link TORCH_VENV to the patched PyTorch of the main work tree, or give a problem (the vessel).
+def torch_venv_of(tree: Path) -> str | None:
+    """Return the name of TORCH_VENVS that TORCH_DIR of the preset VESSEL of a tree names, or None (the vessel).
 
-    The main work tree is the parent of the git directory that the work trees of the repository of root share.  A
-    directory TORCH_VENV of the warm tree that is no link stays as it is.  A link to a different directory gets the
-    directory of the main work tree.  A link that cannot be made is a problem too.
+    The preset gets TORCH_DIR itself or through a parent.  A tree with no preset VESSEL, a preset with a problem, and a
+    TORCH_DIR out of each name of TORCH_VENVS give None.  Complexity: one read of the presets file, and linear in the
+    presets.
+    """
+    configure = [
+        preset
+        for item in cmake_reader.presets(tree)
+        if item.path.name == tiers.PRESETS_FILE
+        for preset in item.configure
+    ]
+    try:
+        torch_dir = cmake_reader.effective(configure, VESSEL).cache_variables.get(TORCH_DIR) or ""
+    except cmake_reader.CmakeError:
+        return None
+    return next((name for name in TORCH_VENVS if torch_dir.startswith(f"{SOURCE_DIR_PREFIX}{name}/")), None)
+
+
+def link_torch(root: Path, tree: Path) -> str | None:
+    """Give the warm tree a link for each name of TORCH_VENVS to the main work tree, or give a problem (the vessel).
+
+    The main work tree is the parent of the git directory that the work trees of the repository of root share.  Each
+    name of TORCH_VENVS that the main work tree holds gets a link in the warm tree.  A name that it does not hold is a
+    problem only when TORCH_DIR of the preset VESSEL of the warm tree names it (torch_venv_of()).  A directory of the
+    warm tree that is no link stays as it is.  A link that resolves to a different directory gets the directory of the
+    main work tree.  When the warm tree is the main work tree, each link resolves to itself and stays.  A link that
+    cannot be made is a problem too.
 
     Raises:
         git.GitError: If root is not in a git work tree
+
+    Complexity: one read of the presets file, and one link for each name of TORCH_VENVS.
     """
-    source = git.common_dir(root).parent / TORCH_VENV
-    if not source.is_dir():
-        return (
-            f"{VESSEL}: the main work tree {source.parent} has no directory {TORCH_VENV}, which holds the patched "
-            f"PyTorch that TORCH_DIR of the preset {VESSEL} names.  The gate cannot build the vessel, so it refuses "
-            f"the commit.  Make the virtual environment {source} with the wheel of the patched PyTorch"
-        )
-    link = tree / TORCH_VENV
-    try:
-        if link.is_symlink() and link.readlink() != source:
-            link.unlink()
-        if not link.is_symlink() and not link.exists():
-            link.symlink_to(source, target_is_directory=True)
-    except OSError as problem:
-        return f"{VESSEL}: the gate cannot make the link {link} to {source}: {problem}"
+    main = git.common_dir(root).parent
+    named = torch_venv_of(tree)
+    for name in TORCH_VENVS:
+        source = main / name
+        if not source.is_dir():
+            if name != named:
+                continue
+            return (
+                f"{VESSEL}: the main work tree {main} has no directory {name}, which holds the patched PyTorch that "
+                f"{TORCH_DIR} of the preset {VESSEL} names.  The gate cannot build the vessel, so it refuses the "
+                f"commit.  Make the virtual environment {source} with the wheel of the patched PyTorch"
+            )
+        link = tree / name
+        try:
+            if link.is_symlink() and link.resolve() != source.resolve():
+                link.unlink()
+            if not link.is_symlink() and not link.exists():
+                link.symlink_to(source, target_is_directory=True)
+        except OSError as problem:
+            return f"{VESSEL}: the gate cannot make the link {link} to {source}: {problem}"
     return None
 
 
@@ -1924,8 +1961,8 @@ def remove_untracked(tree: Path) -> None:
 
     read-tree keeps such a file, for example a file of a batch that a stop ended, or a file that a repair of the
     index by hand left out of the index.  A census of the tree, such as the census of the fixtures, then reads it.
-    The ignored files stay, such as the build directories and the link TORCH_VENV.  The holder of the lane is the only
-    writer of the warm tree.  Complexity: one listing of the files that are not ignored.
+    The ignored files stay, such as the build directories and the links of TORCH_VENVS.  The holder of the lane is the
+    only writer of the warm tree.  Complexity: one listing of the files that are not ignored.
 
     Raises:
         git.GitError: If git cannot list the files

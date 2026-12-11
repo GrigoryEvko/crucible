@@ -38,10 +38,11 @@ __pycache__/
 *.pdf
 !papers/**/*.pdf
 
-# The local virtual environment of the patched PyTorch (vessel/torch).  The
-# pattern has no slash, so it also matches the link that the gate puts in a
-# warm tree (THE VESSEL of utils/assay/loop/gate.py).
+# The local virtual environments of the patched PyTorch (vessel/torch), one
+# for each name of TORCH_VENVS of utils/assay/loop/gate.py.  The patterns have
+# no slash, so they also match the links that the gate puts in a warm tree.
 .venv-torch
+.venv-torch-gen
 
 # Recorded traces. The record scripts in vessel/torch/examples write .crtrace
 # files here. A trace is data from one run on one machine, not source.
