@@ -141,6 +141,13 @@ Steal time
     place back one day after its last run with steal.  To clear the record of
     a host, delete the file.
 
+    A reserved core with STEAL_EXCLUDE_RUNS runs with steal, or
+    STEAL_EXCLUDE_MS ms of steal, in the last 24 hours is out of each claim,
+    and a line names it (excluded_cores()).  The fence of the host, such as
+    the partition bench.slice, stays as the host sets it.  An A/B takes only
+    a group of cores with no line in the record (the A/B of
+    assay.loop.bench_compare).
+
 Environment
     CRUCIBLE_BENCH_BUILD   The build directory of the bench preset, relative to the tree.  The default is build-bench
     CRUCIBLE_BENCH_PRESET  The preset that configures it.  The default is bench
@@ -153,6 +160,9 @@ Usage
     loop bench --list                                               print the bench targets of the build directory
     loop bench --compare RUN_A RUN_B                                compare two records, and refuse a run that is not
                                                                     valid (assay.loop.bench_compare)
+    loop bench --ab --a PATH --b PATH [--pairs N] [--cores N] TARGET
+                                                                    run an A/B of two builds on one claim of cores
+                                                                    with no steal (assay.loop.bench_compare)
     guard selftest loop.bench
 
     Each ARG after -- goes to each bench.  The default set is the hot-path
@@ -224,6 +234,9 @@ STAT_FILE = Path("/proc/stat")
 STEAL_COLUMN = 8
 # The record of the runs with steal time, in CORE_LOCK_DIR (the steal time).
 STEAL_RECORD = "steal-record.txt"
+# The runs with steal and the steal time in ms of a core in the record at which no claim takes the core (the steal time).
+STEAL_EXCLUDE_RUNS = 3
+STEAL_EXCLUDE_MS = 100.0
 # The age of the oldest line of the record that counts, in seconds: 24 hours (the steal time).
 RECORD_AGE_S = 24 * 3600
 # The type and the FOLDER property of a bench target in the code model of CMake.  The function crucible_bench() of
@@ -684,21 +697,44 @@ def read_steal_record(record: Path, moment: float | None = None) -> dict[int, in
 
     Complexity: linear in the lines.
     """
+    return {core: count for core, (count, _stolen_ms) in read_steal_load(record, moment).items()}
+
+
+def read_steal_load(record: Path, moment: float | None = None) -> dict[int, tuple[int, float]]:
+    """Return the count of the lines and the sum of the steal time in ms of each core in the record (the steal time).
+
+    The lines count as in read_steal_record().  Complexity: linear in the lines.
+    """
     oldest = (time.time() if moment is None else moment) - RECORD_AGE_S
-    counts: dict[int, int] = {}
+    load: dict[int, tuple[int, float]] = {}
     for line in read_text(record).splitlines():
         words = line.split()
         if len(words) != 4 or not words[1].startswith("cpu") or not words[1][3:].isdigit() or words[3] != "ms":
             continue
         try:
             stamp = calendar.timegm(time.strptime(words[0], "%Y-%m-%dT%H:%M:%SZ"))
+            stolen_ms = float(words[2])
         except ValueError:
             continue
         if stamp < oldest:
             continue
         core = int(words[1][3:])
-        counts[core] = counts.get(core, 0) + 1
-    return counts
+        count, total = load.get(core, (0, 0.0))
+        load[core] = (count + 1, total + stolen_ms)
+    return load
+
+
+def excluded_cores(load: dict[int, tuple[int, float]]) -> dict[int, tuple[int, float]]:
+    """Return each core whose steal in the record reaches STEAL_EXCLUDE_RUNS runs or STEAL_EXCLUDE_MS ms (the steal time).
+
+    A claim takes no such core.  The core comes back when its lines of the last RECORD_AGE_S seconds fall under the
+    two bounds.
+    """
+    return {
+        core: (count, stolen_ms)
+        for core, (count, stolen_ms) in sorted(load.items())
+        if count >= STEAL_EXCLUDE_RUNS or stolen_ms >= STEAL_EXCLUDE_MS
+    }
 
 
 def record_steal(record: Path, core: int, stolen_ms: float, moment: float | None = None) -> None:
@@ -851,22 +887,30 @@ HOST_HOOKS = Hooks()
 
 @contextlib.contextmanager
 def claimed(
-    settings: Settings, count: CoreCount = ONE_CORE, roots: Roots = HOST_ROOTS, hooks: Hooks = HOST_HOOKS
+    settings: Settings,
+    count: CoreCount = ONE_CORE,
+    roots: Roots = HOST_ROOTS,
+    hooks: Hooks = HOST_HOOKS,
+    is_clean_only: bool = False,
 ) -> Iterator[Placement]:
     """Hold count cores that no other bench holds for the block, and give their placement (the cores of a run).
 
     With no reserved core and no CRUCIBLE_BENCH_CORE, the block gets no pin and no lock.  `loop evidence run
-    measurement` takes a claim for each run of a bench (assay.loop.evidence.measurement).
+    measurement` takes a claim for each run of a bench (assay.loop.evidence.measurement).  A reserved core whose steal
+    in the record reaches the bounds of excluded_cores() is out of the claim, and a line names it.  With
+    `is_clean_only`, the claim takes only a group of cores with no line in the record (the A/B).
 
     Args:
         settings: The values of the environment
         count: The count of the cores of the claim
         roots: The directories of the locks, of sysfs and of the cgroups
         hooks: The probe, the wait and the clock
+        is_clean_only: Take only a group of cores with no steal in the record
 
     Raises:
         BenchError: If read_reserved() refuses, if taskset is not on PATH, if CRUCIBLE_BENCH_CORE is not a CPU number,
-            if the claim is larger than the reserved cores, or if too few cores lost no time to steal in their probes
+            if the claim is larger than the reserved cores, if too few cores lost no time to steal in their probes, or
+            if a claim of `is_clean_only` finds no group with no steal
     """
     reserved = read_reserved(settings.slice_name, roots.cpu_root, roots.cgroup_root)
     cores = cores_of(reserved, roots.cpu_root)
@@ -884,16 +928,33 @@ def claimed(
         raise BenchError(f"CRUCIBLE_BENCH_CORE is {settings.core!r}, and it must be the number of one CPU")
     else:
         cores, probed = (int(settings.core),), Probed(hooks.probe, False)
+    directory = roots.lock_dir if roots.lock_dir is not None else lock_dir_of()
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / STEAL_RECORD
+    load = read_steal_load(record, hooks.clock())
+    if reserved.source:
+        excluded = excluded_cores({core: load[core] for core in cores if core in load})
+        for core, (runs, stolen_ms) in excluded.items():
+            warn(
+                f"cpu{core} is out of the claims: {runs} runs with steal in the last 24 h ({stolen_ms:.0f} ms), at "
+                f"the bound of {STEAL_EXCLUDE_RUNS} runs or {STEAL_EXCLUDE_MS:.0f} ms"
+            )
+        cores = tuple(core for core in cores if core not in excluded)
     if count.value > len(cores):
         where = f"the reserved cores {format_cpu_list(cores)}" if reserved.source else "CRUCIBLE_BENCH_CORE"
         raise BenchError(
             f"a claim of {count.value} cores is larger than the {len(cores)} cores of {where}, so its threads would "
             "share cores.  Give the bench fewer threads, or run it on a host with more reserved cores"
         )
-    directory = roots.lock_dir if roots.lock_dir is not None else lock_dir_of()
-    directory.mkdir(parents=True, exist_ok=True)
-    record = directory / STEAL_RECORD
-    groups = ranked_groups(cache_groups(cores, roots.cpu_root), read_steal_record(record, hooks.clock()))
+    counts = {core: runs for core, (runs, _stolen_ms) in load.items()}
+    groups = ranked_groups(cache_groups(cores, roots.cpu_root), counts)
+    if is_clean_only:
+        groups = tuple(group for group in groups if not any(counts.get(core, 0) for core in group))
+        if not any(len(group) >= count.value for group in groups):
+            raise BenchError(
+                f"no group of cores that share one L3 cache holds {count.value} cores with no steal in the last 24 h, "
+                "so the A/B does not run.  Run it when the record of the steal time is clean"
+            )
     has_waited = has_spanned = False
     while True:
         pools, is_spanned = pools_of(groups, count, probed.stolen)
@@ -1074,6 +1135,89 @@ def core_counts(build_dir: Path, request: Request) -> dict[str, CoreCount]:
     return {target.name: cores_of_target(target) for target in read_model(build_dir).targets if target.name in wanted}
 
 
+@dataclass(frozen=True, slots=True)
+class AbRequest:
+    """The command line of an A/B: the two builds or programs, the count of the valid pairs, the target and --cores."""
+
+    first: Path
+    second: Path
+    pairs: int
+    target: str
+    cores: CoreCount | None = None
+
+
+def parse_ab(argv: list[str]) -> AbRequest:
+    """Read the words after --ab: --a PATH --b PATH [--pairs N] [--cores N] TARGET (the A/B).
+
+    Raises:
+        BenchError: If a word is unknown, a value is absent, the count of pairs is not a number of at least one, or
+            the target is not one word
+    """
+    values: dict[str, str] = {}
+    targets: list[str] = []
+    words = iter(argv)
+    for word in words:
+        if word in ("--a", "--b", "--pairs", "--cores"):
+            value = next(words, "")
+            if not value:
+                raise BenchError(f"{word} takes a value: loop bench --ab --a PATH --b PATH [--pairs N] TARGET")
+            values[word] = value
+        elif word.startswith("-"):
+            raise BenchError(f"unknown option of --ab: {word}")
+        else:
+            targets.append(word)
+    if "--a" not in values or "--b" not in values or len(targets) != 1:
+        raise BenchError("an A/B takes --a PATH, --b PATH and one target: loop bench --ab --a PATH --b PATH TARGET")
+    pairs = values.get("--pairs", str(bench_compare.AB_PAIRS))
+    if not pairs.isdigit() or int(pairs) < 1:
+        raise BenchError(f"the count of pairs {pairs!r} is not a decimal number of at least one")
+    cores = parse_core_count(values["--cores"]) if "--cores" in values else None
+    return AbRequest(Path(values["--a"]), Path(values["--b"]), int(pairs), targets[0], cores)
+
+
+def program_of(path: Path, target: str) -> Path:
+    """Return the program of a target in a build directory of the bench preset, or the path of a program itself."""
+    return path / "bench" / target if path.is_dir() else path
+
+
+def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
+    """Run an A/B of two programs of one bench on one claim of cores with no steal, and print its verdict (the A/B).
+
+    The claim holds its cores for each run of the A/B, so the two programs run on the same cores.  It takes only a
+    group of cores with no line in the record of the steal time.  Each run writes its record (the record).
+
+    Returns:
+        0 for a verdict, 1 for a refusal of too few valid pairs
+
+    Raises:
+        BenchError: If a program is absent, the code model of a build does not read, or no clean group of cores fits
+    """
+    programs = {"A": program_of(request.first, request.target), "B": program_of(request.second, request.target)}
+    for label, program in programs.items():
+        if not os.access(program, os.X_OK):
+            raise BenchError(f"the program {label} {program} is absent, or it is not a program")
+    count = request.cores
+    if count is None and request.first.is_dir():
+        plain = Request(False, False, (request.target,), ())
+        count = core_counts(request.first, plain).get(request.target)
+    launched = {label: uses_launcher(program.parent.parent) for label, program in programs.items()}
+    with claimed(settings, count or ONE_CORE, Roots(lock_dir_of(root)), is_clean_only=True) as where:
+        announce(where)
+
+        def run_one(label: str) -> bench_record.RunRecord:
+            """Run the program of one side of the A/B one time on the claim, and give its record."""
+            words = (str(programs[label]),)
+            log(f"run  {label}: {request.target}   (cpu {where.listed()})")
+            placed = tuple(caps.wrapped(words)) if launched[label] else words
+            return run_placed(placed, where, request.target, programs[label], root)
+
+        result = bench_compare.ab_runs(run_one, request.pairs, warn)
+    status, lines = bench_compare.ab_lines(result, request.pairs)
+    for line in lines:
+        print(line)
+    return status
+
+
 def announce(where: Placement) -> None:
     """Print the reservation and the cores of a claim, and warn when the results are noisy."""
     reserved = where.reserved
@@ -1215,9 +1359,12 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
     plant(cgroup_root / "bench.slice" / "cpuset.cpus.partition", "isolated\n")
     plant(cgroup_root / "bench.slice" / "cpuset.cpus.exclusive.effective", f"{format_cpu_list((*group_a, *group_b))}\n")
 
-    def claim(count: int, lock_dir: Path = locks) -> contextlib.AbstractContextManager[Placement]:
+    def claim(
+        count: int, lock_dir: Path = locks, is_clean_only: bool = False
+    ) -> contextlib.AbstractContextManager[Placement]:
         hooks = Hooks(lambda core: 0, stop_waiting, lambda: now)
-        return claimed(Settings("b", "p"), CoreCount(count), Roots(lock_dir, cpu_root, cgroup_root), hooks)
+        roots = Roots(lock_dir, cpu_root, cgroup_root)
+        return claimed(Settings("b", "p"), CoreCount(count), roots, hooks, is_clean_only)
 
     expect(
         "the cache of level 3 gives two groups of eight cores, and the cache of level 1 does not count",
@@ -1268,7 +1415,7 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
             "a group with a core of the record of the steal time comes after a clean group", clean.cores == (240, 242)
         )
     noisy = work / "noisy"
-    for minutes in (1, 2, 3):
+    for minutes in (1, 2):
         record_steal(noisy / STEAL_RECORD, 224, 20.0, now - 60 * minutes)
     record_steal(noisy / STEAL_RECORD, 230, 20.0, now - 60)
     with contextlib.redirect_stdout(io.StringIO()), claim(16, noisy) as whole:
@@ -1282,10 +1429,58 @@ def l3_cases(expect: Callable[[str, bool], None], plant: Callable[[Path, str], N
         and f"{ORDER_VARIABLE}={','.join(str(core) for core in expected)}" in whole.prefix
         and whole.prefix.index(ENV_PROGRAM) < whole.prefix.index("-c"),
     )
+    exclusion_cases(expect, claim, work, now, group_a, group_b)
     plant(cpu_root / "cpu256" / "topology" / "thread_siblings_list", "256\n")
     expect(
         "a core with no L3 cache in sysfs is a group of its own when other cores have one",
         cache_groups((224, 226, 256), cpu_root) == ((224, 226), (256,)),
+    )
+
+
+def exclusion_cases(
+    expect: Callable[[str, bool], None],
+    claim: Callable[..., contextlib.AbstractContextManager[Placement]],
+    work: Path,
+    now: float,
+    group_a: tuple[int, ...],
+    group_b: tuple[int, ...],
+) -> None:
+    """Check the exclusion of a core by its steal in the record, and the claim of a group with no steal (the A/B)."""
+    excluded = work / "excluded"
+    for minutes in (1, 2, 3):
+        record_steal(excluded / STEAL_RECORD, 224, 10.0, now - 60 * minutes)
+    record_steal(excluded / STEAL_RECORD, 242, 120.0, now - 60)
+    record_steal(excluded / STEAL_RECORD, 226, 20.0, now - 60)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+        with claim(14, excluded) as rest:
+            pass
+        try:
+            with claim(15, excluded):
+                is_refused = False
+        except BenchError:
+            is_refused = True
+    expect(
+        "a core with 3 runs with steal, or 100 ms of steal, in 24 h is out of each claim, and a line names it: "
+        f"{rest.cores}",
+        224 not in rest.cores
+        and 242 not in rest.cores
+        and 226 in rest.cores
+        and is_refused
+        and "cpu224 is out of the claims: 3 runs with steal in the last 24 h (30 ms)" in said.getvalue()
+        and "cpu242 is out of the claims: 1 runs with steal in the last 24 h (120 ms)" in said.getvalue(),
+    )
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with claim(4, excluded, True) as clean:
+            pass
+        try:
+            with claim(8, excluded, True):
+                is_unclean_refused = False
+        except BenchError:
+            is_unclean_refused = True
+    expect(
+        f"a claim of an A/B takes only a group with no line in the record, and refuses when no group fits: "
+        f"{clean.cores}",
+        set(clean.cores) <= set(group_b) - {242} and is_unclean_refused and set(group_a).isdisjoint(clean.cores),
     )
 
 
@@ -1617,6 +1812,17 @@ def main(argv: list[str]) -> int:
             print("\033[1;31m✗ usage: loop bench --compare RUN_A RUN_B\033[0m", file=sys.stderr)
             return 2
         return bench_compare.compare_main(argv[1], argv[2])
+    if argv[:1] == ["--ab"]:
+        try:
+            ab_request = parse_ab(argv[1:])
+        except BenchError as problem:
+            print(f"\033[1;31m✗ {problem}\033[0m", file=sys.stderr)
+            return 2
+        try:
+            return run_ab(REPO_ROOT, ab_request, Settings.from_environment())
+        except (BenchError, proc.ToolFailed) as problem:
+            print(f"\033[1;31m✗ {problem}\033[0m", file=sys.stderr)
+            return 1
     try:
         request = parse(argv)
     except BenchError as problem:

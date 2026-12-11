@@ -10,9 +10,10 @@ inside the noise of one run.
 """
 
 from dataclasses import replace
+from pathlib import Path
 
 from assay.core import testing
-from assay.loop import bench_compare, bench_record
+from assay.loop import bench, bench_compare, bench_record
 
 STEAL = "the cores lost 40 ms to steal (cpu228 40 ms): the hypervisor ran other work on their host cores"
 
@@ -61,6 +62,65 @@ def change_cases(expect: testing.Expect) -> None:
     )
 
 
+def ab_cases(expect: testing.Expect) -> None:
+    """Hold the A/B: the order A B, B A, a dropped run with its pair run again, the refusal and the verdict."""
+    order: list[str] = []
+    stolen_at = {3}
+
+    def run_one(label: str) -> bench_record.RunRecord:
+        """Give a record of a planted run: B is 10 % slower, and the fourth run lost time to steal."""
+        order.append(label)
+        record = record_of(f"run{len(order)}", 10.0 if label == "A" else 11.0)
+        return replace(record, reasons=(STEAL,)) if len(order) in stolen_at else record
+
+    said: list[str] = []
+    result = bench_compare.ab_runs(run_one, 2, said.append)
+    status, lines = bench_compare.ab_lines(result, 2)
+    expect(
+        f"an A/B runs A B then B A, drops a run with steal with its pair, runs the pair again, and decides when each "
+        f"pair changes in one direction: {order} {lines}",
+        order == ["A", "B", "B", "A", "A", "B"]
+        and len(result.pairs) == 2
+        and [record.run for record in result.dropped] == ["run3"]
+        and said == [f"loop bench: the run run3 is dropped: {STEAL}"]
+        and status == 0
+        and "B is slower in each pair" in lines[1],
+    )
+    order.clear()
+    stolen_at.update(range(1, 100))
+    result = bench_compare.ab_runs(run_one, 2, said.append)
+    status, lines = bench_compare.ab_lines(result, 2)
+    expect(
+        f"an A/B with fewer valid pairs than it needs stops at its limit and refuses: {len(order)} runs, {lines[0]}",
+        len(order) == 2 * 2 * bench_compare.AB_RUN_FACTOR and status == 1 and "REFUSED" in lines[0],
+    )
+    mixed = bench_compare.AbResult(
+        ((record_of("a1", 10.0), record_of("b1", 11.0)), (record_of("a2", 10.0), record_of("b2", 9.5))), ()
+    )
+    status, lines = bench_compare.ab_lines(mixed, 2)
+    expect(
+        f"pairs that change in both directions give no decision: {lines[1]}",
+        status == 0 and "no decision" in lines[1],
+    )
+
+
+def parse_cases(expect: testing.Expect) -> None:
+    """Hold the words of --ab: the two paths, the pairs, the cores and the target, and each refusal."""
+    request = bench.parse_ab(["--a", "x", "--b", "y", "--pairs", "7", "--cores", "2", "bench_a"])
+    expect(
+        "--ab reads its two paths, its pairs, its cores and its target",
+        request == bench.AbRequest(Path("x"), Path("y"), 7, "bench_a", bench.CoreCount(2)),
+    )
+    refused = []
+    for words in (["--a", "x", "bench_a"], ["--a", "x", "--b", "y"], ["--a", "x", "--b", "y", "--pairs", "0", "t"]):
+        try:
+            bench.parse_ab(words)
+            refused.append(False)
+        except bench.BenchError:
+            refused.append(True)
+    expect("--ab refuses no --b, no target, and no pair", all(refused))
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (refusal_cases, change_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (refusal_cases, change_cases, ab_cases, parse_cases))
