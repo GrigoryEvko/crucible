@@ -35,16 +35,19 @@ rule artifacts
 @build/tests | needed | 1 | libasan.so.8 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libbpf.so.1 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libc.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
+@build/tests | needed | 1 | libc10.so | the vessel build takes the patched PyTorch from .venv-torch-gen, whose wheel adds the generation of a storage, and the replay module and the tensor kind test link the libraries of that PyTorch through its run path
 @build/tests | needed | 1 | libcrucible_vessel.so | test_vessel_c_entries calls the C entries of libcrucible_vessel.so as a ctypes caller does, so it links the vessel library and finds it in the lib directory of the build
 @build/tests | needed | 1 | libgcc_s.so.1 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libm.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libstdc++.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libtest_producer_claim_owner.so | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libtest_producer_claim_winner.so | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
+@build/tests | needed | 1 | libtorch_cpu.so | the vessel build takes the patched PyTorch from .venv-torch-gen, whose wheel adds the generation of a storage, and the replay module and the tensor kind test link the libraries of that PyTorch through its run path
 @build/tests | needed | 1 | libtsan.so.2 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | needed | 1 | libubsan.so.1 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | runpath | 1 | {build}/lib | test_vessel_c_entries calls the C entries of libcrucible_vessel.so as a ctypes caller does, so it links the vessel library and finds it in the lib directory of the build
 @build/tests | runpath | 1 | {build}/test/foundation | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
+@build/tests | runpath | 1 | {source}/.venv-torch-gen/lib/python3.14/site-packages/torch/lib | the vessel build takes the patched PyTorch from .venv-torch-gen, whose wheel adds the generation of a storage, and the replay module and the tensor kind test link the libraries of that PyTorch through its run path
 @build/tests | runpath | 1 | {toolchain}/usr/lib64 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | static-member | 1 | libc_nonshared.a(at_quick_exit.oS) | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | static-member | 1 | libc_nonshared.a(atexit.oS) | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
@@ -61,13 +64,16 @@ rule artifacts
 @build/vessel | needed | 1 | libbpf.so.1 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | needed | 1 | libc.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | needed | 1 | libc10.so | libcrucible_dispatch.so links the libraries of the patched PyTorch of the vessel build, and it finds them through the run path of the PyTorch of .venv-torch in the tree
+@build/vessel | needed | 1 | libcrucible_dispatch.so | the vessel build takes the patched PyTorch from .venv-torch-gen, whose wheel adds the generation of a storage, and the replay module and the tensor kind test link the libraries of that PyTorch through its run path
 @build/vessel | needed | 1 | libcrucible_vessel.so | libcrucible_dispatch.so runs the merged entry of each op of the Python mode, which calls the records entry of libcrucible_vessel.so, so it links the vessel library and finds it in the lib directory of the build
 @build/vessel | needed | 1 | libgcc_s.so.1 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | needed | 1 | libstdc++.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | needed | 1 | libtorch_cpu.so | libcrucible_dispatch.so links the libraries of the patched PyTorch of the vessel build, and it finds them through the run path of the PyTorch of .venv-torch in the tree
+@build/vessel | needed | 1 | libtorch_python.so | the vessel build takes the patched PyTorch from .venv-torch-gen, whose wheel adds the generation of a storage, and the replay module and the tensor kind test link the libraries of that PyTorch through its run path
 @build/vessel | needed | 1 | libtsan.so.2 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | needed | 1 | libubsan.so.1 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | runpath | 1 | {build}/lib | libcrucible_dispatch.so runs the merged entry of each op of the Python mode, which calls the records entry of libcrucible_vessel.so, so it links the vessel library and finds it in the lib directory of the build
+@build/vessel | runpath | 1 | {source}/.venv-torch-gen/lib/python3.14/site-packages/torch/lib | the vessel build takes the patched PyTorch from .venv-torch-gen, whose wheel adds the generation of a storage, and the replay module and the tensor kind test link the libraries of that PyTorch through its run path
 @build/vessel | runpath | 1 | {source}/.venv-torch/lib/python3.14/site-packages/torch/lib | libcrucible_dispatch.so links the libraries of the patched PyTorch of the vessel build, and it finds them through the run path of the PyTorch of .venv-torch in the tree
 @build/vessel | runpath | 1 | {toolchain}/usr/lib64 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/vessel | static-member | 1 | libc_nonshared.a(at_quick_exit.oS) | the perf loader reads its environment variables through the environment door, whose body is in src/fixy/os/ExitHooks.cpp, the one includer of <stdlib.h>.  An artifact that links the perf layer then links that object, and its references to atexit and at_quick_exit take the two static members of libc_nonshared.a

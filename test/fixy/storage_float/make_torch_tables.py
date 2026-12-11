@@ -24,9 +24,9 @@ The script converts one element at a time with Tensor.to, then converts all
 the inputs in one tensor.  It stops with an error when the two runs give
 different bits, so the table holds one answer for each input.
 
-Run it with the Python of .venv-torch, from any directory:
+Run it with the Python of .venv-torch-gen, from any directory:
 
-  .venv-torch/bin/python -I test/fixy/storage_float/make_torch_tables.py
+  .venv-torch-gen/bin/python -I test/fixy/storage_float/make_torch_tables.py
 
 The files of 2026-11-16 came from PyTorch 2.15.0a0+git8be2400 with the CPU
 capability AVX512.

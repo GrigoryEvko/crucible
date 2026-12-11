@@ -110,8 +110,9 @@ set_target_properties(crucible_vessel PROPERTIES
 #
 # The build has this library only when TORCH_DIR names a directory with
 # torch/include and torch/lib of the patched PyTorch, which has
-# DispatchKey::Crucible and the CrucibleState TLS.  The preset vessel gives
-# TORCH_DIR the site-packages directory of the virtual environment .venv-torch:
+# DispatchKey::Crucible, the CrucibleState TLS and the generation of a
+# storage (the patches of patches/).  The preset vessel gives TORCH_DIR the
+# site-packages directory of the virtual environment .venv-torch-gen:
 #   cmake --preset vessel && cmake --build --preset vessel
 #
 set(TORCH_DIR "" CACHE PATH "The directory with torch/include and torch/lib of the patched PyTorch (DispatchKey::Crucible)")

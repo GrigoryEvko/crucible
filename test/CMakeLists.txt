@@ -5995,7 +5995,7 @@ elseif(NOT CRUCIBLE_WERROR)
 endif()
 if(_vessel_blocker AND CRUCIBLE_REQUIRE_VESSEL)
   message(FATAL_ERROR "vessel tests: ${_vessel_blocker}.  Set CRUCIBLE_REQUIRE_VESSEL=OFF, or configure the "
-                      "preset vessel, whose TORCH_DIR is the site-packages directory of .venv-torch.")
+                      "preset vessel, whose TORCH_DIR is the site-packages directory of .venv-torch-gen.")
 endif()
 if(NOT "${TORCH_DIR}" STREQUAL "")
   get_filename_component(_vessel_venv_python "${TORCH_DIR}/../../../bin/python" ABSOLUTE)
@@ -6042,15 +6042,23 @@ endif()
 # its own, so the loader reads no run path of the test for those needs, and
 # the test step gives no LD_LIBRARY_PATH.  So the test needs the two libraries
 # itself, by their full paths: the loader loads them first, and the needs of
-# libtorch_cpu then find them by their names.  Each test joins
-# crucible_vessel_tests, which the vessel step of the gate builds.
+# libtorch_cpu then find them by their names.  The libtorch_cpu of a CPU-only
+# wheel needs no CUDA library, and its package holds none, so the test links
+# them only when they exist.  Each test joins crucible_vessel_tests, which
+# the vessel step of the gate builds.
 if(TARGET crucible_torch_headers)
   set(_torch_cuda_dir "${TORCH_DIR}/nvidia/cu13/lib")
+  set(_torch_cuda_needs "")
+  set(_torch_test_rpath "${TORCH_DIR}/torch/lib")
+  if(EXISTS "${_torch_cuda_dir}/libcudart.so.13")
+    set(_torch_cuda_needs "-Wl,--push-state,--no-as-needed" "${_torch_cuda_dir}/libcudart.so.13"
+                          "${_torch_cuda_dir}/libcupti.so.13" "-Wl,--pop-state")
+    list(APPEND _torch_test_rpath "${_torch_cuda_dir}")
+  endif()
   crucible_test(test_vessel_tensor_kind)
-  target_link_libraries(test_vessel_tensor_kind PRIVATE crucible_torch_headers
-    "-Wl,--push-state,--no-as-needed" "${_torch_cuda_dir}/libcudart.so.13" "${_torch_cuda_dir}/libcupti.so.13"
-    "-Wl,--pop-state" ${C10_LIB} ${TORCH_CPU_LIB})
-  set_target_properties(test_vessel_tensor_kind PROPERTIES BUILD_RPATH "${TORCH_DIR}/torch/lib;${_torch_cuda_dir}")
+  target_link_libraries(test_vessel_tensor_kind PRIVATE crucible_torch_headers ${_torch_cuda_needs} ${C10_LIB}
+    ${TORCH_CPU_LIB})
+  set_target_properties(test_vessel_tensor_kind PROPERTIES BUILD_RPATH "${_torch_test_rpath}")
   set_tests_properties(test_vessel_tensor_kind PROPERTIES LABELS vessel)
   if(_vessel_blocker)
     set_tests_properties(test_vessel_tensor_kind PROPERTIES DISABLED TRUE)

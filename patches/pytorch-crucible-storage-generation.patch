@@ -1,0 +1,144 @@
+The generation of the data block of a storage, for the key of a storage in
+the build of a region of Crucible.  It applies to PyTorch 8be2400cf5cd, after
+pytorch-crucible-integration.patch, and it touches no file of that patch.
+
+The key of a storage is its data address and its generation.  The allocator
+can give the address of a dead block to a new block, so the address alone
+names two blocks.  This patch gives each StorageImpl a generation from one
+counter of the process:
+
+  - c10::impl::next_storage_generation() takes the next value, from 1, with
+    a relaxed fetch_add.  It is out of line and exported, so each library
+    that builds a StorageImpl calls the one counter of libc10.
+  - Each constructor and each member that gives the storage a new DataPtr
+    takes a new generation: set_data_ptr (through
+    set_data_ptr_no_materialize, which the materialize of a copy-on-write
+    storage calls too) and set_data_ptr_noswap.  swap_data_ptr swaps the
+    generation with the block.  reset and release_resources keep it.
+  - The writers through the reference of mutable_data_ptr() in PyTorch at
+    8be2400 keep their block or give a new block through one of these
+    setters: Extend and ReserveSpace of TensorImpl, move_context of the copy
+    on write, and compare_exchange_deleter of CUDA.
+  - generation_ is the last member, so the offsets of the other members stay
+    those of PyTorch.  sizeof(StorageImpl) grows by 8 bytes.
+  - c10::impl::storage_generation_abi_version() gives 1.  The vessel calls
+    it at its load, so a libc10 with no generation fails that load with an
+    undefined symbol in place of a read of a wrong field.
+
+diff --git a/c10/core/StorageImpl.cpp b/c10/core/StorageImpl.cpp
+index 25388d37ff9..624202e4268 100644
+--- a/c10/core/StorageImpl.cpp
++++ b/c10/core/StorageImpl.cpp
+@@ -1,8 +1,26 @@
+ #include <c10/core/StorageImpl.h>
+ #include <c10/util/flat_hash_map.h>
+
++#include <atomic>
++
+ namespace c10 {
+
++namespace impl {
++
++namespace {
++std::atomic<uint64_t> storage_generations{0};
++} // namespace
++
++uint64_t next_storage_generation() noexcept {
++  return storage_generations.fetch_add(1, std::memory_order_relaxed) + 1;
++}
++
++uint32_t storage_generation_abi_version() noexcept {
++  return 1;
++}
++
++} // namespace impl
++
+ void StorageImpl::incref_pyobject() const noexcept {
+   pyobj_slot_.incref();
+ }
+diff --git a/c10/core/StorageImpl.h b/c10/core/StorageImpl.h
+index 9a347ebd974..55ff94d053e 100644
+--- a/c10/core/StorageImpl.h
++++ b/c10/core/StorageImpl.h
+@@ -29,6 +29,23 @@ namespace impl::cow {
+ C10_API void materialize_cow(StorageImpl* storage);
+ } // namespace impl::cow
+
++namespace impl {
++// Crucible: the generation of the data block of a storage.  Each new
++// StorageImpl and each new DataPtr of a StorageImpl takes the next value of
++// one counter of the process, from 1.  A block that the allocator gives
++// again at the address of a dead block thus has another generation, and
++// the pair (data address, generation) names one block for the life of the
++// process.  The counter is atomic, because a storage gets its block on any
++// thread, and relaxed, because the value orders nothing.
++C10_API uint64_t next_storage_generation() noexcept;
++
++// The version of the storage generation, for a library that reads
++// StorageImpl::generation(): it calls this function at its load, so a
++// libc10 with no generation fails that load with an undefined symbol in
++// place of a read of a wrong field.
++C10_API uint32_t storage_generation_abi_version() noexcept;
++} // namespace impl
++
+ // A storage represents the underlying backing data buffer for a
+ // tensor.  This concept was inherited from the original Torch7
+ // codebase; we'd kind of like to get rid of the concept
+@@ -67,7 +84,8 @@ struct C10_API StorageImpl : public c10::intrusive_ptr_target {
+         size_bytes_is_heap_allocated_(size_bytes_.is_heap_allocated()),
+         resizable_(resizable),
+         received_cuda_(false),
+-        allocator_(allocator) {
++        allocator_(allocator),
++        generation_(impl::next_storage_generation()) {
+     if (resizable) {
+       TORCH_INTERNAL_ASSERT(
+           allocator_, "For resizable storage, allocator must be provided");
+@@ -179,13 +197,29 @@ struct C10_API StorageImpl : public c10::intrusive_ptr_target {
+
+   void set_data_ptr_noswap(at::DataPtr&& data_ptr) {
+     data_ptr_ = std::move(data_ptr);
++    generation_ = impl::next_storage_generation();
+     refresh_has_data_ptr_check();
+   }
+
++  // Crucible: the generation of the data block of this storage
++  // (impl::next_storage_generation).  Each member that gives the storage a
++  // new DataPtr takes a new generation: the constructors, set_data_ptr,
++  // set_data_ptr_noswap and the materialize of a copy-on-write storage.
++  // swap_data_ptr swaps it with the block.  A writer through the reference of
++  // mutable_data_ptr() keeps the block or gives a new block through one of
++  // these setters: Extend and ReserveSpace of TensorImpl, move_context of
++  // the copy on write and compare_exchange_deleter of CUDA.  reset and
++  // release_resources keep the generation, because a storage with no data
++  // names no block.
++  uint64_t generation() const noexcept {
++    return generation_;
++  }
++
+   void swap_data_ptr(StorageImpl& other) {
+     maybe_materialize();
+     other.maybe_materialize();
+     std::swap(data_ptr_, other.data_ptr_);
++    std::swap(generation_, other.generation_);
+     std::swap(size_bytes_, other.size_bytes_);
+     std::swap(
+         size_bytes_is_heap_allocated_, other.size_bytes_is_heap_allocated_);
+@@ -370,6 +404,7 @@ struct C10_API StorageImpl : public c10::intrusive_ptr_target {
+   at::DataPtr set_data_ptr_no_materialize(at::DataPtr&& data_ptr) {
+     at::DataPtr old_data_ptr(std::move(data_ptr_));
+     data_ptr_ = std::move(data_ptr);
++    generation_ = impl::next_storage_generation();
+     refresh_has_data_ptr_check();
+     return old_data_ptr;
+   }
+@@ -410,6 +445,9 @@ struct C10_API StorageImpl : public c10::intrusive_ptr_target {
+   Allocator* allocator_;
+   impl::PyObjectSlot pyobj_slot_;
+   std::unique_ptr<StorageExtraMeta> extra_meta_ = nullptr;
++  // Crucible: the generation of the data block (generation()).  The last
++  // member, so the offsets of the other members stay those of PyTorch.
++  uint64_t generation_ = 0;
+ };
+
+ // Declare StorageImpl create function pointer types.

@@ -103,8 +103,8 @@
       "displayName": "GCC 16 + libstdc++ 16 (C++26, Release) with the patched PyTorch: the vessel libraries and the vessel tests",
       "binaryDir": "${sourceDir}/build-vessel",
       "cacheVariables": {
-        "_comment_torch": "TORCH_DIR is the site-packages directory of the virtual environment .venv-torch of the source root, which holds the wheel of the patched PyTorch. CRUCIBLE_REQUIRE_VESSEL stops the configure step when the build cannot compile and test the vessel",
-        "TORCH_DIR": "${sourceDir}/.venv-torch/lib/python3.14/site-packages",
+        "_comment_torch": "TORCH_DIR is the site-packages directory of the virtual environment .venv-torch-gen of the source root, which holds the wheel of the PyTorch with the two patches of patches/. CRUCIBLE_REQUIRE_VESSEL stops the configure step when the build cannot compile and test the vessel",
+        "TORCH_DIR": "${sourceDir}/.venv-torch-gen/lib/python3.14/site-packages",
         "CRUCIBLE_REQUIRE_VESSEL": "ON"
       },
       "vendor": { "crucible": { "tier": "nightly", "configuration": "x86_64-release-vessel" } }
