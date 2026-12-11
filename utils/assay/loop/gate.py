@@ -501,6 +501,20 @@ Kept counts
     so a plugin rule gets its first reduce in a round that builds each
     configuration that checks it, such as a round of --v4.
 
+Written rows
+    A reduce lowers each row to the largest count of its key, and a row of
+    a key that no build gives falls to 0, so the reduce removes it.  A stale
+    row that older work left is then no refusal.  But a row that the change
+    itself writes, and that no build gives, is a refusal: an admit of an
+    entity that is not there, or a key with a typo.  For each plugin rule
+    whose ledger the change writes, the gate writes the ledger of the base
+    of the change into the folder BASE_LEDGERS of the logs, and its write
+    gets the file with --written-since.  The write refuses each row that the
+    change adds or changes and that no build and no kept file gives, and it
+    exits 1.  That exit, or any other exit than 0 or 77 of such a write, is
+    a problem of the round (with_reduce_problems()).  The gate then folds no
+    ledger, and it rejects the commit.
+
 Built files
     BUILT_FILES gives each generated file that the gate writes from the
     build of ALWAYS, with its target of `loop derive`.  The mint inventory
@@ -861,6 +875,9 @@ LEDGER_PREFIX = "utils/ledgers/"
 # its files, and the lock of the kept files (the kept counts).
 KEPT_COUNTS = "counts"
 RUN_COUNTS = "counts"
+# The folder of the logs of a run that gets the ledger of each plugin rule at the base of a change that writes the
+# ledger (the written rows).
+BASE_LEDGERS = "base-ledgers"
 COUNTS_COMMIT = "commit"
 COUNTS_LOCK = "counts.lock"
 # The sentence that the gate adds to the message of a commit with a written file (the built files).
@@ -1555,6 +1572,20 @@ def with_raise_problems(outcomes: Sequence[Outcome], lines: Sequence[str]) -> li
         found.append(replace(item, problems=(*item.problems, *lines)) if is_first else item)
         is_added = is_added or is_first
     return found
+
+
+def with_reduce_problems(outcomes: Sequence[Outcome], problems: Sequence[str]) -> list[Outcome]:
+    """Return the outcomes with the problems of the reduce as problems of the outcome of ALWAYS, else of the first.
+
+    The reduce runs only after a round with no problem, so the outcome has no problem and no failing item, and each
+    problem is its own item (the written rows).  Complexity: linear in the outcomes.
+    """
+    names = [item.name for item in outcomes]
+    target = names.index(ALWAYS) if ALWAYS in names else 0
+    return [
+        replace(item, problems=(*item.problems, *problems)) if index == target else item
+        for index, item in enumerate(outcomes)
+    ]
 
 
 def ledger_values(text: str) -> dict[tuple[str, str, str], str]:
@@ -2394,14 +2425,17 @@ class Gate:
                     "the engines of the counted rules",
                     "the reduce of the builds alone",
                 )
-                step.reduce(counted, built_vessel(self.vessel, outcomes), built, plugin)
-                if is_each_built(outcomes):
-                    lowered = step.lower_budgets() if candidate.lowers else ()
-                elif candidate.lowers:
-                    lowered = ("the gate lowers no named row, because the round did not build each configuration",)
-                for line in lowered:
-                    check_report.write_line(f"loop land: the lower of a budget: {line}")
-                final, ledgers = step.fold()
+                refused = step.reduce(counted, built_vessel(self.vessel, outcomes), built, plugin)
+                if refused:
+                    outcomes = with_reduce_problems(outcomes, refused)
+                else:
+                    if is_each_built(outcomes):
+                        lowered = step.lower_budgets() if candidate.lowers else ()
+                    elif candidate.lowers:
+                        lowered = ("the gate lowers no named row, because the round did not build each configuration",)
+                    for line in lowered:
+                        check_report.write_line(f"loop land: the lower of a budget: {line}")
+                    final, ledgers = step.fold()
             if ledgers:
                 check_report.write_line(
                     f"loop land: the writes of the gate changed {' '.join(ledgers)}, folded into the commit "
@@ -2914,7 +2948,7 @@ class Step:
         vessel: Configuration | None = None,
         built: Collection[str] = (),
         plugin: Collection[str] = (),
-    ) -> None:
+    ) -> tuple[str, ...]:
         """Run the reduce of each counted rule over the builds and the kept counts, at the same time (the reduce).
 
         A rule of `plugin` reads the build of each configuration of `built`, the configurations that the round built
@@ -2923,18 +2957,38 @@ class Step:
         of each configuration, and the round must build each one (reduce_words(), is_each_built()).  A rule with no
         reduce gives one line.  Each rule has one write.  A write that refuses a count exits 1, and it writes no
         ledger.  The writes share one lease (the jobserver).  `vessel` is the vessel configuration when the round built
-        the vessel with no problem.  Complexity: one write of each counted rule.
+        the vessel with no problem.
+
+        The write of a plugin rule whose ledger the change writes gets the ledger of the base of the change with
+        --written-since (the written rows).  Such a write that exits with a status other than 0 or 77 gives a problem:
+        it refuses a row that the change writes and no build gives, or it cannot read its builds.  A ledger that git
+        cannot read at the base gives a problem too, and its rule gets no write.  Complexity: one write of each
+        counted rule.
+
+        Returns:
+            The problems of the writes of the ledgers that the change writes
         """
         if not counted:
-            return
+            return ()
         is_each = all(item.name in built for item in CONFIGURATIONS)
         planned: list[tuple[str, list[str]]] = []
+        written: set[str] = set()
+        unread: list[str] = []
         for rule in counted:
             if rule in plugin:
                 words, reason = kept_reduce_words(
                     self.gate.root, self.gate.tree, self.gate.work, rule, built, self.candidate.head, vessel
                 )
-                words = [*words, "--counts-out", str(self.gate.logs / RUN_COUNTS)] if words else words
+                if words:
+                    words = [*words, "--counts-out", str(self.gate.logs / RUN_COUNTS)]
+                    try:
+                        base_ledger = self.written_base(rule)
+                    except (git.GitError, OSError) as problem:
+                        unread.append(f"the gate cannot read the ledger of {rule} at the base of the change: {problem}")
+                        continue
+                    if base_ledger is not None:
+                        words += ["--written-since", str(base_ledger)]
+                        written.add(rule)
             elif is_each:
                 words, reason = reduce_words(self.gate.tree, rule, vessel), ""
             else:
@@ -2944,17 +2998,46 @@ class Step:
             else:
                 self.say(f"loop land: the gate lowers no row of {rule}: {reason}")
         if not planned:
-            return
+            return tuple(unread)
         with self.leased() as share:
 
-            def write_one(item: tuple[str, list[str]]) -> None:
-                """Write the ledger of one rule over its builds and its kept counts."""
+            def write_one(item: tuple[str, list[str]]) -> str | None:
+                """Write the ledger of one rule over its builds and its kept counts, and give its problem or None."""
                 rule, words = item
+                log = f"reduce-{rule}.log"
                 command = [*self.gate.master("guard"), *words]
-                status = self.run_logged(command, f"reduce-{rule}.log", share, proc.TOOL_S)
+                status = self.run_logged(command, log, share, proc.TOOL_S)
                 self.say(f"loop land: the reduce of {rule} exits {status}")
+                if rule not in written or status in (ExitCode.OK, ExitCode.SKIPPED):
+                    return None
+                return (
+                    f"the reduce of {rule} refuses a row that the change writes and no build gives, or it cannot read "
+                    f"its builds, see {self.gate.logs / log}"
+                )
 
-            self.concurrently(planned, write_one)
+            found = self.concurrently(planned, write_one)
+        return (*unread, *(problem for problem in found if problem is not None))
+
+    def written_base(self, rule: str) -> Path | None:
+        """Write the ledger of a rule at the base of the change into the logs when the change writes the ledger, and
+        give the file, or None when the change does not write the ledger (the written rows).
+
+        A ledger that the base does not hold gives a file that is not there, which the write reads as an empty ledger.
+
+        Raises:
+            git.GitError: If git cannot read the ledger
+            OSError: If the file cannot be written
+        """
+        path = rule_ledger.shown_path(rule)
+        base = git.show(self.gate.root, self.candidate.head, path)
+        if base == git.show(self.gate.root, self.candidate.commit, path):
+            return None
+        file = self.gate.logs / BASE_LEDGERS / f"{rule}.txt"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.unlink(missing_ok=True)
+        if base is not None:
+            file.write_bytes(base)
+        return file
 
     def fold(self) -> tuple[str, tuple[str, ...]]:
         """Fold each ledger that the reduce changed in the warm tree into the commit, and give the commit and the ledgers.

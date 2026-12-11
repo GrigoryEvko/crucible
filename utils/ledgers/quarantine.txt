@@ -167,8 +167,6 @@ bench/ | region | 1 | MEASURE: the relaxed load of std::atomic is the row of the
 bench/ | region | 1 | MEASURE: the rows of the allocators run their workers on std::jthread | The allocation bench measures the base against three pinned reference allocators and glibc: their raw addresses, the C ABI of main, and the std::jthread workers of its rows are MEASURE regions.
 bench/ | region | 1 | MEASURE: the rows of the bare rings run their workers on std::jthread | the rows of bench_thread_scaling measure the bare rings and their pinned references, whose two sides share plain positions that no type states, so their workers run on std::jthread and pin themselves
 bench/ | region | 1 | MEASURE: the sorts of libstdc++ are the floor references of the sorts of the base | the reference rows of bench_core_sort: std::stable_sort and std::sort of libstdc++, the pinned fluxsort of scandum and the pinned x86-simd-sort of numpy (utils/pins.txt), and the doors of the units of the pinned sources, a raw measurement of a bench of the class MEASURE of misc/GUIDE.md section XXII
-include/crucible/ | opted-out | 3 | ABI: a foreign frame gives the result of an operator of PyTorch | -
-include/crucible/ | opted-out | 3 | ABI: a foreign nest gives the result of an operator of PyTorch | -
 include/crucible/ | opted-out | 1 | ABI: the front end gave the data pointer of the tensor at the record of the op | -
 include/crucible/ | region | 1 | ABI: a foreign frame gives the result of an operator of PyTorch | -
 include/crucible/ | region | 2 | ABI: a foreign nest gives the result of an operator of PyTorch | -
@@ -293,7 +291,7 @@ include/foundation/reflect/ | replace-pending:<string> | 2 | - | -
 include/foundation/reflect/ | replace-pending:<string_view> | 4 | - | -
 include/foundation/reflect/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/reflect/ | replace-pending:<vector> | 2 | - | -
-src/fixy/os/ | base-std-entity | 58 | - | -
+src/fixy/os/ | base-std-entity | 51 | - | -
 src/fixy/os/ | base-std-object | 26 | - | -
 src/fixy/os/ | replace-pending:<algorithm> | 1 | - | -
 src/fixy/os/ | replace-pending:<string_view> | 1 | - | -

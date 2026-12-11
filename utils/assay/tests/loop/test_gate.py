@@ -308,7 +308,9 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # 111.001 with that reason, as a lower of a budget does, and exits 1 for the item of a row that is not there.  `write --admit --reason TEXT` adds a row of door-unit, or two rows of owners, with that
 # reason.  Each write writes its rule, the count of its build directories, the count of its --counts files, and the
 # word admit and the reason of the mode admit to writes.txt of each of them.  A write with --counts-out DIR writes
-# DIR/CONFIGURATION/RULE.json for each of its build directories.
+# DIR/CONFIGURATION/RULE.json for each of its build directories.  A write with --written-since FILE writes its rule
+# and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
+# of a row that the change writes and no build gives.
 UTILS_MARK = "@UTILS@"
 # The mark of the planted guard that planted_repository() replaces with BUILD_NAMES, the name of the configuration of
 # each build directory, which names the folder of a counts file of `write --counts-out` (the kept counts).
@@ -346,6 +348,14 @@ if words[0] == "check":
 if words[0] == "write":
     builds = [pathlib.Path(words[index + 1]) for index, word in enumerate(words) if word == "--build-dir"]
     stored = [words[index + 1] for index, word in enumerate(words) if word == "--counts"]
+    if "--written-since" in words:
+        base_ledger = pathlib.Path(words[words.index("--written-since") + 1])
+        for build in builds:
+            with open(build / "written.txt", "a", encoding="utf-8") as handle:
+                handle.write(f"{words[2]} {base_ledger.is_file()}\\n")
+        if any((build / "mode.txt").read_text().strip() == "ghost" for build in builds):
+            print("guard write: the change writes 1 rows that no build gives", file=sys.stderr)
+            sys.exit(1)
     if "--counts-out" in words:
         out = pathlib.Path(words[words.index("--counts-out") + 1])
         for build in builds:
@@ -1391,6 +1401,39 @@ def kept_cases(expect: testing.Expect) -> None:
             "a kept folder of a commit that is not in the history of the base gives no reduce of the rule, and the "
             "gate says so"
         )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+
+def written_cases(expect: testing.Expect) -> None:
+    """Hold the written rows: the write of a ledger that the change writes gets the base ledger, and its refusal
+    rejects the commit with no fold."""
+    with tempfile.TemporaryDirectory(prefix="gate-written-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root, {DOOR_PATH: COUNTED_DOORS})
+        ghost_row = "src/ghost.cpp | header-door | 1 | ghost.h | a planted row\n"
+        commit = commit_change(root, DOOR_PATH, COUNTED_DOORS + ghost_row, "Add a door row\n\nThe body.")
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
+        planted = every_gate(work, root, tree)
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(head, commit, (DOOR_PATH,)), False))
+        written_file = tree / "build" / "written.txt"
+        written = written_file.read_text(encoding="utf-8").splitlines() if written_file.is_file() else []
+        holds = verdict.is_accepted and written == ["door-unit True"]
+        label = (
+            f"the write of a ledger that the change writes gets the ledger of the base with --written-since: {written}"
+        )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+        planted = every_gate(work, root, tree, {"build": "ghost"})
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(head, commit, (DOOR_PATH,)), False))
+        holds = (
+            not verdict.is_accepted
+            and any("the reduce of door-unit refuses a row that the change writes" in item for item in verdict.problems)
+            and not verdict.ledgers
+            and verdict.final in ("", commit)
+        )
+        label = f"a refusal of the write rejects the commit, and the gate folds no ledger: {verdict.problems}"
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 
@@ -3267,6 +3310,7 @@ def main(argv: list[str]) -> int:
             run_cases,
             reduce_cases,
             kept_cases,
+            written_cases,
             partial_cases,
             counted_cases,
             reduce_parse_cases,
