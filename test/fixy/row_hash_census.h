@@ -1886,6 +1886,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::Offer, kProtocol},
     {^^::fixy::session::Loop, kProtocol},
     {^^::fixy::session::Continue, kProtocol},
+    {^^::fixy::session::Rec, kProtocol},
+    {^^::fixy::session::Var, kProtocol},
     {^^::fixy::session::End, kProtocol},
     {^^::fixy::session::VendorPinned, kProtocol},
     {^^::fixy::session::Named, kProtocol},

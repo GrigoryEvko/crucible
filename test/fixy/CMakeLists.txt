@@ -4416,6 +4416,23 @@ fixy_test(test_session_checkpoint_shared_arms)
 # see through a name, the type-building operations keep it, and a name hides
 # nothing from a gate.  A cycle of names is refused with its own diagnostic.
 fixy_test(test_session_named_state)
+# A named binder Rec<Name, Body> binds each Var<Name> below it, also across an
+# inner binder.  A Var with no binder of its name, a Var with no step since
+# its binder, and a Rec inside a Rec of the same name are refused, each with
+# its own diagnostic.
+fixy_test(test_session_named_recursion)
+fixy_neg_compile_test(neg_sess_var_has_no_binder
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")
+fixy_neg_compile_test(neg_sess_var_not_guarded
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Var_Not_Guarded\\]: the node fixy::session::Var<neg_sess_var_not_guarded_types::Outer>")
+fixy_neg_compile_test(neg_sess_rec_name_shadowed
+  "static assertion failed"
+  "fixy::session::diagnostic \\[Rec_Name_Shadowed\\]: the node fixy::session::Rec<neg_sess_rec_name_shadowed_types::Outer")
+fixy_neg_compile_test(neg_sess_mint_var_has_no_binder
+  "no matching function for call to .mint_session<fixy::session::Send<int, fixy::session::Var<neg_sess_mint_var_has_no_binder_types::Outer> > >"
+  "required for the satisfaction of .is_well_formed_v<Proto>.")
 # A recorded session and a recorded crash session step through a named
 # state as through its protocol.
 fixy_test(test_session_named_decorators)

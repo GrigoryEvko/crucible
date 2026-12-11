@@ -95,7 +95,11 @@
 //                                         specialization of `annotation`.
 //                                         The note is not a branch.
 //   binder    Shape<Body>                 a recursion binder
+//             Shape<Name, Body>           a named recursion binder, when
+//                                         the first argument is a class
 //   back      Shape                       a jump to the nearest binder
+//             Shape<Name>                 a jump to the nearest binder of
+//                                         the class Name
 //   terminal  Shape                       the protocol stops
 //   wrapper   Shape<Value, Inner>         a value slot over Inner
 //   marker    Shape<Next>                 a mark on the spine, with no

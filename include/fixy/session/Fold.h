@@ -90,8 +90,10 @@
 //
 // ── Recursion ─────────────────────────────────────────────────────────
 //
-// Recursion is iso-recursive.  A back node binds the nearest binder
-// above it, and the fold never folds a body back into its binder.  The
+// Recursion is iso-recursive.  A back node with no name binds the nearest
+// binder above it, and a named back node binds the nearest binder of its
+// name, which can stand above an inner binder.  The fold never folds a body
+// back into its binder.  The
 // refinement walk follows a back node to its binder and then into the
 // body, which is an unfold, and it never does the inverse (Ekici,
 // Kamegai and Yoshida, ITP 2025, Remark 17).  A protocol is well-formed
@@ -134,6 +136,7 @@
 
 #include <fixy/session/Registry.h>
 
+#include <foundation/core/Text.h>
 #include <foundation/reflect/Hash.h>
 
 #include <cstddef>
@@ -162,6 +165,9 @@ struct node {
     std::meta::info value{};
     // The class of a named state, or null.
     std::meta::info name{};
+    // The name of a named binder or of a named back node, or null for a
+    // binder and a back node with no name and for each other kind.
+    std::meta::info binder_name{};
     static_run<std::meta::info> branches{};
 };
 
@@ -176,6 +182,65 @@ struct node {
     const static_run<std::meta::info> arguments = template_arguments_run(type);
     if (arguments.size() != 1 || !std::meta::is_type(arguments[0])) return {};
     return std::meta::dealias(arguments[0]);
+}
+
+namespace detail {
+
+// True for the name of a named binder: a class type.  A name is compared by
+// its reflection, so any class names a binder, and a protocol compares two
+// binders by their position (the section on recursion).
+[[nodiscard]] consteval bool is_binder_name(std::meta::info name) {
+    return std::meta::is_type(name) && std::meta::is_class_type(std::meta::dealias(name));
+}
+
+}  // namespace detail
+
+// A list of the names of the named binders above a node, as one type, so a
+// fold context that holds it stays a structural value.  The list is in the
+// order of the binders, the outermost first.
+template <class... Names>
+struct binder_names {};
+
+inline constexpr std::meta::info no_binder_names = ^^binder_names<>;
+
+// True when the list holds the name.  Complexity: linear in the list.
+[[nodiscard]] consteval bool holds_binder_name(std::meta::info names, std::meta::info name) {
+    for (const std::meta::info held : template_arguments_run(names)) {
+        if (std::meta::dealias(held) == name) return true;
+    }
+    return false;
+}
+
+// The list with one more name after its last.  Complexity: linear in the
+// list.
+[[nodiscard]] consteval std::meta::info with_binder_name(std::meta::info names, std::meta::info name) {
+    stack<std::meta::info> arguments{};
+    for (const std::meta::info held : template_arguments_run(names))
+        push(arguments, held);
+    push(arguments, name);
+    return std::meta::substitute(^^binder_names, arguments);
+}
+
+// The binders above a node, for a walk that asks whether a back node has its
+// binder: whether a binder of any name stands above, and the names of the
+// named binders above.
+struct binder_scope {
+    bool has_binder = false;
+    std::meta::info names = no_binder_names;
+};
+
+// The scope below a binder: a binder stands above, and a named binder adds
+// its name.
+[[nodiscard]] consteval binder_scope scope_below(binder_scope scope, std::meta::info binder_name) {
+    return binder_scope{true,
+                        binder_name == std::meta::info{} ? scope.names : with_binder_name(scope.names, binder_name)};
+}
+
+// True when a binder of the scope binds the back node: the nearest binder for
+// a back node with no name, and a binder of its name for a named one.
+[[nodiscard]] consteval bool scope_binds(binder_scope scope, std::meta::info back_name) {
+    if (back_name == std::meta::info{}) return scope.has_binder;
+    return holds_binder_name(scope.names, back_name);
 }
 
 namespace detail {
@@ -208,8 +273,15 @@ using name_protocol_t = typename Name::protocol;
     const std::size_t count = arguments.size();
     switch (result.entry.kind) {
         case shape_kind::terminal:
-        case shape_kind::back:
             result.is_malformed = has_arguments;
+            break;
+        // A back node has no argument, or the class of the name of its
+        // binder.
+        case shape_kind::back:
+            if (has_arguments) {
+                result.is_malformed = count != 1 || !detail::is_binder_name(argument[0]);
+                if (!result.is_malformed) result.binder_name = std::meta::dealias(argument[0]);
+            }
             break;
         case shape_kind::step:
             result.is_malformed = count != 2 || !std::meta::is_type(argument[0]) || !std::meta::is_type(argument[1]);
@@ -218,7 +290,19 @@ using name_protocol_t = typename Name::protocol;
                 result.next = std::meta::dealias(argument[1]);
             }
             break;
+        // A binder holds its body, or the class of its name and its body.
         case shape_kind::binder:
+            if (count == 2) {
+                result.is_malformed = !detail::is_binder_name(argument[0]) || !std::meta::is_type(argument[1]);
+                if (!result.is_malformed) {
+                    result.binder_name = std::meta::dealias(argument[0]);
+                    result.next = std::meta::dealias(argument[1]);
+                }
+                break;
+            }
+            result.is_malformed = count != 1 || !std::meta::is_type(argument[0]);
+            if (!result.is_malformed) result.next = std::meta::dealias(argument[0]);
+            break;
         case shape_kind::marker:
             result.is_malformed = count != 1 || !std::meta::is_type(argument[0]);
             if (!result.is_malformed) result.next = std::meta::dealias(argument[0]);
@@ -922,7 +1006,7 @@ namespace detail {
     return choice_fault::none;
 }
 
-[[nodiscard]] consteval std::string_view choice_fault_name(choice_fault fault) {
+[[nodiscard]] consteval ::foundation::core::TextView choice_fault_name(choice_fault fault) {
     switch (fault) {
         case choice_fault::none:
             return "none";
@@ -1034,6 +1118,9 @@ void a_rebuild_over_one_child_reads_a_node_with_no_child() noexcept;
         case shape_kind::wrapper:
             return std::meta::substitute(target_shape, {view.value, below});
         case shape_kind::binder:
+            if (view.binder_name != std::meta::info{})
+                return std::meta::substitute(target_shape, {view.binder_name, below});
+            return std::meta::substitute(target_shape, {below});
         case shape_kind::marker:
             return std::meta::substitute(target_shape, {below});
         case shape_kind::terminal:
@@ -1171,17 +1258,109 @@ struct empty_choice_algebra {
 //      A name means one protocol at each place where it stands, so a back
 //      node of it cannot name a binder above the name.
 //
-// A back node binds the nearest binder, so a rule asks only whether a
-// binder stands above a node, never how many.  The position holds that
-// one bit, and the fold keeps at most four results for each type.
+// Rules 1 and 2 for a named binder and its back node:
+//
+//   1. A named back node has a binder of its name above it, and a step or a
+//      choice lies between the two.
+//   2. No binder of a name stands inside a binder of the same name.  The
+//      inner binder would hide the outer one, and a named back node exists
+//      to reach the outer one.
+//
+// A back node with no name binds the nearest binder, so its rule asks only
+// whether a binder stands above it.  A named back node binds the nearest
+// binder of its name, so the position also holds the names of the binders
+// above the node, and the names that no step or choice has guarded since
+// their binder.  Two lists of names keep the position a structural value.
+
+// The first rule of recursion that a node breaks, or none.
+enum class recursion_fault : std::uint8_t {
+    none,
+    back_has_no_binder,
+    back_not_guarded,
+    binder_name_shadowed,
+    binder_body_terminal
+};
+
+// The code of a fault, which a diagnostic puts between brackets.
+[[nodiscard]] consteval ::foundation::core::TextView recursion_fault_code(recursion_fault fault) {
+    switch (fault) {
+        case recursion_fault::none:
+            return "None";
+        case recursion_fault::back_has_no_binder:
+            return "Var_Has_No_Binder";
+        case recursion_fault::back_not_guarded:
+            return "Var_Not_Guarded";
+        case recursion_fault::binder_name_shadowed:
+            return "Rec_Name_Shadowed";
+        case recursion_fault::binder_body_terminal:
+            return "Loop_Body_Terminal";
+        default:
+            break;
+    }
+    return "Recursion_Fault_Unknown";
+}
+
+// The rule that a fault breaks, for a diagnostic.
+[[nodiscard]] consteval ::foundation::core::TextView recursion_fault_text(recursion_fault fault) {
+    switch (fault) {
+        case recursion_fault::none:
+            return "no rule";
+        case recursion_fault::back_has_no_binder:
+            return "a back node has no binder above it that binds it";
+        case recursion_fault::back_not_guarded:
+            return "no step or choice lies between a back node and its binder";
+        case recursion_fault::binder_name_shadowed:
+            return "a named binder stands inside a binder of the same name, which it would hide";
+        case recursion_fault::binder_body_terminal:
+            return "the body of a binder is a terminal, so the loop never reaches its back node";
+        default:
+            break;
+    }
+    return "an unknown rule of recursion";
+}
+
 struct well_formed_algebra {
     struct position {
         bool is_in_binder = false;
         bool is_guarded = true;
+        // The names of the named binders above the node.
+        std::meta::info names = no_binder_names;
+        // The names of the named binders above the node that no step or
+        // choice has guarded since the binder.
+        std::meta::info unguarded = no_binder_names;
     };
     using result = bool;
     using context = position;
     std::meta::info registry{};
+
+    // The position after a step or a choice: each binder above is guarded.
+    static consteval position guarded(position ctx) { return position{ctx.is_in_binder, true, ctx.names}; }
+
+    // The fault of a back node at the position, or none.
+    static consteval recursion_fault fault_of_back(const node& view, position ctx) {
+        if (view.binder_name == std::meta::info{}) {
+            if (!ctx.is_in_binder) return recursion_fault::back_has_no_binder;
+            return ctx.is_guarded ? recursion_fault::none : recursion_fault::back_not_guarded;
+        }
+        if (!holds_binder_name(ctx.names, view.binder_name)) return recursion_fault::back_has_no_binder;
+        return holds_binder_name(ctx.unguarded, view.binder_name) ? recursion_fault::back_not_guarded
+                                                                  : recursion_fault::none;
+    }
+
+    // The fault of a binder at the position, or none.
+    consteval recursion_fault fault_of_binder(const node& view, position ctx) const {
+        if (fold(registry, view.next, terminal_algebra{}, 0)) return recursion_fault::binder_body_terminal;
+        if (view.binder_name != std::meta::info{} && holds_binder_name(ctx.names, view.binder_name))
+            return recursion_fault::binder_name_shadowed;
+        return recursion_fault::none;
+    }
+
+    // The position of the body of a binder.
+    static consteval position below_binder(const node& view, position ctx) {
+        if (view.binder_name == std::meta::info{}) return position{true, false, ctx.names, ctx.unguarded};
+        return position{true, false, with_binder_name(ctx.names, view.binder_name),
+                        with_binder_name(ctx.unguarded, view.binder_name)};
+    }
 
     template <class Child>
     consteval bool terminal(const node& view, context, const Child&) const {
@@ -1189,7 +1368,7 @@ struct well_formed_algebra {
     }
     template <class Child>
     consteval bool back(const node& view, context ctx, const Child&) const {
-        return view.entry.is_plain && ctx.is_in_binder && ctx.is_guarded;
+        return view.entry.is_plain && fault_of_back(view, ctx) == recursion_fault::none;
     }
     template <class Child>
     consteval bool step(const node& view, context ctx, const Child& child) const {
@@ -1199,23 +1378,23 @@ struct well_formed_algebra {
             if (rule.is_found && !rule.entry.is_sendable) return false;
         }
         if (is_keyed_step(registry, view) && view.entry.keyed_choice == std::meta::info{}) return false;
-        if (view.entry.payload_is_protocol && !child(view.payload, position{false, true})) return false;
-        return child(view.next, position{ctx.is_in_binder, true});
+        if (view.entry.payload_is_protocol && !child(view.payload, position{})) return false;
+        return child(view.next, guarded(ctx));
     }
     template <class Child>
     consteval bool choice(const node& view, context ctx, const Child& child) const {
         if (!view.entry.is_plain) return false;
         if (fault_of_choice(registry, view) != choice_fault::none) return false;
         for (const std::meta::info branch : view.branches) {
-            if (!child(branch, position{ctx.is_in_binder, true})) return false;
+            if (!child(branch, guarded(ctx))) return false;
         }
         return true;
     }
     template <class Child>
-    consteval bool binder(const node& view, context, const Child& child) const {
+    consteval bool binder(const node& view, context ctx, const Child& child) const {
         if (!view.entry.is_plain) return false;
-        if (fold(registry, view.next, terminal_algebra{}, 0)) return false;
-        return child(view.next, position{true, false});
+        if (fault_of_binder(view, ctx) != recursion_fault::none) return false;
+        return child(view.next, below_binder(view, ctx));
     }
     template <class Child>
     consteval bool wrapper(const node& view, context ctx, const Child& child) const {
@@ -1232,6 +1411,67 @@ struct well_formed_algebra {
     }
     consteval bool unregistered(const node&, context) const { return false; }
 };
+
+// The first node of a protocol that breaks a rule of recursion, and the rule,
+// or none.
+struct recursion_verdict {
+    recursion_fault fault = recursion_fault::none;
+    std::meta::info node_type{};
+};
+
+namespace detail {
+
+[[nodiscard]] consteval recursion_verdict first_recursion_fault_at(std::meta::info registry, std::meta::info type,
+                                                                   well_formed_algebra::position ctx) {
+    using position = well_formed_algebra::position;
+    const node view = decompose(registry, type);
+    if (!view.is_registered) return {};
+    const well_formed_algebra rules{registry};
+    switch (view.entry.kind) {
+        case shape_kind::back: {
+            const recursion_fault fault = well_formed_algebra::fault_of_back(view, ctx);
+            return fault == recursion_fault::none ? recursion_verdict{} : recursion_verdict{fault, view.type};
+        }
+        case shape_kind::binder: {
+            const recursion_fault fault = rules.fault_of_binder(view, ctx);
+            if (fault != recursion_fault::none) return {fault, view.type};
+            return first_recursion_fault_at(registry, view.next, well_formed_algebra::below_binder(view, ctx));
+        }
+        case shape_kind::step: {
+            if (view.entry.payload_is_protocol) {
+                const recursion_verdict carried = first_recursion_fault_at(registry, view.payload, position{});
+                if (carried.fault != recursion_fault::none) return carried;
+            }
+            return first_recursion_fault_at(registry, view.next, well_formed_algebra::guarded(ctx));
+        }
+        case shape_kind::choice:
+            for (const std::meta::info branch : view.branches) {
+                const recursion_verdict below =
+                    first_recursion_fault_at(registry, branch, well_formed_algebra::guarded(ctx));
+                if (below.fault != recursion_fault::none) return below;
+            }
+            return {};
+        case shape_kind::wrapper:
+        case shape_kind::marker:
+            return first_recursion_fault_at(registry, view.next, ctx);
+        case shape_kind::named:
+            return first_recursion_fault_at(registry, view.next, position{});
+        case shape_kind::terminal:
+        default:
+            break;
+    }
+    return {};
+}
+
+}  // namespace detail
+
+// The first node of `type` that breaks a rule of recursion, read outside
+// every binder, or none.  The diagnostics of the layer name the node and the
+// rule.  Complexity: linear in the size of the protocol, with no cache: the
+// walk runs only for a refused protocol.
+[[nodiscard]] consteval recursion_verdict first_recursion_fault(std::meta::info registry, std::meta::info type) {
+    return detail::first_recursion_fault_at(registry, std::meta::dealias(type), well_formed_algebra::position{});
+}
 
 // The dual: each combinator becomes its registered dual, and each child
 // becomes its dual.  A payload and a value do not change.
@@ -1282,8 +1522,11 @@ struct dual_algebra {
     consteval std::meta::info unregistered(const node&, context) const { return {}; }
 
 private:
+    // A named back node keeps its name in its dual.
     static consteval std::meta::info rebuild_nullary(const node& view) {
-        return view.entry.dual == std::meta::info{} ? view.type : view.entry.dual;
+        if (view.entry.dual == std::meta::info{}) return view.type;
+        if (view.binder_name != std::meta::info{}) return std::meta::substitute(view.entry.dual, {view.binder_name});
+        return view.entry.dual;
     }
 };
 
@@ -1455,25 +1698,35 @@ struct compose_at_choice_algebra {
 };
 
 // The unfold of a binder: the fold of its body, where each back node that
-// the binder binds becomes the binder, the replacement.  A back node binds
-// the nearest binder above it, so the fold keeps each binder of the body as
-// it is, with its own back nodes, and the replacement captures no back node.
+// the binder binds becomes the binder, the replacement.  A back node with no
+// name binds the nearest binder above it, so the fold keeps each binder of
+// the body as it is, with its own back nodes, and the replacement captures no
+// back node.  A named back node binds the nearest binder of its name, which
+// can stand above an inner binder.  So the unfold of a named binder also
+// enters each inner binder, where it replaces only the back nodes of its own
+// name.  No binder stands inside a binder of its own name (the
+// well-formedness), so the replacement captures no back node there either.
 // A named state keeps its name, because its protocol is closed: each back
 // node in it binds a binder in it.  A node that the registry does not know
 // gives the null reflection, so the splice of the result stops the build.
 struct unfold_algebra {
+    // The context is 0 at the level of the body of the unfolded binder, and
+    // 1 inside an inner binder.
     using result = std::meta::info;
     using context = int;
     std::meta::info registry{};
     std::meta::info replacement{};
+    // The name of the unfolded binder, or null for a binder with no name.
+    std::meta::info replacement_name{};
 
     template <class Child>
     consteval std::meta::info terminal(const node& view, context, const Child&) const {
         return view.type;
     }
     template <class Child>
-    consteval std::meta::info back(const node&, context, const Child&) const {
-        return replacement;
+    consteval std::meta::info back(const node& view, context ctx, const Child&) const {
+        if (view.binder_name == std::meta::info{}) return ctx == 0 ? replacement : view.type;
+        return view.binder_name == replacement_name ? replacement : view.type;
     }
     template <class Child>
     consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
@@ -1490,8 +1743,9 @@ struct unfold_algebra {
         return detail::rebuild_choice(registry, view, view.entry.shape, mapped);
     }
     template <class Child>
-    consteval std::meta::info binder(const node& view, context, const Child&) const {
-        return view.type;
+    consteval std::meta::info binder(const node& view, context, const Child& child) const {
+        if (replacement_name == std::meta::info{}) return view.type;
+        return detail::rebuild_over_unless_null(view, view.entry.shape, child(view.next, 1));
     }
     template <class Child>
     consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
@@ -1514,7 +1768,7 @@ struct unfold_algebra {
 [[nodiscard]] consteval std::meta::info unfold_of(std::meta::info registry, std::meta::info type) {
     const node view = decompose(registry, type);
     if (!view.is_registered || view.entry.kind != shape_kind::binder) return std::meta::dealias(type);
-    return fold(registry, view.next, unfold_algebra{registry, view.type}, 0);
+    return fold(registry, view.next, unfold_algebra{registry, view.type, view.binder_name}, 0);
 }
 
 namespace detail {
@@ -1571,52 +1825,52 @@ namespace detail {
 // composition over such a node with an open suffix is refused.
 
 // Finds a node by the binders above it.  `target` names what to find: a
-// back node with no binder above it, or a terminal that composition
-// replaces with a binder above it.  The context is true when a binder
-// stands above the node.  Each target asks only that one bit.
+// back node that no binder above it binds, or a terminal that composition
+// replaces with a binder above it.  The context is the scope of the binders
+// above the node (binder_scope).
 struct binding_probe_algebra {
     enum class probe : std::uint8_t {
         open_back,
         bound_terminal
     };
     using result = bool;
-    using context = bool;
+    using context = binder_scope;
     probe target = probe::open_back;
 
     template <class Child>
-    consteval bool terminal(const node& view, context is_bound, const Child&) const {
-        return target == probe::bound_terminal && is_bound && !view.entry.absorbs_suffix;
+    consteval bool terminal(const node& view, context scope, const Child&) const {
+        return target == probe::bound_terminal && scope.has_binder && !view.entry.absorbs_suffix;
     }
     template <class Child>
-    consteval bool back(const node&, context is_bound, const Child&) const {
-        return target == probe::open_back && !is_bound;
+    consteval bool back(const node& view, context scope, const Child&) const {
+        return target == probe::open_back && !scope_binds(scope, view.binder_name);
     }
     template <class Child>
-    consteval bool step(const node& view, context is_bound, const Child& child) const {
-        return child(view.next, is_bound);
+    consteval bool step(const node& view, context scope, const Child& child) const {
+        return child(view.next, scope);
     }
     template <class Child>
-    consteval bool choice(const node& view, context is_bound, const Child& child) const {
+    consteval bool choice(const node& view, context scope, const Child& child) const {
         for (const std::meta::info branch : view.branches) {
-            if (child(branch, is_bound)) return true;
+            if (child(branch, scope)) return true;
         }
         return false;
     }
     template <class Child>
-    consteval bool binder(const node& view, context, const Child& child) const {
-        return child(view.next, true);
+    consteval bool binder(const node& view, context scope, const Child& child) const {
+        return child(view.next, scope_below(scope, view.binder_name));
     }
     template <class Child>
-    consteval bool wrapper(const node& view, context is_bound, const Child& child) const {
-        return child(view.next, is_bound);
+    consteval bool wrapper(const node& view, context scope, const Child& child) const {
+        return child(view.next, scope);
     }
     template <class Child>
-    consteval bool marker(const node& view, context is_bound, const Child& child) const {
-        return child(view.next, is_bound);
+    consteval bool marker(const node& view, context scope, const Child& child) const {
+        return child(view.next, scope);
     }
     template <class Child>
-    consteval bool named(const node& view, context is_bound, const Child& child) const {
-        return child(view.next, is_bound);
+    consteval bool named(const node& view, context scope, const Child& child) const {
+        return child(view.next, scope);
     }
     consteval bool unregistered(const node&, context) const { return true; }
 };
@@ -1624,7 +1878,7 @@ struct binding_probe_algebra {
 // True when `type` holds a back node that no binder of `type` binds.
 // Complexity: linear in the size of the protocol.
 [[nodiscard]] consteval bool has_open_back(std::meta::info registry, std::meta::info type) {
-    return fold(registry, type, binding_probe_algebra{binding_probe_algebra::probe::open_back}, false);
+    return fold(registry, type, binding_probe_algebra{binding_probe_algebra::probe::open_back}, binder_scope{});
 }
 
 // True when composition replaces a terminal of `type` that stands below a
@@ -1632,7 +1886,8 @@ struct binding_probe_algebra {
 // Complexity: linear in the size of the protocol.
 [[nodiscard]] consteval bool has_bound_terminal(std::meta::info registry, std::meta::info type,
                                                 std::size_t binders_above = 0) {
-    return fold(registry, type, binding_probe_algebra{binding_probe_algebra::probe::bound_terminal}, binders_above > 0);
+    return fold(registry, type, binding_probe_algebra{binding_probe_algebra::probe::bound_terminal},
+                binder_scope{binders_above > 0, no_binder_names});
 }
 
 // ── Runs that an algebra joins ────────────────────────────────────────

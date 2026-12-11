@@ -148,6 +148,32 @@ struct Loop {
 
 struct Continue {};
 
+// A named recursion binder and its back node.  Var<Name> binds the nearest
+// Rec<Name, Body> above it, so a body inside a nested loop can continue an
+// outer loop by its name:
+//
+//   struct Outer {};
+//   struct Inner {};
+//   using Two = Rec<Outer, Recv<int, Rec<Inner, Select<Send<int, Var<Inner>>, Send<bool, Var<Outer>>>>>>;
+//
+// A Continue binds the nearest binder, a Loop or a Rec.  The name is a
+// class, and a Rec does not stand inside a Rec of the same name: an inner
+// binder of the same name would hide the outer one, which Var exists to
+// reach.  Two protocols that differ only in the names of their binders are
+// one protocol: each comparison and each digest reads a Var by the
+// position of its binder (the section on recursion of
+// fixy/session/Fold.h).
+template <typename Name, typename Body>
+struct Rec {
+    using name = Name;
+    using body = Body;
+};
+
+template <typename Name>
+struct Var {
+    using name = Name;
+};
+
 struct End {};
 
 // Declares the vendor that an upper-layer session runs against.  The
@@ -255,6 +281,14 @@ inline constexpr ::fixy::session::transition::combinator loop{
 inline constexpr ::fixy::session::transition::combinator loop_back{
     .shape = ^^Continue, .kind = ::fixy::session::transition::shape_kind::back, .dual = ^^Continue};
 
+// The named binder and its back node keep their name under each fold that
+// builds a type, so each is its own dual.
+inline constexpr ::fixy::session::transition::combinator named_loop{
+    .shape = ^^Rec, .kind = ::fixy::session::transition::shape_kind::binder, .dual = ^^Rec};
+
+inline constexpr ::fixy::session::transition::combinator named_back{
+    .shape = ^^Var, .kind = ::fixy::session::transition::shape_kind::back, .dual = ^^Var};
+
 inline constexpr ::fixy::session::transition::combinator end{
     .shape = ^^End, .kind = ::fixy::session::transition::shape_kind::terminal, .dual = ^^End};
 
@@ -272,7 +306,7 @@ inline constexpr ::fixy::session::transition::combinator named_state{
     .shape = ^^Named, .kind = ::fixy::session::transition::shape_kind::named, .dual = ^^Named};
 
 inline constexpr ::fixy::session::transition::seal combinator_seal{.kind = ^^::fixy::session::transition::combinator,
-                                                                   .count = 9};
+                                                                   .count = 11};
 
 // The core has no payload rule, and the seal states it: a rule that a
 // different header adds to this family stops the build at the first read.
@@ -353,12 +387,13 @@ inline constexpr std::string_view specialized_prefix = "fixy::session::diagnosti
 // The node reader of this layer.  It claims each member that a reader
 // reads, by the kind of the registration of the node: message_type and
 // next of a step, or delegated_proto and next of a step whose payload is a
-// protocol (a delegation head), body of a binder (a Loop), next of a
+// protocol (a delegation head), body of a binder (a Loop), body and name of
+// a named binder (a Rec), name of a named back node (a Var), next of a
 // marker (a Commit), protocol and vendor_backend of a wrapper (a pin),
 // which also derives from the protocol that it pins, name and protocol of
 // a named state, which also derives from its protocol, and branch_count,
 // branches_tuple and the sender of an input choice (an Offer) of a choice.
-// A terminal and a back node hold no member.  The
+// A terminal and a back node with no name hold no member.  The
 // children are each node that a handle can step to: the next step, each
 // branch of a choice (the crash branches among them), the body of a loop,
 // the protocol under a pin, the protocol of a named state, and the protocol
@@ -393,6 +428,9 @@ consteval void session_node_members(std::meta::info type, ::fixy::session::trans
         tr::push(result.claims, member_claim{"next", view.next});
     } else if (kind == tr::shape_kind::binder) {
         tr::push(result.claims, member_claim{"body", view.next});
+        if (view.binder_name != std::meta::info{}) tr::push(result.claims, member_claim{"name", view.binder_name});
+    } else if (kind == tr::shape_kind::back) {
+        if (view.binder_name != std::meta::info{}) tr::push(result.claims, member_claim{"name", view.binder_name});
     } else if (kind == tr::shape_kind::marker) {
         tr::push(result.claims, member_claim{"next", view.next});
     } else if (kind == tr::shape_kind::wrapper) {
@@ -1165,17 +1203,35 @@ concept is_well_formed_v = detail::well_formed_of(^^P, ^^void);
 
 namespace detail {
 
+// Appends each character of a piece to a text that a constant evaluation
+// builds.  Complexity: linear in the piece.
+template <class Text>
+consteval void append_piece(Text& text, ::foundation::core::TextView piece) {
+    for (char const character : piece)
+        text += character;
+}
+
+// The text of a refusal of the protocol P: "fixy::session::diagnostic
+// [CODE]: the WHAT NODE VERDICT: RULE.", with "(none)" for a null node.
+// Complexity: linear in the length of the text.
 template <typename P>
-consteval std::string_view choice_fault_message() {
-    const ::fixy::session::transition::choice_verdict verdict =
-        ::fixy::session::transition::first_faulty_choice(protocol_registry, ^^P);
-    ::foundation::reflect::anchored_t<^^P, std::string> text =
-        "fixy::session::diagnostic [Protocol_Choice_Ill_Formed]: the choice ";
-    text +=
-        verdict.choice == std::meta::info{} ? std::string_view{"(none)"} : std::meta::display_string_of(verdict.choice);
-    text += " is not well-formed: ";
-    text += ::fixy::session::transition::choice_fault_name(verdict.fault);
-    text += ".";
+consteval std::string_view node_fault_message(::foundation::core::TextView code, ::foundation::core::TextView what,
+                                              std::meta::info node, ::foundation::core::TextView verdict,
+                                              ::foundation::core::TextView rule) {
+    ::foundation::reflect::anchored_t<^^P, std::string> text = "fixy::session::diagnostic [";
+    append_piece(text, code);
+    append_piece(text, "]: the ");
+    append_piece(text, what);
+    append_piece(text, " ");
+    if (node == std::meta::info{})
+        append_piece(text, "(none)");
+    else
+        text += std::meta::display_string_of(node);
+    append_piece(text, " ");
+    append_piece(text, verdict);
+    append_piece(text, ": ");
+    append_piece(text, rule);
+    append_piece(text, ".");
     return std::define_static_string(text);
 }
 
@@ -1187,9 +1243,28 @@ consteval std::string_view choice_fault_message() {
 template <typename P>
 consteval void ensure_choices_well_formed() noexcept {
     detail::require_registered_head(^^P);
-    static_assert(::fixy::session::transition::first_faulty_choice(detail::protocol_registry, ^^P).fault
-                      == ::fixy::session::transition::choice_fault::none,
-                  detail::choice_fault_message<P>());
+    constexpr ::fixy::session::transition::choice_verdict verdict =
+        ::fixy::session::transition::first_faulty_choice(detail::protocol_registry, ^^P);
+    static_assert(verdict.fault == ::fixy::session::transition::choice_fault::none,
+                  detail::node_fault_message<P>("Protocol_Choice_Ill_Formed", "choice", verdict.choice,
+                                                "is not well-formed",
+                                                ::fixy::session::transition::choice_fault_name(verdict.fault)));
+}
+
+// Names the first node of P that breaks a rule of recursion of the section
+// on recursion of fixy/session/Fold.h, and the rule: a Var with no Rec of its
+// name above it, a Var with no step or choice since its Rec, a Rec inside a
+// Rec of the same name, or a loop over a terminal.  A mint refuses each such
+// protocol through is_well_formed_v.  Complexity: linear in the size of P.
+template <typename P>
+consteval void ensure_recursion_well_formed() noexcept {
+    detail::require_registered_head(^^P);
+    constexpr ::fixy::session::transition::recursion_verdict verdict =
+        ::fixy::session::transition::first_recursion_fault(detail::protocol_registry, ^^P);
+    static_assert(verdict.fault == ::fixy::session::transition::recursion_fault::none,
+                  detail::node_fault_message<P>(::fixy::session::transition::recursion_fault_code(verdict.fault),
+                                                "node", verdict.node_type, "breaks a rule of recursion",
+                                                ::fixy::session::transition::recursion_fault_text(verdict.fault)));
 }
 
 // A query reads the families of the registry where it stands, and the
