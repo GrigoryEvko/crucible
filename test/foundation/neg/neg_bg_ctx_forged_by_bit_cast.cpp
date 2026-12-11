@@ -11,7 +11,7 @@
 namespace fe = ::foundation::effects;
 
 int main() {
-    auto forged = std::bit_cast<fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>>(char{0});
+    auto forged = std::bit_cast<fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>>(char{0});
     (void)forged;
     return 0;
 }

@@ -1064,7 +1064,7 @@ struct OwnedMmapProbe {
 
 // The context that starts the threads of the probe: it owns Bg, which starts
 // threads, and Alloc for the frame of the thread.
-using ThreadStarterCtx = ::foundation::effects::ExecCtx<
+using ThreadStarterCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
 

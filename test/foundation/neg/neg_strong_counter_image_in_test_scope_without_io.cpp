@@ -9,7 +9,7 @@
 int main() {
     namespace fe = ::foundation::effects;
     namespace fl = ::foundation::algebra::lattices;
-    fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test>> const scope{fe::testing::test()};
+    fe::Ctx<fe::Test, fe::Row<fe::Effect::Test>> const scope{fe::testing::test()};
     auto const read = fe::mint_from_image<fl::GenerationLattice>(
         scope, fl::GenerationLattice::image_of(fl::GenerationLattice::bottom()));
     static_cast<void>(read);

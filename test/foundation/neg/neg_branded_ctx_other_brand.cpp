@@ -17,7 +17,7 @@ struct Stranger {
     fe::host::ProducerClaim<Stranger> claim;
 };
 
-inline void gate_of_guarded(const fe::ExecCtx<fe::ctx_cap::BrandedFg<Guarded>, fe::Row<>>&) noexcept {}
+inline void gate_of_guarded(const fe::Ctx<fe::ctx_cap::BrandedFg<Guarded>, fe::Row<>>&) noexcept {}
 }  // namespace other_brand_probe
 
 int main() {

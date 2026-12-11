@@ -53,8 +53,8 @@ static_assert(LiftsRowToGrade<Row<>> && LiftsRowToGrade<Row<Effect::Bg, Effect::
 static_assert(!LiftsRowToGrade<NotARow> && !LiftsRowToGrade<int> && !LiftsRowToGrade<Effect>);
 
 // The contexts of the test door that witness an engaged row.
-using BgCtx = fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc>>;
-using BgIoCtx = fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO>>;
+using BgCtx = fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc>>;
+using BgIoCtx = fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO>>;
 
 // An engaged row is built by the witnessed mint, and a member keeps or
 // widens it.  Each scenario below runs during constant evaluation.
@@ -138,7 +138,7 @@ concept MovesOutIn = requires(C&& c, CtxT const& ctx) { std::move(c).run(ctx); }
 
 using EngagedBg = fe::Computation<Row<Effect::Bg>, int>;
 using EngagedBgIo = fe::Computation<Row<Effect::Bg, Effect::IO>, int>;
-using FgCtx = fe::ExecCtx<fe::ctx_cap::Fg, Row<>>;
+using FgCtx = fe::Ctx<fe::ctx_cap::Fg, Row<>>;
 static_assert(!HasGradedView<EngagedBg> && !HasGradedMove<EngagedBg>);
 static_assert(HasGradedView<fe::Computation<Row<>, int>> && HasGradedMove<fe::Computation<Row<>, int>>);
 static_assert(RunsIn<EngagedBg, BgCtx> && MovesOutIn<EngagedBg, BgCtx>);

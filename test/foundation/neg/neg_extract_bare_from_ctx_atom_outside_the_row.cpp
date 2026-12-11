@@ -11,7 +11,7 @@
 namespace fe = ::foundation::effects;
 
 // The row of the observe context of the background thread.
-using ObserveCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Nondet>>;
+using ObserveCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Nondet>>;
 
 int main() {
     ObserveCtx const observe{fe::testing::bg()};

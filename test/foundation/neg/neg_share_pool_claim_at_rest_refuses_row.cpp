@@ -20,8 +20,8 @@ struct NeedsIo {
 int main() {
     namespace eff = ::foundation::effects;
     namespace perm = ::foundation::permissions;
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>
-        test_ctx{eff::testing::test()};
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>> test_ctx{
+        eff::testing::test()};
     perm::SharedPermissionPool pool{perm::mint_permission_root<NeedsIo>(test_ctx)};
     [[maybe_unused]] auto lease = pool.claim_exclusive_at_rest();
     return 0;

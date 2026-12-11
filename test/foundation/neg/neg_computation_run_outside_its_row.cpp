@@ -6,9 +6,9 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    using BgCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>>;
+    using BgCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>>;
     BgCtx const ctx{fe::testing::bg()};
     auto const engaged = fe::Computation<fe::Row<>, int>::mint_computation_in_ctx<fe::Effect::Bg>(ctx, 7);
-    fe::ExecCtx<> const foreground = fe::testing::foreground();
+    fe::Ctx<> const foreground = fe::testing::foreground();
     return engaged.run(foreground);
 }

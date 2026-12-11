@@ -59,7 +59,7 @@ static_assert(noexcept(fe::host::BackgroundOwner::mint_background_context()));
 
 // The background door gives the widest background context, and the
 // context it gives claims no more than the background source permits.
-using BgFromDoor = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO, fe::Effect::Block>>;
+using BgFromDoor = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc, fe::Effect::IO, fe::Effect::Block>>;
 static_assert(std::is_same_v<decltype(BgFromDoor{fe::host::BackgroundOwner::mint_background_context()}), BgFromDoor>);
 static_assert(fe::CtxOwnsCapability<BgFromDoor, fe::Effect::Block>);
 
@@ -87,9 +87,9 @@ static_assert(!std::is_trivially_copyable_v<fe::host::ProducerClaim<Producer>>
 
 // The claim mints the context of its brand, which passes no gate that asks
 // for another brand.
-using ProducerCtx = fe::ExecCtx<fe::ctx_cap::BrandedFg<Producer>, fe::Row<>>;
-using IntruderCtx = fe::ExecCtx<fe::ctx_cap::BrandedFg<Intruder>, fe::Row<>>;
-using UnbrandedCtx = fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>;
+using ProducerCtx = fe::Ctx<fe::ctx_cap::BrandedFg<Producer>, fe::Row<>>;
+using IntruderCtx = fe::Ctx<fe::ctx_cap::BrandedFg<Intruder>, fe::Row<>>;
+using UnbrandedCtx = fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>;
 static_assert(std::is_same_v<decltype(std::declval<Producer&>().claim.mint_producer_context()), ProducerCtx>);
 static_assert(!std::is_convertible_v<ProducerCtx, IntruderCtx> && !std::is_constructible_v<IntruderCtx, ProducerCtx>);
 
@@ -99,7 +99,7 @@ static_assert(!std::is_convertible_v<ProducerCtx, IntruderCtx> && !std::is_const
 struct SelfBranded {
     fe::host::ProducerClaim<SelfBranded> claim;
 };
-using SelfBrandedCtx = fe::ExecCtx<fe::ctx_cap::BrandedFg<SelfBranded>, fe::Row<>>;
+using SelfBrandedCtx = fe::Ctx<fe::ctx_cap::BrandedFg<SelfBranded>, fe::Row<>>;
 static_assert(std::is_same_v<decltype(std::declval<SelfBranded&>().claim.mint_producer_context()), SelfBrandedCtx>);
 static_assert(!std::is_convertible_v<SelfBrandedCtx, UnbrandedCtx>
               && !std::is_constructible_v<UnbrandedCtx, SelfBrandedCtx>);

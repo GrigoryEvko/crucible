@@ -12,7 +12,7 @@ namespace fe = ::foundation::effects;
 
 int main() {
     alignas(8) unsigned char storage[8]{};
-    auto* forged = std::start_lifetime_as<fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>>(storage);
+    auto* forged = std::start_lifetime_as<fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>>(storage);
     (void)forged;
     return 0;
 }

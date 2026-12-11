@@ -9,7 +9,7 @@ namespace eff = ::foundation::effects;
 
 namespace {
 struct PeerOrg {};
-using IoCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
+using IoCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::IO>>;
 }  // namespace
 
 int main() {

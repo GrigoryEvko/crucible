@@ -122,7 +122,7 @@ namespace fe = ::foundation::effects;
 // a context that owns IO.
 template <typename L>
 typename L::element_type count_at(std::uint64_t count) {
-    fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>> const ctx{fe::testing::test()};
+    fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>> const ctx{fe::testing::test()};
     typename L::image_type image{};
     for (std::size_t i = 0; i < 8; ++i) {
         image[i] = static_cast<std::byte>((L::image_axis() >> (8 * i)) & 0xFFu);

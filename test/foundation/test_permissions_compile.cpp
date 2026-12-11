@@ -139,13 +139,13 @@ void test_permission_row_compile() {
     namespace eff = ::foundation::effects;
     namespace perm = ::foundation::permissions;
 
-    using HotFgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
-    using BgDrainCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-    using BgCompileCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
+    using HotFgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
+    using BgDrainCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+    using BgCompileCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO>>;
     using BgPoolCtx =
-        eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Nondet>>;
+        eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Nondet>>;
     using TestRunnerCtx =
-        eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
+        eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
 
     using HugePage = perm::tag::HugePageTag;
     using DiskSpilled = perm::tag::DiskSpilledRegionTag;

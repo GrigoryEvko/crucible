@@ -21,7 +21,7 @@
 
 namespace {
 namespace eff = ::foundation::effects;
-using PoolCtxOfFixture = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
+using PoolCtxOfFixture = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
 
 struct Region {
     using permission_row = ::foundation::effects::Row<>;

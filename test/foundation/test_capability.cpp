@@ -21,18 +21,18 @@ using fe::Effect;
 
 // One context of each source, spelled with the public names.
 namespace w {
-using FgWitness = fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>;
-using BgWitness = fe::ExecCtx<fe::Bg, fe::Row<Effect::Bg, Effect::Alloc>>;
-using BgIoWitness = fe::ExecCtx<fe::Bg, fe::Row<Effect::Bg, Effect::Alloc, Effect::IO>>;
-using BgBlockWitness = fe::ExecCtx<fe::Bg, fe::Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block>>;
-using InitWitness = fe::ExecCtx<fe::Init, fe::Row<Effect::Init, Effect::Alloc, Effect::IO>>;
-using InitBlockWitness = fe::ExecCtx<fe::Init, fe::Row<Effect::Init, Effect::Alloc, Effect::IO, Effect::Block>>;
-using TestWitnessCtx = fe::ExecCtx<fe::Test, fe::Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block>>;
+using FgWitness = fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>;
+using BgWitness = fe::Ctx<fe::Bg, fe::Row<Effect::Bg, Effect::Alloc>>;
+using BgIoWitness = fe::Ctx<fe::Bg, fe::Row<Effect::Bg, Effect::Alloc, Effect::IO>>;
+using BgBlockWitness = fe::Ctx<fe::Bg, fe::Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block>>;
+using InitWitness = fe::Ctx<fe::Init, fe::Row<Effect::Init, Effect::Alloc, Effect::IO>>;
+using InitBlockWitness = fe::Ctx<fe::Init, fe::Row<Effect::Init, Effect::Alloc, Effect::IO, Effect::Block>>;
+using TestWitnessCtx = fe::Ctx<fe::Test, fe::Row<Effect::Test, Effect::Alloc, Effect::IO, Effect::Block>>;
 // Contexts whose row claims one value atom of the source and no other atom.
-using BgAllocOnly = fe::ExecCtx<fe::Bg, fe::Row<Effect::Alloc>>;
-using InitIoOnly = fe::ExecCtx<fe::Init, fe::Row<Effect::IO>>;
-using TestBlockOnly = fe::ExecCtx<fe::Test, fe::Row<Effect::Block>>;
-using BgNondetOnly = fe::ExecCtx<fe::Bg, fe::Row<Effect::Bg, Effect::Nondet>>;
+using BgAllocOnly = fe::Ctx<fe::Bg, fe::Row<Effect::Alloc>>;
+using InitIoOnly = fe::Ctx<fe::Init, fe::Row<Effect::IO>>;
+using TestBlockOnly = fe::Ctx<fe::Test, fe::Row<Effect::Block>>;
+using BgNondetOnly = fe::Ctx<fe::Bg, fe::Row<Effect::Bg, Effect::Nondet>>;
 }  // namespace w
 
 template <Effect E, class CtxT>

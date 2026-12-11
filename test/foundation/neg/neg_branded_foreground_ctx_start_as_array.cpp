@@ -17,7 +17,7 @@ int main() {
     namespace fe = ::foundation::effects;
     alignas(8) unsigned char bytes[8]{};
     auto const forged =
-        ::foundation::lifetime::start_as_array<fe::ExecCtx<fe::ctx_cap::BrandedFg<Brand>, fe::Row<>>>(bytes, 1);
+        ::foundation::lifetime::start_as_array<fe::Ctx<fe::ctx_cap::BrandedFg<Brand>, fe::Row<>>>(bytes, 1);
     static_cast<void>(forged);
     return 0;
 }

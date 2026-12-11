@@ -8,7 +8,7 @@
 
 int main() {
     namespace fe = ::foundation::effects;
-    using BgCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>>;
+    using BgCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>>;
     BgCtx const ctx{fe::testing::bg()};
     auto engaged = fe::Computation<fe::Row<>, int>::mint_computation_in_ctx<fe::Effect::Bg>(ctx, 7);
     return std::move(engaged).graded().consume();

@@ -19,7 +19,7 @@ struct IoRegion {
 using neg_singleton_root_outside_the_ctx_row_types::IoRegion;
 
 namespace {
-using BgOnlyCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using BgOnlyCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 }  // namespace
 
 int main() {

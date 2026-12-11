@@ -46,8 +46,7 @@ static_assert(!fe::CtxOwnsAllOf<InitWitness, Effect::Bg, Effect::Alloc>);
 static_assert(!fe::CtxOwnsAllOf<FgWitness, Effect::Bg>);
 
 // A context is two empty axes and one byte.
-static_assert(sizeof(fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet>>)
-              == 1);
+static_assert(sizeof(fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet>>) == 1);
 
 // A promotion takes a real capability, and a row widens only from the
 // source itself.  The foreground context and the source both come from
@@ -61,8 +60,8 @@ static_assert(std::is_same_v<typename decltype(ctx1)::row_type, Row<>>);
 
 // A context built from the source claims what the source permits, and
 // it narrows its row twice.
-constexpr fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>>
-    ctx2{fe::testing::bg()};
+constexpr fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> ctx2{
+    fe::testing::bg()};
 constexpr auto ctx3 = ctx2.in_row<Row<Effect::Bg, Effect::Alloc, Effect::IO>>();
 static_assert(std::is_same_v<typename decltype(ctx3)::row_type, Row<Effect::Bg, Effect::Alloc, Effect::IO>>);
 static_assert(std::is_same_v<typename decltype(ctx3)::cap_type, fe::Bg>);
@@ -115,7 +114,7 @@ void every_operation_runs_at_run_time() {
 
     // The capability member is reachable through the borrowing accessor,
     // from a context that claims every atom of it, and nowhere else.
-    fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> load{
+    fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> load{
         fe::testing::bg()};
     [[maybe_unused]] fe::Bg const& held = load.cap();
     [[maybe_unused]] fe::cap::Alloc alloc_tag = held.alloc;
@@ -133,8 +132,8 @@ inline constexpr ::foundation::GateLevel kOuterLevel{1};
 inline constexpr ::foundation::GateLevel kInnerLevel{2};
 
 [[nodiscard]] bool holds_levels_in_order() {
-    fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const
-        load{fe::testing::bg()};
+    fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const load{
+        fe::testing::bg()};
     auto const outer = fe::mint_held_context<kOuterLevel>(load);
     auto const inner = fe::mint_held_context<kInnerLevel>(outer);
     static_assert(decltype(inner)::cap_type::level == kInnerLevel);
@@ -155,8 +154,8 @@ struct DriverThread {};
 // the parent.  The brand main_thread needs the proof of the thread, which no
 // door of foundation gives (check::on_main_thread of fixy/check/Check.h).
 [[nodiscard]] bool keeps_the_thread_brand() {
-    fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const
-        load{fe::testing::bg()};
+    fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> const load{
+        fe::testing::bg()};
     auto const main_load = fe::testing::on_thread<DriverThread>(load);
     static_assert(fe::CtxOfThread<decltype(main_load), DriverThread>);
     auto const copied = main_load;
@@ -191,7 +190,7 @@ int main() {
     if (needs_bg_and_alloc(bg) != 99) return 3;
 
     // The borrowed capability is the source's own member, not a copy.
-    fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> load{
+    fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc, Effect::IO, Effect::Block, Effect::Nondet, Effect::Div>> load{
         fe::testing::bg()};
     fe::Bg const& held = load.cap();
     [[maybe_unused]] fe::cap::Block block = held.block;

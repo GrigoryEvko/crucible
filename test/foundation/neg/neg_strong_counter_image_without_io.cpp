@@ -8,7 +8,7 @@
 
 int main() {
     namespace fl = ::foundation::algebra::lattices;
-    ::foundation::effects::ExecCtx<> const foreground = ::foundation::effects::testing::foreground();
+    ::foundation::effects::Ctx<> const foreground = ::foundation::effects::testing::foreground();
     auto const read = ::foundation::effects::mint_from_image<fl::EpochLattice>(
         foreground, fl::EpochLattice::image_of(fl::EpochLattice::bottom()));
     static_cast<void>(read);

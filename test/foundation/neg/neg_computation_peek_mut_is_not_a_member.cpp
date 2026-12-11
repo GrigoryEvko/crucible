@@ -18,7 +18,7 @@ struct outside_authority {
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>> const ctx{fe::testing::bg()};
+    fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Alloc>> const ctx{fe::testing::bg()};
     auto engaged = fe::Computation<fe::Row<>, int>::mint_computation_in_ctx<fe::Effect::Bg>(ctx, 1);
     engaged.peek_mut(outside_authority::key()) = 2;
     return 0;

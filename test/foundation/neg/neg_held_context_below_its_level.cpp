@@ -11,7 +11,7 @@
 namespace fe = ::foundation::effects;
 
 namespace {
-using BlockCtx = fe::ExecCtx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>;
+using BlockCtx = fe::Ctx<fe::Bg, fe::Row<fe::Effect::Bg, fe::Effect::Block>>;
 }  // namespace
 
 int main() {

@@ -12,7 +12,7 @@ namespace fe = ::foundation::effects;
 
 // The context of the foreground record: the foreground capability and an
 // empty row.
-using RecordCtx = fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>;
+using RecordCtx = fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>;
 
 // The tag Block comes from the context of the test, so the one refusal is the
 // refusal of the tag IO.

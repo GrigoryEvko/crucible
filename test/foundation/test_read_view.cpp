@@ -179,7 +179,7 @@ namespace eff = ::foundation::effects;
 
 // The inline arm runs in any context, here the foreground one.  The arm
 // that starts threads is tested in test/fixy/test_concurrent_permission_fork.cpp.
-using HotFgCtx = eff::ExecCtx<eff::ctx_cap::Fg, eff::Row<>>;
+using HotFgCtx = eff::Ctx<eff::ctx_cap::Fg, eff::Row<>>;
 
 // A fork on the inline arm inside the door: the bodies run in child order
 // on this thread, and the foreground context needs no background effect.  The

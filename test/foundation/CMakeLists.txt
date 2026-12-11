@@ -462,10 +462,10 @@ foundation_neg_compile_test(neg_strong_counter_start_as_array
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = foundation::algebra::lattices::StrongCounterLattice<foundation::algebra::lattices::counter_tags::epoch>::element_type.")
 foundation_neg_compile_test(neg_strong_counter_image_without_io
   "no matching function for call to .mint_from_image<foundation::algebra::lattices::EpochLattice>\\("
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 foundation_neg_compile_test(neg_strong_counter_image_in_test_scope_without_io
   "no matching function for call to .mint_from_image<foundation::algebra::lattices::GenerationLattice>\\("
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >.")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >.")
 foundation_neg_compile_test(neg_strong_counter_sum_on_version
   "no matching function for call to .foundation::algebra::lattices::StrongCounterLattice<foundation::algebra::lattices::counter_tags::epoch>::saturating_sum"
   "the expression .\\(Tag::claim_orientation\\) == foundation::algebra::ClaimOrientation::weaker_is_higher .with Tag = foundation::algebra::lattices::counter_tags::epoch.. evaluated to .false.")
@@ -519,7 +519,7 @@ foundation_neg_compile_test(neg_happens_before_clock_from_integers
   "HappensBeforeLattice<N, Tag>::element_type::element_type")
 foundation_neg_compile_test(neg_happens_before_image_without_io
   "no matching function for call to .mint_from_image<HB>\\(.*foundation::algebra::lattices::HappensBeforeLattice<2>::image_type\\)"
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >.")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::IO>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test> >.")
 # A clock over a tag with no source path has no image door, even under IO.
 foundation_neg_compile_test(neg_happens_before_image_without_source_path
   "no matching function for call to .mint_from_image<HB>\\(.*foundation::algebra::lattices::HappensBeforeLattice<2, \\{anonymous\\}::HiddenClock>::image_type&\\)"
@@ -557,33 +557,33 @@ foundation_neg_compile_test(neg_mint_cap_outside_permitted_row
 # the conjunct of the gate and the type that it refused.
 foundation_neg_compile_test(neg_mint_from_ctx_atom_outside_the_row
   "no matching function for call to .mint_from_ctx<foundation::effects::Effect::IO>\\(const foundation::effects::detail::ctx_witnesses::BgWitness&\\)."
-  "required for the satisfaction of .CtxOwnsCapability<Ctx, E>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; E = foundation::effects::Effect::IO\\]")
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, E>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; E = foundation::effects::Effect::IO\\]")
 foundation_neg_compile_test(neg_mint_from_ctx_source_is_not_a_context
   "no matching function for call to .mint_from_ctx<foundation::effects::Effect::Alloc>\\(const foundation::effects::Bg&\\)."
-  "required for the satisfaction of .IsExecCtx<Ctx>. \\[with Ctx = foundation::effects::Bg\\]")
+  "required for the satisfaction of .IsCtx<Ctx>. \\[with Ctx = foundation::effects::Bg\\]")
 # The tag door reads the source of the context, and the row is its bound.
 foundation_neg_compile_test(neg_extract_bare_from_ctx_atom_outside_the_row
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::IO>\\(const ObserveCtx&\\)."
-  "required for the satisfaction of .CtxOwnsCapability<CtxT, E>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Nondet> >; E = foundation::effects::Effect::IO\\]")
+  "required for the satisfaction of .CtxOwnsCapability<CtxT, E>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Nondet> >; E = foundation::effects::Effect::IO\\]")
 
 # The mint of a held context takes a level above the level that the context
 # holds, and a level of the enum of a layer.  The second regex of each names
 # the concept that refuses.
 foundation_neg_compile_test(neg_held_context_below_its_level
-  "no matching function for call to .mint_held_context<\\(foundation::GateLevel\\)1>\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(foundation::GateLevel\\)2>, "
-  "required for the satisfaction of .CtxHoldsBelow<CtxT, Level>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(foundation::GateLevel\\)2>, .*; Level = \\(foundation::GateLevel\\)1\\]")
+  "no matching function for call to .mint_held_context<\\(foundation::GateLevel\\)1>\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(foundation::GateLevel\\)2>, "
+  "required for the satisfaction of .CtxHoldsBelow<CtxT, Level>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::Bg, \\(foundation::GateLevel\\)2>, .*; Level = \\(foundation::GateLevel\\)1\\]")
 foundation_neg_compile_test(neg_held_context_level_of_no_layer
   "no matching function for call to .mint_held_context<probe_layer::GateLevel::first>\\(const .anonymous.::BlockCtx&\\)."
   "required for the satisfaction of .IsGateLevel<decltype \\(Level\\)>. \\[with Level = probe_layer::GateLevel::first\\]")
 
 # A held context of one thread keeps its brand: no route gives the bare source.
 foundation_neg_compile_test(neg_held_thread_ctx_loses_its_brand
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, [^>]*> >::ExecCtx\\(const foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>, \\(foundation::GateLevel\\)1>&\\)."
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, [^>]*> >::Ctx\\(const foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>, \\(foundation::GateLevel\\)1>&\\)."
   "neg_held_thread_ctx_loses_its_brand.cpp:26:[0-9]+: error")
 # The erase of a brand takes only a context of a thread source, so a held
 # context keeps its gate level.
 foundation_neg_compile_test(neg_held_thread_ctx_erases_nothing
-  "no matching function for call to .erase_thread\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>"
+  "no matching function for call to .erase_thread\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::Held<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, \\{anonymous\\}::DriverThread>"
   "neg_held_thread_ctx_erases_nothing.cpp:26:[0-9]+: error")
 
 # The init door mints the brand of the main thread only with the key of the
@@ -598,17 +598,17 @@ foundation_neg_compile_test(neg_main_thread_key_built_outside_its_grant
 # A context lends its source only when its row covers the source, and it
 # narrows its row but never widens it.  The second regex of each names the
 # row check and the two rows it compared.
-foundation_neg_compile_test(neg_exec_ctx_cap_from_a_narrower_row
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::cap\\(\\) const."
+foundation_neg_compile_test(neg_ctx_cap_from_a_narrower_row
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::cap\\(\\) const."
   "the expression .is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) \\[with R1 = foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div>; R2 = foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>\\]. evaluated to .false.")
-foundation_neg_compile_test(neg_exec_ctx_cap_from_init_without_block
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >::cap\\(\\) const."
+foundation_neg_compile_test(neg_ctx_cap_from_init_without_block
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >::cap\\(\\) const."
   "the expression .is_subrow\\(.*\\(\\^\\^ R1, \\^\\^ R2\\) \\[with R1 = foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block, foundation::effects::Effect::Nondet, foundation::effects::Effect::Div>; R2 = foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO>\\]. evaluated to .false.")
-foundation_neg_compile_test(neg_exec_ctx_in_row_widens_the_drain_row
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::in_row<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\(\\) const."
+foundation_neg_compile_test(neg_ctx_in_row_widens_the_drain_row
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >::in_row<foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\(\\) const."
   "required for the satisfaction of .Subrow<NewRow, Row>. \\[with NewRow = foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO>; Row = foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc>\\]")
-foundation_neg_compile_test(neg_exec_ctx_in_row_widens_the_init_row
-  "no matching function for call to .foundation::effects::ExecCtx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >::in_row<foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\(\\) const."
+foundation_neg_compile_test(neg_ctx_in_row_widens_the_init_row
+  "no matching function for call to .foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >::in_row<foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block> >\\(\\) const."
   "required for the satisfaction of .Subrow<NewRow, Row>. \\[with NewRow = foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO, foundation::effects::Effect::Block>; Row = foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO>\\]")
 
 # The passkey constructor is the only one Permission declares, so a
@@ -651,36 +651,36 @@ foundation_neg_compile_test(neg_permission_fork_body_of_another_region
 
 # Route one: a context is not evidence of a capability, so naming a
 # specialization and building it from nothing is refused.  The
-# second regex proves the refusal is on ExecCtx's own constructor and not
+# second regex proves the refusal is on Ctx's own constructor and not
 # on the fixture's row type.
-foundation_neg_compile_test(neg_exec_ctx_forged_specialization
+foundation_neg_compile_test(neg_ctx_forged_specialization
   "no matching function for call to"
-  "ExecCtx<foundation::effects::Init, .*>::ExecCtx.<brace-enclosed initializer list>.")
+  "Ctx<foundation::effects::Init, .*>::Ctx.<brace-enclosed initializer list>.")
 
 # Route two: promotion takes the capability, not its name.
 # Closing one route and not the other leaves the gate open, so these two
 # fixtures are a pair.
-foundation_neg_compile_test(neg_exec_ctx_with_cap_needs_the_capability
+foundation_neg_compile_test(neg_ctx_with_cap_needs_the_capability
   "no matching function for call to"
   "with_cap<")
 
 # Route three: an explicit specialization replaces the whole class, so a
-# name match would admit a forged scope.  IsExecCtx reads the structure of
+# name match would admit a forged scope.  IsCtx reads the structure of
 # the class by reflection.  The first specialization holds no source, and
 # the second holds a source that does not permit its row.  The second
 # regex of each names the specialization that the concept refused.
-foundation_neg_compile_test(neg_exec_ctx_specialization_without_source
-  "required for the satisfaction of .IsExecCtx<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Bg, foundation::effects::Effect::IO> >\\]"
-  "the expression .is_exec_ctx\\(.* \\[with T = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Bg, foundation::effects::Effect::IO> >\\]. evaluated to .false.")
-foundation_neg_compile_test(neg_exec_ctx_specialization_outside_permitted_row
-  "required for the satisfaction of .IsExecCtx<Ctx>. \\[with Ctx = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::Init> >\\]"
-  "the expression .is_exec_ctx\\(.* \\[with T = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::Init> >\\]. evaluated to .false.")
-# IsExecCtx reads a function that is not a template, so an explicit
+foundation_neg_compile_test(neg_ctx_specialization_without_source
+  "required for the satisfaction of .IsCtx<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Bg, foundation::effects::Effect::IO> >\\]"
+  "the expression .is_ctx\\(.* \\[with T = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Bg, foundation::effects::Effect::IO> >\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_ctx_specialization_outside_permitted_row
+  "required for the satisfaction of .IsCtx<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::Init> >\\]"
+  "the expression .is_ctx\\(.* \\[with T = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Alloc, foundation::effects::Effect::Init> >\\]. evaluated to .false.")
+# IsCtx reads a function that is not a template, so an explicit
 # specialization of that function that makes each type a context matches
 # no template.
-foundation_neg_compile_test(neg_exec_ctx_specialized_trait
-  "template-id .is_exec_ctx<>. for .consteval bool foundation::effects::is_exec_ctx\\(std::meta::info\\). does not match any template declaration"
-  "neg_exec_ctx_specialized_trait\\.cpp:12:[0-9]+: error:")
+foundation_neg_compile_test(neg_ctx_specialized_trait
+  "template-id .is_ctx<>. for .consteval bool foundation::effects::is_ctx\\(std::meta::info\\). does not match any template declaration"
+  "neg_ctx_specialized_trait\\.cpp:12:[0-9]+: error:")
 
 # Each answer about a row, an atom or a context is a function at namespace
 # scope that is not a template.  Each fixture below writes an explicit
@@ -747,16 +747,16 @@ foundation_neg_compile_test(neg_effects_row_forged_intersection
 # mint.  The witness roster refuses a source and a key built with braces.
 foundation_neg_compile_test(neg_foreground_ctx_default_built
   "no matching function for call to"
-  "ctx_cap::Fg, foundation::effects::Row<> >::ExecCtx.<brace-enclosed initializer list>.")
+  "ctx_cap::Fg, foundation::effects::Row<> >::Ctx.<brace-enclosed initializer list>.")
 foundation_neg_compile_test(neg_foreground_key_built
   "is private within this context"
   "foundation::effects::detail::ctx_mint::fg_key::fg_key..")
 foundation_neg_compile_test(neg_foreground_ctx_bit_cast
-  "no matching function for call to .bit_cast<foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
-  "is_trivially_copyable_v<_To> .with _To = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
+  "no matching function for call to .bit_cast<foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
+  "is_trivially_copyable_v<_To> .with _To = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
 foundation_neg_compile_test(neg_foreground_ctx_start_as_array
-  "no matching function for call to .start_as_array<foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
-  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
+  "no matching function for call to .start_as_array<foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
+  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 foundation_neg_compile_test(neg_foreground_key_bit_cast
   "no matching function for call to .bit_cast<foundation::effects::detail::ctx_mint::fg_key"
   "is_trivially_copyable_v<_To> .with _To = foundation::effects::detail::ctx_mint::fg_key")
@@ -790,10 +790,10 @@ foundation_neg_compile_test(neg_extract_bare_thread_atom
 # a capability source is not a context.
 foundation_neg_compile_test(neg_lift_in_ctx_without_the_effect
   "constraints not satisfied"
-  "row_contains\\(.*\\(\\^\\^ typename CtxT::row_type, Cap\\) \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; Cap = foundation::effects::Effect::IO\\]")
+  "row_contains\\(.*\\(\\^\\^ typename CtxT::row_type, Cap\\) \\[with CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >; Cap = foundation::effects::Effect::IO\\]")
 foundation_neg_compile_test(neg_mint_computation_in_ctx_source_is_not_a_context
   "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<>, int>::mint_computation_in_ctx<foundation::effects::Effect::Bg>\\(const foundation::effects::Bg&, int\\)."
-  "required for the satisfaction of .IsExecCtx<CtxT>. \\[with CtxT = foundation::effects::Bg\\]")
+  "required for the satisfaction of .IsCtx<CtxT>. \\[with CtxT = foundation::effects::Bg\\]")
 
 # extract must not hand out an authority the carrier's row never names.
 # Two fixtures, because the relation enumerates the authority kinds and
@@ -865,11 +865,11 @@ foundation_neg_compile_test(neg_computation_graded_consume_of_engaged_row
   "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int>::graded\\(\\)."
   "== 0 .with R = foundation::effects::Row<foundation::effects::Effect::Bg>.. evaluated to .false.")
 foundation_neg_compile_test(neg_computation_run_outside_its_row
-  "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int>::run\\(const foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >&\\) const."
-  "required for the satisfaction of .CtxAdmits<CtxT, R>. .with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. R = foundation::effects::Row<foundation::effects::Effect::Bg>.")
+  "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<foundation::effects::Effect::Bg>, int>::run\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >&\\) const."
+  "required for the satisfaction of .CtxAdmits<CtxT, R>. .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. R = foundation::effects::Row<foundation::effects::Effect::Bg>.")
 foundation_neg_compile_test(neg_computation_graded_view_of_a_context
-  "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<>, foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> > >::graded\\(\\) const."
-  "the expression .extract_admits_payload_v<T> \\[with T = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]. evaluated to .false.")
+  "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<>, foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> > >::graded\\(\\) const."
+  "the expression .extract_admits_payload_v<T> \\[with T = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_computation_map_hands_out_a_capability
   "no matching function for call to .foundation::effects::Computation<foundation::effects::Row<>, foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Test> >::map\\(main\\(\\)::<lambda\\(IoCap\\)>\\)."
   "the expression .extract_admits_payload_v<T> \\[with T = foundation::effects::Capability<foundation::effects::Effect::IO, foundation::effects::Test>\\]. evaluated to .false.")
@@ -1761,12 +1761,12 @@ foundation_neg_compile_test(neg_capability_effect_specialized_trait
 foundation_neg_compile_test(neg_instance_of_specialized_trait
   "template-id .IsInstanceOf<.anonymous.::Fake, \\^\\^template<foundation::effects::Effect Cap, class Source> class foundation::effects::Capability>. used as a declarator"
   "neg_instance_of_specialized_trait\\.cpp:19:[0-9]+: error: too many template headers for .foundation::reflect::IsInstanceOf. \\(should be 0\\)")
-foundation_neg_compile_test(neg_bg_exec_ctx_forged_by_bit_cast
-  "no matching function for call to .bit_cast<foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<"
-  "is_trivially_copyable_v<_To> .with _To = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<")
-foundation_neg_compile_test(neg_bg_exec_ctx_forged_by_start_lifetime_as
+foundation_neg_compile_test(neg_bg_ctx_forged_by_bit_cast
+  "no matching function for call to .bit_cast<foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<"
+  "is_trivially_copyable_v<_To> .with _To = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<")
+foundation_neg_compile_test(neg_bg_ctx_forged_by_start_lifetime_as
   "static assertion failed"
-  ".foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<.* is not an implicit-lifetime type")
+  ".foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<.* is not an implicit-lifetime type")
 
 # The checked lifetime start walks each subobject.  An aggregate that
 # holds a token passes the mandate of std::start_lifetime_as, and
@@ -1901,7 +1901,7 @@ foundation_neg_compile_test(neg_permission_is_shared_permission_refuses_exclusiv
 # context must admit every row the call names.
 foundation_neg_compile_test(neg_permission_combine_ctx_refuses_row
   "constraints not satisfied"
-  "satisfaction of .PermissionCombineArgs<In, Args \\.\\.\\.>. \\[with In = <unnamed>::Whole. Args = \\{foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg")
+  "satisfaction of .PermissionCombineArgs<In, Args \\.\\.\\.>. \\[with In = <unnamed>::Whole. Args = \\{foundation::effects::Ctx<foundation::effects::ctx_cap::Fg")
 
 # The n-ary mints consume their tokens, so an lvalue token would stay
 # live beside what the mint returns.  The shape check refuses it.
@@ -1923,7 +1923,7 @@ foundation_neg_compile_test(neg_permission_brand_not_empty
 # The token form of the root mint has no context to compare a row
 # against, so the static_assert in its body refuses an effectful tag.
 foundation_neg_compile_test(neg_permission_root_without_ctx_refuses_row
-  "static assertion failed: mint_permission_root<Tag>\\(\\) without an ExecCtx is only valid"
+  "static assertion failed: mint_permission_root<Tag>\\(\\) without a Ctx is only valid"
   "foundation::permissions::permission_row_empty\\(\\^\\^foundation::permissions::tag::HugePageTag\\)\\). evaluates to false")
 
 # A federation peer token comes only from a verified handshake.  The root
@@ -1949,7 +1949,7 @@ foundation_neg_compile_test(neg_singleton_root_refuses_federated_peer
   "required for the satisfaction of .RootMintableTag<Tag>. \\[with Tag = foundation::permissions::tag::FederatedPeer<<unnamed>::PeerOrg>\\]")
 foundation_neg_compile_test(neg_singleton_root_outside_the_ctx_row
   "no matching function for call to .with_singleton_root<neg_singleton_root_outside_the_ctx_row_types::IoRegion>\\(\\{anonymous\\}::BgOnlyCtx&, "
-  "required for the satisfaction of .PermissionRootArgs<Tag, Args \\.\\.\\.>. \\[with Tag = neg_singleton_root_outside_the_ctx_row_types::IoRegion. Args = \\{foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\}\\]")
+  "required for the satisfaction of .PermissionRootArgs<Tag, Args \\.\\.\\.>. \\[with Tag = neg_singleton_root_outside_the_ctx_row_types::IoRegion. Args = \\{foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg> >\\}\\]")
 foundation_neg_compile_test(neg_singleton_root_body_gives_no_root_back
   "use of deleted function"
   "the body of with_singleton_root gives the root back")
@@ -1974,7 +1974,7 @@ foundation_neg_compile_test(neg_federation_admission_key_outside_admission
 # The admission refuses a context that does not admit the row of the tag, at
 # its own door.
 foundation_neg_compile_test(neg_permission_admit_ctx_refuses_row
-  "no matching function for call to .admit_permission\\(foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
+  "no matching function for call to .admit_permission\\(foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
   "required for the satisfaction of .CtxAdmitsPermission<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo")
 
 # ── The checks in the bodies of split and combine ─────────────────────
@@ -1985,7 +1985,7 @@ foundation_neg_compile_test(neg_permission_split_child_row_undeclared
   "static assertion failed: mint_permission_split<L, R>: a tag named here declares no effect row"
   "foundation::permissions::has_permission_row\\(\\^\\^.anonymous.::RowlessRight\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_split_without_ctx_refuses_row
-  "static assertion failed: mint_permission_split<L, R>\\(Permission<In>&&\\) without ExecCtx is only valid"
+  "static assertion failed: mint_permission_split<L, R>\\(Permission<In>&&\\) without Ctx is only valid"
   "mint_permission_split\\(Args&& \\.\\.\\.\\) .with L = .anonymous.::Left. R = .anonymous.::Right. Args = \\{Permission<.anonymous.::Whole, "
   "foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Left\\)\\) && foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Right\\)\\)\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_split_child_does_not_state_the_parent
@@ -1999,7 +1999,7 @@ foundation_neg_compile_test(neg_permission_combine_child_row_undeclared
   "foundation::permissions::has_permission_row\\(\\^\\^.anonymous.::RowlessWhole\\). evaluates to false"
   "static assertion failed: a split of a permission: a child tag does not state this parent")
 foundation_neg_compile_test(neg_permission_combine_without_ctx_refuses_row
-  "static assertion failed: mint_permission_combine<In>\\(Permission<L>&&, Permission<R>&&\\) without ExecCtx is only valid"
+  "static assertion failed: mint_permission_combine<In>\\(Permission<L>&&, Permission<R>&&\\) without Ctx is only valid"
   "mint_permission_combine\\(Args&& \\.\\.\\.\\) \\[with In = .anonymous.::Whole")
 # The halves of a split of one parent do not combine into a second parent:
 # a parent that names no child, and a parent that names the children of the
@@ -2020,7 +2020,7 @@ foundation_neg_compile_test(neg_permission_combine_duplicate_child
   "mint_permission_combine\\(Args&& \\.\\.\\.\\) .with In = .anonymous.::Whole. Args = \\{Permission<.anonymous.::Half, ")
 foundation_neg_compile_test(neg_permission_combine_duplicate_child_with_ctx
   "static assertion failed: mint_permission_combine<In> requires L and R to be DISTINCT region tags"
-  "mint_permission_combine\\(Args&& \\.\\.\\.\\) .with In = .anonymous.::Whole. Args = \\{foundation::effects::ExecCtx<")
+  "mint_permission_combine\\(Args&& \\.\\.\\.\\) .with In = .anonymous.::Whole. Args = \\{foundation::effects::Ctx<")
 
 # The same four checks in the body of split_n, and the five in the body
 # of combine_n.
@@ -2028,7 +2028,7 @@ foundation_neg_compile_test(neg_permission_split_n_child_row_undeclared
   "static assertion failed: mint_permission_split_n<Children\\.\\.\\.>: a tag named here declares no effect row"
   "foundation::permissions::has_permission_row\\(\\^\\^.anonymous.::RowlessRight\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_split_n_without_ctx_refuses_row
-  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.>\\(Permission<In>&&\\) without ExecCtx is only valid"
+  "static assertion failed: mint_permission_split_n<Children\\.\\.\\.>\\(Permission<In>&&\\) without Ctx is only valid"
   "mint_permission_split_n\\(Args&& \\.\\.\\.\\) .with Children = \\{.anonymous.::Left, .anonymous.::Right\\}. Args = \\{Permission<.anonymous.::Whole, "
   "foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Left\\) && foundation::permissions::permission_row_empty\\(\\^\\^.anonymous.::Right\\)\\)\\)\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_split_n_undeclared_pack
@@ -2046,7 +2046,7 @@ foundation_neg_compile_test(neg_permission_combine_n_parent_row_undeclared
   "manifest.foundation::permissions::detail::combine_n_manifest::rows_declared. evaluates to false"
   "static assertion failed: a split of a permission: a child tag does not state this parent")
 foundation_neg_compile_test(neg_permission_combine_n_without_ctx_refuses_row
-  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(\\.\\.\\.\\) without ExecCtx is only valid"
+  "static assertion failed: mint_permission_combine_n<Parent, Children\\.\\.\\.>\\(\\.\\.\\.\\) without Ctx is only valid"
   "mint_permission_combine_n\\(Args&& \\.\\.\\.\\) .with Parent = .anonymous.::Whole. Args = \\{Permission<.anonymous.::Left, "
   "\\(\\(\\(!\\(bool\\)manifest.foundation::permissions::detail::combine_n_manifest::rows_declared\\) \\|\\| ")
 foundation_neg_compile_test(neg_permission_combine_n_undeclared_parent
@@ -2083,7 +2083,7 @@ foundation_neg_compile_test(neg_permission_share_row_undeclared
   "mint_permission_share\\(Args&& \\.\\.\\.\\) .with Args = \\{Permission<.anonymous.::RowlessRegion, "
   "foundation::permissions::has_permission_row\\(\\^\\^Tag\\). evaluates to false")
 foundation_neg_compile_test(neg_permission_share_without_ctx_refuses_row
-  "static assertion failed: mint_permission_share\\(Permission<Tag>&&\\) without ExecCtx is only valid"
+  "static assertion failed: mint_permission_share\\(Permission<Tag>&&\\) without Ctx is only valid"
   "mint_permission_share\\(Args&& \\.\\.\\.\\) .with Args = \\{Permission<.anonymous.::NeedsIo, "
   "foundation::permissions::permission_row_empty\\(\\^\\^Tag\\)\\). evaluates to false")
 # A token minted from a guard that dies at the end of the statement
@@ -2095,19 +2095,19 @@ foundation_neg_compile_test(neg_share_token_from_temporary_guard
 # context that does not admit the tag's row, and the checks in their
 # bodies refuse an effectful tag when no context is passed.
 foundation_neg_compile_test(neg_share_pool_lend_ctx_refuses_row
-  "no matching function for call to .foundation::permissions::SharedPermissionPool<.anonymous.::NeedsIo, .*>::lend\\(foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
+  "no matching function for call to .foundation::permissions::SharedPermissionPool<.anonymous.::NeedsIo, .*>::lend\\(foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
   "required for the satisfaction of .PoolCtx<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo")
 foundation_neg_compile_test(neg_share_pool_upgrade_ctx_refuses_row
-  "no matching function for call to .foundation::permissions::SharedPermissionPool<.anonymous.::NeedsIo, .*>::try_upgrade\\(foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg"
+  "no matching function for call to .foundation::permissions::SharedPermissionPool<.anonymous.::NeedsIo, .*>::try_upgrade\\(foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
   "required for the satisfaction of .PoolCtx<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo")
 # The outcome of a lend and of an upgrade reads the schedule, so a context
 # that admits the row of the tag and holds no Nondet fits no pool operation.
 foundation_neg_compile_test(neg_share_pool_lend_ctx_without_nondet
   "no matching function for call to .foundation::permissions::SharedPermissionPool<.anonymous.::NeedsIo, .*>::lend\\(const .anonymous.::CompileCtx&\\)."
-  "required for the satisfaction of .PoolCtx<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo; CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
+  "required for the satisfaction of .PoolCtx<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo; CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
 foundation_neg_compile_test(neg_share_pool_upgrade_ctx_without_nondet
   "no matching function for call to .foundation::permissions::SharedPermissionPool<.anonymous.::NeedsIo, .*>::try_upgrade\\(const .anonymous.::CompileCtx&\\)."
-  "required for the satisfaction of .PoolCtx<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo; CtxT = foundation::effects::ExecCtx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
+  "required for the satisfaction of .PoolCtx<Tag, CtxT>. \\[with Tag = <unnamed>::NeedsIo; CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
 # A lend and an upgrade take a context, for a tag with effects and for a
 # pure tag.  A pure tag also takes the bare tag of Nondet, and a tag with a
 # row refuses that form.
@@ -2288,10 +2288,10 @@ foundation_neg_compile_test(neg_share_pool_deposit_through_a_returned_reference_
 # in its void form.
 foundation_neg_compile_test(neg_shared_read_of_a_temporary_pool
   "no matching function for call to .with_shared_read\\("
-  "required for the satisfaction of .WithSharedReadArgs<Args \\.\\.\\.>. \\[with Args = \\{const foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Nondet> >&, foundation::permissions::SharedPermissionPool<<unnamed>::Region")
+  "required for the satisfaction of .WithSharedReadArgs<Args \\.\\.\\.>. \\[with Args = \\{const foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Nondet> >&, foundation::permissions::SharedPermissionPool<<unnamed>::Region")
 foundation_neg_compile_test(neg_shared_read_of_a_temporary_pool_void_body
   "no matching function for call to .with_shared_read\\("
-  "required for the satisfaction of .WithSharedReadArgs<Args \\.\\.\\.>. \\[with Args = \\{const foundation::effects::ExecCtx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Nondet> >&, foundation::permissions::SharedPermissionPool<<unnamed>::Region")
+  "required for the satisfaction of .WithSharedReadArgs<Args \\.\\.\\.>. \\[with Args = \\{const foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Nondet> >&, foundation::permissions::SharedPermissionPool<<unnamed>::Region")
 # with_shared_read calls its body with no consume, and lends the share for
 # the time of the call: a body that holds a linear value by value, and a body
 # that stores a borrow outside the call, bind to the deleted twins.
@@ -2481,16 +2481,16 @@ foundation_neg_compile_test(neg_branded_ctx_to_unbranded_gate
   "invalid initialization of reference"
   "ctx_cap::BrandedFg<unbranded_gate_probe::SelfDeclared>")
 foundation_neg_compile_test(neg_branded_foreground_ctx_bit_cast
-  "no matching function for call to .bit_cast<foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<"
-  "is_trivially_copyable_v<_To> .with _To = foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<")
+  "no matching function for call to .bit_cast<foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<"
+  "is_trivially_copyable_v<_To> .with _To = foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<")
 foundation_neg_compile_test(neg_branded_foreground_ctx_start_as_array
-  "no matching function for call to .start_as_array<foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<"
-  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<")
+  "no matching function for call to .start_as_array<foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<"
+  "required for the satisfaction of .ImplicitLifetimeThroughout<T>. .with T = foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<")
 foundation_neg_compile_test(neg_branded_ctx_lambda_capture_copy
-  "use of deleted function .foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Brand>, foundation::effects::Row<> >::ExecCtx.const foundation::effects::ExecCtx<"
+  "use of deleted function .foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Brand>, foundation::effects::Row<> >::Ctx.const foundation::effects::Ctx<"
   "use of deleted function .foundation::effects::ctx_cap::BrandedFg<Brand>::BrandedFg.const foundation::effects::ctx_cap::BrandedFg<Brand>&. .with Brand = .anonymous.::Brand..: a copy of a branded source can go to a thread that holds no claim")
 foundation_neg_compile_test(neg_branded_ctx_jthread_argument
-  "no matching function for call to .std::tuple<void .{4}const foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Brand>, foundation::effects::Row<> >&. noexcept, foundation::effects::ExecCtx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Brand>, foundation::effects::Row<> > >::tuple"
+  "no matching function for call to .std::tuple<void .{4}const foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Brand>, foundation::effects::Row<> >&. noexcept, foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Brand>, foundation::effects::Row<> > >::tuple"
   "neg_branded_ctx_jthread_argument.cpp:25:[0-9]+: +required from here")
 
 # A stable id refuses a template argument that names an object by address
@@ -7359,7 +7359,7 @@ foundation_neg_compile_test(neg_os_read_file_without_tags
   "foundation::os::read_file\\(foundation::core::IO, foundation::core::Block, AbsoluteCText, foundation::core::View<char>\\)")
 foundation_neg_compile_test(neg_os_read_file_from_a_context_without_io
   "no matching function for call to .extract_bare_from_ctx<foundation::effects::Effect::IO>\\(const \\{anonymous\\}::RecordCtx&\\)."
-  "required for the satisfaction of .CtxOwnsCapability<CtxT, E>. \\[with CtxT = foundation::effects::ExecCtx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >; E = foundation::effects::Effect::IO\\]")
+  "required for the satisfaction of .CtxOwnsCapability<CtxT, E>. \\[with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >; E = foundation::effects::Effect::IO\\]")
 foundation_neg_compile_test(neg_kernel_keeps_a_view
   "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
   "a body of a frame door stores no borrow outside the frame")

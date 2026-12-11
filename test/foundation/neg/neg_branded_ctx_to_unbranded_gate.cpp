@@ -19,7 +19,7 @@ struct SelfDeclared {
     fe::host::ProducerClaim<SelfDeclared> claim;
 };
 
-inline void unbranded_gate(const fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>>&) noexcept {}
+inline void unbranded_gate(const fe::Ctx<fe::ctx_cap::Fg, fe::Row<>>&) noexcept {}
 }  // namespace unbranded_gate_probe
 
 int main() {

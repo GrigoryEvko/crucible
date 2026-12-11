@@ -7,14 +7,14 @@
 //
 // Violation: a translation unit builds the foreground context with braces.
 //
-// Expected diagnostic: no matching call to the ExecCtx constructor with no
+// Expected diagnostic: no matching call to the Ctx constructor with no
 // argument.
 
 #include <foundation/effects/Ctx.h>
 
 int main() {
     namespace fe = ::foundation::effects;
-    fe::ExecCtx<fe::ctx_cap::Fg, fe::Row<>> const forged{};
+    fe::Ctx<fe::ctx_cap::Fg, fe::Row<>> const forged{};
     static_cast<void>(forged);
     return 0;
 }

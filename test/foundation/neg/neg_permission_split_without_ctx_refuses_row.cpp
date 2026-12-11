@@ -36,8 +36,8 @@ struct Right {
 int main() {
     namespace eff = ::foundation::effects;
     namespace perm = ::foundation::permissions;
-    eff::ExecCtx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>
-        test_ctx{eff::testing::test()};
+    eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>> test_ctx{
+        eff::testing::test()};
     auto whole = perm::mint_permission_root<Whole>(test_ctx);
     [[maybe_unused]] auto halves = perm::mint_permission_split<Left, Right>(std::move(whole));
     return 0;

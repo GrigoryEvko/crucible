@@ -15,7 +15,7 @@ struct NeedsIo {
 };
 
 // The row of the compile context of the background thread.
-using CompileCtx = ::foundation::effects::ExecCtx<
+using CompileCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc,
                                ::foundation::effects::Effect::IO>>;

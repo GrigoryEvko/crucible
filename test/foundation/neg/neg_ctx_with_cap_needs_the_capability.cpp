@@ -2,7 +2,7 @@
 //
 // A `with_cap<NewCap>()` that took only a template argument naming the
 // type would return a context that owns one.  Then
-// `ExecCtx<>{}.with_cap<Init>()` would climb from a foreground context to
+// `Ctx<>{}.with_cap<Init>()` would climb from a foreground context to
 // an init context in a single call, with no evidence.  No chain of calls
 // can turn a foreground context into one that claims a background
 // effect.
@@ -11,7 +11,7 @@
 // private and passkey-gated, so a caller holding one obtained it from
 // mint_context — the rule that a gate must consume what it authorises.
 //
-// Sibling of neg_exec_ctx_forged_specialization.cpp, which closes the
+// Sibling of neg_ctx_forged_specialization.cpp, which closes the
 // specialization route.  Both are required.
 //
 // Violation: a TU promotes to an init context by naming the type.

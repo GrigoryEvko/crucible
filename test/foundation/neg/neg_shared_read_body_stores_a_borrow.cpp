@@ -23,8 +23,8 @@ int main() {
     namespace perm = ::foundation::permissions;
     namespace core = ::foundation::core;
     perm::SharedPermissionPool pool{perm::mint_permission_root<Region>()};
-    const ::foundation::effects::ExecCtx<::foundation::effects::Test,
-                                         ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
+    const ::foundation::effects::Ctx<::foundation::effects::Test,
+                                     ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
         pool_ctx{::foundation::effects::testing::test()};
     core::Option<core::View<int const>> kept{core::none};
     [[maybe_unused]] bool ran = perm::with_shared_read(pool_ctx, pool, [&kept](auto) noexcept { kept = core::none; });

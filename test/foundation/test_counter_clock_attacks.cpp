@@ -76,7 +76,7 @@ struct test_authority {
 };
 
 // A test scope that owns IO, the capability the checked read needs.
-using IoCtx = fe::ExecCtx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
+using IoCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO>>;
 
 // An image written by hand: the axis word, then one word per slot.  This
 // is the only way a test reaches a count or a clock at a number of its

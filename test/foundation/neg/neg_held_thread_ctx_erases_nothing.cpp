@@ -12,8 +12,8 @@
 namespace eff = ::foundation::effects;
 
 namespace {
-using BgCtx = eff::ExecCtx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block,
-                                             eff::Effect::Nondet, eff::Effect::Div>>;
+using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block,
+                                         eff::Effect::Nondet, eff::Effect::Div>>;
 
 // The brand of the thread of the context of the fixture.
 struct DriverThread {};

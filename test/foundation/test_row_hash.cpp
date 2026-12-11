@@ -425,12 +425,12 @@ static_assert(!fd::PublishesGradedMember<int>);
 
 static_assert(row_hash_contribution_v<fe::Bg> != 0);
 static_assert(row_hash_contribution_v<fe::Bg> != row_hash_contribution_v<fe::Init>);
-static_assert(row_hash_contribution_v<fe::ExecCtx<>> != 0);
-static_assert(row_hash_contribution_v<fe::ExecCtx<>> != row_hash_contribution_v<EmptyRow>);
-static_assert(row_hash_contribution_v<fe::ExecCtx<fe::Bg, Row<Effect::Bg>>>
-              != row_hash_contribution_v<fe::ExecCtx<fe::Bg, Row<Effect::Bg, Effect::IO>>>);
-static_assert(row_hash_contribution_v<fe::ExecCtx<fe::Init, Row<Effect::Alloc>>>
-              != row_hash_contribution_v<fe::ExecCtx<fe::Test, Row<Effect::Alloc>>>);
+static_assert(row_hash_contribution_v<fe::Ctx<>> != 0);
+static_assert(row_hash_contribution_v<fe::Ctx<>> != row_hash_contribution_v<EmptyRow>);
+static_assert(row_hash_contribution_v<fe::Ctx<fe::Bg, Row<Effect::Bg>>>
+              != row_hash_contribution_v<fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::IO>>>);
+static_assert(row_hash_contribution_v<fe::Ctx<fe::Init, Row<Effect::Alloc>>>
+              != row_hash_contribution_v<fe::Ctx<fe::Test, Row<Effect::Alloc>>>);
 static_assert(row_hash_contribution_v<fe::Capability<Effect::IO, fe::Bg>>
               != row_hash_contribution_v<fe::Capability<Effect::IO, fe::Init>>);
 

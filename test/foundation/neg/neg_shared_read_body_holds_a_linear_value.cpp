@@ -24,8 +24,8 @@ struct Kept {
 int main() {
     namespace perm = ::foundation::permissions;
     perm::SharedPermissionPool pool{perm::mint_permission_root<Region>()};
-    const ::foundation::effects::ExecCtx<::foundation::effects::Test,
-                                         ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
+    const ::foundation::effects::Ctx<::foundation::effects::Test,
+                                     ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
         pool_ctx{::foundation::effects::testing::test()};
     auto kept = perm::mint_permission_root<Kept>();
     [[maybe_unused]] auto result =
