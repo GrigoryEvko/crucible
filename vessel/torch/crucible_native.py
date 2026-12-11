@@ -2033,6 +2033,35 @@ class _VesselLib:
         return [BoundScalar(item.op_index, item.slot, item.value) for item in bound]
 
 
+# The replay module of each path, loaded one time for the process.  Each exec
+# of the module takes the dict watcher of its library, and an interpreter
+# gives only a few watcher ids, so a session never execs the module again.
+_REPLAY_MODULES: dict[Path, Any] = {}
+
+
+def load_replay_module(path: Path) -> Any:
+    """Give the replay module _crucible_replay at path, which the first call for the path loads (replay_module.cpp).
+
+    The module links the dispatch library, so the loader binds it to the copy
+    of the library that this process holds already.  The loaded module stays
+    for the process.
+
+    Raises:
+        CrucibleAbiMismatchError: If no replay module exists at path
+    """
+    module = _REPLAY_MODULES.get(path)
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location("_crucible_replay", path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise CrucibleAbiMismatchError(
+            f"the build holds no replay module at {path}.  Build the vessel again:\n{VESSEL_BUILD}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _REPLAY_MODULES[path] = module
+    return module
+
+
 # =====================================================================
 # Dispatch library wrapper (TLS accessors from crucible_fallback.cpp)
 # =====================================================================
@@ -2189,23 +2218,14 @@ class _DispatchLib:
         return self._gil_lib.crucible_dispatch_mode_op
 
     def replay_module(self) -> Any:
-        """The replay module _crucible_replay beside this library, loaded one time (replay_module.cpp).
-
-        The module links this library, so the loader binds it to the copy of
-        the library that this process holds already.
+        """The replay module _crucible_replay beside this library, loaded one time for the process (load_replay_module).
 
         Raises:
             CrucibleAbiMismatchError: If the build holds no replay module
         """
         if self._replay_module is None:
             path = Path(self._gil_lib.path).parent / ("_crucible_replay" + sysconfig.get_config_var("EXT_SUFFIX"))
-            spec = importlib.util.spec_from_file_location("_crucible_replay", path)
-            if spec is None or spec.loader is None or not path.is_file():
-                raise CrucibleAbiMismatchError(
-                    f"the build holds no replay module at {path}.  Build the vessel again:\n{VESSEL_BUILD}")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            self._replay_module = module
+            self._replay_module = load_replay_module(path)
         return self._replay_module
 
     def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...]) -> ReplayOutcome:

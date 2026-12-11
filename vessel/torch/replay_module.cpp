@@ -74,11 +74,20 @@ struct PlanWatch {
     PyObject* dicts = nullptr;
 };
 
-// The state of the module: the id of its dict watcher, the epoch, the counts,
-// the watch of each Vigil slot, and the exception type of a refused handle.
-// The GIL guards each field.
+// The state of the module: the id of its dict watcher, the count of the live
+// module objects, the epoch, the counts, the watch of each Vigil slot, and
+// the exception type of a refused handle.  The GIL guards each field.
+//
+// The state belongs to the process, not to one module object: each exec of
+// the module from this library, such as a second module_from_spec of its
+// path, gives a new module object over the same state.  The dict watcher is
+// a resource of the interpreter, which gives an interpreter only a few ids,
+// so the first exec registers it and each later exec takes the same id.  The
+// free of the last live module object drops the plans and the watches and
+// clears the watcher.
 struct ModuleState {
     int watcher = -1;
+    uint32_t live_modules = 0;
     uint64_t epoch = 1;
     uint64_t watched_writes = 0;
     uint64_t stale_calls = 0;
@@ -334,9 +343,14 @@ static PyObject* disarm(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssiz
     return written;
 }
 
-// The free of the module: drops each plan and each watch, clears the watcher
-// and releases the exception type, as the last step of the module.
+// The free of a module object.  The free of the last live one drops each
+// plan and each watch, clears the watcher and releases the exception type,
+// as the last step of the state.  An earlier free keeps the state, which the
+// other module objects still use.
 static void free_module(void* /*module*/) {
+    if (state.live_modules == 0) return;
+    --state.live_modules;
+    if (state.live_modules != 0) return;
     PyObject* dict = nullptr;
     PyObject* key = nullptr;
     end_arm(dict, key);
@@ -391,17 +405,24 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
                     "so a free-threaded interpreter cannot load it");
     return nullptr;
 #else
+    replay_module::ModuleState& state = replay_module::state;
+    // The first live module object registers the watcher and makes the
+    // exception type.  Each later one takes them, so an interpreter gives
+    // this library one watcher id however often the module execs.
+    if (state.live_modules == 0) {
+        if (state.watcher < 0) state.watcher = PyDict_AddWatcher(&replay_module::on_dict_event);
+        if (state.watcher < 0) return nullptr;
+        if (state.handle_status_error == nullptr)
+            state.handle_status_error =
+                PyErr_NewException("_crucible_replay.HandleStatusError", PyExc_RuntimeError, nullptr);
+        if (state.handle_status_error == nullptr) return nullptr;
+    }
     PyObject* const module = PyModule_Create(&replay_module::module_def);
     if (module == nullptr) return nullptr;
-    replay_module::state.watcher = PyDict_AddWatcher(&replay_module::on_dict_event);
-    if (replay_module::state.watcher < 0) {
-        Py_DECREF(module);
-        return nullptr;
-    }
-    replay_module::state.handle_status_error =
-        PyErr_NewException("_crucible_replay.HandleStatusError", PyExc_RuntimeError, nullptr);
-    if (replay_module::state.handle_status_error == nullptr
-        || PyModule_AddObjectRef(module, "HandleStatusError", replay_module::state.handle_status_error) != 0) {
+    // The count goes up before the first DECREF that can free the module, so
+    // the free of a refused module object takes back its own count only.
+    ++state.live_modules;
+    if (PyModule_AddObjectRef(module, "HandleStatusError", state.handle_status_error) != 0) {
         Py_DECREF(module);
         return nullptr;
     }

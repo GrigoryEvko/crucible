@@ -71,6 +71,13 @@ the same order on one thread:
                result of autocast
     inference  a call under inference mode gives DISPATCH_STATE, and runs
                eagerly
+    sessions   ten sessions in one process, more than the eight dict watchers
+               of an interpreter, each wrap a model and replay it.  The
+               process loads the replay module one time, and the module takes
+               one watcher id
+    execs      ten more execs of the module in one process take the watcher
+               of the first.  The free of these module objects keeps the
+               watch and the plans of the live one, so a session replays
 
 Usage:
     python test_region_replay.py
@@ -526,6 +533,57 @@ print(f"inference mode runs eagerly: {result.is_inference() and torch.equal(resu
 print("the child ended", flush=True)
 """
 
+SESSIONS = PRELUDE + """
+each_replays = True
+for session in range(10):
+    model = mlp()
+    inputs = torch.randn(32, 128)
+    with torch.no_grad():
+        eager = model(inputs)
+    with CrucibleNative() as ctx:
+        replays = wrap_and_verify(ctx, model, inputs)
+        before = done(ctx)
+        with torch.no_grad():
+            replayed = model(inputs)
+        each_replays = each_replays and replays and done(ctx) == before + 1 and torch.equal(replayed, eager)
+print(f"ten sessions in one process replay: {each_replays}", flush=True)
+print("the child ended", flush=True)
+"""
+
+EXECS = PRELUDE + """
+import gc
+import importlib.util
+from pathlib import Path
+with CrucibleNative() as ctx:
+    path = Path(ctx._dispatch.replay_module().__file__)
+modules = []
+loaded = True
+try:
+    for _ in range(10):
+        spec = importlib.util.spec_from_file_location("_crucible_replay", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        modules.append(module)
+except RuntimeError:
+    loaded = False
+print(f"ten more execs of the module load: {loaded}", flush=True)
+modules.clear()
+module = None
+gc.collect()
+model = mlp()
+inputs = torch.randn(32, 128)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    replays = wrap_and_verify(ctx, model, inputs)
+    before = done(ctx)
+    with torch.no_grad():
+        replayed = model(inputs)
+    print(f"the free of the execs keeps the watch: {replays and done(ctx) == before + 1}", flush=True)
+    print(f"the replay gives the bits of eager: {torch.equal(replayed, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
 CASES = {
     "equal": (EQUAL, ("the session replays: True", "the outcome is DONE: True",
                       "the watch and the pins hold: True", "the replay gives the bits of eager: True")),
@@ -559,6 +617,9 @@ CASES = {
     "autocast": (AUTOCAST, ("the outcome is DISPATCH_STATE: True", "autocast runs: True")),
     "inference": (INFERENCE, ("the outcome is DISPATCH_STATE: True", "one replay ran: True",
                               "inference mode runs eagerly: True")),
+    "sessions": (SESSIONS, ("ten sessions in one process replay: True",)),
+    "execs": (EXECS, ("ten more execs of the module load: True", "the free of the execs keeps the watch: True",
+                      "the replay gives the bits of eager: True")),
 }
 
 
