@@ -102,6 +102,13 @@ Stored counts
     cannot write makes the write write nothing.  The landing gate keeps
     these files for the next reduce (assay.loop.gate, the reduce).
 
+Written rows
+    A reduce with WriteRequest.written_since gets the ledger of the base of
+    a change.  It refuses each row that the change writes and that no build
+    and no counts file of the reduce gives, and the write then writes
+    nothing (written_refusal()).  A stale row that the change did not write
+    is no refusal: the reduce removes it, as a lower to 0.
+
 Status
     A run exits 0 with no error and 1 with an error.  It exits 77, SKIPPED of
     assay.guard.engines.meta.runner, when the rule does not apply to the
@@ -247,7 +254,7 @@ class WriteRequest:
     of the presets of the tree, whose units a reduce must read to lower a row (the unread units).  `stored` holds the
     counts files of more builds of a reduce, whose counts the write reads with no build (the stored counts).
     `counts_out` is the folder that gets the counts file of each build that the write reads with the target all, or
-    None.
+    None.  `written_since` is the ledger of the base of a change, or None (the written rows).
     """
 
     root: Path
@@ -260,6 +267,7 @@ class WriteRequest:
     known_builds: tuple[Path, ...] = ()
     stored: tuple[Path, ...] = ()
     counts_out: Path | None = None
+    written_since: Path | None = None
 
     def targets_of(self, build: Path) -> tuple[str, ...]:
         """Return the targets whose objects the write reads in a build: its targets, or all."""
@@ -695,6 +703,14 @@ def counts_of_builds(
                 f"guard write: the ledger of {rule_id} is not written: {build}: {problem}", is_error=True
             )
             return 1
+    if request.written_since is not None:
+        try:
+            refusal = written_refusal(rule_id, request, found)
+        except (rule_ledger.LedgerError, rows_grammar.RowsError, BuildError, OSError, ValueError) as problem:
+            refusal = f"the rows that the change writes cannot be read: {problem}"
+        if refusal:
+            check_report.write_line(f"guard write: the ledger of {rule_id} is not written: {refusal}", is_error=True)
+            return 1
     if request.counts_out is not None:
         read_builds = found[len(request.stored) :]
         try:
@@ -711,6 +727,51 @@ def counts_of_builds(
             )
             return 1
     return found
+
+
+def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping[rule_ledger.Key, int]]) -> str:
+    """Return why a reduce refuses the rows that a change writes, or "" (the written rows).
+
+    A row that the change writes is a row of the ledger of the tree that the ledger of WriteRequest.written_since does
+    not hold with the same value and reason: a new row, or a row whose value or reason changed.  The reduce refuses
+    such a row when no build and no counts file of the write gives a count of its key, and the write keeps no row of
+    its path (kept_test()).  An example is an admit of an entity that is not there, or a key with a typo.  A missing
+    file of the base is an empty ledger, so each row of a new ledger is a written row.  Complexity: O(r + k) for r rows
+    and k counts.
+
+    The rule comes from the registry of the tree of this module, which is the tree of the write in the gate.
+
+    Raises:
+        rule_ledger.LedgerError: If the registry has no such rule
+        rows_grammar.RowsError: If a ledger or the registry does not obey its schema
+        BuildError: If the compile database of a build cannot be read
+        OSError: If a file cannot be read
+    """
+    if request.written_since is None:
+        return ""
+    rule = rule_ledger.rule_of(rule_id)
+    current = rule_ledger.read(rule, request.root)
+    base = rule_ledger.read(rule, request.root, file=request.written_since)
+
+    def is_written(key: rule_ledger.Key, entry: rule_ledger.Entry) -> bool:
+        """Tell if the change writes the row of a key: a new row, or a new value or reason."""
+        old = base.base.get(key)
+        return old is None or (old.value, old.reason) != (entry.value, entry.reason)
+
+    counts = rule_ledger.largest_counts(found)
+    is_kept = kept_test(request)
+    stale = sorted(
+        key
+        for key, entry in current.base.items()
+        if is_written(key, entry) and counts.get(key, 0) <= 0 and not (is_kept is not None and is_kept(key.path))
+    )
+    if not stale:
+        return ""
+    first = stale[0]
+    return (
+        f"the change writes {len(stale)} rows that no build gives, such as {first.path} "
+        f"({rule_ledger.described(first)}).  Remove each such row, or correct its key"
+    )
 
 
 def listed_units(build: Path, root: Path) -> frozenset[str]:

@@ -40,6 +40,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from assay.core import configuration as build_config
@@ -1294,6 +1295,51 @@ def contract_cases(expect: testing.Expect) -> None:
         )
 
 
+def written_cases(expect: testing.Expect, scratch: Scratch, work: Path, same: Path, key: rule_ledger.Key) -> None:
+    """Hold the written rows: a reduce refuses a row that the change writes and no build gives, and takes a row that
+    the change writes and a build gives.
+
+    Args:
+        expect: The verdicts
+        scratch: The planted tree and build
+        work: The folder of the case
+        same: A counts file with the counts of the build
+        key: A key that the build gives
+    """
+    rule = RULES[RULE]
+    base_file = work / "base-ledger.txt"
+    base_file.write_text(scratch.ledger.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def written_write() -> tuple[int, str]:
+        """Run a reduce of the build and the counts file with the base ledger, and return the status and its text."""
+        request = runner.WriteRequest(scratch.root, scratch.build, stored=(same,), written_since=base_file)
+        with (
+            check_report.github_actions(False),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return runner.write(rule, request), said.getvalue()
+
+    ledger = rule_ledger.read(rule, scratch.root)
+    ghost = rule_ledger.Key("src/no-such-folder/", key.kind, key.entity)
+    with_ghost = replace(ledger, base={**ledger.base, ghost: rule_ledger.Entry(ghost, 1, "a planted row")})
+    rule_ledger.store(with_ghost, scratch.root)
+    before = scratch.ledger.read_text(encoding="utf-8")
+    status, said = written_write()
+    expect(
+        f"a reduce refuses a row that the change writes and that no build gives, and the ledger stays: {said.strip()}",
+        status == 1 and "src/no-such-folder/" in said and scratch.ledger.read_text(encoding="utf-8") == before,
+    )
+    reasoned = replace(ledger, base={**ledger.base, key: replace(ledger.base[key], reason="a new planted reason")})
+    rule_ledger.store(reasoned, scratch.root)
+    status, said = written_write()
+    expect(
+        f"a reduce takes a row that the change writes and that a build gives: {said.strip()}",
+        status == 0 and key in rule_ledger.read(rule, scratch.root).base,
+    )
+    rule_ledger.store(ledger, scratch.root)
+
+
 def stored_cases(expect: testing.Expect) -> None:
     """Hold the stored counts: a check writes the counts file of its build, and a reduce reads such a file as the
     counts of one more build, so it lowers a row to the largest count over the builds and the files."""
@@ -1363,6 +1409,7 @@ def stored_cases(expect: testing.Expect) -> None:
             and written == [kept.relative_to(out).as_posix()]
             and counts_file.read(kept, RULE).counts == stored.counts,
         )
+        written_cases(expect, scratch, work, planted(build_count, "same"), key)
         before = scratch.ledger.read_text(encoding="utf-8")
         wrong = work / "wrong.json"
         counts_file.written(wrong, counts_file.StoredCounts("heavy-include", "planted", {}))
