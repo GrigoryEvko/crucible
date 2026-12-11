@@ -16,12 +16,10 @@
 #include <foundation/os/PathText.h>
 #include <foundation/os/Syscall.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 // The probe of the topology.  It runs one time for each process, so this file
 // is the one place that compiles it, and an includer of Topology.h compiles
@@ -34,8 +32,11 @@
 //   tags IO and Block of the context of the load, and each path of the probe
 //   holds the two tags, so each read gives them.  It reads the affinity of
 //   the process with the raw system call primitive.  Each read gives a Result,
-//   and an error keeps the fallback of the fact that the read gives.  No read
-//   throws, so the probe has no handler of an exception.  The groups and the
+//   and an error keeps the fallback of the fact that the read gives.  The
+//   probe reads each file one time: the table of the packages keeps the id
+//   of each CPU after its read (package_of_cpu_), and the walk of the cache
+//   geometry keeps the L3 list of its CPU for the walk of the L3 groups.  No
+//   read throws, so the probe has no handler of an exception.  The groups and the
 //   nodes live in HeapArrays of the allocation door, with the tag Alloc of the
 //   context, and a failed allocation ends the process, as each failed
 //   allocation of the tree does.
@@ -673,12 +674,16 @@ void keep_field(base_core::FixedText<Topology::cpu_text_capacity>& name, std::st
 // The cache sizes and the line size that the probe found.  The probe sets
 // each field to the value that the topology already holds, so a field that
 // sysfs does not give keeps the fallback.
+// The walk also keeps the CPU list of the first L3 cache of its CPU, so the
+// walk of the L3 groups reads no file of that CPU again.
 struct CacheGeometry {
     std::size_t l1d = 0;
     std::size_t l1i = 0;
     std::size_t l2 = 0;
     std::size_t l3 = 0;
     std::size_t line = 0;
+    Value l3_cpus{};
+    bool is_l3_found = false;
 };
 
 // Each of the four steps of the probe below is a function of its own.
@@ -706,6 +711,12 @@ struct CacheGeometry {
         std::size_t const size = size_of_suffixed(size_text.text());
         ParsedSize const line = parse_leading_size(line_text.text());
 
+        // The first L3 of the walk, in the order of the listing, as the walk
+        // of the L3 groups takes it (probe_l3_groups_).
+        if (level.is_number && level.value == 3 && !geometry.is_l3_found) {
+            geometry.l3_cpus = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
+            geometry.is_l3_found = true;
+        }
         if (line.is_number && line.value > 0) geometry.line = line.value;
         if (size == 0) return os_door::Visit::proceed;
 
@@ -734,24 +745,37 @@ struct CacheGeometry {
         os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
 }
 
+// The entry of a CPU whose package id the probe has not read.  A read id is
+// a non-negative int, so it never reaches this value.
+constexpr std::uint32_t kUnreadPackage = 0xFFFFFFFF;
+
 // The packages that the probe fills, in ascending order of id (the packages).
 // The first count slots hold the packages.  The root is the root of the
-// sysfs tree of the probe.
+// sysfs tree of the probe.  id_of_cpu keeps the package id of each CPU after
+// its one read, with one entry for each CPU id below cpu_capacity.
 struct PackageTable {
     Topology::Package (&slots)[Topology::package_capacity];
     PathBuilder const& root;
+    base_core::HeapArray<std::uint32_t> id_of_cpu{};
     std::size_t count = 0;
     bool is_refused = false;
 };
 
-// The id of the package of a CPU (the packages).
-[[nodiscard]] std::size_t package_of_cpu_(PackageTable const& table, CpuIndex cpu) noexcept {
+// The id of the package of a CPU (the packages).  The first call for a CPU
+// reads its file, and each later call gives the kept id, so the probe reads
+// the file of each CPU one time.
+[[nodiscard]] std::size_t package_of_cpu_(PackageTable& table, CpuIndex cpu) noexcept {
+    std::uint32_t const kept =
+        *table.id_of_cpu.view().get(cpu.raw()).expect("a CPU of a mask has an entry of the table");
+    if (kept != kUnreadPackage) return kept;
     Value const package_text = read_value(PathBuilder{table.root}
                                               .add("/devices/system/cpu/cpu")
                                               .add_number(cpu.raw())
                                               .add("/topology/physical_package_id"));
     ParsedInt const package = parse_leading_int(package_text.text());
-    return package.is_number && package.value > 0 ? static_cast<std::size_t>(package.value) : 0;
+    std::uint32_t const id = package.is_number && package.value > 0 ? static_cast<std::uint32_t>(package.value) : 0;
+    table.id_of_cpu.set(cpu.raw(), id);
+    return id;
 }
 
 // The position of the package with the id in the table, or the count of the
@@ -778,14 +802,20 @@ struct PackageTable {
 // SMT4 one, a number plausible enough to pass the structural test in
 // test_topology.cpp, which is why it went unnoticed.
 //
-// The pairs go into one sorted vector of keys, one key for each CPU, and the
-// count of distinct keys is the count of the cores.  The keys of one package
-// are adjacent, so the same walk gives each package its threads and its
-// cores (the packages).  Zero when no CPU gives a core id.  Complexity: n
-// log n in the CPUs.
-[[nodiscard, gnu::noinline]] std::size_t count_cores_and_packages_(PathBuilder const& root, AffinityMask const& cpus,
+// The pairs go into one sorted array of keys, one key for each CPU with a
+// core id, and the count of distinct keys is the count of the cores.  The
+// keys of one package are adjacent, so the same walk gives each package its
+// threads and its cores (the packages).  Zero when no CPU gives a core id.
+// Complexity: n log n in the CPUs.
+[[nodiscard, gnu::noinline]] std::size_t count_cores_and_packages_(Alloc alloc, PathBuilder const& root,
+                                                                   AffinityMask const& cpus,
                                                                    PackageTable& table) noexcept {
-    std::vector<std::uint64_t> keys;
+    // A slot of no CPU holds kNoKey, which sorts after each key: a package id
+    // is below 2^31, so a key is below 2^63.
+    constexpr std::uint64_t kNoKey = ~std::uint64_t{0};
+    base_core::ElementCount const count{cpus.popcount()};
+    base_core::HeapArray<std::uint64_t> keys = base_core::mint_heap_array(alloc, count, kNoKey);
+    std::size_t filled = 0;
     for (CpuIndex const cpu : cpus) {
         Value const core_text =
             read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/topology/core_id"));
@@ -798,13 +828,20 @@ struct PackageTable {
         // physical_package_id.  Package 0 for all is then correct, and it
         // reduces this count to the count of one package.
         std::uint64_t const package_id = package_of_cpu_(table, cpu);
-        keys.push_back((package_id << 32) | static_cast<std::uint32_t>(core.value));
+        keys.set(filled, (package_id << 32) | static_cast<std::uint32_t>(core.value));
+        ++filled;
     }
-    std::sort(keys.begin(), keys.end());
+    base_core::HeapArray<std::uint64_t> scratch = base_core::mint_heap_array(alloc, count, kNoKey);
+    keys = base_core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
+        scratch = base_core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
+            base_core::sort_stably(std::move(elements), std::move(room), base_core::Ascending{})
+                .expect("a sort of the keys with a scratch of the same count");
+        });
+    });
     std::size_t cores = 0;
-    std::uint64_t previous = ~std::uint64_t{0};
-    for (std::size_t index = 0; index < keys.size(); ++index) {
-        std::uint64_t const key = keys[index];
+    std::uint64_t previous = kNoKey;
+    for (std::uint64_t const key : keys.view()) {
+        if (key == kNoKey) break;
         bool const is_new_core = key != previous;
         previous = key;
         if (is_new_core) ++cores;
@@ -860,9 +897,13 @@ struct L3Groups {
 // L3.  The groups keep the order in which a CPU first reports them, and the
 // storage holds one slot for each CPU, the most groups that the CPUs give.
 //
+// The walk of the cache geometry read the L3 list of the CPU first_cpu
+// (CacheGeometry), so the walk below reads no file of that CPU.
+//
 // No group when no CPU gives an L3.  Each CPU also places its group in a
 // package (the packages).  Complexity: linear in the CPUs times the groups.
 [[nodiscard, gnu::noinline]] L3Groups probe_l3_groups_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus,
+                                                       CpuIndex first_cpu, CacheGeometry const& first,
                                                        PackageTable& table, ListRefusal& refusal) noexcept {
     L3Groups groups{.slots =
                         base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{})};
@@ -875,21 +916,26 @@ struct L3Groups {
         // listing stores no borrow outside it (for_each_entry).
         Value shared_text{};
         bool is_l3_found = false;
-        auto visit_index = [&cache_dir, &shared_text, &is_l3_found](base_core::CText name) noexcept {
-            std::string_view const entry = view_of(name.view());
-            if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
-            PathBuilder index_dir = cache_dir;
-            index_dir.add("/").add(name);
-            Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
-            ParsedInt const level = parse_leading_int(level_text.text());
-            if (!level.is_number || level.value != 3) return os_door::Visit::proceed;
+        if (cpu == first_cpu) {
+            shared_text = first.l3_cpus;
+            is_l3_found = first.is_l3_found;
+        } else {
+            auto visit_index = [&cache_dir, &shared_text, &is_l3_found](base_core::CText name) noexcept {
+                std::string_view const entry = view_of(name.view());
+                if (entry.size() < 6 || !entry.starts_with("index")) return os_door::Visit::proceed;
+                PathBuilder index_dir = cache_dir;
+                index_dir.add("/").add(name);
+                Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
+                ParsedInt const level = parse_leading_int(level_text.text());
+                if (!level.is_number || level.value != 3) return os_door::Visit::proceed;
 
-            shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
-            is_l3_found = true;
-            return os_door::Visit::stop;  // one L3 for each CPU
-        };
-        static_cast<void>(
-            os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
+                shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
+                is_l3_found = true;
+                return os_door::Visit::stop;  // one L3 for each CPU
+            };
+            static_cast<void>(
+                os_door::for_each_entry(cache_dir.io(), cache_dir.block(), cache_dir.path().c_text(), visit_index));
+        }
         if (!is_l3_found) continue;
         AffinityMask const group = cpus_or_refusal(text_of(shared_text.text()), refusal);
         if (group == AffinityMask{}) continue;
@@ -1100,7 +1146,7 @@ template <class Slot>
                                                    base_core::View<AffinityMask const> l3_groups,
                                                    base_core::View<NumaNodeId const> node_ids,
                                                    base_core::View<AffinityMask const> cores_on_node,
-                                                   PackageTable const& table, AffinityMask const& isolated,
+                                                   PackageTable& table, AffinityMask const& isolated,
                                                    AffinityMask const& nohz_full) noexcept {
     CpuMap map{.facts = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts{})};
     SlotOfCpu const l3_of = slots_of_groups(alloc, l3_groups);
@@ -1351,8 +1397,9 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     // that names a CPU past the capacity of a mask refuses the whole tree.
     // The slots of the packages are written early, but packages() shows them
     // only after the count of the packages is written below.
+    CpuIndex const first_cpu = *cpus.begin();
     CacheGeometry geometry{.l1d = l1d_, .l1i = l1i_, .l2 = l2_, .l3 = l3_, .line = line_};
-    probe_cache_geometry_(root, *cpus.begin(), geometry);
+    probe_cache_geometry_(root, first_cpu, geometry);
 
     ListRefusal refusal{};
     CoreTable core_table = probe_cores_(alloc, root, cpus, refusal);
@@ -1361,9 +1408,13 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     AffinityMask const nohz_full = ::foundation::algebra::lattices::AffinityLattice::meet(
         cpus, cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/nohz_full"), refusal));
 
-    PackageTable table{.slots = packages_, .root = root};
-    const std::size_t physical_cores = count_cores_and_packages_(root, cpus, table);
-    L3Groups groups = probe_l3_groups_(alloc, root, cpus, table, refusal);
+    PackageTable table{
+        .slots = packages_,
+        .root = root,
+        .id_of_cpu = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, kUnreadPackage),
+    };
+    const std::size_t physical_cores = count_cores_and_packages_(alloc, root, cpus, table);
+    L3Groups groups = probe_l3_groups_(alloc, root, cpus, first_cpu, geometry, table, refusal);
     NumaTables numa = probe_numa_tables_(alloc, root, nodes, table, refusal);
     if (refusal.is_cpu_past_capacity) {
         source_ = Source::CpuPastCapacity;

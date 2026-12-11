@@ -12,6 +12,8 @@
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/File.h>
+#include <foundation/os/PathText.h>
 
 #include "../door_keys.h"
 #include "../scratch_dir.h"
@@ -987,6 +989,81 @@ void test_two_probes_give_one_map() {
     CRUCIBLE_TEST_ASSERT(kTest, is_same_order);
 }
 
+// The count of the read system calls of the process: the field syscr of
+// /proc/self/io.  Zero when the file does not read.
+[[nodiscard]] std::uint64_t read_calls_of_process() {
+    ::fixy::FixedText<1024> text{};
+    if (::foundation::os::read_file(kTest.cap().io, kTest.cap().block, "/proc/self/io", text).is_err()) return 0;
+    ::fixy::TextView const all = text.view();
+    constexpr ::fixy::TextView kField{"syscr: "};
+    std::size_t const start = ::foundation::core::find(all, kField).value_or(all.size()) + kField.size();
+    ::fixy::TextView const tail = all.window(start, all.size() - start).value_or(::fixy::TextView{});
+    std::size_t const end = ::foundation::core::find(tail, '\n').value_or(tail.size());
+    return ::foundation::core::parse<std::uint64_t>(tail.window(0, end).value_or(::fixy::TextView{})).value_or(0);
+}
+
+// A tree of count CPUs in two packages, with one L3 group for each pair of
+// CPUs, a core of its own for each CPU, and one node.  Each CPU has five
+// files that the probe reads: its core id, its package id, its SMT siblings,
+// and the level and the CPU list of its L3 cache.  It has no online file.
+void plant_pairs_host(FakeSysfsTree const& tree, std::uint32_t count) {
+    for (std::uint32_t cpu = 0; cpu < count; ++cpu) {
+        std::uint32_t const first = cpu - cpu % 2;
+        PlantText const siblings = plant_one(cpu);
+        PlantText const l3 = plant_pair(first, first + 1);
+        tree.add_cpu_facts(cpu, cpu < count / 2 ? 0 : 1, cpu % (count / 2), siblings.view(), l3.view());
+    }
+    PlantText cpulist{};
+    static_cast<void>(::fixy::format(cpulist, "0-{}", count - 1).expect("a planted text fits 64 characters"));
+    tree.add_node(NodeNumber{0}, CpuList{cpulist.view()}, DistanceRow{"10"});
+}
+
+// The read calls of one probe of a planted tree of count CPUs.
+[[nodiscard]] std::uint64_t read_calls_of_probe(std::uint32_t count) {
+    FakeSysfsTree const tree{};
+    plant_pairs_host(tree, count);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    std::uint64_t const before = read_calls_of_process();
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    std::uint64_t const after = read_calls_of_process();
+    CRUCIBLE_TEST_ASSERT(kTest, topo.source() == Topology::Source::Sysfs && topo.num_smt_threads() == count);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.packages().size() == 2 && topo.l3_groups().size() == count / 2);
+    return after - before;
+}
+
+// The read calls of one read of a small file of a planted tree.
+[[nodiscard]] std::uint64_t read_calls_of_one_file() {
+    FakeSysfsTree const tree{};
+    plant_pairs_host(tree, 2);
+    ::foundation::os::PathText<::fixy::kPathBytes> path{};
+    path.append(tree.root()).expect("the root of the tree fits a path");
+    path.append(::fixy::TextView{"/devices/system/node/node0/cpulist"}).expect("the path of a node file fits a path");
+    auto const absolute = ::foundation::os::mint_absolute_path_text(path).expect("the tree has an absolute root");
+    ::fixy::FixedText<64> text{};
+    std::uint64_t const before = read_calls_of_process();
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::foundation::os::read_file(kTest.cap().io, kTest.cap().block, absolute.c_text(), text).is_ok());
+    std::uint64_t const after = read_calls_of_process();
+    std::uint64_t const of_reading = read_calls_of_process();
+    std::uint64_t const of_count = read_calls_of_process() - of_reading;
+    return after - before - of_count;
+}
+
+// The probe reads each file of a CPU one time.  The read calls of a tree of 8
+// CPUs less those of a tree of 4 CPUs are the reads of the files of 4 CPUs,
+// because each other read of the probe, of the host and of the counts is the
+// same for the two trees.  Each CPU of the trees has five files.
+void test_probe_reads_each_file_of_a_cpu_once() {
+    std::uint64_t const per_file = read_calls_of_one_file();
+    if (per_file == 0) {
+        pass(kTest, "  test_probe_reads_each_file_of_a_cpu_once: SKIPPED, /proc/self/io does not read\n");
+        return;
+    }
+    std::uint64_t const small = read_calls_of_probe(4);
+    std::uint64_t const large = read_calls_of_probe(8);
+    CRUCIBLE_TEST_ASSERT(kTest, large - small == 4 * 5 * per_file);
+}
+
 }  // namespace
 
 int main() {
@@ -1026,6 +1103,7 @@ int main() {
     test_level_orders_of_planted_hosts();
     test_map_refuses_a_cpu_past_the_capacity();
     test_two_probes_give_one_map();
-    pass(test, "test_topology: 33 groups, ALL PASSED\n");
+    test_probe_reads_each_file_of_a_cpu_once();
+    pass(test, "test_topology: 34 groups, ALL PASSED\n");
     return 0;
 }
