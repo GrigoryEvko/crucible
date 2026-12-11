@@ -44,8 +44,13 @@ covers the rest (ReplayFollow):
     defaults      new defaults of the forward make the next call STALE,
                   through the function watch
     class twice   a class attribute that changes two times makes a call STALE
-                  each time: the prepare gives each watched type a version
-                  tag, so the type watch sees the second change too
+                  each time
+    type dict     the same for an attribute that the forward reads through
+                  vars() of the class and that setattr changes, which give
+                  the class no version tag: the watch of each prepare gives it
+                  one, so the type watch sees each change
+    stale follow  a write to a watched dict that a follow meets counts as
+                  STALE and verifies, so the follows go on with a new plan
     batch norm    batch_norm in training mode on the buffers of the module
                   writes the running statistics through native_batch_norm,
                   whose schema states no write, so the prepare refuses with
@@ -398,6 +403,49 @@ def choice():
     return Net.choice
 ''', change="Net.choice += 1")
 
+# A class whose attribute the forward reads through the __dict__ of the class,
+# and that the change writes through setattr.  Neither gives the class a
+# version tag, and CPython calls a type watcher only for a type with a tag.
+# Each prepare watches each type again, and PyType_Watch gives the type a tag,
+# so the type watch sees each change.
+TYPE_DICT = STATE_CHANGE.format(setup='''
+class Flags:
+    choice = 0
+
+def choice():
+    return vars(Flags)["choice"]
+
+class Net(Linear):
+    def forward(self, x):
+        return activate(self.lin(x), vars(Flags)["choice"])
+''', change='setattr(Flags, "choice", vars(Flags)["choice"] + 1)')
+
+# A write to a watched dict that a follow meets.  Each call is a follow
+# (every=1), so the replay of the next call after the write gives STALE in a
+# follow.  The call counts the outcome and verifies, so the follows go on
+# with a new plan.
+STALE_FOLLOW = PRELUDE + """
+class Net(Linear):
+    def forward(self, x):
+        return self.lin(x).relu()
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+follow = ReplayFollow(first=2, every=1)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs, follow)
+    counts = ctx.replay_counts()
+    stale_before = stale(ctx)
+    model.note = 1
+    for _ in range(4):
+        with torch.no_grad():
+            model(inputs)
+    after = ctx.replay_counts()
+    print(f"the follow counts the STALE replay: {stale(ctx) == stale_before + 1}", flush=True)
+    print(f"the follows go on with a new plan: {after['follow_calls'] - counts['follow_calls'] == 3}", flush=True)
+print("the child ended", flush=True)
+"""
+
 # A forward that runs batch norm in training mode on the buffers of its
 # module.  batch_norm states no write, and its nested op writes the running
 # statistics.
@@ -597,6 +645,9 @@ CASES = {
     "helper": (HELPER, STATE_CHANGE_LINES),
     "defaults": (DEFAULTS, STATE_CHANGE_LINES),
     "class twice": (CLASS_TWICE, STATE_CHANGE_LINES),
+    "type dict": (TYPE_DICT, STATE_CHANGE_LINES),
+    "stale follow": (STALE_FOLLOW, ("the follow counts the STALE replay: True",
+                                    "the follows go on with a new plan: True")),
     "batch norm eval": (BATCH_NORM_EVAL, ("the session replays: True", "the outcome is DONE: True",
                                           "the replay gives the bits of eager: True")),
     "batch norm": (BATCH_NORM, ("the prepare refuses: True", "no replay ran: True")),
