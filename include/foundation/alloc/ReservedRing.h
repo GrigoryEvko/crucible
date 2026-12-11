@@ -161,11 +161,24 @@ public:
     // Complexity: one call of the kernel, and a fault for each page with no
     // frame.
     [[nodiscard]] core::Result<os::PopulateKind, os::Errno> populate_segment(std::uint64_t segment) noexcept {
+        return populate_segment_part(segment, 0, 1);
+    }
+
+    // Makes one of parts parts of the segment resident, as populate_segment
+    // does for the whole segment.  The parts split the bytes of the segment
+    // at whole pages, and the parts 0 to parts - 1 together cover each page of
+    // the segment.  A caller that reads a stop between two parts waits for at
+    // most one part.  Complexity: one call of the kernel, and a fault for
+    // each page of the part with no frame.
+    [[nodiscard]] core::Result<os::PopulateKind, os::Errno>
+    populate_segment_part(std::uint64_t segment, std::uint64_t part, std::uint64_t parts) noexcept {
         CRUCIBLE_PRE(segment < segment_count());
+        CRUCIBLE_PRE(parts > 0 && part < parts);
         std::size_t const page = reservation_.page_size().raw();
         std::size_t const segment_bytes = segment_records_ * sizeof(T);
-        std::size_t const first = (segment * segment_bytes) / page * page;
-        std::size_t const end = ((segment + 1) * segment_bytes + page - 1) / page * page;
+        std::size_t const segment_first = segment * segment_bytes;
+        std::size_t const first = (segment_first + part * segment_bytes / parts) / page * page;
+        std::size_t const end = (segment_first + (part + 1) * segment_bytes / parts + page - 1) / page * page;
         os::CommittedRange const pages =
             reservation_
                 .part_of(committed_, core::side_as<os::side::RangeStart>(core::ByteCount{first}),

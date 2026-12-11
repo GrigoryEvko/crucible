@@ -238,9 +238,18 @@ struct CRUCIBLE_OWNER MetaLog {
     // (trim).
     static constexpr uint64_t SPARE_SEGMENTS = 2;
     // The segments that the constructor makes resident: the segment of the
-    // start and the PROVISION_LEAD segments after it, as the provisioner
-    // would make them, at most the segments of the ring.
-    static constexpr uint64_t FIRST_SEGMENTS = PROVISION_LEAD + 1;
+    // start.  The consumer runs the provisioner at its own start, and that
+    // run makes the PROVISION_LEAD segments after it resident, off the thread
+    // that creates the log.  A populate of a segment of 11 MiB takes about
+    // 6 ms of 4 KiB faults.
+    static constexpr uint64_t FIRST_SEGMENTS = 1;
+    // The parts of a populate of the provisioner: each call of the kernel
+    // makes at most about 2 MiB of a segment resident (provision_step).  A
+    // part takes about 1 ms of 4 KiB faults, so a stop of the background that
+    // the caller reads between two parts waits for at most about 1 ms.
+    static constexpr uint64_t POPULATE_PART_BYTES = uint64_t{2} << 20;
+    static constexpr uint64_t POPULATE_PARTS =
+        (SEGMENT_RECORDS * sizeof(TensorMeta) + POPULATE_PART_BYTES - 1) / POPULATE_PART_BYTES;
     // The budget of a log that names none: the bytes of DEFAULT_CAPACITY
     // records.
     static constexpr ::fixy::ByteCount DEFAULT_BUDGET{uint64_t{DEFAULT_CAPACITY} * sizeof(TensorMeta)};
@@ -308,17 +317,18 @@ struct CRUCIBLE_OWNER MetaLog {
     // writes the copy too.  So the copy holds the value of tail_.
     // own_tails_released is the same copy for the release of the tail ring.
     //
-    // next_segment, stop_segment and trims_seen are the state of the
-    // provisioner (provision), which the thread of the consumer runs.  The
+    // next_segment, next_part, stop_segment and trims_seen are the state of
+    // the provisioner (provision), which the thread of the consumer runs.  The
     // provisioner makes resident each segment from next_segment up to
     // stop_segment, each a count of segments from the first record that the
-    // log held.  stop_segment is one lap of the ring past the first segment
+    // log held, one part of POPULATE_PARTS at a time from next_part.  stop_segment is one lap of the ring past the first segment
     // that had no frame, so the provisioner stops when each slot is
     // resident.  trims_seen is the count of trims that the provisioner read.
     struct alignas(64) consumer_state {
         ::fixy::WideMonotonic<MAX_CAPACITY> own_tail = ::fixy::mint_wide_monotonic<MAX_CAPACITY>();
         ::fixy::WideMonotonic<TAIL_CAPACITY> own_tails_released = ::fixy::mint_wide_monotonic<TAIL_CAPACITY>();
         uint64_t next_segment = 0;
+        uint64_t next_part = 0;
         uint64_t stop_segment = 0;
         uint64_t trims_seen = 0;
     };
@@ -412,13 +422,13 @@ private:
     //
     // Residency and the hot path
     //   No page of the ring has a frame at the construction, apart from the
-    //   segment of the start and the PROVISION_LEAD segments after it, which
-    //   the constructor makes resident as the provisioner would (FIRST_
-    //   SEGMENTS).  The first lap then takes no fault until the head passes
-    //   them.  The provisioner on the thread of the consumer makes each later
-    //   segment resident before the producer reaches it (provision).  It runs
-    //   at each commit marker of the background, and it keeps
-    //   PROVISION_LEAD segments resident past the segment of the head.  When
+    //   segment of the start, which the constructor makes resident
+    //   (FIRST_SEGMENTS).  The provisioner on the thread of the consumer
+    //   makes each later segment resident before the producer reaches it
+    //   (provision).  It runs at the start of the consumer, which makes the
+    //   PROVISION_LEAD segments after the segment of the start resident, and
+    //   at each commit marker of the background.  It keeps PROVISION_LEAD
+    //   segments resident past the segment of the head.  When
     //   it is late, an append takes the first-touch fault of each new page of
     //   its run.  Such a fault is a stay in the kernel on the hot path: about
     //   0.6 us, and under the memory pressure of the host it can wait on the
@@ -507,11 +517,14 @@ public:
           capacity_{records_.capacity()},
           tail_{start},
           tails_{::fixy::mint_fixed_heap_array<ScalarTail, TAIL_CAPACITY>(allocation, ScalarTail{})} {
-        // The first segments become resident here, before any producer, so
-        // the first appends take no fault (residency and the hot path).  The
-        // rest of the ring costs no frame until the provisioner reaches it.
-        for (uint64_t offset = 0; offset < first_segments_(); ++offset)
-            populate_(start.value() / SEGMENT_RECORDS + offset);
+        // The segment of the start becomes resident here, before any
+        // producer, so the first appends take no fault (residency and the hot
+        // path).  The rest of the ring costs no frame until the provisioner
+        // reaches it, and its first run comes at the start of the consumer.
+        for (uint64_t offset = 0; offset < first_segments_(); ++offset) {
+            for (uint64_t part = 0; part < POPULATE_PARTS; ++part)
+                populate_(start.value() / SEGMENT_RECORDS + offset, part);
+        }
 
         // Registering the region records it in a process-wide table, and it
         // issues no system call.  The log asks for no huge pages: with
@@ -543,13 +556,24 @@ public:
     // The provisioner: makes resident each segment from the segment of the
     // tail up to PROVISION_LEAD past the segment of the head, each segment
     // one time, and counts the segments that the producer reached first.  The
-    // thread of the consumer runs it, at each commit marker of the
-    // background.  It writes no slot, so it runs beside the producer
+    // thread of the consumer runs it, at its start and at each commit marker
+    // of the background.  It writes no slot, so it runs beside the producer
     // (residency and the hot path).  A segment before the segment of the tail
     // holds only released records, so the provisioner passes it with no
-    // populate.  Complexity: one load of the head, and one call of the kernel
-    // for each new segment, at most the segments of the ring for each lap.
-    static void provision(Consumer& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+    // populate.  Complexity: the steps of provision_step until it finds no
+    // work, at most POPULATE_PARTS for each segment of the ring for each lap.
+    static void provision(Consumer& consumer) noexcept {
+        while (provision_step(consumer)) {}
+    }
+
+    // One step of the provisioner: makes one part of POPULATE_PARTS of the
+    // next segment resident, or passes it when it lies before the segment of
+    // the tail.  True when the step found work, so a caller that loops until
+    // false runs the whole provisioner, and a caller that reads a stop between
+    // two steps waits for at most one part.  Each step reads the head and the
+    // tail again, so each part keeps the two bounds that the trim relies on.
+    // Complexity: one load of the head, and at most one call of the kernel.
+    [[nodiscard]] static bool provision_step(Consumer& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *consumer.owner_;
         consumer_state& state = consumer.state_;
         // A trim took the frames of the segments from its point back, so the
@@ -559,22 +583,28 @@ public:
         if (trims != state.trims_seen) {
             state.trims_seen = trims;
             state.next_segment = log.trim_point_.get();
+            state.next_part = 0;
             state.stop_segment = state.next_segment + log.records_.segment_count();
         }
         // The thread of the consumer moves the tail, so its own copy is the
-        // tail, and no release moves it during this call.
+        // tail, and no release moves it during this step.
         uint64_t const tail_segment = state.own_tail.get() / SEGMENT_RECORDS;
         uint64_t const head = log.head_.get();
         uint64_t const head_segment = head / SEGMENT_RECORDS;
-        while (state.next_segment < state.stop_segment && state.next_segment <= head_segment + PROVISION_LEAD) {
-            // A head past the first record of the segment means that the
-            // producer wrote into the segment before this populate.
-            if (head > state.next_segment * SEGMENT_RECORDS) (void)log.late_segments_.bump();
-            // The two bounds of the target that trim relies on: at or past the
-            // segment of the tail, and at most PROVISION_LEAD past the head.
-            if (state.next_segment >= tail_segment) log.populate_(state.next_segment);
+        if (state.next_segment >= state.stop_segment || state.next_segment > head_segment + PROVISION_LEAD) {
+            return false;
+        }
+        // A head past the first record of the segment at its first part means
+        // that the producer wrote into the segment before this populate.
+        if (state.next_part == 0 && head > state.next_segment * SEGMENT_RECORDS) (void)log.late_segments_.bump();
+        // The two bounds of the target that trim relies on: at or past the
+        // segment of the tail, and at most PROVISION_LEAD past the head.
+        if (state.next_segment >= tail_segment) log.populate_(state.next_segment, state.next_part);
+        if (++state.next_part == POPULATE_PARTS) {
+            state.next_part = 0;
             ++state.next_segment;
         }
+        return true;
     }
 
     // The trim: gives the frames of each segment that holds no live record
@@ -1090,11 +1120,12 @@ private:
         refused_records_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), refused, refused + records);
     }
 
-    // Makes the segment resident, as a count of segments from the first
-    // record that the log held, and counts a refusal of the kernel.
-    void populate_(uint64_t segment) noexcept {
+    // Makes one part of POPULATE_PARTS of the segment resident, the segment
+    // as a count of segments from the first record that the log held, and
+    // counts a refusal of the kernel.
+    void populate_(uint64_t segment, uint64_t part) noexcept {
         ::fixy::Result<::foundation::os::PopulateKind, ::foundation::os::Errno> const answer =
-            records_.populate_segment(segment_slot_(segment));
+            records_.populate_segment_part(segment_slot_(segment), part, POPULATE_PARTS);
         answer.match([](::foundation::os::PopulateKind /*kind*/) noexcept {},
                      [&refusals = populate_refusals_](::foundation::os::Errno /*refusal*/) noexcept {
                          static_cast<void>(refusals.bump());

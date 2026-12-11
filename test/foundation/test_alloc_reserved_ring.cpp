@@ -130,6 +130,27 @@ void test_populate_changes_no_record() {
     ::fixy::check::pass(kTest, "a populate of each segment touches no page and changes no record\n");
 }
 
+// A populate of each part of each segment, in one, two and three parts,
+// answers as a populate of the whole segment does and changes no record.
+void test_populate_in_parts_changes_no_record() {
+    Ring ring = ring_or_end();
+    ::fixy::FixedArray<Record, 1> one{record_of(7)};
+    RingOwner::put(ring, 0, one.view());
+    for (std::uint64_t parts = 1; parts <= 3; ++parts) {
+        for (std::uint64_t segment = 0; segment < ring.segment_count(); ++segment) {
+            for (std::uint64_t part = 0; part < parts; ++part) {
+                ::fixy::Result<os::PopulateKind, os::Errno> const answer =
+                    ring.populate_segment_part(segment, part, parts);
+                CRUCIBLE_TEST_ASSERT(kTest, answer.is_ok_and([](os::PopulateKind kind) noexcept {
+                    return kind != os::PopulateKind::touched;
+                }) && "the kernel refused a populate of a part that the process can write");
+            }
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, 0), 7));
+    ::fixy::check::pass(kTest, "a populate of each part of each segment touches no page and changes no record\n");
+}
+
 }  // namespace
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE: the test takes the write access of the slots of a ring away")
@@ -318,6 +339,7 @@ int main() {
     test_run_and_wrap();
     test_copy_construct_of_a_record_that_is_not_trivially_copyable();
     test_populate_changes_no_record();
+    test_populate_in_parts_changes_no_record();
     test_refused_populate_of_a_segment();
     test_decommit_of_a_segment();
     test_populate_while_a_writer_wraps();

@@ -428,6 +428,10 @@ public:
     void provision() noexcept {
         local_.with_consumer([](MetaLog::Consumer& end) noexcept { MetaLog::provision(end); });
     }
+    // One step of the provisioner: true when the step found work.
+    [[nodiscard]] bool provision_step() noexcept {
+        return local_.with_consumer([](MetaLog::Consumer& end) noexcept { return MetaLog::provision_step(end); });
+    }
     // The trim of the log, on the side of the producer.
     [[nodiscard]] uint64_t trim() noexcept {
         return local_.with_producer([](MetaLog::Producer& end) noexcept { return MetaLog::trim(end); });

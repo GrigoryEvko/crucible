@@ -714,7 +714,11 @@ void BackgroundThread::release_meta_log(PublishStage const& stage, MetaIndex met
 }
 
 void BackgroundThread::provision_meta_log(PublishStage const& stage) {
-    meta_log_->with_end(stage, [](MetaLog::Consumer& log) noexcept { MetaLog::provision(log); });
+    // The stop of a destroy waits for at most one part of a populate.  A stop
+    // leaves the rest to no one, because the log ends with the pipeline.
+    meta_log_->with_end(stage, [&stop = stop_requested](MetaLog::Consumer& log) noexcept {
+        while (!stop.peek() && MetaLog::provision_step(log)) {}
+    });
 }
 
 void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_floor) {
@@ -1322,6 +1326,10 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     const auto park_or_end = [](::fixy::concurrent::NoItem refusal) noexcept {
         return refusal == ::fixy::concurrent::NoItem::Closed ? StageStep::End : StageStep::Park;
     };
+    // The first run of the provisioner makes the segments after the segment
+    // of the start of the metadata log resident here, off the thread that
+    // created the log (MetaLog::FIRST_SEGMENTS).
+    owner.provision_meta_log(PublishStage{});
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});

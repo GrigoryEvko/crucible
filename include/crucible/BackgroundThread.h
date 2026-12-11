@@ -1931,10 +1931,12 @@ public:
     void release_tails(PublishStage const& stage, TailRecord tail_floor) CRUCIBLE_NO_THREAD_SAFETY;
 
     // The provisioner of the metadata log (MetaLog::provision): it makes the
-    // segments ahead of the head resident.  The publish stage calls it at
-    // each commit marker after the notify, so a flush does not wait on the
-    // kernel.  The proof shows that the caller is the publish stage, the
-    // thread of the consumer end.
+    // segments ahead of the head resident.  The publish stage calls it at its
+    // start and at each commit marker after the notify, so a flush does not
+    // wait on the kernel.  It runs the provisioner in steps of one part of a
+    // segment, and it reads stop_requested between two steps, so a stop waits
+    // for at most one part.  The proof shows that the caller is the publish
+    // stage, the thread of the consumer end.
     void provision_meta_log(PublishStage const& stage) CRUCIBLE_NO_THREAD_SAFETY;
 
     // Makes the RegionNode and the memory plan of the region, publishes the

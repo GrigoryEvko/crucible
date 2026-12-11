@@ -1,5 +1,6 @@
-// The provisioner and the trim of the metadata log: the first segments that a
-// new log makes resident, a late provisioner, a trim after a spike, and the
+// The provisioner and the trim of the metadata log: the segment that a new
+// log makes resident and the first segments of the first run of the
+// provisioner, a late provisioner, a trim after a spike, and the
 // provisioner and the trim beside a writer on a second thread.  The tests of
 // the append, the release and the tail ring are in test_meta_log.cpp.
 
@@ -48,14 +49,16 @@ constexpr uint32_t kProvisionBatch = 64;
         && record.dtype == ScalarType::Float && record.device_type == DeviceType::CUDA;
 }
 
-// A new log makes its first FIRST_SEGMENTS segments resident itself, before
-// any provisioner runs.  A producer that writes each record of them takes no
-// segment that the provisioner then counts late.
+// A new log makes the segment of its start resident itself, and the first run
+// of the provisioner, which the consumer makes at its start, makes the
+// PROVISION_LEAD segments after it resident.  A producer that writes each
+// record of them takes no segment that the provisioner then counts late.
 static void test_first_segments_are_resident_at_the_start() {
     constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
     constexpr uint64_t kCapacity = 8 * kSegment;
     crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
-    for (uint64_t next = 0; next < MetaLog::FIRST_SEGMENTS * kSegment; next += kProvisionBatch) {
+    log.provision();
+    for (uint64_t next = 0; next < (MetaLog::PROVISION_LEAD + 1) * kSegment; next += kProvisionBatch) {
         const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
         CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(batch.view())) == MetaIndex{next});
     }
@@ -65,8 +68,7 @@ static void test_first_segments_are_resident_at_the_start() {
 }
 
 // A log of four segments whose provisioner runs only when the test calls it.
-// The producer writes past the FIRST_SEGMENTS resident segments with no
-// refusal.  The
+// The producer writes past the resident segments with no refusal.  The
 // provisioner then counts each segment that the producer reached first.  The
 // log refuses a record only at its capacity, which its budget gives.  A
 // second lap writes over each slot, and each record of it reads back with its
@@ -84,8 +86,10 @@ static void test_late_provisioner_refuses_only_at_the_budget() {
         }
     };
 
-    // The constructor made the segments 0 to 2 resident, and the producer
-    // reaches the segment 3 before the provisioner runs.
+    // The constructor made the segment 0 resident, and the first run of the
+    // provisioner the segments 1 and 2.  The producer reaches the segment 3
+    // before the provisioner runs again.
+    log.provision();
     append_to(3 * kSegment + kProvisionBatch);
     CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0);
     log.provision();
@@ -130,6 +134,50 @@ static void test_late_provisioner_refuses_only_at_the_budget() {
         }
     }
     return resident * 4096;
+}
+
+// The constructor of a log makes only the segment of its start resident, so
+// the thread that creates the log pays the populate of one segment of
+// 11 MiB, and not of PROVISION_LEAD more.  The first run of the provisioner
+// makes the PROVISION_LEAD segments after it resident.
+static void test_constructor_makes_one_segment_resident() {
+    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
+    constexpr uint64_t kSegmentBytes = kSegment * sizeof(TensorMeta);
+    constexpr uint64_t kCapacity = 8 * kSegment;
+    const uint64_t before = resident_bytes();
+    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
+    const uint64_t built = resident_bytes();
+    log.provision();
+    const uint64_t provisioned = resident_bytes();
+    CRUCIBLE_TEST_ASSERT(kTest, built - before >= kSegmentBytes && built - before < 2 * kSegmentBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, provisioned - built >= MetaLog::PROVISION_LEAD * kSegmentBytes);
+    ::fixy::check::pass(kTest, "  test_constructor_makes_one_segment_resident: PASSED (built {} MiB, then {} MiB)\n",
+                        (built - before) >> 20, (provisioned - built) >> 20);
+}
+
+// Each step of the provisioner makes at most one part of a segment resident,
+// so a caller that reads a stop between two steps waits for at most one part.
+// The steps of the first run make the PROVISION_LEAD segments after the
+// segment of the start resident, POPULATE_PARTS steps for each, and the parts
+// together cover each page of them.
+static void test_provision_steps_one_part_at_a_time() {
+    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
+    constexpr uint64_t kSegmentBytes = kSegment * sizeof(TensorMeta);
+    constexpr uint64_t kCapacity = 8 * kSegment;
+    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
+    const uint64_t built = resident_bytes();
+    uint64_t steps = 0;
+    uint64_t last = built;
+    while (log.provision_step()) {
+        const uint64_t now = resident_bytes();
+        CRUCIBLE_TEST_ASSERT(kTest, now - last <= MetaLog::POPULATE_PART_BYTES + 4096);
+        last = now;
+        ++steps;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, steps == MetaLog::PROVISION_LEAD * MetaLog::POPULATE_PARTS);
+    CRUCIBLE_TEST_ASSERT(kTest, last - built >= MetaLog::PROVISION_LEAD * kSegmentBytes);
+    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0 && log.populate_refusals() == 0);
+    ::fixy::check::pass(kTest, "  test_provision_steps_one_part_at_a_time: PASSED ({} steps)\n", steps);
 }
 
 // A spike fills a log of eight segments, and the consumer releases all but
@@ -280,11 +328,13 @@ static void test_provision_while_the_producer_wraps() {
 }
 
 int main() {
+    test_constructor_makes_one_segment_resident();
+    test_provision_steps_one_part_at_a_time();
     test_first_segments_are_resident_at_the_start();
     test_late_provisioner_refuses_only_at_the_budget();
     test_provision_while_the_producer_wraps();
     test_trim_after_a_spike();
     test_trim_while_the_consumer_copies();
-    ::fixy::check::pass(kTest, "test_meta_log_provision: 5 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_meta_log_provision: 7 groups, all passed\n");
     return 0;
 }
