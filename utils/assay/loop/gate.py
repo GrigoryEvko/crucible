@@ -327,6 +327,15 @@ Compiler heal
     a red main.
     Outside the gate, cmake/StaleCompiler.cmake refuses such a cache in each
     configure, with the command that heals it.
+    The stale cache: a configure of a build directory that has a cache
+    takes the cache variables of the preset only through `cmake --preset`,
+    and the result of each find_library stays in the cache.  A commit that
+    changes a cache variable of a preset, such as TORCH_DIR of the preset
+    vessel, then reaches no build directory of the warm tree by itself.  So
+    the gate also configures a build directory with a graph of Ninja with
+    `--fresh` when the cache does not hold the value of a cache variable of
+    its preset (stale_preset_entries()), and it writes a line that names
+    each such variable.
 
 Use of the host
     The verdict of each check gives the busy share of all CPUs of the host
@@ -2139,20 +2148,65 @@ def configure_words(tree: Path, configuration: Configuration) -> list[str]:
     return ["cmake", "--preset", configuration.name, "-B", str(build_directory(tree, configuration))]
 
 
+def stale_preset_entries(tree: Path, configuration: Configuration, build: Path) -> tuple[str, ...]:
+    """Return the names of the cache variables of the preset of a configuration that the cache of its build lacks.
+
+    A configure of a build directory with a cache gives the cache variables of the preset only through `cmake --preset`,
+    and a find_library result stays in the cache.  So a commit that changes such a variable, such as TORCH_DIR of the
+    preset vessel, needs a configure with FRESH_WORD (the stale cache).  A variable counts when the cache has no entry
+    of its name, or an entry with a different value.  The macros of BINARY_MACROS of assay.readers.cmake expand.  A
+    variable with no text value or with a different macro does not count.  A tree with no such preset and a build with
+    no reply of the cache give no name.  Complexity: one read of the presets file and of the reply, and linear in the
+    variables.
+    """
+    configure = [preset for item in cmake_reader.presets(tree) for preset in item.configure]
+    try:
+        variables = cmake_reader.effective(configure, configuration.name).cache_variables
+        entries = cmake_reader.cache(build)
+    except cmake_reader.CmakeError:
+        return ()
+    macros = {
+        "${sourceDir}": str(tree),
+        "${sourceParentDir}": str(tree.parent),
+        "${sourceDirName}": tree.name,
+        cmake_reader.PRESET_NAME_MACRO: configuration.name,
+    }
+    stale: list[str] = []
+    for name, value in sorted(variables.items()):
+        if value is None:
+            continue
+        for macro, text in macros.items():
+            value = value.replace(macro, text)
+        if "$" in value:
+            continue
+        found = entries.get(name)
+        if found is None or found.value != value:
+            stale.append(name)
+    return tuple(stale)
+
+
 def configure_plan(
     tree: Path, configuration: Configuration, heal: Callable[[Path], str]
 ) -> tuple[list[str], str] | None:
     """Return the words of the configure of a build directory and the line of its heal, or None for no configure.
 
-    The run of a configuration, step 1, and the compiler heal give the rules.  A build directory with no graph of Ninja
-    gets the words of configure_words() and an empty line.  `heal` gives the line of `loop heal` for a build directory
-    with a graph, an empty line when its cache agrees with its toolchain file.  A line gets the words with FRESH_WORD.
+    The run of a configuration, step 1, the compiler heal and the stale cache give the rules.  A build directory with
+    no graph of Ninja gets the words of configure_words() and an empty line.  `heal` gives the line of `loop heal` for a
+    build directory with a graph, an empty line when its cache agrees with its toolchain file.  A cache variable of the
+    preset that the cache lacks (stale_preset_entries()) gives a line too.  A line gets the words with FRESH_WORD.
     """
     build = build_directory(tree, configuration)
     words = configure_words(tree, configuration)
     if not ninja_reader.graph_file(build).is_file():
         return words, ""
-    line = heal(build)
+    lines = [heal(build)]
+    stale = stale_preset_entries(tree, configuration, build)
+    if stale:
+        lines.append(
+            f"{configuration.name}: the cache of {build} does not hold the value of {', '.join(stale)} that the "
+            f"preset gives, so the gate configures it with {FRESH_WORD}"
+        )
+    line = "\n".join(item for item in lines if item)
     if not line:
         return None
     return [*words, FRESH_WORD], line

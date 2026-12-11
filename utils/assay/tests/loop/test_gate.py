@@ -893,6 +893,80 @@ def plan_cases(expect: testing.Expect) -> None:
             "a line of the heal gives the configure with --fresh, and the gate writes the line",
             gate.configure_plan(tree, default, heal_of("planted line")) == ([*words, gate.FRESH_WORD], "planted line"),
         )
+        stale_cases(expect, tree, default, words, heal_of)
+
+
+def stale_cases(
+    expect: testing.Expect,
+    tree: Path,
+    default: gate.Configuration,
+    words: list[str],
+    heal_of: Callable[[str], Callable[[Path], str]],
+) -> None:
+    """Hold the stale cache: a cache variable of the preset that the cache lacks configures the build with --fresh.
+
+    The tree holds a build directory of the configuration with a graph of Ninja.  The planted preset inherits one
+    variable from a parent, gives a value with the macro ${sourceDir}, and gives a value with a macro that the gate
+    does not expand.
+    """
+    build = tree / default.build
+    torch_dir = f"{tree}/.venv-torch-gen/lib/python3.14/site-packages"
+    presets = {
+        "version": 6,
+        "configurePresets": [
+            {"name": "base", "hidden": True, "cacheVariables": {"CRUCIBLE_REQUIRE_VESSEL": "ON"}},
+            {
+                "name": default.name,
+                "inherits": "base",
+                "binaryDir": f"${{sourceDir}}/{default.build}",
+                "cacheVariables": {
+                    "TORCH_DIR": "${sourceDir}/.venv-torch-gen/lib/python3.14/site-packages",
+                    "CRUCIBLE_HOME": "$env{HOME}",
+                    "CRUCIBLE_STRICT": {"type": "BOOL", "value": "ON"},
+                    "CRUCIBLE_FLAG": True,
+                },
+            },
+        ],
+    }
+    (tree / "CMakePresets.json").write_text(json.dumps(presets), encoding="utf-8")
+    agreed = {
+        "TORCH_DIR": ("PATH", torch_dir),
+        "CRUCIBLE_REQUIRE_VESSEL": ("BOOL", "ON"),
+        "CRUCIBLE_STRICT": ("BOOL", "ON"),
+    }
+    cmake_reader.plant(build, cache=agreed)
+    expect(
+        "a cache that holds each value of the preset, also of its parent, takes no configure.  A value with a "
+        "different macro and a value with no text do not count",
+        gate.stale_preset_entries(tree, default, build) == ()
+        and gate.configure_plan(tree, default, heal_of("")) is None,
+    )
+    old = f"{tree}/.venv-torch/lib/python3.14/site-packages"
+    cmake_reader.plant(build, cache={**agreed, "TORCH_DIR": ("PATH", old), "CRUCIBLE_REQUIRE_VESSEL": ("BOOL", "OFF")})
+    plan = gate.configure_plan(tree, default, heal_of(""))
+    expect(
+        f"a cache with an other TORCH_DIR and an other value of a variable of the parent gives the configure with "
+        f"--fresh, and the line names both variables: {plan}",
+        gate.stale_preset_entries(tree, default, build) == ("CRUCIBLE_REQUIRE_VESSEL", "TORCH_DIR")
+        and plan is not None
+        and plan[0] == [*words, gate.FRESH_WORD]
+        and "CRUCIBLE_REQUIRE_VESSEL, TORCH_DIR" in plan[1]
+        and gate.FRESH_WORD in plan[1],
+    )
+    cmake_reader.plant(build, cache={key: value for key, value in agreed.items() if key != "TORCH_DIR"})
+    plan = gate.configure_plan(tree, default, heal_of("planted line"))
+    expect(
+        f"a cache with no entry of a variable of the preset counts too, and the line of the heal comes first: {plan}",
+        plan is not None
+        and plan[0] == [*words, gate.FRESH_WORD]
+        and plan[1].startswith("planted line\n")
+        and plan[1].endswith(f"TORCH_DIR that the preset gives, so the gate configures it with {gate.FRESH_WORD}"),
+    )
+    (tree / "CMakePresets.json").unlink()
+    expect(
+        "a tree with no presets file gives no stale variable",
+        gate.stale_preset_entries(tree, default, build) == (),
+    )
 
 
 def plan_of_cases(expect: testing.Expect) -> None:
@@ -1097,8 +1171,11 @@ def listing(tree: Path, build: Path) -> str:
     return json.dumps({"tests": [{"name": BUILD_RULE_TEST, "command": command, "properties": []}]})
 
 
-def plant_build(work: Path, tree: Path, name: str, mode: str) -> None:
-    """Plant one build directory of the warm tree with a mode, a planted ctest, a planted cmake and its test listing."""
+def plant_build(work: Path, tree: Path, name: str, mode: str, variables: Mapping[str, str] | None = None) -> None:
+    """Plant one build directory of the warm tree with a mode, a planted ctest, a planted cmake and its test listing.
+
+    `variables` adds entries to the planted cache, such as the cache variables of a planted preset.
+    """
     build = tree / name
     build.mkdir(parents=True, exist_ok=True)
     ninja_reader.plant_graph(build, "")
@@ -1107,7 +1184,12 @@ def plant_build(work: Path, tree: Path, name: str, mode: str) -> None:
     ctest = testing.planted_program(work, "ctest", CTEST)
     cmake = testing.planted_program(work, "cmake", CMAKE)
     cmake_reader.cache_file(build).write_text("", encoding="utf-8")
-    cache = {"CMAKE_CTEST_COMMAND": ctest, "CMAKE_COMMAND": cmake, "CMAKE_HOME_DIRECTORY": str(tree)}
+    cache = {
+        "CMAKE_CTEST_COMMAND": ctest,
+        "CMAKE_COMMAND": cmake,
+        "CMAKE_HOME_DIRECTORY": str(tree),
+        **(variables or {}),
+    }
     cmake_reader.plant(build, cache=cache)
 
 
@@ -3011,11 +3093,13 @@ def vessel_run_cases(expect: testing.Expect) -> None:
         gate.move_tree(root, tree, head)
         build = tree / vessel.build
         listing_of = [vessel_listing(("vessel_test_mlp", "vessel_test_red"))]
+        # The cache of the planted build holds the TORCH_DIR of the planted preset, so no run configures it again.
+        cached = {gate.TORCH_DIR: f"{tree}/{named}/lib/python3.14/site-packages"}
 
         def checked(candidate: gate.Candidate, has_vessel: bool = True) -> tuple[gate.Verdict, str]:
             """Plant each build, the build of the vessel with its listing, and check a candidate."""
             planted = planted_gate(work, root, tree, "clean", OTHER_BUILDS)
-            plant_build(work, tree, vessel.build, "clean")
+            plant_build(work, tree, vessel.build, "clean", cached)
             (build / "tests.json").write_text(listing_of[0], encoding="utf-8")
             chosen = replace(planted, vessel=vessel) if has_vessel else planted
             return testing.captured(lambda: chosen.check(candidate, False))
@@ -3065,7 +3149,7 @@ def vessel_run_cases(expect: testing.Expect) -> None:
         widened = commit_change(root, VESSEL_HEADER, "int lanes();\nint widths();\n", "Declare one more function")
         (build / "ran.txt").unlink(missing_ok=True)
         ordered = replace(planted_gate(work, root, tree, "after-vessel", OTHER_BUILDS), vessel=vessel)
-        plant_build(work, tree, vessel.build, "clean")
+        plant_build(work, tree, vessel.build, "clean", cached)
         (build / "tests.json").write_text(listing_of[0], encoding="utf-8")
         header = gate.Candidate(renamed, widened, (VESSEL_HEADER,))
         header_verdict, printed = testing.captured(lambda: ordered.check(header, False))
