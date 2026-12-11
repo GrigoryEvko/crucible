@@ -2632,7 +2632,7 @@ class Step:
 
     @contextlib.contextmanager
     def leased(
-        self, gb_per_job: float = heavy.GB_PER_JOB, is_capped: bool = False, weight: int = 1
+        self, gb_per_job: float = heavy.GB_PER_JOB, is_capped: bool = False, weight: int = 1, is_bounded: bool = True
     ) -> Iterator[heavy.Share]:
         """Hold a lease of the slot pool with the slice of the gate times `weight` for the block (the jobserver).
 
@@ -2641,12 +2641,15 @@ class Step:
         weight of assay.loop.heavy).
 
         A gate with `parallel` holds one place of that bound for the block, and the wait for it watches the stop event.
-        A lease with no priority of the gate never grows past its slice, as the lease of a plain heavy step.
+        A lease with `is_bounded` false takes no place: the lease of the run of ALWAYS.  Each other run waits inside
+        its lease for the built files that the run of ALWAYS writes (wait_built()).  If the run of ALWAYS needed a
+        place, the runs that wait could hold each place, and no run would end.  A lease with no priority of the gate
+        never grows past its slice, as the lease of a plain heavy step.
 
         Raises:
             Stopped: If the stop event is set before the lease holds a slot
         """
-        bound = self.gate.parallel
+        bound = self.gate.parallel if is_bounded else None
         if bound is not None:
             while not bound.acquire(timeout=STOP_POLL_S):
                 if self.stop.is_set():
@@ -2845,7 +2848,7 @@ class Step:
         self.say(f"loop land: {ALWAYS}: build and write {' '.join(self.candidate.built)}")
         began = time.monotonic()
         try:
-            with self.leased(heavy.gb_per_job_of(ALWAYS)) as share:
+            with self.leased(heavy.gb_per_job_of(ALWAYS), is_bounded=False) as share:
                 problems = self.written_built(BY_NAME[ALWAYS], share)
         finally:
             self.built_ready.set()
@@ -3654,7 +3657,7 @@ class Step:
         gb_per_job = heavy.gb_per_job_of(VESSEL, heavy.BUILD_KINDS) if is_vessel else heavy.gb_per_job_of(name)
         try:
             weight = VESSEL_WEIGHT if is_vessel else 1
-            with self.leased(gb_per_job, is_capped=is_vessel, weight=weight) as share:
+            with self.leased(gb_per_job, is_capped=is_vessel, weight=weight, is_bounded=name != ALWAYS) as share:
                 wait_s, lease = round(share.wait_s, 1), share.lease
                 began += share.wait_s
                 kills = self.gate.oom_kills()

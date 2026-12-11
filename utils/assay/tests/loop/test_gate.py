@@ -510,6 +510,9 @@ SMALL_MEMORY_GB = heavy.RESERVE_GB + (SMALL_MEMORY_JOBS + 0.5) * heavy.gb_per_jo
 # jobserver of assay.loop.gate).
 POOL_SLOTS = 64
 PLANTED_JOBS = 1
+# The most seconds that the case of the bound waits for the write of the built files, and then for the end of the
+# check.  A planted run ends in about one second.
+BOUND_WAIT_S = 60.0
 # The idle ticks of the pump in the case of the greedy configuration: more than a case can run.  The idle tokens of a
 # lease then stay in its jobserver until its job reads them.  The tokens that go back to the pool after IDLE_TICKS are a
 # rule of time, and the test of assay.loop.heavy holds it (the pool of assay.loop.heavy).
@@ -1636,6 +1639,49 @@ def calls_of(build: Path) -> list[str]:
     found = calls.read_text(encoding="utf-8").splitlines() if calls.is_file() else []
     calls.unlink(missing_ok=True)
     return found
+
+
+def bound_cases(expect: testing.Expect) -> None:
+    """Hold the bound of the leases: the run of default writes the built files while each place of the bound is held.
+
+    Each other run waits for the built files inside its lease, so the run of default takes no place of the bound.  The
+    case holds the one place of a bound of 1, as a run that waits holds it, until the run of default wrote the built
+    files.  Then it frees the place, and the other runs end.
+    """
+    import contextlib
+    import io
+    import threading
+
+    with tempfile.TemporaryDirectory(prefix="gate-bound-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root, {INVENTORY: STALE_INVENTORY})
+        commit = commit_change(root, "notes.txt", "a change with a merged inventory\n", "Add a fixture\n\nThe body.")
+        candidate = gate.Candidate(head, commit, (INVENTORY, "notes.txt"), built=(INVENTORY,))
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
+        bound = threading.BoundedSemaphore(1)
+        planted = replace(every_gate(work, root, tree), parallel=bound, is_gate_lease=False)
+        (tree / "build" / "inventory.txt").write_text(BUILT_INVENTORY, encoding="utf-8")
+        verdicts: list[gate.Verdict] = []
+        bound.acquire()
+        checking = threading.Thread(target=lambda: verdicts.append(planted.check(candidate, False)), daemon=True)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            checking.start()
+            calls = tree / "build" / "calls.txt"
+            deadline = time.monotonic() + BOUND_WAIT_S
+            while time.monotonic() < deadline and "derive mint-inventory" not in (
+                calls.read_text(encoding="utf-8") if calls.is_file() else ""
+            ):
+                time.sleep(0.1)
+            is_written = calls.is_file() and "derive mint-inventory" in calls.read_text(encoding="utf-8")
+            bound.release()
+            checking.join(BOUND_WAIT_S)
+        expect(
+            "with each place of the bound held, the run of default writes the built files, and after the place is free "
+            "each other run ends and the gate accepts the commit",
+            is_written and not checking.is_alive() and len(verdicts) == 1 and verdicts[0].is_accepted,
+        )
 
 
 def built_targets(build: Path) -> list[str]:
@@ -3422,6 +3468,7 @@ def main(argv: list[str]) -> int:
             counted_cases,
             reduce_parse_cases,
             built_cases,
+            bound_cases,
             built_fixture_cases,
             ratchet_cases,
             budget_cases,

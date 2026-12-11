@@ -52,6 +52,9 @@ The run
       * Each lease of the slot pool has the priority of a plain heavy step,
         not that of the gate (Gate.is_gate_lease).  --parallel bounds the
         leases of the run that hold slots at the same time (Gate.parallel).
+        The lease of the default configuration takes no place of the bound,
+        because each other run waits for its built files inside its lease
+        (Step.leased()).
       * --keep-going runs each configuration after a problem
         (Gate.is_stop_on_problem).
     A build directory with no graph gets the configure of its preset, as in
