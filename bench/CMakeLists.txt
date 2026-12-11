@@ -426,6 +426,11 @@ crucible_bench(bench_spsc_session)
 crucible_bench(bench_metalog_session)
 crucible_bench(bench_swmr_session)
 crucible_bench(bench_session_replay)
+# The merge of session event logs, the loser tree against the scan.  The
+# reference std::ranges::merge of two logs is a unit of its own, with the
+# opt-out region of a measure.
+crucible_bench(bench_session_log_merge)
+target_sources(bench_session_log_merge PRIVATE bench_session_log_merge_reference.cpp)
 
 # ── The one gated latency number ─────────────────────────────────────
 #
