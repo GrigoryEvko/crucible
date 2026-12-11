@@ -2015,9 +2015,15 @@ inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
 }
 
 // True when the operator draws random numbers: it carries the tag
-// nondeterministic_seeded, or an argument of the type Generator.  Linear in
-// the arguments of its schema.
+// nondeterministic_seeded, or an argument of the type Generator.  An operator
+// with a kernel of CompositeImplicitAutograd decomposes into other ops, which
+// reach the Vigil as its nested ops, so its own tag says nothing: the scan
+// reads the nested ops.  Thus aten::dropout of a module in eval mode, which
+// draws nothing, replays, and its draws in train mode are a nested op, such as
+// aten::native_dropout or aten::bernoulli_.  Linear in the arguments of the
+// schema.
 [[nodiscard]] static bool draws_random(c10::OperatorHandle const& handle) {
+    if (handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd)) return false;
     if (handle.hasTag(at::Tag::nondeterministic_seeded)) return true;
     for (c10::Argument const& argument : handle.schema().arguments()) {
         c10::Type const& type = *argument.real_type();

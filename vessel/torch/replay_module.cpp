@@ -297,7 +297,7 @@ template <class IsItem>
 static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& status) {
     const auto outcome = static_cast<unsigned long>(status.outcome);
     if (status.refused_op.raw() != 0) {
-        for (const crucible::InternedSchemaName& name : crucible::vessel::replay::schema_name_of(status.refused_op))
+        for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op))
             return Py_BuildValue("(ks)", outcome, ::foundation::core::foreign_c_str(name.value()));
     }
     return Py_BuildValue("(kO)", outcome, Py_None);

@@ -20,8 +20,10 @@
 
 #include "vessel_api.h"
 
-#include <crucible/SchemaTable.h>
+#include <crucible/Types.h>
 #include <fixy/Core.h>
+#include <fixy/Tagged.h>
+#include <fixy/Tags.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 
@@ -61,8 +63,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The name of the op of a schema hash, such as the refused_op of a prepare,
 // which lives as long as the process, or none for a hash that no schema table
 // of the process names.  The dispatch library defines it, so the module reads
-// the schema tables of that library.
-CRUCIBLE_API ::fixy::Option<crucible::InternedSchemaName> schema_name_of(crucible::SchemaHash schema_hash) noexcept;
+// the schema tables of that library.  The type of the name is
+// crucible::InternedSchemaName of crucible/SchemaTable.h.  This header names
+// it in full, so the module does not include the tables, whose process-wide
+// statics belong to the libraries.
+CRUCIBLE_API ::fixy::Option<::fixy::Tagged<::fixy::CText, ::fixy::tags::source::Interned>>
+schema_name_of(crucible::SchemaHash schema_hash) noexcept;
 
 // Drops the plan of handle, and gives the handle status.
 CRUCIBLE_API uint32_t drop_replay(CrucibleHandle handle) noexcept;

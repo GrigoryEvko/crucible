@@ -2889,10 +2889,10 @@ class CrucibleNative:
            epoch of the watched dicts and types, the plan key, the storage and
            the layout of each tensor, grad mode, inference mode and autocast,
            and gives the output tensor.  A call that the schedule of follow
-           names runs as a follow: eagerly, with the checks of a verify, and
-           then as a replay that must give the same bits.  A follow that
-           diverges drops the plan, so no replay result returns until follow
-           .first follows of a new plan pass.  After
+           names runs as a follow: a replay, then an eager forward that must
+           run one iteration of the region and give the same bits.  A follow
+           that diverges drops the plan, so no replay result returns until
+           follow.first follows of a new plan pass.  After
            FOLLOW_DIVERGENCES_TO_EAGER divergent follows in a row, the module
            runs eagerly for the rest of the session.
 
@@ -3009,25 +3009,32 @@ class CrucibleNative:
                     and after.diverged_count == before.diverged_count)
 
         def follow_call(*args: Any) -> Any:
-            """Run the call eagerly as a follow of the plan, and drop the plan when the call shows a divergence.
+            """Run the call as a follow of the plan, and drop the plan when the call shows a divergence.
 
-            The eager forward must run one iteration of the region, and a replay
-            of the same call must give the same bits.  The eager result is the
-            result of the call.  A divergence drops the plan, and after
-            FOLLOW_DIVERGENCES_TO_EAGER of them in a row the module runs
-            eagerly for the rest of the session.
+            The replay runs first.  An outcome other than DONE, such as STALE
+            after a write to a watched dict, is no follow: the call counts the
+            outcome and verifies, as a call off the schedule does.  Else the
+            eager forward must run one iteration of the region and give the
+            bits of the replay.  The compare runs unrecorded, so its ops do not
+            reach the Vigil.  The eager result is the result of the call.  A
+            divergence drops the plan, and after FOLLOW_DIVERGENCES_TO_EAGER of
+            them in a row the module runs eagerly for the rest of the session.
             """
+            try:
+                replayed = replay(self._handle, *args)
+            except handle_status_error as error:
+                check_handle_status(error.args[0], "_crucible_replay.replay")
+                raise
+            if type(replayed) is int:
+                outcomes[REPLAY_OUTCOMES[replayed]] += 1
+                return verify(*args)
             follows["follow_calls"] += 1
             before = vessel.status(self._handle)
             result = run_eagerly(*args)
             is_same = is_one_iteration(before, vessel.status(self._handle)) and isinstance(result, torch.Tensor)
             if is_same:
-                try:
-                    replayed = replay(self._handle, *args)
-                except handle_status_error as error:
-                    check_handle_status(error.args[0], "_crucible_replay.replay")
-                    raise
-                is_same = type(replayed) is not int and same_bits(replayed, result)
+                with self.unrecorded():
+                    is_same = same_bits(replayed, result)
             if is_same:
                 divergences_in_row[0] = 0
                 return result
@@ -3341,6 +3348,29 @@ class CrucibleNative:
     def is_compiled(self) -> bool:
         """True once the Vigil replays a region instead of recording one."""
         return self._live_vessel().is_compiled(self._handle)
+
+    @contextlib.contextmanager
+    def unrecorded(self) -> Iterator["CrucibleNative"]:
+        """Run the body with the TLS mode INACTIVE, so no op of the body reaches the Vigil.
+
+        A compare of two results, or a reference that the caller computes in a
+        session, runs ops that no iteration of the region holds.  The Vigil
+        records them, and a Vigil that replays a region then diverges.  The
+        body runs them with no record, and the mode of the thread before the
+        body comes back after it, also when the body raises.
+
+        Raises:
+            RuntimeError: If the controller opened no session, so it loaded no dispatch library
+        """
+        dispatch = self._dispatch
+        if dispatch is None:
+            raise RuntimeError("unrecorded needs the dispatch library of a session")
+        mode = dispatch.get_mode()
+        dispatch.set_mode(TlsMode.INACTIVE)
+        try:
+            yield self
+        finally:
+            dispatch.set_mode(mode)
 
     def tensor_refusals(self) -> dict[str, int]:
         """The count of the refused tensors of each kind in the process (_DispatchLib.tensor_refusals).
