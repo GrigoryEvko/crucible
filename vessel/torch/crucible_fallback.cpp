@@ -1521,10 +1521,13 @@ struct RecordedOpPod {
     uint8_t pad1 = 0;
 };
 
-// The ops of depth zero of the active region, in order, and the count of the
-// slots of its plan.  has_plan is false for a region with no plan.
+// The ops of depth zero of the active region, in order, the schema hash of
+// each nested op, in order, and the count of the slots of its plan.  has_plan
+// is false for a region with no plan.  The prepare reads the nested ops only
+// for the scan of the ops that a replay refuses (scan_refused_ops).
 struct CopiedRegion {
     ::fixy::HeapArray<RecordedOpPod> ops{};
+    ::fixy::HeapArray<crucible::SchemaHash> nested{};
     uint32_t slot_count = 0;
     bool has_plan = false;
 };
@@ -1568,8 +1571,8 @@ struct CopiedRegion {
 }
 
 // The ops of depth zero of the region, in order, with the slot count and the
-// external marks of its plan.  Linear in the ops of the region, in their
-// records and in the slots of the plan.
+// external marks of its plan, and the schema hash of each nested op.  Linear
+// in the ops of the region, in their records and in the slots of the plan.
 [[nodiscard]] static CopiedRegion copy_region(crucible::RegionNode const& region,
                                               ::foundation::effects::Alloc alloc) noexcept {
     CopiedRegion copied{};
@@ -1598,6 +1601,15 @@ struct CopiedRegion {
             crucible::TraceEntry const& op = *ops.get(next).expect("the cursor names a top op");
             ++next;
             return pod_of(op, is_external);
+        });
+    std::size_t nested_next = 0;
+    copied.nested = ::fixy::mint_heap_array_with<crucible::SchemaHash>(
+        alloc, ::fixy::ElementCount{ops.size() - top_count}, [&ops, &nested_next](std::size_t /*position*/) noexcept {
+            while ((*ops.get(nested_next).expect("a nested op follows the cursor")).depth.is_top())
+                ++nested_next;
+            crucible::TraceEntry const& op = *ops.get(nested_next).expect("the cursor names a nested op");
+            ++nested_next;
+            return op.schema_hash;
         });
     return copied;
 }
@@ -1822,10 +1834,10 @@ struct DispatchState {
     return ArgumentPlan{.source = source, .is_optional = is_optional};
 }
 
-// The operator of the op, or none when its name is in no schema table or
-// names no operator of the dispatcher.
-[[nodiscard]] static std::optional<c10::OperatorHandle> operator_of(RecordedOpPod const& pod) {
-    for (const crucible::InternedSchemaName& name : crucible::schema_name(pod.schema_hash)) {
+// The operator of a schema hash, or none when its name is in no schema table
+// or names no operator of the dispatcher.
+[[nodiscard]] static std::optional<c10::OperatorHandle> operator_of_hash(crucible::SchemaHash schema_hash) {
+    for (const crucible::InternedSchemaName& name : crucible::schema_name(schema_hash)) {
         const std::string_view full{::foundation::core::foreign_c_str(name.value())};
         const std::size_t scope = full.find("::");
         const std::size_t dot = full.find('.', scope == std::string_view::npos ? 0 : scope + 2);
@@ -1975,12 +1987,107 @@ struct ReplayKernels {
 // arguments of each.
 [[nodiscard]] static uint32_t check_calls(CopiedRegion const& region) {
     for (RecordedOpPod const& pod : region.ops) {
-        const std::optional<c10::OperatorHandle> handle = operator_of(pod);
+        const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
         if (!handle.has_value()) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
         c10::FunctionSchema const& schema = handle->schema();
         const bool is_complete = walk_arguments(
             pod, schema, [](uint32_t /*slot*/) noexcept {}, [](c10::IValue const& /*value*/) noexcept {});
         if (!is_complete || schema.returns().size() != pod.num_outputs) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+    }
+    return CRUCIBLE_REPLAY_DONE;
+}
+
+// The ops that read a tensor value on the host, by their names with the
+// overload.  A Python branch or a Python number from a tensor value needs such
+// a read, such as bool(x.sum() > 0), which runs aten::is_nonzero and then
+// aten::_local_scalar_dense, or t.item().
+inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kHostReadOpNames{
+    ::fixy::TextView{"aten::_local_scalar_dense"}, ::fixy::TextView{"aten::item"}, ::fixy::TextView{"aten::is_nonzero"},
+    ::fixy::TextView{"aten::equal"}, ::fixy::TextView{"aten::allclose"}};
+
+// True when the op of the schema hash reads a tensor value on the host.
+// Linear in kHostReadOpNames and their characters.
+[[nodiscard]] static bool is_host_read(crucible::SchemaHash schema_hash) noexcept {
+    for (::fixy::TextView const name : kHostReadOpNames) {
+        if (schema_hash_of_name(name).value() == schema_hash) return true;
+    }
+    return false;
+}
+
+// True when the operator draws random numbers: it carries the tag
+// nondeterministic_seeded, or an argument of the type Generator.  Linear in
+// the arguments of its schema.
+[[nodiscard]] static bool draws_random(c10::OperatorHandle const& handle) {
+    if (handle.hasTag(at::Tag::nondeterministic_seeded)) return true;
+    for (c10::Argument const& argument : handle.schema().arguments()) {
+        c10::Type const& type = *argument.real_type();
+        c10::Type const& payload =
+            type.kind() == c10::TypeKind::OptionalType ? *type.castRaw<c10::OptionalType>()->getElementType() : type;
+        if (payload.kind() == c10::TypeKind::GeneratorType) return true;
+    }
+    return false;
+}
+
+// True when the op writes an input of an external slot: an argument, a
+// parameter or a buffer.  The tensor arguments of the schema take the inputs
+// of the op in order, as walk_arguments binds them, so the written argument
+// names its input, and the plan marks each external input.  An op that
+// writes an internal slot, such as relu_ on an activation, writes no external
+// input.  Linear in the arguments of the schema.
+[[nodiscard]] static bool writes_external_input(RecordedOpPod const& pod, c10::FunctionSchema const& schema) {
+    uint32_t required_tensors = 0;
+    for (c10::Argument const& argument : schema.arguments()) {
+        if (plan_of(argument).source == ArgumentSource::Tensor) ++required_tensors;
+    }
+    const bool are_optionals_present = pod.num_inputs > required_tensors;
+    uint32_t next_input = 0;
+    for (c10::Argument const& argument : schema.arguments()) {
+        const ArgumentSource source = plan_of(argument).source;
+        const bool binds_input = source == ArgumentSource::Tensor
+                              || (source == ArgumentSource::OptionalTensor && are_optionals_present);
+        if (!binds_input) continue;
+        if (next_input >= pod.num_inputs) return false;
+        const bool is_written = argument.alias_info() != nullptr && argument.alias_info()->isWrite();
+        if (is_written && pod.external.at(input_index(next_input)) != 0) return true;
+        ++next_input;
+    }
+    return false;
+}
+
+// DONE when a replay can run each op of the region, else the outcome of the
+// first op that it refuses, with the schema hash of that op in refused_op:
+// HOST_READ for a read of a tensor value on the host, at any depth, RANDOM
+// for an op that draws random numbers, at any depth, and MUTATES_INPUT for an
+// op of depth zero that writes an external slot.  A nested op writes only
+// what its op of depth zero gives it, so the scan of the writes reads the ops
+// of depth zero.  Linear in the ops of the region and their arguments.
+[[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, crucible::SchemaHash& refused_op) {
+    for (RecordedOpPod const& pod : region.ops) {
+        uint32_t outcome = CRUCIBLE_REPLAY_DONE;
+        if (is_host_read(pod.schema_hash)) {
+            outcome = CRUCIBLE_REPLAY_HOST_READ;
+        } else if (const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash)) {
+            if (draws_random(*handle))
+                outcome = CRUCIBLE_REPLAY_RANDOM;
+            else if (writes_external_input(pod, handle->schema()))
+                outcome = CRUCIBLE_REPLAY_MUTATES_INPUT;
+        }
+        if (outcome != CRUCIBLE_REPLAY_DONE) {
+            refused_op = pod.schema_hash;
+            return outcome;
+        }
+    }
+    for (crucible::SchemaHash const schema_hash : region.nested) {
+        uint32_t outcome = CRUCIBLE_REPLAY_DONE;
+        if (is_host_read(schema_hash)) {
+            outcome = CRUCIBLE_REPLAY_HOST_READ;
+        } else if (const std::optional<c10::OperatorHandle> handle = operator_of_hash(schema_hash)) {
+            if (draws_random(*handle)) outcome = CRUCIBLE_REPLAY_RANDOM;
+        }
+        if (outcome != CRUCIBLE_REPLAY_DONE) {
+            refused_op = schema_hash;
+            return outcome;
+        }
     }
     return CRUCIBLE_REPLAY_DONE;
 }
@@ -1994,7 +2101,7 @@ struct ReplayKernels {
     kernels.calls = ::fixy::mint_heap_array_with<OpCall>(
         alloc, ::fixy::ElementCount{ops.size()}, [&ops](std::size_t index) noexcept {
             RecordedOpPod const& pod = *ops.get(index).expect("an op of the region");
-            const std::optional<c10::OperatorHandle> handle = operator_of(pod);
+            const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
             OpCall call{.handle = *handle, .stack = {}, .tensors = {}, .outputs = {}};
             const bool is_built = walk_arguments(
@@ -2215,7 +2322,11 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // call.
 [[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
-                                           ReplayPlan& plan) {
+                                           ReplayPlan& plan, crucible::SchemaHash& refused_op) {
+    // An op that a replay refuses breaks the contract of the forward, so the
+    // scan comes before each other check.
+    const uint32_t refused = scan_refused_ops(region, refused_op);
+    if (refused != CRUCIBLE_REPLAY_DONE) return refused;
     for (RecordedOpPod const& pod : region.ops) {
         if (pod.is_refused != 0) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
@@ -2257,7 +2368,8 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // into the plan slot of the handle.  The plan keeps a reference of each
 // bound tensor.  A refusal leaves the slot with no plan.
 [[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                            CrucibleHandle handle, CallTensors const& block, uint64_t content_hash) {
+                                            CrucibleHandle handle, CallTensors const& block, uint64_t content_hash,
+                                            crucible::SchemaHash& refused_op) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
     if (replay_plans.size() == 0)
@@ -2275,7 +2387,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                     .n_args = 0,
                     .sources = {},
                     .kernels = {}};
-    const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, plan);
+    const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, plan, refused_op);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
     replay_plans.set(plan_index_of(handle), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
@@ -2347,12 +2459,14 @@ template <class Body>
 
 ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound,
                             std::span<at::Tensor const> args) noexcept {
-    return enter_replay(handle,
-                        [handle, bound, args](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                              uint64_t content_hash) -> uint32_t {
-                            return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args},
-                                                 content_hash);
-                        });
+    crucible::SchemaHash refused_op{};
+    ReplayStatus status = enter_replay(handle, [handle, bound, args, &refused_op](crucible::Vigil& vigil,
+                                                                                  crucible::VigilFgCtx const& fg,
+                                                                                  uint64_t content_hash) -> uint32_t {
+        return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args}, content_hash, refused_op);
+    });
+    status.refused_op = refused_op;
+    return status;
 }
 
 ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, at::Tensor& result) noexcept {
@@ -2361,6 +2475,10 @@ ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args,
                                                 uint64_t content_hash) -> uint32_t {
                             return replay_entry(handle, args, content_hash, result);
                         });
+}
+
+::fixy::Option<crucible::InternedSchemaName> schema_name_of(crucible::SchemaHash schema_hash) noexcept {
+    return crucible::schema_name(schema_hash);
 }
 
 uint32_t drop_replay(CrucibleHandle handle) noexcept {

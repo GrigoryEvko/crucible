@@ -20,6 +20,8 @@
 
 #include "vessel_api.h"
 
+#include <crucible/SchemaTable.h>
+#include <fixy/Core.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 
@@ -30,10 +32,13 @@
 
 namespace crucible::vessel::replay {
 
-// The handle status and the outcome of one replay entry.
+// The handle status and the outcome of one replay entry.  For the outcomes
+// HOST_READ, MUTATES_INPUT and RANDOM of a prepare, refused_op holds the
+// schema hash of the first op that the outcome names, and else 0.
 struct ReplayStatus {
     uint32_t handle_status = 0;
     uint32_t outcome = 0;
+    crucible::SchemaHash refused_op{};
 };
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
@@ -52,6 +57,12 @@ CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor
                                      at::Tensor& result) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The name of the op of a schema hash, such as the refused_op of a prepare,
+// which lives as long as the process, or none for a hash that no schema table
+// of the process names.  The dispatch library defines it, so the module reads
+// the schema tables of that library.
+CRUCIBLE_API ::fixy::Option<crucible::InternedSchemaName> schema_name_of(crucible::SchemaHash schema_hash) noexcept;
 
 // Drops the plan of handle, and gives the handle status.
 CRUCIBLE_API uint32_t drop_replay(CrucibleHandle handle) noexcept;

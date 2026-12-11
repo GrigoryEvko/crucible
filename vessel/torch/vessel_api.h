@@ -439,7 +439,18 @@ enum {
     // Two tensors of the call hold the storage of one external slot, such as
     // a buffer that views a parameter, so the prepare cannot tell the source
     // of the slot.
-    CRUCIBLE_REPLAY_AMBIGUOUS = 9
+    CRUCIBLE_REPLAY_AMBIGUOUS = 9,
+    // An op of the region reads a tensor value on the host, such as
+    // aten::_local_scalar_dense of .item(), so the forward can branch on a
+    // value that a replay does not see.  The prepare gives the op.
+    CRUCIBLE_REPLAY_HOST_READ = 10,
+    // An op of the region writes an argument, a parameter or a buffer in
+    // place, so the forward is no pure function of its inputs.  The prepare
+    // gives the op.
+    CRUCIBLE_REPLAY_MUTATES_INPUT = 11,
+    // An op of the region draws random numbers, so a replay draws them again.
+    // The prepare gives the op.
+    CRUCIBLE_REPLAY_RANDOM = 12
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in

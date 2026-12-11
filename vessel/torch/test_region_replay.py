@@ -107,7 +107,7 @@ import torch.nn as nn
 torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
 torch.manual_seed(42)
-from crucible_native import CrucibleNative, ReplayOutcome
+from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
 
 def mlp():
     layers = []
@@ -129,10 +129,14 @@ def done(ctx):
     return ctx.replay_outcomes[ReplayOutcome.DONE]
 
 def wrap_and_verify(ctx, model, inputs):
+    # The call after the Vigil replays verifies and prepares the plan, and the
+    # first follows of the plan (ReplayFollow.first) run next, so the call
+    # after this function is a replay.
     ctx.enable_region_replay(model)
     replays = reach_replay(ctx, model, inputs)
-    with torch.no_grad():
-        model(inputs)
+    for _ in range(1 + ReplayFollow().first):
+        with torch.no_grad():
+            model(inputs)
     return replays
 
 def watched_call(ctx, call):
