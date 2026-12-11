@@ -615,12 +615,105 @@ def interaction_cases(expect: testing.Expect, work: Path) -> None:
     seen = []
     (decisions, batched), printed = testing.captured(lambda: batch_landing(root, [first, second, third], passing(seen)))
     expect(
-        "a request that changes a C++ file of an earlier request of the batch waits for the next batch with each "
-        "request after it, and gets no verdict",
-        list(decisions) == [1]
+        "a request that changes a C++ file of an earlier request of the batch waits for the next batch and gets no "
+        "verdict, and a later request that shares no C++ file lands in the same run",
+        sorted(decisions) == [1, 3]
+        and all(decision.status == 0 for decision in decisions.values())
+        and [queued.number for queued in batched.deferred] == [2]
+        and subjects_since(root, head) == ["Change one", "Add r3"]
+        and len(seen) == 1
+        and "wait for the next batch: 00000002" in printed,
+    )
+    cut_sequence_cases(expect, work)
+
+
+def cut_sequence_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the sequence of the cut: a request waits after a waiting request that shares its file, or that it needs."""
+    root = work / "repo-cut-sequence"
+    planted_repository(root)
+    (root / "util.cpp").write_text("three\nfour\n", encoding="utf-8")
+    head = git.commit_all(root, "Add util.cpp")
+    (root / "r4.txt").write_text("four\n", encoding="utf-8")
+    first = request_of(("Change one",), (land.Edit("lib.cpp", land.REPLACE, "one\n", "uno\n"),))
+    second = request_of(
+        ("Change two and three",),
+        (
+            land.Edit("lib.cpp", land.REPLACE, "two\n", "dos\n"),
+            land.Edit("util.cpp", land.REPLACE, "three\n", "tres\n"),
+        ),
+    )
+    third = request_of(("Change four",), (land.Edit("util.cpp", land.REPLACE, "four\n", "cuatro\n"),))
+    fourth = request_of(("Add r4",), own=("r4.txt",))
+    seen: list[tuple[gate.Candidate, bool]] = []
+    (decisions, batched), _ = testing.captured(
+        lambda: batch_landing(root, [first, second, third, fourth], passing(seen))
+    )
+    expect(
+        "a request that shares a C++ file only with a request that waits also waits, so the two keep their sequence",
+        sorted(decisions) == [1, 4]
         and [queued.number for queued in batched.deferred] == [2, 3]
-        and subjects_since(root, head) == ["Change one"]
-        and "wait for the next batch" in printed,
+        and subjects_since(root, head) == ["Change one", "Add r4"]
+        and len(seen) == 1,
+    )
+    root = work / "repo-cut-compose"
+    head = planted_repository(root)
+    (root / "r3.txt").write_text("three\n", encoding="utf-8")
+    first = request_of(("Change one",), (land.Edit("lib.cpp", land.REPLACE, "one\n", "uno\n"),))
+    second = request_of(
+        ("Change two and beta",),
+        (
+            land.Edit("lib.cpp", land.REPLACE, "two\n", "dos\n"),
+            land.Edit("shared.txt", land.REPLACE, "beta\n", "gamma\n"),
+        ),
+    )
+    third = request_of(("Replace gamma",), (land.Edit("shared.txt", land.REPLACE, "gamma\n", "delta\n"),))
+    fourth = request_of(("Add r3",), own=("r3.txt",))
+    seen = []
+    (decisions, batched), _ = testing.captured(
+        lambda: batch_landing(root, [first, second, third, fourth], passing(seen))
+    )
+    expect(
+        "a request that composes only on a request that waits waits too, with no refusal, and a later request "
+        "composes again on the kept requests",
+        sorted(decisions) == [1, 4]
+        and [queued.number for queued in batched.deferred] == [2, 3]
+        and subjects_since(root, head) == ["Change one", "Add r3"]
+        and git.show(root, "HEAD", "shared.txt") == b"alpha\nbeta\n"
+        and len(seen) == 1,
+    )
+    needs_waiting_cases(expect, work)
+
+
+def needs_waiting_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold needs_waiting(): a request needs a waiting request whose first own commit its history holds."""
+    root = work / "repo-needs"
+    base = planted_repository(root)
+    (root / "n1.txt").write_text("one\n", encoding="utf-8")
+    below = git.commit_all(root, "Add n1")
+    (root / "n2.txt").write_text("two\n", encoding="utf-8")
+    above = git.commit_all(root, "Add n2")
+    patch = root / "unread.patch"
+
+    def series(number: int, commit: str) -> land.Queued:
+        """Return a request of a series of one commit."""
+        request = land.Request((), (), (), (), (land.Part(f"Commit {number}", patch, commit),))
+        return land.Queued(number, root, request, options())
+
+    waiting, later = series(1, below), series(2, above)
+    tree_only = land.Queued(3, root, request_of(("Edit",)), options(), head=base)
+    expect(
+        "a request whose series holds the first commit of a waiting series needs it, and the waiting one does not "
+        "need the later one",
+        land.needs_waiting(root, base, later, [waiting]) and not land.needs_waiting(root, base, waiting, [later]),
+    )
+    expect(
+        "a request needs no waiting request whose first commit is on the base, and a request on the base needs none",
+        not land.needs_waiting(root, below, later, [waiting])
+        and not land.needs_waiting(root, base, tree_only, [waiting]),
+    )
+    expect(
+        "a commit that git cannot read counts as a need",
+        land.needs_waiting(root, base, later, [series(4, "0" * 40)]),
     )
 
 

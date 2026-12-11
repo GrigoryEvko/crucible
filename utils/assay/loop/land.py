@@ -277,8 +277,13 @@ Batch
     refusal for that reason only.  An example is an own path with a file that
     an earlier request of the batch changes (the tree).  The first
     composition also cuts the batch.  A request that changes a C++ file that
-    an earlier request of the batch changes waits for the next batch, with
-    each request after it.
+    an earlier request of the batch changes waits for the next batch.  The
+    earlier request can be one that the batch keeps, or one that waits.  So
+    two requests that change one C++ file keep their sequence.  A request
+    whose history holds a commit of a request that waits also waits.  The
+    other requests stay in the batch.  Each one after a request that waits
+    composes again on the kept requests before it, and when it does not
+    compose there, it waits too.
 
     The gate judges the full change of the batch.  A counted ledger, such as
     the ledger of the rule quarantine, keys each count on its file.  With no
@@ -2287,18 +2292,43 @@ def shown_items(verdict: gate.Verdict) -> frozenset[str]:
     return frozenset(shown_item(verdict, item) for item in verdict.items)
 
 
-def cut_point(links: Sequence[Link]) -> int:
-    """Return the count of the first links in which no link changes a C++ file of an earlier link (the batch).
+def compiled_paths(link: Link) -> set[str]:
+    """Return each C or C++ file that a link changes (the batch).  Complexity: linear in the paths of the link."""
+    return {path for path in link.changed if guard_inputs.is_compiled_file(path)}
 
-    Complexity: linear in the paths of the links.
+
+def own_commits(queued: Queued) -> tuple[str, str]:
+    """Return the first and the last commit of the own history of a request: its series, else the HEAD of its tree.
+
+    Either is "" for a request with no series and no HEAD (the batch).
     """
-    seen: set[str] = set()
-    for index, link in enumerate(links):
-        files = {path for path in link.changed if guard_inputs.is_compiled_file(path)}
-        if files & seen:
-            return index
-        seen |= files
-    return len(links)
+    parts = queued.request.parts
+    if parts:
+        return parts[0].commit, parts[-1].commit
+    return queued.head, queued.head
+
+
+def needs_waiting(repository: Path, base: str, queued: Queued, waiting: Sequence[Queued]) -> bool:
+    """Tell if the history of a request holds a commit of a request that waits for the next batch (the batch).
+
+    A request that waits needs its own history.  When the history of a later request holds the first own commit of a
+    request that waits, and that commit is not on the base, the later request can need the change of the request that
+    waits.  A commit that git cannot read counts as such a need.  Complexity: at most two calls of git for each
+    request that waits.
+    """
+    _first, last = own_commits(queued)
+    if not last:
+        return False
+    for other in waiting:
+        first, _last = own_commits(other)
+        if not first:
+            continue
+        try:
+            if git.is_ancestor(repository, first, last) and not git.is_ancestor(repository, first, base):
+                return True
+        except git.GitError:
+            return True
+    return False
 
 
 def refused(status: int, *texts: str) -> Decision:
@@ -3156,26 +3186,53 @@ class BatchLanding:
             self.decide(queued, refused(ExitCode.FINDINGS, *lines))
 
     def cut(self, pending: list[Queued], links: list[Link]) -> tuple[list[Queued], list[Link]]:
-        """Cut the batch at the first link that changes a C++ file of an earlier link.
+        """Keep the links that share no C++ file, and let each other request wait for the next batch (the batch).
 
-        The requests from that link wait for the next batch.  The function cuts only at the first composition of the
-        batch (the batch).
+        A request waits when it changes a C++ file that an earlier request of the batch changes, kept or waiting.  So
+        no two kept requests change one C++ file, and two requests that change one keep their sequence.  A request
+        also waits when its history holds a commit of a request that waits (needs_waiting()).  A kept link after a
+        request that waits composes again on the kept link before it.  When it does not compose there, it waits too.
+        The function cuts only at the first composition of the batch.  Complexity: linear in the paths of the links,
+        with one composition for each kept link after the first request that waits.
         """
         if self.is_cut:
             return pending, links
         self.is_cut = True
-        kept = cut_point(links)
-        if kept == len(links):
+        kept: list[Link] = []
+        later: list[Queued] = []
+        kept_files: set[str] = set()
+        later_files: set[str] = set()
+        parent = links[0].parent if links else ""
+        for composed in links:
+            queued = composed.queued
+            files = compiled_paths(composed)
+            link: Link | None = composed
+            is_sharing = bool(files & (kept_files | later_files))
+            if is_sharing or (later and needs_waiting(self.repository, self.base, queued, later)):
+                link = None
+            elif composed.parent != parent:
+                try:
+                    link = compose_link(queued, parent, queued.head or self.base)
+                except LandError, git.GitError:
+                    link = None
+            if link is None or compiled_paths(link) & kept_files:
+                later.append(queued)
+                later_files |= files
+                continue
+            kept.append(link)
+            kept_files |= compiled_paths(link)
+            parent = link.commit
+        if not later:
             return pending, links
-        later = [link.queued for link in links[kept:]]
         self.deferred += later
         for queued in later:
             self.release(queued)
+        names = " ".join(queued.name for queued in later)
         check_report.write_line(
-            f"loop land: {len(later)} request(s) from {later[0].name} change a C++ file of an earlier request of the "
-            f"batch, and wait for the next batch"
+            f"loop land: {len(later)} request(s) change a C++ file of an earlier request of the batch, or need such a "
+            f"request, and wait for the next batch: {names}"
         )
-        return [item for item in pending if item not in later], links[:kept]
+        return [item for item in pending if item not in later], kept
 
     def search(self, items: Sequence[Queued]) -> tuple[list[Link], int]:
         """Return the accepted links of the requests and the index of the run that accepted them as a unit (the search).
