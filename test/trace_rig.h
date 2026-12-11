@@ -38,6 +38,19 @@
 
 namespace crucible::test {
 
+// A descriptor of the sizes [128, 256], whose data pointer is the synthetic
+// address.  No code reads through the pointer.
+[[nodiscard]] inline TensorMeta synthetic_meta(SyntheticAddress address) {
+    TensorMeta meta{};
+    meta.data_ptr = mint_synthetic_data_ptr(address);
+    const ::fixy::FixedArray<TensorDim, 2> dims{::crucible::tensor_dim(128), ::crucible::tensor_dim(256)};
+    meta.set_shape(contiguous_tensor_shape(TensorSizes{dims.view()}).expect("a contiguous shape of rank 2"));
+    meta.dtype = ScalarType::Float;
+    meta.device_type = DeviceType::CUDA;
+    meta.device_idx = 0;
+    return meta;
+}
+
 class TraceRig;
 class RigRing;
 class RigLog;

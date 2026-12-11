@@ -278,6 +278,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
                               "-march=x86-64-v4;-fconstexpr-ops-limit=67108864")
 endif()
 crucible_test(test_meta_log)
+# The provisioner and the trim of the metadata log, in a unit of their own, so
+# the two compiles of the log tests run side by side.
+crucible_test(test_meta_log_provision)
 crucible_test(test_cntp_backpressure)
 crucible_test(test_cntp_connection_pool)
 crucible_test(test_cntp_congestion_control)

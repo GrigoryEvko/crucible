@@ -86,6 +86,7 @@ test_iteration_detector
 test_lattices_bands
 test_merkle_dag
 test_meta_log
+test_meta_log_provision
 test_metalog_session
 test_os_spawn
 test_owned_region

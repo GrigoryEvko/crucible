@@ -7,7 +7,6 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/File.h>
 
 #include "trace_rig.h"
 
@@ -23,19 +22,6 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 using namespace crucible;
 
-// A descriptor of the sizes [128, 256], whose data pointer is the synthetic
-// address.  No code reads through the pointer.
-static TensorMeta make_meta(SyntheticAddress address) {
-    TensorMeta m{};
-    m.data_ptr = mint_synthetic_data_ptr(address);
-    const ::fixy::FixedArray<TensorDim, 2> dims{::crucible::tensor_dim(128), ::crucible::tensor_dim(256)};
-    m.set_shape(contiguous_tensor_shape(TensorSizes{dims.view()}).expect("a contiguous shape of rank 2"));
-    m.dtype = ScalarType::Float;
-    m.device_type = DeviceType::CUDA;
-    m.device_idx = 0;
-    return m;
-}
-
 static void test_empty_state() {
     crucible::test::OpenLog log{};
     CRUCIBLE_TEST_ASSERT(kTest, log.size().peek() == 0);
@@ -45,7 +31,7 @@ static void test_empty_state() {
 
 static void test_single_append_returns_index_zero() {
     crucible::test::OpenLog log{};
-    TensorMeta m = make_meta(SyntheticAddress{0x1000});
+    TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0x1000});
     const ::fixy::FixedArray<TensorMeta, 1> record{m};
     auto idx = log.try_append(mint_meta_run(record.view()));
     CRUCIBLE_TEST_ASSERT(kTest, idx.is_valid());
@@ -64,7 +50,7 @@ static void test_batch_append_and_monotonic() {
     crucible::test::OpenLog log{};
     ::fixy::FixedArray<TensorMeta, 8> batch{};
     for (const auto index : batch.indices()) {
-        const TensorMeta meta = make_meta(SyntheticAddress{0x1000 + index.raw() * 16});
+        const TensorMeta meta = crucible::test::synthetic_meta(SyntheticAddress{0x1000 + index.raw() * 16});
         batch.set(index, meta);
     }
     const ::fixy::View<const TensorMeta> records{batch.view()};
@@ -89,7 +75,7 @@ static void test_batch_append_and_monotonic() {
 
 static void test_tail_advance_frees_capacity() {
     crucible::test::OpenLog log{};
-    TensorMeta m = make_meta(SyntheticAddress{0x2000});
+    TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0x2000});
     const ::fixy::FixedArray<TensorMeta, 1> record{m};
     auto idx = log.try_append(mint_meta_run(record.view()));
     CRUCIBLE_TEST_ASSERT(kTest, log.size().peek() == 1);
@@ -104,7 +90,7 @@ static void test_tail_advance_frees_capacity() {
 
 static void test_reset_zeroes_both_pointers() {
     crucible::test::OpenLog log{};
-    TensorMeta m = make_meta(SyntheticAddress{0x3000});
+    TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0x3000});
     const ::fixy::FixedArray<TensorMeta, 1> record{m};
     for (int i = 0; i < 10; ++i)
         (void)log.try_append(mint_meta_run(record.view()));
@@ -133,7 +119,7 @@ static void test_copy_run_across_the_end() {
     // end of the ring.
     ::fixy::FixedArray<TensorMeta, 5> tail5{};
     for (const auto index : tail5.indices()) {
-        const TensorMeta meta = make_meta(SyntheticAddress{0x5000 + index.raw() * 0x100});
+        const TensorMeta meta = crucible::test::synthetic_meta(SyntheticAddress{0x5000 + index.raw() * 0x100});
         tail5.set(index, meta);
     }
     auto idx = log.try_append(mint_meta_run(tail5.view()));
@@ -184,7 +170,7 @@ static void test_counters_pass_two_to_the_32() {
 
     ::fixy::FixedArray<TensorMeta, 32> run{};
     for (const auto index : run.indices()) {
-        const TensorMeta meta = make_meta(SyntheticAddress{0x6000 + index.raw() * 0x100});
+        const TensorMeta meta = crucible::test::synthetic_meta(SyntheticAddress{0x6000 + index.raw() * 0x100});
         run.set(index, meta);
     }
     const ::fixy::View<const TensorMeta> records{run.view()};
@@ -225,8 +211,8 @@ static void test_counters_pass_two_to_the_32() {
 // child through expect_dies of the Check family.
 static void test_copy_run_refuses_a_run_longer_than_the_buffer(::fixy::TestRunnerCtx const& test) {
     crucible::test::OpenLog log{};
-    const ::fixy::FixedArray<TensorMeta, 2> records{make_meta(SyntheticAddress{0x5000}),
-                                                    make_meta(SyntheticAddress{0x6000})};
+    const ::fixy::FixedArray<TensorMeta, 2> records{crucible::test::synthetic_meta(SyntheticAddress{0x5000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x6000})};
     CRUCIBLE_TEST_ASSERT(test, log.try_append(mint_meta_run(records.view())) == MetaIndex{0});
     const MetaLogConsumerView view = log.view();
     const PublishedRun run =
@@ -252,9 +238,10 @@ static void test_published_run_holds_only_live_records() {
     const MetaLogConsumerView view = log.view();
     CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{4096}, MetaIndex{4097}).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{0}, MetaIndex{0}).is_some());
-    const ::fixy::FixedArray<TensorMeta, 4> records{
-        make_meta(SyntheticAddress{0x5000}), make_meta(SyntheticAddress{0x6000}), make_meta(SyntheticAddress{0x7000}),
-        make_meta(SyntheticAddress{0x8000})};
+    const ::fixy::FixedArray<TensorMeta, 4> records{crucible::test::synthetic_meta(SyntheticAddress{0x5000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x6000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x7000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x8000})};
     CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(records.view())) == MetaIndex{0});
     CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{0}, MetaIndex{5}).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, mint_published_run(view, MetaIndex{3}, MetaIndex{2}).is_none());
@@ -264,7 +251,7 @@ static void test_published_run_holds_only_live_records() {
     CRUCIBLE_TEST_ASSERT(kTest, live.count() == 2 && live.holds(MetaIndex{3}) && !live.holds(MetaIndex{4})
                                     && !live.holds(MetaIndex{1}));
     CRUCIBLE_TEST_ASSERT(kTest, view->copy_record(live, MetaIndex{3}).data_ptr
-                                    == make_meta(SyntheticAddress{0x8000}).data_ptr);
+                                    == crucible::test::synthetic_meta(SyntheticAddress{0x8000}).data_ptr);
     ::fixy::check::pass(kTest, "  test_published_run_holds_only_live_records: PASSED\n");
 }
 
@@ -308,9 +295,10 @@ static void test_advance_meta_index_refuses_no_position(::fixy::TestRunnerCtx co
 // child.
 static void test_release_to_moves_the_tail_forward_only(::fixy::TestRunnerCtx const& test) {
     crucible::test::OpenLog log{};
-    const ::fixy::FixedArray<TensorMeta, 4> records{
-        make_meta(SyntheticAddress{0x5000}), make_meta(SyntheticAddress{0x6000}), make_meta(SyntheticAddress{0x7000}),
-        make_meta(SyntheticAddress{0x8000})};
+    const ::fixy::FixedArray<TensorMeta, 4> records{crucible::test::synthetic_meta(SyntheticAddress{0x5000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x6000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x7000}),
+                                                    crucible::test::synthetic_meta(SyntheticAddress{0x8000})};
     CRUCIBLE_TEST_ASSERT(test, log.try_append(mint_meta_run(records.view())) == ::crucible::MetaIndex{0});
     log.release_to(::crucible::MetaIndex{3});
     CRUCIBLE_TEST_ASSERT(test, log.total_released() == ::crucible::MetaIndex{3});
@@ -343,7 +331,7 @@ static void test_spsc_concurrent_integrity() {
 
     auto producer = [&] noexcept {
         for (uint32_t i = 0; i < N; /* advance only on success */) {
-            TensorMeta m = make_meta(SyntheticAddress{uint64_t{i + 1} << 16});
+            TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{uint64_t{i + 1} << 16});
             const ::fixy::FixedArray<TensorMeta, 1> record{m};
             auto idx = log.try_append(mint_meta_run(record.view()));
             if (idx.is_valid()) [[likely]] {
@@ -401,258 +389,6 @@ static void test_spsc_concurrent_integrity() {
                         N, lost_spin.load_acquire());
 }
 
-// The records of one append in the tests of the provisioner, and the batch of
-// count records from the position first.  The data pointer of each record
-// encodes its position, so a reader finds a lost or a zero record.
-constexpr uint32_t kProvisionBatch = 64;
-
-[[nodiscard]] static ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch_at(uint64_t first) {
-    ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch{};
-    for (const auto index : batch.indices())
-        batch.set(index, make_meta(SyntheticAddress{(first + index.raw() + 1) << 16}));
-    return batch;
-}
-
-// True when the record at position holds the values of its append.  A record
-// of zero bytes fails each test.
-[[nodiscard]] static bool holds_its_values(crucible::test::OpenLog const& log, uint64_t position) {
-    const TensorMeta record = log.copy_record(MetaIndex{position});
-    return record.data_ptr == mint_synthetic_data_ptr(SyntheticAddress{(position + 1) << 16})
-        && ::crucible::raw_tensor_dim(record.sizes[0]) == 128 && ::crucible::raw_tensor_dim(record.sizes[1]) == 256
-        && record.dtype == ScalarType::Float && record.device_type == DeviceType::CUDA;
-}
-
-// A new log makes its first FIRST_SEGMENTS segments resident itself, before
-// any provisioner runs.  A producer that writes each record of them takes no
-// segment that the provisioner then counts late.
-static void test_first_segments_are_resident_at_the_start() {
-    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
-    constexpr uint64_t kCapacity = 8 * kSegment;
-    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
-    for (uint64_t next = 0; next < MetaLog::FIRST_SEGMENTS * kSegment; next += kProvisionBatch) {
-        const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
-        CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(batch.view())) == MetaIndex{next});
-    }
-    log.provision();
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0 && log.populate_refusals() == 0);
-    ::fixy::check::pass(kTest, "  test_first_segments_are_resident_at_the_start: PASSED\n");
-}
-
-// A log of four segments whose provisioner runs only when the test calls it.
-// The producer writes past the FIRST_SEGMENTS resident segments with no
-// refusal.  The
-// provisioner then counts each segment that the producer reached first.  The
-// log refuses a record only at its capacity, which its budget gives.  A
-// second lap writes over each slot, and each record of it reads back with its
-// own values, none of them zero.
-static void test_late_provisioner_refuses_only_at_the_budget() {
-    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
-    constexpr uint64_t kCapacity = 4 * kSegment;
-    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
-    CRUCIBLE_TEST_ASSERT(kTest, log.capacity() == kCapacity);
-    uint64_t next = 0;
-    const auto append_to = [&log, &next](uint64_t end) {
-        for (; next < end; next += kProvisionBatch) {
-            const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
-            CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(batch.view())) == MetaIndex{next});
-        }
-    };
-
-    // The constructor made the segments 0 to 2 resident, and the producer
-    // reaches the segment 3 before the provisioner runs.
-    append_to(3 * kSegment + kProvisionBatch);
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0);
-    log.provision();
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 1);
-    // The kernel of the host takes each populate of a segment that the
-    // process can write, so the log counts no refusal.
-    CRUCIBLE_TEST_ASSERT(kTest, log.populate_refusals() == 0);
-
-    // The log takes records up to its capacity, and refuses the next.
-    append_to(kCapacity);
-    CRUCIBLE_TEST_ASSERT(kTest, log.refused_ops() == 0 && log.refused_records() == 0);
-    const ::fixy::FixedArray<TensorMeta, kProvisionBatch> past = batch_at(kCapacity);
-    CRUCIBLE_TEST_ASSERT(kTest, !log.try_append(mint_meta_run(past.view())).is_valid());
-    // The log counts the refused append and its records.
-    CRUCIBLE_TEST_ASSERT(kTest, log.refused_ops() == 1 && log.refused_records() == kProvisionBatch);
-    log.provision();
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 1);
-    for (uint64_t position = 0; position < kCapacity; position += 7)
-        CRUCIBLE_TEST_ASSERT(kTest, holds_its_values(log, position));
-
-    // A second lap writes over each slot after the release of the first.
-    log.release_to(MetaIndex{kCapacity});
-    append_to(2 * kCapacity);
-    for (uint64_t position = kCapacity; position < 2 * kCapacity; ++position)
-        CRUCIBLE_TEST_ASSERT(kTest, holds_its_values(log, position));
-    ::fixy::check::pass(kTest, "  test_late_provisioner_refuses_only_at_the_budget: PASSED\n");
-}
-
-// The resident bytes of the process: the second field of /proc/self/statm,
-// in pages of 4 KiB.
-[[nodiscard]] static uint64_t resident_bytes() {
-    ::fixy::FixedText<256> text{};
-    CRUCIBLE_TEST_ASSERT(
-        kTest, ::foundation::os::read_file(kTest.cap().io, kTest.cap().block, "/proc/self/statm", text).is_ok());
-    uint64_t resident = 0;
-    uint32_t field = 0;
-    for (char const character : text.view()) {
-        if (character == ' ') {
-            ++field;
-        } else if (field == 1 && character >= '0' && character <= '9') {
-            resident = resident * 10 + ::fixy::narrow<uint64_t>(character - '0').expect("a digit is at least zero");
-        }
-    }
-    return resident * 4096;
-}
-
-// A spike fills a log of eight segments, and the consumer releases all but
-// the last batch.  The trim keeps the segment of the tail, the segment of
-// the head and the two spare segments, and gives the frames of the other
-// four back: the resident bytes fall by about four segments.  A later lap
-// writes over each slot, also the trimmed ones, and each record of it reads
-// back with its own values.
-static void test_trim_after_a_spike() {
-    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
-    constexpr uint64_t kSegments = 8;
-    constexpr uint64_t kCapacity = kSegments * kSegment;
-    constexpr uint64_t kSegmentBytes = kSegment * sizeof(TensorMeta);
-    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
-    uint64_t next = 0;
-    const auto append_to = [&log, &next](uint64_t end) {
-        for (; next < end; next += kProvisionBatch) {
-            const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
-            CRUCIBLE_TEST_ASSERT(kTest, log.try_append(mint_meta_run(batch.view())) == MetaIndex{next});
-            if (next % kSegment == 0) log.provision();
-        }
-    };
-
-    // The spike: each slot of the ring holds a record.
-    append_to(kCapacity);
-    log.release_to(MetaIndex{kCapacity - kProvisionBatch});
-    const uint64_t before = resident_bytes();
-    CRUCIBLE_TEST_ASSERT(kTest, log.trim() == kSegments - 4);
-    const uint64_t after = resident_bytes();
-    CRUCIBLE_TEST_ASSERT(kTest, after + 3 * kSegmentBytes < before && "the trim gave back too few frames");
-    // The records that the consumer did not release keep their values.
-    for (uint64_t position = kCapacity - kProvisionBatch; position < kCapacity; ++position)
-        CRUCIBLE_TEST_ASSERT(kTest, holds_its_values(log, position));
-
-    // A later lap writes over each slot, with a release after each segment.
-    for (uint64_t lap_end = kCapacity + kSegment; lap_end <= 2 * kCapacity; lap_end += kSegment) {
-        append_to(lap_end);
-        for (uint64_t position = lap_end - kSegment; position < lap_end; ++position)
-            CRUCIBLE_TEST_ASSERT(kTest, holds_its_values(log, position));
-        log.release_to(MetaIndex{lap_end - kProvisionBatch});
-    }
-    ::fixy::check::pass(kTest, "  test_trim_after_a_spike: PASSED (freed {} MiB, late_segments={})\n",
-                        (before - after) >> 20, log.late_segments());
-}
-
-// The producer appends two laps of a log of eight segments and trims after
-// each 32 batches, while the consumer copies each batch, checks each record
-// of the copy, releases it and runs the provisioner.  A copy of a slot that a
-// trim took reads zero bytes, so the check of each record finds it.  The
-// provisioner reads a head that falls behind, and a populate that reached a
-// segment of a trim would race its decommit in the kernel: the bound of
-// MetaLog::trim keeps the two apart.  The tsan preset runs the test.
-static void test_trim_while_the_consumer_copies() {
-    constexpr uint64_t kCapacity = 8 * MetaLog::SEGMENT_RECORDS;
-    constexpr uint64_t kRecords = 2 * kCapacity;
-    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
-    ::fixy::Atomic<uint64_t, ::fixy::Counter> trimmed{0};
-
-    auto producer = [&log, &trimmed] noexcept {
-        uint64_t batches = 0;
-        for (uint64_t next = 0; next < kRecords;) {
-            const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
-            if (log.try_append(mint_meta_run(batch.view())).is_valid()) [[likely]] {
-                next += kProvisionBatch;
-                if (++batches % 32 == 0) static_cast<void>(trimmed.fetch_add_relaxed(log.trim()));
-            } else {
-                CRUCIBLE_SPIN_PAUSE;
-            }
-        }
-    };
-
-    auto consumer = [&log] noexcept {
-        auto const& log_read = log;
-        for (uint64_t next = 0; next < kRecords;) {
-            if (log.total_produced().raw() < next + kProvisionBatch) {
-                log.provision();
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
-            }
-            const MetaIndex start{next};
-            ::fixy::FixedArray<TensorMeta, kProvisionBatch> const copied =
-                ::fixy::build_fixed_array<TensorMeta, kProvisionBatch>(
-                    [&log_read, start](auto run) noexcept { log_read.copy_run(start, std::move(run)); });
-            uint64_t position = next;
-            for (const TensorMeta& record : copied.view()) {
-                CRUCIBLE_TEST_ASSERT(kTest,
-                                     record.data_ptr == mint_synthetic_data_ptr(SyntheticAddress{(position + 1) << 16})
-                                         && ::crucible::raw_tensor_dim(record.sizes[0]) == 128
-                                         && "a copied record lost its values");
-                ++position;
-            }
-            next += kProvisionBatch;
-            log.release_to(MetaIndex{next});
-            log.provision();
-        }
-    };
-
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    ::fixy::thread::run_joined_raw_probe(bg, kTest, "the producer trims while the consumer copies on purpose",
-                                         ::fixy::thread::ThreadOptions{}, std::move(producer), std::move(consumer))
-        .expect("the thread door starts the producer and the consumer");
-    ::fixy::check::pass(kTest, "  test_trim_while_the_consumer_copies: PASSED (trimmed={}, late_segments={})\n",
-                        trimmed.load_acquire(), log.late_segments());
-}
-
-// The provisioner runs on the thread of the consumer, as the publish stage
-// runs it, while the producer writes two laps of a log of four segments.  The
-// populate writes no byte, so each record reads back with the values of its
-// append.  The tsan preset runs the test.
-static void test_provision_while_the_producer_wraps() {
-    constexpr uint64_t kCapacity = 4 * MetaLog::SEGMENT_RECORDS;
-    constexpr uint64_t kRecords = 2 * kCapacity;
-    crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
-
-    auto producer = [&log] noexcept {
-        for (uint64_t next = 0; next < kRecords;) {
-            const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
-            if (log.try_append(mint_meta_run(batch.view())).is_valid()) [[likely]]
-                next += kProvisionBatch;
-            else
-                CRUCIBLE_SPIN_PAUSE;
-        }
-    };
-
-    auto consumer = [&log] noexcept {
-        uint64_t next = 0;
-        while (next < kRecords) {
-            log.provision();
-            const uint64_t produced = log.total_produced().raw();
-            if (produced == next) {
-                CRUCIBLE_SPIN_PAUSE;
-                continue;
-            }
-            for (uint64_t position = next; position < produced; ++position)
-                CRUCIBLE_TEST_ASSERT(kTest, holds_its_values(log, position));
-            log.release_to(MetaIndex{produced});
-            next = produced;
-        }
-    };
-
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    ::fixy::thread::run_joined_raw_probe(bg, kTest, "the producer and the provisioner share the log on purpose",
-                                         ::fixy::thread::ThreadOptions{}, std::move(producer), std::move(consumer))
-        .expect("the thread door starts the producer and the consumer");
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() <= 2);
-    ::fixy::check::pass(kTest, "  test_provision_while_the_producer_wraps: PASSED (late_segments={})\n",
-                        log.late_segments());
-}
-
 // Only the accepting legs of the row-typed facade run here.  The facade
 // reads the row and the source of the context of the caller.  A context whose
 // row is not empty, or whose source permits an atom, fails to compile, in the
@@ -674,7 +410,7 @@ static void test_try_append_pure() {
 
     {
         crucible::test::OpenLog log{};
-        TensorMeta m = make_meta(SyntheticAddress{0xA0});
+        TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0xA0});
         const ::fixy::FixedArray<TensorMeta, 1> record{m};
         auto idx = log.try_append_pure(kPure, mint_meta_run(record.view()));
         CRUCIBLE_TEST_ASSERT(kTest, idx.is_valid());
@@ -686,8 +422,8 @@ static void test_try_append_pure() {
 
     {
         crucible::test::OpenLog log{};
-        TensorMeta m1 = make_meta(SyntheticAddress{0xB0});
-        TensorMeta m2 = make_meta(SyntheticAddress{0xC0});
+        TensorMeta m1 = crucible::test::synthetic_meta(SyntheticAddress{0xB0});
+        TensorMeta m2 = crucible::test::synthetic_meta(SyntheticAddress{0xC0});
         const ::fixy::FixedArray<TensorMeta, 1> first_record{m1};
         const ::fixy::FixedArray<TensorMeta, 1> second_record{m2};
         auto idx1 = log.try_append_pure(kPure, mint_meta_run(first_record.view()));
@@ -703,7 +439,7 @@ static void test_try_append_pure() {
     // storage rather than keeping a second one.
     {
         crucible::test::OpenLog log{};
-        TensorMeta m = make_meta(SyntheticAddress{0xD0});
+        TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{0xD0});
         const ::fixy::FixedArray<TensorMeta, 1> record{m};
         auto i0 = log.try_append(mint_meta_run(record.view()));  // index 0
         auto i1 = log.try_append_pure(kPure, mint_meta_run(record.view()));  // index 1
@@ -743,7 +479,7 @@ static void test_try_append_pure_concurrent() {
 
     auto producer = [&] noexcept {
         for (uint32_t i = 0; i < N; /* advance only on success */) {
-            TensorMeta m = make_meta(SyntheticAddress{uint64_t{i + 1} << 16});
+            TensorMeta m = crucible::test::synthetic_meta(SyntheticAddress{uint64_t{i + 1} << 16});
             const ::fixy::FixedArray<TensorMeta, 1> record{m};
             auto idx = log.try_append_pure(kPure, mint_meta_run(record.view()));
             if (idx.is_valid()) [[likely]] {
@@ -872,11 +608,6 @@ int main() {
     test_copy_run_across_the_end();
     test_counters_pass_two_to_the_32();
     test_spsc_concurrent_integrity();
-    test_first_segments_are_resident_at_the_start();
-    test_late_provisioner_refuses_only_at_the_budget();
-    test_provision_while_the_producer_wraps();
-    test_trim_after_a_spike();
-    test_trim_while_the_consumer_copies();
     test_try_append_pure();
     test_try_append_pure_concurrent();
     test_tail_ring_appends_copies_and_releases();
