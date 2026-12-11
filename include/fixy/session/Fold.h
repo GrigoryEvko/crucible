@@ -2594,4 +2594,84 @@ struct at_version_algebra {
     return fold(registry, type, at_version_algebra{registry}, version);
 }
 
+// The label that a digest reads in place of a label that declares the
+// number N.  No protocol of a caller names it.
+template <std::uint64_t N>
+struct numbered_label {};
+
+namespace detail {
+
+// The payload with the label of its key replaced by numbered_label<N>, when
+// the label declares the number N, or the payload as it is.
+[[nodiscard]] consteval std::meta::info payload_with_numbered_label(std::meta::info registry, const node& step) {
+    const std::meta::info key = step_label_key(registry, step);
+    if (key == std::meta::info{}) return step.payload;
+    const declared_label_number declared = declared_label_number_of(key);
+    if (!is_valid_label_number(declared) || !std::meta::has_template_arguments(step.payload)) return step.payload;
+    const std::meta::info label = label_name_of(key);
+    const std::meta::info number =
+        std::meta::substitute(^^numbered_label, {std::meta::reflect_constant(declared.value)});
+    stack<std::meta::info> arguments{};
+    for (const std::meta::info argument : template_arguments_run(step.payload)) {
+        const bool is_label = std::meta::is_type(argument) && std::meta::dealias(argument) == label;
+        push(arguments, is_label ? number : argument);
+    }
+    return std::meta::substitute(std::meta::template_of(step.payload), arguments);
+}
+
+}  // namespace detail
+
+// The protocol with the label of each numbered label replaced by its number,
+// so a digest of it reads the number of a label and not its name: a rename
+// of a label keeps the digest, and a change of its number moves it.  The
+// context is unused.  Complexity: one fold.
+struct numbered_labels_algebra {
+    using result = std::meta::info;
+    using context = int;
+    std::meta::info registry{};
+
+    template <class Child>
+    consteval std::meta::info terminal(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info back(const node& view, context, const Child&) const {
+        return view.type;
+    }
+    template <class Child>
+    consteval std::meta::info step(const node& view, context ctx, const Child& child) const {
+        const std::meta::info next = child(view.next, ctx);
+        if (view.entry.payload_is_protocol) return std::meta::substitute(view.entry.shape, {view.payload, next});
+        return std::meta::substitute(view.entry.shape, {detail::payload_with_numbered_label(registry, view), next});
+    }
+    template <class Child>
+    consteval std::meta::info choice(const node& view, context ctx, const Child& child) const {
+        stack<std::meta::info> mapped{};
+        for (const std::meta::info branch : view.branches)
+            push(mapped, child(branch, ctx));
+        return detail::rebuild_choice(registry, view, view.entry.shape, mapped);
+    }
+    template <class Child>
+    consteval std::meta::info binder(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info wrapper(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info marker(const node& view, context ctx, const Child& child) const {
+        return detail::rebuild_over(view, view.entry.shape, child(view.next, ctx));
+    }
+    template <class Child>
+    consteval std::meta::info named(const node& view, context ctx, const Child& child) const {
+        return detail::fold_named(registry, view, view.entry.shape, child(view.next, ctx), *this, ctx);
+    }
+    consteval std::meta::info unregistered(const node& view, context) const { return view.type; }
+};
+
+[[nodiscard]] consteval std::meta::info numbered_labels_of(std::meta::info registry, std::meta::info type) {
+    return fold(registry, type, numbered_labels_algebra{registry}, 0);
+}
+
 }  // namespace fixy::session::transition

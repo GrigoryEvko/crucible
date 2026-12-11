@@ -1,0 +1,242 @@
+#pragma once
+
+// The open door of a versioned session: two ends of a carrier that leaves
+// its process agree on one version of a Versioned protocol, and each end
+// gets the handle of that version (the section on versions of
+// fixy/session/Fold.h).
+//
+// The caller moves the bytes, so the door does no I/O, and a test can run
+// both ends on one thread.  Each end does four steps:
+//
+//   1. hello_offer<P>()         the offer frame: the versions of P, and the
+//                               digest of its current version
+//   2. agree_version<P>(peer)   the agreed version V, the lower of the two
+//                               current versions, from the offer of the peer
+//   3. hello_accept<P>(V)       the accept frame: V, and the digest of P at V
+//   4. mint_versioned_session<P>(ctx, carrier, V, peer accept)
+//                               the handle of version V, after the accept
+//                               of the peer names V with the same digest
+//
+// The downgrade of a hostile peer is bounded: agree_version refuses a
+// version below the oldest version of either end, so a peer that offers a
+// low current version cannot take this end below the oldest version that
+// it speaks.  A peer whose accept names another version, or another digest
+// at the agreed version, gets a refusal too, because one side runs a
+// protocol that the other does not.
+//
+// The digest of a version reads the canonical form of the protocol of that
+// version with each numbered label replaced by its number
+// (numbered_labels_of of fixy/session/Fold.h), so a rename of a label keeps
+// it, and a change of a number or of the form of the protocol moves it.  It
+// reads the protocol and its dual in one order, so the two ends of a
+// channel, which run dual protocols, give the same digest.
+
+#include <fixy/session/Classification.h>
+#include <fixy/session/Entry.h>
+#include <fixy/session/Hello.h>
+#include <fixy/session/Protocol.h>
+
+#include <foundation/core/Choice.h>
+#include <foundation/core/OneOf.h>
+#include <foundation/reflect/Mix.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace fixy::session {
+
+namespace detail::versioned {
+
+// The id of the canonical form of a protocol with its numbered labels.
+[[nodiscard]] consteval std::uint64_t canonical_id_of(std::meta::info protocol) {
+    return brand_erased_type_id(transition::binders_by_position(
+        protocol_registry, transition::numbered_labels_of(protocol_registry, protocol)));
+}
+
+// The digest of version `version` of the protocol: the ids of the protocol
+// of the version and of its dual, the lower one first.  The two ends of a
+// channel run dual protocols, so each end gets the same digest.
+[[nodiscard]] consteval std::uint64_t digest_of_version(std::meta::info protocol, std::uint32_t version) {
+    const std::meta::info at = transition::at_version_of(protocol_registry, protocol, version);
+    const std::uint64_t own = canonical_id_of(at);
+    const std::uint64_t dual = canonical_id_of(dual_type_of(at));
+    return own < dual ? ::foundation::reflect::combine_ids(own, dual) : ::foundation::reflect::combine_ids(dual, own);
+}
+
+}  // namespace detail::versioned
+
+// The digest of version V of P, the same at the two ends of a channel.
+template <typename P, std::uint32_t V>
+    requires speaks_version_v<P, V>
+inline constexpr std::uint64_t version_digest_v = detail::versioned::digest_of_version(^^P, V);
+
+namespace detail::versioned {
+
+// The digest of the version `version` of P, from the version V up.
+// Complexity: linear in the count of the versions.
+template <typename P, std::uint32_t V>
+[[nodiscard]] constexpr std::uint64_t digest_from(std::uint32_t version) noexcept {
+    if (version == V) return version_digest_v<P, V>;
+    if constexpr (V < versions_of_v<P>.current) {
+        return digest_from<P, V + 1>(version);
+    } else {
+        return 0;
+    }
+}
+
+}  // namespace detail::versioned
+
+// The digest of P at a version among its versions.
+template <typename P>
+    requires is_versioned_v<P>
+[[nodiscard]] constexpr std::uint64_t own_digest_at(std::uint32_t version) noexcept {
+    CRUCIBLE_PRE(versions_of_v<P>.oldest <= version && version <= versions_of_v<P>.current);
+    return detail::versioned::digest_from<P, versions_of_v<P>.oldest>(version);
+}
+
+// Why the agreement on a version fails.
+enum class VersionRefusalKind : std::uint8_t {
+    // The hello frame of the peer is not valid, for the reason `frame`.
+    frame_not_valid,
+    // The two ends share no version: the lower current version, `version`,
+    // is below the oldest version of one end.
+    below_oldest,
+    // The accept of the peer names another version, `version`.
+    version_not_agreed,
+    // The accept of the peer names the agreed version `version` with the
+    // digest `theirs`, and P has another digest at that version
+    // (own_digest_of).
+    digest_mismatch,
+};
+
+// A refusal of the agreement.  Its fields fit 16 bytes, so it is an error
+// value of a Result.  The digest of this end is a fact of P at the version,
+// so the refusal holds only the digest of the peer.
+struct VersionRefusal {
+    VersionRefusalKind kind = VersionRefusalKind::frame_not_valid;
+    HelloRefusal frame = HelloRefusal::truncated;
+    std::uint16_t reserved = 0;
+    std::uint32_t version = 0;
+    std::uint64_t theirs = 0;
+};
+
+// The digest of this end at the version of a refusal of the kind
+// digest_mismatch, beside the digest of the peer that it holds.
+template <typename P>
+    requires is_versioned_v<P>
+[[nodiscard]] constexpr std::uint64_t own_digest_of(VersionRefusal refusal) noexcept {
+    CRUCIBLE_PRE(refusal.kind == VersionRefusalKind::digest_mismatch);
+    return own_digest_at<P>(refusal.version);
+}
+
+// Step 1: the offer frame of P.
+template <typename P>
+    requires is_versioned_v<P> && is_well_formed_v<P>
+[[nodiscard]] constexpr HelloBytes hello_offer() noexcept {
+    return encode_hello(
+        HelloFrame{.versions = versions_of_v<P>, .digest = version_digest_v<P, versions_of_v<P>.current>});
+}
+
+// Step 2: the agreed version, from the offer frame of the peer.  The
+// agreed version is the lower of the two current versions, and it is not
+// below the oldest version of either end.
+template <typename P>
+    requires is_versioned_v<P> && is_well_formed_v<P>
+[[nodiscard]] constexpr ::foundation::core::Result<std::uint32_t, VersionRefusal>
+agree_version(::foundation::core::View<std::byte const> peer_offer) noexcept {
+    auto const decoded = decode_hello(peer_offer);
+    if (decoded.is_err()) {
+        return ::foundation::core::err(VersionRefusal{.kind = VersionRefusalKind::frame_not_valid,
+                                                      .frame = decoded.err().expect("the reason of the refusal")});
+    }
+    HelloFrame const peer = decode_hello(peer_offer).expect("the offer is valid");
+    constexpr Versions own = versions_of_v<P>;
+    std::uint32_t const agreed = own.current < peer.versions.current ? own.current : peer.versions.current;
+    std::uint32_t const floor = own.oldest > peer.versions.oldest ? own.oldest : peer.versions.oldest;
+    if (agreed < floor) {
+        return ::foundation::core::err(VersionRefusal{.kind = VersionRefusalKind::below_oldest, .version = agreed});
+    }
+    return agreed;
+}
+
+// Step 3: the accept frame of P at the agreed version.
+template <typename P>
+    requires is_versioned_v<P> && is_well_formed_v<P>
+[[nodiscard]] constexpr HelloBytes hello_accept(std::uint32_t version) noexcept {
+    CRUCIBLE_PRE(versions_of_v<P>.oldest <= version && version <= versions_of_v<P>.current);
+    return encode_hello(
+        HelloFrame{.versions = Versions{.oldest = version, .current = version}, .digest = own_digest_at<P>(version)});
+}
+
+// The protocol that a handle of version V runs: the protocol of that version
+// under a Versioned of that one version, so the reach rule of the carrier
+// holds for it.
+template <typename P, std::uint32_t V>
+    requires speaks_version_v<P, V>
+using one_version_t = Versioned<Versions{.oldest = V, .current = V}, at_version_t<P, V>>;
+
+namespace detail::versioned {
+
+template <typename P, typename Ctx, typename Resource, typename Offsets>
+struct handles_of;
+
+template <typename P, typename Ctx, typename Resource, std::uint32_t... Offsets>
+struct handles_of<P, Ctx, Resource, std::integer_sequence<std::uint32_t, Offsets...>> {
+    using type = ::foundation::core::OneOf<decltype(mint_session<one_version_t<P, versions_of_v<P>.oldest + Offsets>>(
+        std::declval<Ctx const&>(), std::declval<Resource>()))...>;
+};
+
+}  // namespace detail::versioned
+
+// The handle of each version of P, one of them.
+template <typename P, typename Ctx, typename Resource>
+    requires is_versioned_v<P>
+using versioned_handles_t = typename detail::versioned::handles_of<
+    P, Ctx, Resource,
+    std::make_integer_sequence<std::uint32_t, versions_of_v<P>.current - versions_of_v<P>.oldest + 1>>::type;
+
+namespace detail::versioned {
+
+// The handle of the version `version`, from the version V up.  Complexity:
+// linear in the count of the versions.
+template <typename P, std::uint32_t V, typename Ctx, typename Resource>
+[[nodiscard]] constexpr versioned_handles_t<P, Ctx, Resource> open_from(Ctx const& ctx, Resource carrier,
+                                                                        std::uint32_t version) noexcept {
+    if constexpr (V < versions_of_v<P>.current) {
+        if (version != V) return open_from<P, V + 1, Ctx, Resource>(ctx, std::move(carrier), version);
+    }
+    return versioned_handles_t<P, Ctx, Resource>{mint_session<one_version_t<P, V>>(ctx, std::move(carrier))};
+}
+
+}  // namespace detail::versioned
+
+// Step 4: the handle of the agreed version over the carrier, after the
+// accept frame of the peer names the same version with the same digest.
+// The result type is deduced, so a protocol with no versions fails at the
+// constraint alone.
+template <typename P, typename Ctx, typename Resource>
+    requires is_versioned_v<P> && CtxFitsSession<Ctx, P, Resource>
+[[nodiscard]] constexpr auto mint_versioned_session(Ctx const& ctx, Resource carrier, std::uint32_t version,
+                                                    ::foundation::core::View<std::byte const> peer_accept) noexcept {
+    using Opened = ::foundation::core::Result<versioned_handles_t<P, Ctx, Resource>, VersionRefusal>;
+    CRUCIBLE_PRE(versions_of_v<P>.oldest <= version && version <= versions_of_v<P>.current);
+    auto const decoded = decode_hello(peer_accept);
+    if (decoded.is_err()) {
+        return Opened{::foundation::core::err(VersionRefusal{
+            .kind = VersionRefusalKind::frame_not_valid, .frame = decoded.err().expect("the reason of the refusal")})};
+    }
+    HelloFrame const peer = decode_hello(peer_accept).expect("the accept is valid");
+    if (peer.versions.oldest != version || peer.versions.current != version) {
+        return Opened{::foundation::core::err(
+            VersionRefusal{.kind = VersionRefusalKind::version_not_agreed, .version = peer.versions.current})};
+    }
+    if (peer.digest != own_digest_at<P>(version)) {
+        return Opened{::foundation::core::err(
+            VersionRefusal{.kind = VersionRefusalKind::digest_mismatch, .version = version, .theirs = peer.digest})};
+    }
+    return Opened{
+        detail::versioned::open_from<P, versions_of_v<P>.oldest, Ctx, Resource>(ctx, std::move(carrier), version)};
+}
+
+}  // namespace fixy::session

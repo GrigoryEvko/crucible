@@ -3679,6 +3679,12 @@ fixy_neg_compile_test(neg_sess_carrier_states_no_reach
 fixy_neg_compile_test(neg_sess_unversioned_protocol_on_a_wire
   "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
   "\\[Unversioned_Protocol_On_A_Wire\\] the carrier leaves its process")
+fixy_neg_compile_test(neg_sess_versioned_open_of_an_unversioned_protocol
+  "no matching function for call to .mint_versioned_session<fixy::session::Send<int, fixy::session::End> >"
+  "required for the satisfaction of .is_versioned_v<P>. \\[with P = fixy::session::Send<int, fixy::session::End>\\]")
+fixy_neg_compile_test(neg_sess_versioned_open_ill_formed_protocol
+  "no matching function for call to .mint_versioned_session<Proto>"
+  "required for the satisfaction of .CtxFitsSession<Ctx, P, Resource>.")
 fixy_neg_compile_test(neg_sess_mint_versioned_positional_choice
   "no matching function for call to .mint_session<Proto>"
   "is_well_formed_v<Proto>. \\[with Proto = fixy::session::Versioned<fixy::session::Versions\\{1, 2\\}, fixy::session::Select<fixy::session::Send<int, fixy::session::End>")
@@ -4504,6 +4510,7 @@ fixy_test(test_session_named_recursion)
 fixy_test(test_session_label_number)
 fixy_test(test_session_versioned)
 fixy_test(test_session_hello)
+fixy_test(test_session_versioned_open)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")
