@@ -13,8 +13,9 @@
 // The key is stable bit for bit within one build and no further.
 // Reflection renders a name in an implementation-specific way, so a
 // key computed under a different toolchain is a different key for the
-// same computation. Two peers that exchange keys must either share a
-// toolchain or fold a discriminator for it into the key.
+// same computation, and a rename moves the key too.  So the key stays in
+// one process: peers that exchange keys need the numbered ids of
+// foundation/reflect/NumberedId.h in place of these name ids.
 
 #include <fixy/Core.h>
 #include <foundation/contracts/Pre.h>
