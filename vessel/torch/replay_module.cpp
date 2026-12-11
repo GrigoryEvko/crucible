@@ -181,11 +181,12 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 // The callback of the type watcher: a change of a watched type, such as the
 // set of a class attribute or a change of its bases, bumps the epoch, so each
 // plan is stale.  CPython calls a type watcher only while the type has a
-// valid version tag, and a change clears the tag until the next lookup
-// through the type gives a new one.  So the prepare looks up a name through
-// each watched type (give_version_tags).  CPython gives a type a bounded
-// count of tags, and a type past it gets no tag and no event: only the
-// sampled follow sees a change of such a type.
+// valid version tag, and a change clears the tag.  PyType_Watch gives the
+// type a tag, and each prepare watches each type of its plan again, so each
+// plan starts with a tag on each type.  A change makes each plan stale, so
+// the next event that matters comes after the next prepare.  CPython gives a
+// type a bounded count of tags, and a type past it gets no tag and no event:
+// only the sampled follow sees a change of such a type.
 static int on_type_event(PyTypeObject* /*type*/) {
     ++state.epoch;
     ++state.watched_writes;
@@ -208,17 +209,6 @@ static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* func
         return 0;
     }
     return 0;
-}
-
-// Gives each type of the tuple a valid version tag: a lookup of an absent
-// name through the type, as a forward that reads a class attribute does.
-// False with a Python error when a lookup raises.  Linear in the tuple.
-[[nodiscard]] static bool give_version_tags(PyObject* types) {
-    for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(types); ++position) {
-        if (PyObject_HasAttrStringWithError(PyTuple_GET_ITEM(types, position), "__crucible_version_probe__") < 0)
-            return false;
-    }
-    return true;
 }
 
 // True when another plan than the one at skip watches object: as a dict, as
@@ -398,7 +388,6 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
             is_watched = PyDict_Watch(state.watcher, PyTuple_GET_ITEM(PyTuple_GET_ITEM(globals, position), 0)) == 0;
         for (Py_ssize_t position = 0; is_watched && position < PyTuple_GET_SIZE(types); ++position)
             is_watched = PyType_Watch(state.type_watcher, PyTuple_GET_ITEM(types, position)) == 0;
-        is_watched = is_watched && give_version_tags(types);
         if (!is_watched) {
             PyObject* type = nullptr;
             PyObject* value = nullptr;
