@@ -7,7 +7,7 @@
 # --build-dir DIR --reason TEXT` writes a new row or a higher VALUE.
 format 1
 rule object-size
-@build/CMakeFiles/crucible_cipher.dir/src/Cipher.cpp.o | object | 1915.17 | - | the owner decision of 2026-11-15 on budget limits
+@build/CMakeFiles/crucible_cipher.dir/src/Cipher.cpp.o | object | 2091.569 | - | the owner decision of 2026-11-15 on budget limits
 @build/CMakeFiles/crucible_vigil.dir/src/BackgroundThread.cpp.o | object | 1027.526 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/CMakeFiles/test_bench_harness.dir/test_bench_harness.cpp.o | object | 1480.576 | - | the owner decision of 2026-11-15: a correct change that fails only on a size limit raises the row.  Each test of the bench harness runs its counted checks in a body of the frame door run_counted_checks
 @build/test/CMakeFiles/test_cipher.dir/test_cipher.cpp.o | object | 1114.49 | - | the owner decision of 2026-11-15 on budget limits
