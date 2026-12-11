@@ -642,9 +642,8 @@ template <class Ctx>
 
 // Sets the policy of the calling thread, with the priority of a real-time
 // policy and zero for each other policy.  The error of the kernel, or Unit.
-[[nodiscard]] ::fixy::Result<::fixy::Unit, Errno> set_policy_of_calling_thread(WorkerCtx const& ctx,
-                                                                              std::uint32_t policy,
-                                                                              std::uint32_t priority) noexcept {
+[[nodiscard]] ::fixy::Result<::fixy::Unit, Errno>
+set_policy_of_calling_thread(WorkerCtx const& ctx, std::uint32_t policy, std::uint32_t priority) noexcept {
     ::foundation::os::KernelSchedAttr attributes{};
     attributes.policy = policy;
     attributes.priority = priority;

@@ -377,8 +377,9 @@ enum class StartPolicy : std::uint8_t {
 // sched_getattr gives it (KernelSchedAttr of foundation/os/SchedWords.h).  A
 // real-time word gives ordinary, and each other word gives inherit.
 [[nodiscard]] constexpr StartPolicy start_policy_of(std::uint32_t starter_policy) noexcept {
-    bool const is_real_time = starter_policy == ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::os::kSchedFifo)
-                           || starter_policy == ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::os::kSchedRoundRobin);
+    bool const is_real_time =
+        starter_policy == ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::os::kSchedFifo)
+        || starter_policy == ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::os::kSchedRoundRobin);
     return is_real_time ? StartPolicy::ordinary : StartPolicy::inherit;
 }
 
