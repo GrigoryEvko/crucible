@@ -435,6 +435,166 @@ class CrucibleSession(ctypes.Structure):
     ]
 
 
+class ReplayOutcome(enum.IntEnum):
+    """The outcome of crucible_dispatch_replay_region (CRUCIBLE_REPLAY_* of vessel_api.h)."""
+
+    # The replay ran each op of the region and set the output.
+    DONE = 0
+    # The Vigil replays no region, or its region has no memory plan.
+    NO_REGION = 1
+    # Grad mode is on, and a replay keeps no autograd graph.
+    GRAD_MODE = 2
+    # An op of the region has an argument that the record does not hold.
+    ARGUMENT_KIND = 3
+    # An external input binds to no parameter, buffer or argument, an argument is left over, or a bound tensor
+    # differs from the record in its storage or its layout.
+    BINDING = 4
+    # The output tensor has another element type than the result.
+    OUTPUT = 5
+    # The cursor of the Vigil is not at the start of its region, so the
+    # forward does not start where the region starts.
+    PHASE = 6
+    # No plan of the Vigil is the plan of its active region.
+    STALE = 7
+    # Inference mode or the autocast of a device differs from the prepare.
+    DISPATCH_STATE = 8
+    # Two tensors of the call hold the storage of one external slot.
+    AMBIGUOUS = 9
+
+
+class CrucibleReplayArgs(ctypes.Structure):
+    """The arguments of crucible_dispatch_replay_region, in the layout of CrucibleReplayArgs of vessel_api.h.
+
+    tensors holds the address of each TensorImpl (Tensor._cdata): the n_bound
+    parameters and buffers first, then the tensor arguments of the forward.
+    output is the address of the TensorImpl that takes the result.  The entry
+    writes outcome.
+    """
+
+    _fields_ = [
+        ("handle", ctypes.c_uint64),
+        ("tensors", ctypes.POINTER(ctypes.c_void_p)),
+        ("output", ctypes.c_void_p),
+        ("n_tensors", ctypes.c_uint32),
+        ("n_bound", ctypes.c_uint32),
+        ("outcome", ctypes.c_uint32),
+        ("pad0", ctypes.c_uint32),
+    ]
+
+
+class ReplayBlock:
+    """The block of the replay entries of one bound module, from one prepare to the next.
+
+    words holds the address of each parameter and buffer, which the wrap pins
+    by identity, and then the address of each tensor argument, which each
+    call writes.  block points at words, so the two live together.
+    """
+
+    __slots__ = ("block", "words", "n_bound")
+
+    def __init__(self, handle: int, bound: list[Any], n_args: int) -> None:
+        """Make the block of handle for the parameters and buffers bound and n_args tensor arguments."""
+        self.n_bound = len(bound)
+        n_tensors = self.n_bound + n_args
+        self.words = (ctypes.c_void_p * max(n_tensors, 1))(*[tensor._cdata for tensor in bound])
+        self.block = CrucibleReplayArgs(handle=handle, tensors=ctypes.cast(self.words, ctypes.POINTER(ctypes.c_void_p)),
+                                        output=None, n_tensors=n_tensors, n_bound=self.n_bound)
+
+    def set_call(self, args: Any, output: Any) -> None:
+        """Write the tensor arguments of one call, and the output tensor or None for a prepare.  O(arguments)."""
+        for position, tensor in enumerate(args):
+            self.words[self.n_bound + position] = tensor._cdata
+        self.block.output = None if output is None else output._cdata
+
+
+class ReplayPins:
+    """The Python state of a module that a replay skips, as it was at the prepare of its plan.
+
+    A replay runs no Python of the module, so each Python state that changes
+    the ops of its forward is pinned here and checked at each call:
+
+    - owners: each entry of _parameters, _buffers and _modules of each module
+      of the tree, with its object.  A replaced parameter, buffer or
+      submodule, by setattr or by a direct write of the dict, fails the
+      identity check.
+    - training: the training flag of each module, which dropout and batch
+      norm read.
+    - hooks: the forward hooks and pre-hooks of each submodule, and the global
+      ones.  A hook runs Python that a replay skips, so the pins hold only the
+      scope hooks of the session, which only label the record.  The hooks of
+      the root run around the wrap in Module.__call__, so they are no pin.
+
+    The C entries check the rest: the storage and the layout of each tensor,
+    grad mode, inference mode and autocast.  Linear in the modules of the tree.
+    """
+
+    __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound")
+
+    def __init__(self, model: "nn.Module", session_hooks: frozenset[int]) -> None:
+        """Pin the state of model, with the ids of the scope hooks that the session owns."""
+        self.owners: list[tuple[dict, str, Any]] = []
+        # The count of the entries of each owner dict, so an added entry, such
+        # as a layer appended to a Sequential, fails the check too.
+        self.sizes: list[tuple[dict, int]] = []
+        self.modules: list["nn.Module"] = []
+        self.hooks: list[tuple[dict, frozenset[int]]] = []
+        # The parameters and the buffers, each tensor one time, in the order
+        # of the walk.  A parameter that two modules share is one tensor.
+        self.bound: list[torch.Tensor] = []
+        seen: set[int] = set()
+        for module in model.modules():
+            self.modules.append(module)
+            for owner in (module._parameters, module._buffers, module._modules):
+                self.sizes.append((owner, len(owner)))
+            for owner in (module._parameters, module._buffers):
+                for name, tensor in owner.items():
+                    self.owners.append((owner, name, tensor))
+                    if tensor is not None and id(tensor) not in seen:
+                        seen.add(id(tensor))
+                        self.bound.append(tensor)
+            for name, child in module._modules.items():
+                self.owners.append((module._modules, name, child))
+            if module is not model:
+                for hooks in (module._forward_hooks, module._forward_pre_hooks):
+                    self.hooks.append((hooks, frozenset(hooks.keys()) & session_hooks))
+        self.training = tuple(module.training for module in self.modules)
+
+    @staticmethod
+    def has_foreign_hooks(model: "nn.Module", session_hooks: frozenset[int]) -> bool:
+        """True when a submodule of model, or the global table, holds a forward hook that the session does not own."""
+        globals_ = torch.nn.modules.module
+        if (globals_._global_forward_hooks or globals_._global_forward_pre_hooks
+                or globals_._global_forward_hooks_always_called):
+            return True
+        for module in model.modules():
+            if module is model:
+                continue
+            for hooks in (module._forward_hooks, module._forward_pre_hooks):
+                if not set(hooks.keys()) <= session_hooks:
+                    return True
+        return False
+
+    def refusal(self) -> str | None:
+        """The name of the first pin that the module no longer holds, or None when each holds."""
+        for owner, size in self.sizes:
+            if len(owner) != size:
+                return "owners"
+        for owner, name, value in self.owners:
+            if owner.get(name) is not value:
+                return "owners"
+        for module, training in zip(self.modules, self.training):
+            if module.training is not training:
+                return "training"
+        for hooks, keys in self.hooks:
+            if hooks.keys() != keys:
+                return "hooks"
+        globals_ = torch.nn.modules.module
+        if (globals_._global_forward_hooks or globals_._global_forward_pre_hooks
+                or globals_._global_forward_hooks_always_called):
+            return "hooks"
+        return None
+
+
 # The library names of the two vessel libraries, and their build commands.
 VESSEL_LIBRARY = "libcrucible_vessel.so"
 DISPATCH_LIBRARY = "libcrucible_dispatch.so"
@@ -1135,6 +1295,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleSchemaEntry": CrucibleSchemaEntry,
     "CrucibleSlot": CrucibleSlot,
     "CrucibleBoundScalar": CrucibleBoundScalar,
+    "CrucibleReplayArgs": CrucibleReplayArgs,
 }
 
 # The enums of this package, by the prefix of the C constants of vessel_api.h
@@ -1149,6 +1310,7 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_OP_TRAIT_": OpTrait,
     "CRUCIBLE_SESSION_OPTION_": SessionOption,
     "CRUCIBLE_SESSION_STEP_": SessionStep,
+    "CRUCIBLE_REPLAY_": ReplayOutcome,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,
@@ -1595,7 +1757,9 @@ def load_dispatch_library(lib_path: str | None = None) -> DeclaredEntries:
 # The entries of the dispatch library that read a PyTorch object by its
 # address.  Each one reads the object only while the calling thread holds the
 # GIL (gil_held.h), and it gives its refusal and reads nothing with no GIL.
-GIL_ENTRIES: tuple[str, ...] = ("crucible_dispatch_storage_generation", "crucible_dispatch_mode_op")
+GIL_ENTRIES: tuple[str, ...] = ("crucible_dispatch_storage_generation", "crucible_dispatch_mode_op",
+                                "crucible_dispatch_replay_prepare", "crucible_dispatch_replay_region",
+                                "crucible_dispatch_replay_drop")
 
 
 def is_gil_enabled() -> bool:
@@ -2019,6 +2183,74 @@ class _DispatchLib:
         """
         return self._gil_lib.crucible_dispatch_mode_op
 
+    def replay_prepare(self, block: CrucibleReplayArgs) -> ReplayOutcome:
+        """Build the plan of the active region for the tensors of block (crucible_dispatch_replay_prepare).
+
+        The Vigil followed the last forward eagerly, so each external slot of
+        its region holds the storage of that forward.  The call keeps the GIL
+        (GIL_ENTRIES).  Each outcome other than DONE leaves the handle with no
+        plan.
+
+        Raises:
+            RuntimeError: If PyTorch raised an error in the build of the plan
+            CrucibleHandleError: If the library refuses the handle
+            ValueError: If the library refuses the block
+        """
+        self._check(self._gil_lib.crucible_dispatch_replay_prepare(ctypes.byref(block)),
+                    "crucible_dispatch_replay_prepare")
+        return ReplayOutcome(block.outcome)
+
+    def replay_block(self, block: CrucibleReplayArgs) -> ReplayOutcome:
+        """Run one forward through the plan of the active region (crucible_dispatch_replay_region).
+
+        The block holds the parameters and the buffers of the bound module,
+        the tensor arguments of the forward, and an empty output tensor that
+        takes the result.  The call keeps the GIL (GIL_ENTRIES), so no other
+        Python thread drops a tensor during the replay.  Each outcome other
+        than DONE ran no op, and the caller runs the forward eagerly.
+
+        Raises:
+            RuntimeError: If PyTorch raised an error in a kernel
+            CrucibleHandleError: If the library refuses the handle
+            ValueError: If the library refuses the block
+        """
+        self._check(self._gil_lib.crucible_dispatch_replay_region(ctypes.byref(block)),
+                    "crucible_dispatch_replay_region")
+        return ReplayOutcome(block.outcome)
+
+    def replay_region(self, handle: int, bound: list[Any], args: list[Any], output: Any) -> ReplayOutcome:
+        """Run one forward through the plan of the active region, with a block of this call (replay_block).
+
+        Raises:
+            RuntimeError: If PyTorch raised an error in a kernel
+            CrucibleHandleError: If the library refuses the handle
+            ValueError: If the library refuses the block
+        """
+        block = ReplayBlock(handle, bound, len(args))
+        block.set_call(args, output)
+        return self.replay_block(block.block)
+
+    def replay_drop(self, handle: int) -> None:
+        """Drop the plan of the replay of handle (crucible_dispatch_replay_drop).
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle
+        """
+        self._check(self._gil_lib.crucible_dispatch_replay_drop(ctypes.c_uint64(handle)),
+                    "crucible_dispatch_replay_drop")
+
+    def mark_forward_entry(self, handle: int) -> None:
+        """Mark the entry of a forward on the Vigil of handle (crucible_dispatch_mark_forward_entry).
+
+        The next op that reaches the Vigil takes the mark into its guard
+        word, and the detector of iterations starts the period at it.
+
+        Raises:
+            CrucibleHandleError: If the library refuses the handle
+        """
+        self._check(self._lib.crucible_dispatch_mark_forward_entry(ctypes.c_uint64(handle)),
+                    "crucible_dispatch_mark_forward_entry")
+
     def set_mode(self, mode: TlsMode) -> None:
         """Set the CrucibleState TLS mode for this thread.
 
@@ -2190,6 +2422,17 @@ class CrucibleNative:
         self._model_forward_disabled: bool = False
         self._tensor_backward: Callable[..., Any] | None = None
 
+        # The module whose forward runs through the active region
+        # (enable_region_replay), the forward that the wrap replaced, the
+        # count of each outcome of its replays and of its prepares, and the
+        # count of each check of the wrap that sent a call to the eager path
+        # (ReplayPins.refusal).
+        self._replay_model: "nn.Module | None" = None
+        self._replay_prior_forward: Any = None
+        self.replay_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
+        self.prepare_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
+        self.replay_refusals: dict[str, int] = {}
+
         # The live autograd-serialisation guard, or None when the engine
         # keeps its worker threads.  One slot, so arming twice is a no-op
         # and no path restores the flag twice.
@@ -2307,6 +2550,7 @@ class CrucibleNative:
         # process-wide or caller-visible, so leaving either in place would
         # change code this session no longer records.
         self._restore_tensor_backward()
+        self._restore_replay_forward()
         self._restore_model_forward()
 
         # Remove scope hooks
@@ -2401,6 +2645,130 @@ class CrucibleNative:
             return disabled(*args, **kwargs)
 
         model.forward = forward
+
+    def enable_region_replay(self, model: "nn.Module") -> None:
+        """Opt model in to the replay tier: run each forward that a verified region holds through that region.
+
+        The contract of the opt-in: the forward of model is a pure function of
+        its parameters, its buffers, its tensor arguments and the checked
+        state below.  A replay runs no Python of the forward, so a branch on a
+        tensor value or on a plain Python attribute is not seen, and a module
+        with such a branch must not opt in.  No module replays without this
+        call.
+
+        Call it before the forward first runs in the session.  Each eager
+        forward of model marks its entry on the Vigil first
+        (mark_forward_entry), so the detector starts the period at the entry
+        of the forward, and the region of the Vigil starts there too.
+
+        A call of model with tensor arguments only, under no_grad, while the
+        Vigil replays a region, goes as follows:
+
+        1. With no plan, the call runs eagerly and verifies the region: the
+           call must pass through exactly one iteration of it, with no
+           divergence.  A region that holds more than the forward, such as a
+           loss after it, fails, and each call then runs eagerly.  After a
+           verify, the wrap pins the Python state of model (ReplayPins), and
+           crucible_dispatch_replay_prepare builds the plan from the storages
+           of that forward.
+        2. With a plan, the call checks the pins, and then goes to
+           crucible_dispatch_replay_region, which checks the plan key, the
+           storage and the layout of each tensor, grad mode, inference mode
+           and autocast.
+
+        A failed pin (replay_refusals) or an outcome other than DONE
+        (replay_outcomes) drops the plan, and the call runs eagerly as the
+        verify of the next plan.  A keyword argument, an argument that is no
+        tensor and grad mode run the forward eagerly.  prepare_outcomes counts
+        the outcome of each prepare.  The end of the session gives model its
+        forward back.
+
+        Raises:
+            RuntimeError: If the session has no dispatch library
+        """
+        vessel = self._live_vessel()
+        dispatch = self._dispatch
+        if dispatch is None:
+            raise RuntimeError("enable_region_replay needs the dispatch library of the session")
+        prior = model.__dict__.get("forward")
+        original = model.forward
+        outcomes = self.replay_outcomes
+        prepares = self.prepare_outcomes
+        refusals = self.replay_refusals
+        crucible_keys = torch._C.DispatchKeySet(torch._C.DispatchKey.Crucible)
+        # The pins and the block of the plan, or None with no plan.
+        planned: list[tuple[ReplayPins, ReplayBlock] | None] = [None]
+
+        def run_eagerly(*args: Any, **kwargs: Any) -> Any:
+            """Mark the entry of the forward, and run it eagerly."""
+            if self._handle != 0:
+                dispatch.mark_forward_entry(self._handle)
+            return original(*args, **kwargs)
+
+        def verify(*args: Any) -> Any:
+            """Run the forward eagerly, and prepare a plan when the forward is one iteration of the region."""
+            planned[0] = None
+            before = vessel.status(self._handle)
+            result = run_eagerly(*args)
+            after = vessel.status(self._handle)
+            if not (after.is_compiled and after.active_content_hash == before.active_content_hash
+                    and after.compiled_iterations == before.compiled_iterations + 1
+                    and after.diverged_count == before.diverged_count):
+                return result
+            session_hooks = frozenset(handle.id for handle in self._hook_handles)
+            if ReplayPins.has_foreign_hooks(model, session_hooks):
+                refusals["hooks"] = refusals.get("hooks", 0) + 1
+                return result
+            pins = ReplayPins(model, session_hooks)
+            block = ReplayBlock(self._handle, pins.bound, len(args))
+            block.set_call(args, None)
+            outcome = dispatch.replay_prepare(block.block)
+            prepares[outcome] += 1
+            if outcome == ReplayOutcome.DONE:
+                planned[0] = (pins, block)
+            return result
+
+        def forward(*args: Any, **kwargs: Any) -> Any:
+            """Replay the region through its plan for a call of tensor arguments under no_grad, else run eagerly."""
+            if (kwargs or torch.is_grad_enabled() or self._handle == 0
+                    or not all(isinstance(argument, torch.Tensor) for argument in args)):
+                return run_eagerly(*args, **kwargs)
+            plan = planned[0]
+            if plan is None or len(args) != plan[1].block.n_tensors - plan[1].n_bound:
+                return verify(*args)
+            pins, block = plan
+            refusal = pins.refusal()
+            if refusal is not None:
+                refusals[refusal] = refusals.get(refusal, 0) + 1
+                return verify(*args)
+            # The output tensor reaches no Vigil, so the Vigil keeps its
+            # cursor at the start of the region.
+            with torch._C._ExcludeDispatchKeyGuard(crucible_keys):
+                output = torch.empty(0)
+            block.set_call(args, output)
+            outcome = dispatch.replay_block(block.block)
+            outcomes[outcome] += 1
+            if outcome == ReplayOutcome.DONE:
+                return output
+            return verify(*args)
+
+        model.forward = forward
+        self._replay_model = model
+        self._replay_prior_forward = prior
+
+    def _restore_replay_forward(self) -> None:
+        """Give the model of enable_region_replay its forward back, and drop the plan of its replay."""
+        model = self._replay_model
+        if model is None:
+            return
+        self._replay_model = None
+        if self._replay_prior_forward is None:
+            model.__dict__.pop("forward", None)
+        else:
+            model.forward = self._replay_prior_forward
+        self._replay_prior_forward = None
+        if self._dispatch is not None and self._handle != 0:
+            self._dispatch.replay_drop(self._handle)
 
     def _restore_model_forward(self) -> None:
         """Take the compile mark off the attached model's forward."""

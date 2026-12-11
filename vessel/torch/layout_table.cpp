@@ -204,6 +204,7 @@ int main() {
     write_struct<CrucibleSchemaEntry>("CrucibleSchemaEntry");
     write_struct<CrucibleSlot>("CrucibleSlot");
     write_struct<CrucibleBoundScalar>("CrucibleBoundScalar");
+    write_struct<CrucibleReplayArgs>("CrucibleReplayArgs");
     write_constants<CRUCIBLE_ACTION_REFUSED>();
     write_constants<CRUCIBLE_STATUS_MATCH>();
     write_constants<CRUCIBLE_SCHEMA_NAME_REGISTERED>();
@@ -213,6 +214,7 @@ int main() {
     write_constants<CRUCIBLE_OP_TRAIT_MUTABLE>();
     write_constants<CRUCIBLE_SESSION_OPTION_ALLOCATOR>();
     write_constants<CRUCIBLE_SESSION_STEP_DONE>();
+    write_constants<CRUCIBLE_REPLAY_DONE>();
     write_entries();
     return 0;
 }

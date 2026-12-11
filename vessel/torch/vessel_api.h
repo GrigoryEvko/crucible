@@ -408,6 +408,56 @@ typedef struct {
     uint16_t pad0;
 } CrucibleSession;
 
+// The outcome of crucible_dispatch_replay_region (CrucibleReplayArgs.outcome).
+// Each outcome other than DONE ran no op, and the caller runs the forward
+// eagerly.
+enum {
+    // The replay ran each op of the region and set the output.
+    CRUCIBLE_REPLAY_DONE = 0,
+    // The Vigil replays no region, or its region has no memory plan.
+    CRUCIBLE_REPLAY_NO_REGION = 1,
+    // Grad mode is on, and a replay of the region keeps no autograd graph.
+    CRUCIBLE_REPLAY_GRAD_MODE = 2,
+    // An op of the region has an argument that the record does not hold,
+    // such as a list or a string, so no replay can rebuild its call.
+    CRUCIBLE_REPLAY_ARGUMENT_KIND = 3,
+    // An external input of the region matches no parameter, no buffer and no
+    // argument of the forward, an argument is left over, or a bound tensor
+    // has another storage or layout than the record.
+    CRUCIBLE_REPLAY_BINDING = 4,
+    // The output tensor has another element type than the result.
+    CRUCIBLE_REPLAY_OUTPUT = 5,
+    // The cursor of the Vigil is not at the start of its region, so the
+    // forward does not start where the region starts.
+    CRUCIBLE_REPLAY_PHASE = 6,
+    // No plan of the Vigil is the plan of its active region: the caller runs
+    // the forward eagerly and prepares a plan again.
+    CRUCIBLE_REPLAY_STALE = 7,
+    // Inference mode or the autocast of a device differs from the state of
+    // the prepare of the plan.
+    CRUCIBLE_REPLAY_DISPATCH_STATE = 8,
+    // Two tensors of the call hold the storage of one external slot, such as
+    // a buffer that views a parameter, so the prepare cannot tell the source
+    // of the slot.
+    CRUCIBLE_REPLAY_AMBIGUOUS = 9
+};
+
+// The arguments of crucible_dispatch_replay_region, in one block.  tensors
+// holds n_tensors words, each the address of a TensorImpl (Tensor._cdata of
+// Python): first the n_bound parameters and buffers of the bound module, then
+// the tensor arguments of the forward, in order.  output is the address of
+// the TensorImpl that takes the result of the last op of the region.  The
+// entry writes outcome, a CRUCIBLE_REPLAY_* code.  The pad word is zero.
+typedef struct {
+    CrucibleHandle handle;
+    void* const* tensors;
+    void* output;
+    uint32_t n_tensors;
+    uint32_t n_bound;
+    uint32_t outcome;
+    uint32_t pad0;
+} CrucibleReplayArgs;
+
 // Extended dispatch with scalar arguments and op flags, with its arguments in
 // one block (CrucibleDispatchArgs).  The entry writes the entry that the
 // native recording paths write for the same op.  A null block gives the

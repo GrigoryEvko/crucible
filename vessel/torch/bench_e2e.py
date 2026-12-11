@@ -674,6 +674,61 @@ def arm_compiled(kind: str, runs: int, count: int) -> dict:
             "vigil": last_state}
 
 
+def arm_replay(kind: str, runs: int, count: int) -> dict:
+    """The replay of each forward through the kernels of ATen, with no Python between the ops of the region.
+
+    As the arm COMPILED, with the forward of the model wrapped by
+    CrucibleNative.enable_region_replay from the attach on.  The wrap
+    replays the whole region in one call of the dispatch library.  Only a
+    forward under no_grad replays, so the arm runs only for the workload
+    mlp_infer.
+    """
+    if kind != "mlp_infer":
+        return {"arm": "REPLAY", "workload": kind, "attached": True,
+                "unavailable": "a region replay runs only for a forward under no_grad (mlp_infer)"}
+    from crucible_native import ReplayOutcome
+
+    model, optimizer, step = build_workload(kind)
+    clock = time.perf_counter_ns
+    stamps = [0] * (count + 1)
+    lost = LostTime(f"REPLAY {kind}")
+
+    per_run = []
+    attaches = 0
+    replayed = 0
+    last_state: dict = {}
+    for _ in range(runs):
+        with attached(model, optimizer) as ctx:
+            attaches += 1
+            # The wrap marks the entry of each forward before the Vigil forms
+            # its region, so the region starts at the forward.
+            ctx.enable_region_replay(model)
+            if not pump_until_replaying(ctx, step, 30.0):
+                last_state = vigil_state(ctx)
+                continue
+            done_before = ctx.replay_outcomes[ReplayOutcome.DONE]
+
+            time_iterations(min(count, 100), step, stamps, clock)   # settle
+
+            with lost.run():
+                time_iterations(count, step, stamps, clock)
+            per_run.append(diffs(stamps, count))
+            replayed += ctx.replay_outcomes[ReplayOutcome.DONE] - done_before
+            last_state = vigil_state(ctx)
+
+    if not per_run:
+        return {"arm": "REPLAY", "workload": kind, "attached": True,
+                "unavailable": "no run reached a region to replay", "attaches": attaches,
+                "lost_time": lost.report(), "vigil": last_state}
+
+    return {"arm": "REPLAY", "workload": kind, "attached": True,
+            "measured": across_runs(per_run),
+            "attaches": attaches,
+            "replayed_forwards": replayed,
+            "lost_time": lost.report(),
+            "vigil": last_state}
+
+
 def pump_until_replaying(ctx, step, seconds: float) -> bool:
     """Run the loop until the Vigil replays a region, or the time runs out.
 
@@ -704,7 +759,7 @@ def vigil_state(ctx) -> dict:
             "bg_iterations": status.bg_iterations}
 
 
-ARMS = {"inactive": arm_inactive, "record": arm_record, "compiled": arm_compiled}
+ARMS = {"inactive": arm_inactive, "record": arm_record, "compiled": arm_compiled, "replay": arm_replay}
 
 
 # =====================================================================

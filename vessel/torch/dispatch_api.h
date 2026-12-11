@@ -103,6 +103,42 @@ CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexce
 // action REFUSED with the handle status REFUSED.  An error of PyTorch gives
 // the handle status FOREIGN_ERROR.
 CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOpArgs* args) noexcept;
+// Marks the entry of a forward of a wrapped module on the Vigil of a handle:
+// the next op that reaches the Vigil takes the mark into its guard word, and
+// the iteration detector takes the phase of a period at it
+// (Vigil::mark_forward_entry).  The calling thread holds the Vigil.  A handle
+// that the table refuses gives its status.
+CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle) noexcept;
+// The plan of the replay of the active region of the Vigil for a bound module
+// (CrucibleReplayArgs of vessel_api.h, with no output).  The calling thread
+// holds the Vigil, and it followed the last forward eagerly, so each external
+// slot of the region holds the storage of that forward.  The cursor of the
+// Vigil is at the start of its region, else the outcome is PHASE.  The plan
+// takes the op handle and the template of the arguments of each op of depth
+// zero, and the source of each external slot: the one tensor of the block
+// whose storage the slot holds.  No such tensor gives BINDING, and two give
+// AMBIGUOUS.  An argument that the record does not hold gives ARGUMENT_KIND.
+// The plan keeps the handle, the content hash of the region and the dispatch
+// state of the thread as its key.  A refusal leaves the handle with no plan.
+// The block rules and the errors are those of crucible_dispatch_replay_region.
+CRUCIBLE_API uint32_t crucible_dispatch_replay_prepare(CrucibleReplayArgs* io) noexcept;
+// One forward of a bound module through the plan of the active region, in
+// one call.  The calling thread holds the Vigil, and the cursor of the Vigil
+// is at the start of its region, else the outcome is PHASE.  A plan of
+// another region, or no plan, gives STALE, and another inference mode or
+// autocast than the prepare gives DISPATCH_STATE.  Each source must have the
+// layout of the prepare, and each parameter or buffer its storage, else
+// BINDING.  The entry then runs each op of depth zero, in order, through its
+// ATen kernel at the CPU key, with the Crucible key excluded, and sets output
+// to the result of the last op.  Grad mode gives GRAD_MODE.  Each outcome
+// other than DONE ran no op (CRUCIBLE_REPLAY_*).  The entry reads the tensors
+// only while the calling thread holds the GIL.  A null block, a pad word that
+// is not zero, a null array with a count above 0, a null output and a thread
+// with no GIL give REFUSED.  An error of PyTorch gives FOREIGN_ERROR.
+CRUCIBLE_API uint32_t crucible_dispatch_replay_region(CrucibleReplayArgs* io) noexcept;
+// Drops the plan of the replay of a handle.  The calling thread holds the
+// Vigil, and the GIL.  A handle that the table refuses gives its status.
+CRUCIBLE_API uint32_t crucible_dispatch_replay_drop(CrucibleHandle handle) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

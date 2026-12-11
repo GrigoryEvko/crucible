@@ -415,6 +415,22 @@ public:
     SlotAddress read_slot_address(SlotPosition<Side> position) && =
         delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
 
+    // The storage that an external slot of the active plan holds: the
+    // storage that the last live op that read the slot bound to it
+    // (bind_external_reads).  No value while the context records, for an id
+    // outside the plan or of a pooled slot, and for an external slot that no
+    // live op bound yet.  A mutable name only, as for read_slot_address.
+    // Complexity: O(1).
+    [[nodiscard]] ::fixy::Option<TensorData> read_external_data(SlotId sid) & {
+        for (const DagRef<MemoryPlan const>& plan : plan_) {
+            if (external_slot_(plan->slots.view(), sid).is_none()) return ::fixy::none;
+            return pool_.slot_data(sid, pool_.initialized_view_());
+        }
+        return ::fixy::none;
+    }
+    ::fixy::Option<TensorData> read_external_data(SlotId) && =
+        delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
+
     // Moves the replay to the region of the entry of the cache in slot at
     // div_pos.  Safe to call part-way through an iteration.  The guard takes
     // a second lease of the new region after the migration read the old one,

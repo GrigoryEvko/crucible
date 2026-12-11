@@ -773,6 +773,16 @@ public:
     SlotAddress resolve_slot_address(VigilFgCtx const&, SlotPosition<Side>) && =
         delete("a temporary Vigil releases its pool at the end of the statement. Use a Vigil that has a name");
 
+    // The storage that an external slot of the active region holds: the
+    // storage of the input that the last followed op bound to it.  No value
+    // while the Vigil records, for a pooled slot, and for a slot that no op
+    // bound yet (CrucibleContext::read_external_data).
+    [[nodiscard]] ::fixy::Option<TensorData> read_external_data(VigilFgCtx const& /*fg*/, SlotId sid) & {
+        return replay_.read_external_data(sid);
+    }
+    ::fixy::Option<TensorData> read_external_data(VigilFgCtx const&, SlotId) && =
+        delete("a temporary Vigil releases its pool at the end of the statement. Use a Vigil that has a name");
+
     // The address of an external slot of the active region and the device of
     // its owner.  A slot that the plan of the active region does not mark
     // external gives its ExternalRefusal (CompiledScope::register_external),
@@ -2176,6 +2186,13 @@ private:
         template <SlotSide Side>
         [[nodiscard]] SlotAddress read_slot_address(SlotPosition<Side> position) noexcept {
             return ctx_.read_slot_address(position);
+        }
+
+        // The storage of an external slot of the active plan
+        // (CrucibleContext::read_external_data), through the mutable name of
+        // the context.
+        [[nodiscard]] ::fixy::Option<TensorData> read_external_data(SlotId sid) noexcept {
+            return ctx_.read_external_data(sid);
         }
 
     private:
