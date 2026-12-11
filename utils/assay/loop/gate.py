@@ -1075,6 +1075,24 @@ class Candidate:
 
 
 @dataclass(frozen=True, slots=True)
+class Plan:
+    """The selection of one check (Gate.plan_of()): the candidate, its runs and the other configurations of objects.
+
+    The candidate names each built file that the change can change (the built files).  `runs` holds the
+    configurations of the full suite, the parse configurations and the vessel in their modes, or the runs of a focus
+    (the run of the base).  `others` holds the configurations of objects with no full suite, which run the tests of the
+    change (other_plan()).  `counted` gives the counted rules of the reduce, and `is_each` tells that the change can
+    change each build (changes_each_build()).
+    """
+
+    candidate: Candidate
+    runs: tuple[Run, ...]
+    others: tuple[Configuration, ...] = ()
+    counted: tuple[str, ...] = ()
+    is_each: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class Verdict:
     """The result of the gate: the configurations that ran, each problem, and the wall times in seconds.
 
@@ -2072,29 +2090,15 @@ class Gate:
             touched, each, "the touched tests", "the tests of the changed inputs in each other configuration"
         )
 
-    def check(self, candidate: Candidate, is_retry: bool) -> Verdict:
-        """Give the warm tree the commit, select the configurations, and run them at the same time (the threads).
+    def plan_of(self, candidate: Candidate, based: Mapping[str, str]) -> Plan:
+        """Return the selection of a candidate in the tree of the gate, which holds its commit (the selection).
 
-        A candidate with a focus runs only its focus (the run of the base).  The gate writes each built file that the
-        change can change, or that the candidate names, before the tests of each configuration (the built files).
-
-        Raises:
-            GateError: If the warm tree cannot hold the commit, a step cannot start, or the candidate names a built file
-                that no row of BUILT_FILES gives
-            git.GitError: If a git command fails
+        The candidate of the plan also names each built file that the change can change (the built files).  A
+        candidate with a focus gives the runs of its focus (the run of the base).  The function writes the line of the
+        runs and the line of the built files.  `based` is the environment of `loop syntax --changed`, with the variable
+        of the commit that the change starts from.  Each read of the selection that gives an error gives its widest
+        result (the careful selection).
         """
-        started = time.monotonic()
-        host_before, cpu_before = host_jiffies(), children_cpu_seconds()
-        unknown = [path for path in candidate.built if path not in BUILT_FILES]
-        if unknown:
-            raise GateError(
-                f"the candidate names {' '.join(unknown)} as a file that the gate writes, and no row of BUILT_FILES "
-                f"gives it"
-            )
-        move_tree(self.root, self.tree, candidate.commit)
-        remove_untracked(self.tree)
-        builds = (*CONFIGURATIONS, *(() if self.vessel is None else (self.vessel,)))
-        repair_builds(self.tree, builds)
         if candidate.commit != candidate.head:
             built = careful(
                 lambda: built_selection(self.tree, candidate.changed),
@@ -2104,8 +2108,6 @@ class Gate:
             )
             files = tuple(sorted({*candidate.built, *built}))
             candidate = replace(candidate, changed=tuple(dict.fromkeys((*candidate.changed, *files))), built=files)
-        based = proc.environment({git.CHANGE_BASE_VARIABLE: candidate.head})
-        environment = {name: value for name, value in based.items() if name != git.CHANGE_BASE_VARIABLE}
         others: tuple[Configuration, ...] = ()
         counted: tuple[str, ...] = ()
         is_each = True
@@ -2166,6 +2168,36 @@ class Gate:
                 f"loop land: the change can change {' '.join(candidate.built)}, so the gate writes it from the build "
                 f"of {ALWAYS} before the tests of each configuration"
             )
+        return Plan(candidate, plan, others, counted, is_each)
+
+    def check(self, candidate: Candidate, is_retry: bool) -> Verdict:
+        """Give the warm tree the commit, select the configurations, and run them at the same time (the threads).
+
+        A candidate with a focus runs only its focus (the run of the base).  The gate writes each built file that the
+        change can change, or that the candidate names, before the tests of each configuration (the built files).
+
+        Raises:
+            GateError: If the warm tree cannot hold the commit, a step cannot start, or the candidate names a built file
+                that no row of BUILT_FILES gives
+            git.GitError: If a git command fails
+        """
+        started = time.monotonic()
+        host_before, cpu_before = host_jiffies(), children_cpu_seconds()
+        unknown = [path for path in candidate.built if path not in BUILT_FILES]
+        if unknown:
+            raise GateError(
+                f"the candidate names {' '.join(unknown)} as a file that the gate writes, and no row of BUILT_FILES "
+                f"gives it"
+            )
+        move_tree(self.root, self.tree, candidate.commit)
+        remove_untracked(self.tree)
+        builds = (*CONFIGURATIONS, *(() if self.vessel is None else (self.vessel,)))
+        repair_builds(self.tree, builds)
+        based = proc.environment({git.CHANGE_BASE_VARIABLE: candidate.head})
+        environment = {name: value for name, value in based.items() if name != git.CHANGE_BASE_VARIABLE}
+        selection = self.plan_of(candidate, based)
+        candidate, plan, others = selection.candidate, selection.runs, selection.others
+        counted, is_each = selection.counted, selection.is_each
         step = Step(self, candidate, environment)
         try:
             step.heal_parse_builds(plan)

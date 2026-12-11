@@ -5,7 +5,8 @@ line.  Exit 0 when each case holds, else 1.
 
 The cases hold the selection of the configurations of a change.  They hold
 the table of the configurations against the presets of this tree, and the
-warm tree on a planted repository.  The planted repository
+warm tree on a planted repository.  The plan of a change that Gate.plan_of()
+gives a different caller must be the plan that the check runs.  The planted repository
 holds a registry with a rule that reads the build, the ledger of a counted
 rule, and two planted masters.  The planted master loop writes a JUnit
 report that a mode file of the build directory selects.  A planted ctest
@@ -865,6 +866,57 @@ def plan_cases(expect: testing.Expect) -> None:
             "a line of the heal gives the configure with --fresh, and the gate writes the line",
             gate.configure_plan(tree, default, heal_of("planted line")) == ([*words, gate.FRESH_WORD], "planted line"),
         )
+
+
+def plan_of_cases(expect: testing.Expect) -> None:
+    """Hold Gate.plan_of(): the selection that a different caller reads is the selection that the check runs.
+
+    For each change of a table, the runs of plan_of() must be the first configurations of the verdict of check(), in
+    their sequence, and the line of the runs that plan_of() writes must be the line that check() writes.
+    """
+    with tempfile.TemporaryDirectory(prefix="gate-plan-of-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        previous = planted_repository(root)
+        tree = work / "land" / gate.TREE
+        changes = (
+            ("a C++ file", "src/a.cpp", "int a;\n"),
+            ("a file of the benches", "bench/a.cpp", "int bench;\n"),
+            ("the module of a rule that reads the build", BUILD_RULE_MODULE, "VALUE = 2\n"),
+            ("a module of the test launcher", LAUNCHER_MODULE, "VALUE = 2\n"),
+            ("a text file", "notes.txt", "a change of the notes\n"),
+        )
+        for label, path, text in changes:
+            commit = commit_change(root, path, text, f"Change {path}")
+            candidate = gate.Candidate(previous, commit, (path,))
+            planted = planted_gate(work, root, tree, "clean", OTHER_BUILDS)
+            gate.move_tree(root, tree, commit)
+            based = proc.environment({git.CHANGE_BASE_VARIABLE: previous})
+
+            def planned(
+                planted: gate.Gate = planted, candidate: gate.Candidate = candidate, based: dict[str, str] = based
+            ) -> gate.Plan:
+                return planted.plan_of(candidate, based)
+
+            def checked(planted: gate.Gate = planted, candidate: gate.Candidate = candidate) -> gate.Verdict:
+                return planted.check(candidate, False)
+
+            plan, plan_printed = testing.captured(planned)
+            verdict, printed = testing.captured(checked)
+            names = tuple(run.configuration.name for run in plan.runs)
+            line = next((item for item in plan_printed.splitlines() if " runs in " in item), "")
+            holds = (
+                bool(names)
+                and verdict.configurations[: len(names)] == names
+                and bool(line)
+                and line.split(", logs in ")[0] in printed
+            )
+            text_shown = (
+                f"plan_of() gives the runs that check() runs for a change of {label}: plan_of() gives {names} and "
+                f"{line!r}, and check() gives {verdict.configurations}"
+            )
+            expect(text_shown if holds else f"{text_shown}.  The output of the gate:\n{printed}", holds)
+            previous = commit
 
 
 def parse_heal_cases(expect: testing.Expect) -> None:
@@ -3117,6 +3169,7 @@ def main(argv: list[str]) -> int:
             tree_cases,
             repair_cases,
             plan_cases,
+            plan_of_cases,
             parse_heal_cases,
             hang_guard_cases,
             change_cases,
