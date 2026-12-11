@@ -83,17 +83,23 @@ def judged_cases(expect: testing.Expect) -> None:
             f"a run on {name} does not count, and gives the reason",
             verdict.quantity == 0.0 and not verdict.failure and word in dict(verdict.facts).get("skip", ""),
         )
-    stolen = measurement.judged(measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, 30.0), CORE_FACTS)
+    stolen = measurement.judged(
+        measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, {224: 30.0}), CORE_FACTS
+    )
     expect(
         "a run on a core that lost time to steal does not count, and gives the steal time",
         stolen.quantity == 0.0
         and "steal" in dict(stolen.facts).get("skip", "")
         and dict(stolen.facts).get("steal_ms") == "30",
     )
-    unstolen = measurement.judged(measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, 0.0), CORE_FACTS)
+    unstolen = measurement.judged(
+        measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, {224: 0.0}), CORE_FACTS
+    )
     expect("a run with no steal time counts", unstolen.quantity == 1.0 and dict(unstolen.facts).get("steal_ms") == "0")
     paused_tail = f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, pause_ns=2_400_000, paused=1)])}\n"
-    paused = measurement.judged(measurement.Ran(("planted",), completed(0, paused_tail), 1.0, 2.0, 0.0), CORE_FACTS)
+    paused = measurement.judged(
+        measurement.Ran(("planted",), completed(0, paused_tail), 1.0, 2.0, {224: 0.0}), CORE_FACTS
+    )
     expect(
         "a run with a report over the bound of the pause check does not count, and gives the pause",
         paused.quantity == 0.0 and "2.40 ms to a pause" in dict(paused.facts).get("skip", ""),
@@ -159,7 +165,7 @@ def run_cases(expect: testing.Expect) -> None:
         failing = planted_bench(root, "bench_fail", "exit 3", shell)
 
         def quiet_run(path: Path, where: bench.Placement, cwd: Path, limit_s: float) -> measurement.Ran:
-            return dataclasses.replace(measurement.run_once(path, where, cwd, limit_s), others_pct=1.0, steal_ms=0.0)
+            return dataclasses.replace(measurement.run_once(path, where, cwd, limit_s), others_pct=1.0, stolen=None)
 
         chosen = [
             measurement.Measured("bench_quiet", quiet, "key-quiet", 0.0, 2.0, 0.1, bench.CoreCount(2)),

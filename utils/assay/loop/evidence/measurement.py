@@ -26,7 +26,9 @@ Run
       * A run counts when its status is 0, the host was quiet, the cores lost
         no time to steal, and no report has a pause over the bound of the
         harness (the pause check of bench/bench_harness.h).  The host is
-        quiet at QUIET_OTHERS_PCT of assay.loop.history.  The run adds one
+        quiet at QUIET_OTHERS_PCT of assay.loop.history.  reasons_of() of
+        assay.loop.bench_record gives this judgment, which `loop bench`
+        shares, and the first reason is the reason of the skip.  The run adds one
         sample of the quantity 1.  A bench that does not use the reports of
         the harness prints no JSON tail.  Its run counts on a quiet host.
       * A run that counts gets the mark AGAIN_MARK in the fact `mark` when a
@@ -73,7 +75,7 @@ from pathlib import Path
 from assay.core import proc, x86level
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
-from assay.loop import bench
+from assay.loop import bench, bench_record
 from assay.loop import history as loop_history
 from assay.loop import teststep as test_launcher
 from assay.loop.evidence import items as evidence_items
@@ -134,15 +136,20 @@ class Measured:
 class Ran:
     """One run of a bench: its command, its result or None at its time limit, its wall time, the share of others.
 
-    steal_ms is the steal time of the cores during the run, or None when the run has no core or the statistics give
-    none.
+    stolen maps each core to its steal time in ms during the run, or it is None when the run has no core or the
+    statistics give none.
     """
 
     words: tuple[str, ...]
     completed: proc.Completed | None
     wall_s: float
     others_pct: float | None
-    steal_ms: float | None = None
+    stolen: dict[int, float] | None = None
+
+    @property
+    def steal_ms(self) -> float | None:
+        """The steal time of the cores of the run in ms, or None when the statistics give none."""
+        return sum(self.stolen.values()) if self.stolen else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,10 +202,13 @@ def run_once(path: Path, where: bench.Placement, cwd: Path, limit_s: float) -> R
     wall_s = time.monotonic() - started
     steal_after = bench.read_steals(where.cores)
     stolen = bench.stolen_ms_of(steal_before, steal_after)
-    steal_ms = sum(stolen.values()) if stolen else None
     bench.note_steal(where, steal_before, steal_after)
     return Ran(
-        words, completed, wall_s, loop_history.others_share(before, loop_history.sample_host(), wall_s), steal_ms
+        words,
+        completed,
+        wall_s,
+        loop_history.others_share(before, loop_history.sample_host(), wall_s),
+        stolen or None,
     )
 
 
@@ -217,23 +227,11 @@ def judged(ran: Ran, core_facts: Sequence[tuple[str, str]]) -> Judged:
         return Judged(0.0, facts, str(problem))
     largest = max((report.cv for report in found or ()), default=0.0)
     spread = max((report.window_spread for report in found or ()), default=0.0)
-    paused = [report for report in found or () if report.is_paused]
     facts = (*facts, ("cv", f"{largest:.4f}"), ("spread", f"{spread:.4f}"), ("reports", str(len(found or ()))))
-    quiet_pct = loop_history.QUIET_OTHERS_PCT
-    if ran.others_pct is None:
-        reason = "the host gave no busy time"
-    elif ran.others_pct > quiet_pct:
-        reason = f"other processes used {ran.others_pct:.1f} % of the host, more than {quiet_pct:g} %"
-    elif ran.steal_ms is not None and ran.steal_ms > 0:
-        reason = f"the core lost {ran.steal_ms:.0f} ms to steal: the hypervisor ran other work on its host core"
-    elif paused:
-        reason = (
-            f"the report {paused[0].name} lost {paused[0].pause_ns / 1e6:.2f} ms to a pause, more than the bound of "
-            "the pause check of the harness"
-        )
-    else:
+    reasons = bench_record.reasons_of(ran.completed.exit, found, ran.stolen, ran.others_pct)
+    if not reasons:
         return Judged(1.0, (*facts, *again_facts(largest, spread)))
-    return Judged(0.0, (*facts, ("skip", reason)))
+    return Judged(0.0, (*facts, ("skip", reasons[0])))
 
 
 def again_facts(largest_cv: float, spread: float) -> tuple[tuple[str, str], ...]:

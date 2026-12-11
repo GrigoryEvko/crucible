@@ -18,6 +18,20 @@ Steps for each bench
        then warns that the results are noisy.
     5. It prints the steal time of each core during the run, and it marks a
        run with steal time as not valid (the steal time).
+    6. It writes the record of the run, with the judgment of the run and
+       each reason why it is not valid (the record).
+
+Record
+    The bench gets JSON_VARIABLE of assay.readers.bench, so a bench of the
+    harness prints its reports as a JSON tail.  The command prints the
+    output before that tail when the bench ends.  It judges the run with
+    reasons_of() of assay.loop.bench_record: an exit other than 0, a tail
+    that does not read, no pin, a busy host, steal time on a core, or a
+    pause over the bound of the harness.  The evidence runner judges its
+    runs with the same function.  The command writes the record of the run
+    (assay.loop.bench_record) and prints its name, with "valid" or "NOT
+    VALID" and each reason.  A form --command writes the record of the
+    target "command".
 
     The form --command runs one command on a claim of cores in place of the
     benches: the same locks, the same slice and the same steal check, with no
@@ -165,9 +179,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assay.core import configuration as build_config
-from assay.core import proc, x86level
+from assay.core import git, proc, x86level
 from assay.core.paths import REPO_ROOT
-from assay.loop import caps, heavy
+from assay.loop import bench_record, caps, heavy
+from assay.loop import history as loop_history
+from assay.readers import bench as bench_reader
 from assay.readers import cmake as cmake_reader
 from assay.setup import pins as cmake_pin
 
@@ -211,6 +227,8 @@ RECORD_AGE_S = 24 * 3600
 # The type and the FOLDER property of a bench target in the code model of CMake.  The function crucible_bench() of
 # bench/CMakeLists.txt sets the folder.
 TARGET_TYPE = "EXECUTABLE"
+# The target of the record of a run of the form --command (the record).
+COMMAND_TARGET = "command"
 BENCH_FOLDER = "crucible_bench"
 
 
@@ -974,7 +992,9 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         with claimed(settings, request.cores or ONE_CORE, roots) as where:
             announce(where)
             log(f"run  {' '.join(request.command)}   (cpu {where.listed()})")
-            return run_placed(request.command, where)
+            program = Path(shutil.which(request.command[0]) or request.command[0])
+            record = run_placed(request.command, where, COMMAND_TARGET, program, root)
+            return record.exit if record.exit is not None else 1
     build_dir = root / settings.build
     if not cmake_reader.is_configured(build_dir):
         raise BenchError(f"{build_dir} not configured — run: cmake --preset {settings.preset}")
@@ -1018,7 +1038,8 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         with claimed(settings, counts.get(target, ONE_CORE), roots) as where:
             announce(where)
             log(f"run  {target}   (cpu {where.listed()})")
-            status = run_placed(tuple(caps.wrapped(words)) if is_launched else words, where)
+            record = run_placed(tuple(caps.wrapped(words)) if is_launched else words, where, target, binary, root)
+        status = record.exit if record.exit is not None else 1
         if status != 0:
             return status
         print()
@@ -1076,26 +1097,89 @@ def announce(where: Placement) -> None:
         )
 
 
-def run_placed(words: tuple[str, ...], where: Placement) -> int:
-    """Run a program on the cores of a placement, and print the steal time of each core during the run.
+def run_placed(
+    words: tuple[str, ...],
+    where: Placement,
+    target: str,
+    program: Path,
+    root: Path = REPO_ROOT,
+    records: Path | None = None,
+) -> bench_record.RunRecord:
+    """Run a program on the cores of a placement, print its text and the steal time, and write the record of the run.
+
+    `program` is the file of the program, whose hash goes into the record.  The program gets JSON_VARIABLE of assay.readers.bench, so a bench of the harness prints its reports as a JSON tail.
+    The command prints the output of the program before that tail when the program ends.  It judges the run with
+    reasons_of() of assay.loop.bench_record, and it writes the record into `records`, or the directory of the records
+    (the record).
 
     Returns:
-        The exit status of the program
+        The record of the run, with the exit status of the program
     """
+    environment = {**proc.environment(), bench_reader.JSON_VARIABLE: "1"}
     before = read_steals(where.cores)
-    status = proc.run(
+    host_before = loop_history.sample_host()
+    started = time.monotonic()
+    completed = proc.run(
         proc.Command(
-            list(where.command(words)), timeout_s=proc.BUILD_S, stdout=proc.Output.INHERIT, stderr=proc.Output.INHERIT
+            list(where.command(words)),
+            timeout_s=proc.BUILD_S,
+            env=environment,
+            stdout=proc.Output.CAPTURE,
+            stderr=proc.Output.INHERIT,
         )
-    ).exit
+    )
+    others_pct = loop_history.others_share(host_before, loop_history.sample_host(), time.monotonic() - started)
     after = read_steals(where.cores)
+    text = completed.out
+    marker_at = text.rfind(f"{bench_reader.MARKER}\n")
+    print(text if marker_at < 0 else text[:marker_at], end="", flush=True)
+    found: tuple[bench_reader.Report, ...] | str | None
+    try:
+        found = bench_reader.reports(text)
+    except bench_reader.BenchError as problem:
+        found = str(problem)
     line, is_valid = steal_verdict(where.cores, before, after)
     if is_valid:
         log(line)
     else:
         warn(line)
         note_steal(where, before, after)
-    return status
+    stolen = stolen_ms_of(before, after)
+    reasons = bench_record.reasons_of(completed.exit, found, stolen, others_pct, bool(where.cores))
+    moment = time.time()
+    record = bench_record.RunRecord(
+        bench_record.run_name(target, moment),
+        target,
+        str(root),
+        head_of(root),
+        bench_record.program_hash(program),
+        bench_record.host_name(),
+        where.cores,
+        bench_record.stolen_names(stolen),
+        None if others_pct is None else round(others_pct, 2),
+        completed.exit,
+        tuple(bench_record.report_fields(report) for report in found) if isinstance(found, tuple) else (),
+        reasons,
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment)),
+    )
+    try:
+        bench_record.written(record, records)
+    except bench_record.RecordError as problem:
+        warn(f"the record of the run is not written: {problem}")
+        return record
+    if record.is_valid:
+        log(f"the run is recorded as {record.run} (valid)")
+    else:
+        warn(f"the run is recorded as {record.run} (NOT VALID: {'; '.join(reasons)})")
+    return record
+
+
+def head_of(root: Path) -> str:
+    """Return HEAD of the tree, or "" when git cannot read it."""
+    try:
+        return git.head(root)
+    except git.GitError:
+        return ""
 
 
 # ── The self-test ──────────────────────────────────────────────────────────
