@@ -14,7 +14,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
-#include <foundation/contracts/Pre.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
 
 #include <cstdint>
@@ -172,7 +172,7 @@ inline constexpr long kLargestErrno = 4095;
 // -kLargestErrno to -1, as raw_syscall and the floor doors of
 // src/foundation/os/Intercepted.cpp give it.  The one cast of such a word.
 [[nodiscard]] constexpr Errno error_of_word(long word) noexcept {
-    CRUCIBLE_PRE(word < 0 && word >= -kLargestErrno);
+    CRUCIBLE_FATAL_INVARIANT(word < 0 && word >= -kLargestErrno);
     return static_cast<Errno>(-word);
 }
 
@@ -181,7 +181,7 @@ inline constexpr long kLargestErrno = 4095;
 // numbers of the C library are the asm-generic numbers of Errno on x86_64 and
 // aarch64.
 [[nodiscard]] constexpr Errno error_of_code(int code) noexcept {
-    CRUCIBLE_PRE(code > 0 && code <= kLargestErrno);
+    CRUCIBLE_FATAL_INVARIANT(code > 0 && code <= kLargestErrno);
     return static_cast<Errno>(code);
 }
 

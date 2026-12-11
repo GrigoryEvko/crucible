@@ -1,8 +1,8 @@
 // The run-time checks of the two error doors of foundation/os/Errno.h.  A
 // word of the kernel outside -kLargestErrno to -1, and a code of the C library
-// outside 1 to kLargestErrno, end the process with the contract violation of
+// outside 1 to kLargestErrno, end the process with the failed invariant of
 // the door.  Each bad call runs in a child of the child door, and the parent
-// reads the abort and the text of the violation.
+// reads the abort and the text of the condition.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -29,7 +29,7 @@ void test_each_door_gives_the_error_of_its_range(::fixy::TestRunnerCtx const& te
 }
 
 // A value word, zero, a word past the range, and a code that is no error each
-// end the process with the violation of the door.
+// end the process with the failed invariant of the door.
 void test_each_door_refuses_a_number_out_of_its_range(::fixy::TestRunnerCtx const& test) {
     ::fixy::TextView const word_rule{"word < 0 && word >= -kLargestErrno"};
     ::fixy::TextView const code_rule{"code > 0 && code <= kLargestErrno"};
