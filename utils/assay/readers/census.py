@@ -147,6 +147,65 @@ def objects_of_targets(
         CensusError: If the compile database or the inputs of a target cannot be read
     """
     shown_targets = " and ".join(targets)
+    objects = listed_objects(build_dir, root, targets)
+    missing = [path for path in objects if has_objects and not os.path.isfile(path)]
+    if missing:
+        raise NotApplicable(
+            f"{len(missing)} of the {len(objects)} objects of the target {shown_targets} do not exist, so the "
+            f"build made only some targets: {names_text(shown(path, build_dir) for path in missing)}"
+        )
+    return [(Path(path), source) for path, source in sorted(objects.items())]
+
+
+@dataclass(frozen=True, slots=True)
+class PathObjects:
+    """The objects of a partial read (objects_within()): each object under the paths that the build made, and the
+    count of the objects under the paths that the targets list."""
+
+    objects: list[tuple[Path, str]]
+    total: int
+
+
+def is_within(source: str, paths: Sequence[str]) -> bool:
+    """Tell if a source as a message shows it is one of the paths, or a file under one of them.
+
+    A path names a file or a directory, with or without a slash at its end.  Complexity: linear in the paths.
+    """
+    return any(source == path.rstrip("/") or source.startswith(path.rstrip("/") + "/") for path in paths)
+
+
+def objects_within(
+    build_dir: Path, root: Path, targets: Sequence[str], paths: Sequence[str], has_objects: bool = True
+) -> PathObjects:
+    """Return the objects of the targets whose source is under the paths, for a build that made only some of them.
+
+    The read is partial: an object under the paths that the build did not make is no problem, and the result counts
+    each object under the paths that the targets list.  A build of a configuration that only parses has no object,
+    and each of its objects under the paths counts as made.  Complexity: linear in the rows of the compile database
+    and the inputs of the targets.
+
+    Raises:
+        NotApplicable: If the generator of the build is not Ninja
+        CensusError: If the compile database or the inputs of a target cannot be read
+    """
+    under = {
+        path: source for path, source in listed_objects(build_dir, root, targets).items() if is_within(source, paths)
+    }
+    made = [(Path(path), source) for path, source in sorted(under.items()) if not has_objects or os.path.isfile(path)]
+    return PathObjects(made, len(under))
+
+
+def listed_objects(build_dir: Path, root: Path, targets: Sequence[str]) -> dict[str, str]:
+    """Return each object of the targets that the compile database lists, with its source as a message shows it.
+
+    Complexity: linear in the rows of the compile database and the inputs of the targets.
+
+    Raises:
+        NotApplicable: If the generator of the build is not Ninja
+        CensusError: If the compile database or the inputs of a target cannot be read, or no row of the database is an
+            input of the targets
+    """
+    shown_targets = " and ".join(targets)
     inputs: set[str] = set()
     for target in targets:
         try:
@@ -172,13 +231,7 @@ def objects_of_targets(
             objects[output] = shown(os.path.normpath(compile_entry.file), root)
     if not objects:
         raise CensusError(f"no row of {database} is an input of the target {shown_targets}")
-    missing = [path for path in objects if has_objects and not os.path.isfile(path)]
-    if missing:
-        raise NotApplicable(
-            f"{len(missing)} of the {len(objects)} objects of the target {shown_targets} do not exist, so the "
-            f"build made only some targets: {names_text(shown(path, build_dir) for path in missing)}"
-        )
-    return [(Path(path), source) for path, source in sorted(objects.items())]
+    return objects
 
 
 def read_dependencies(build_dir: Path, keys: list[str]) -> dict[str, tuple[str, ...]]:

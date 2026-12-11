@@ -149,6 +149,7 @@ from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.guard.engines.plugin import counted, fixtures, runner
+from assay.readers import census as build_census
 from assay.readers import sections as quarantine_sections
 
 RULE = fixtures.RULE
@@ -328,8 +329,13 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     fixture_context = fixtures.context_of(context)
     census = fixture_context.objects()
     part = fixture_context.part()
-    lines = sorted({*census.of_rule(RULE), *part.lines})
-    regions = merged_regions(census.regions, part.regions)
+    paths = fixture_context.paths
+    part_lines = [item for item in part.lines if not paths or build_census.is_within(item.file, paths)]
+    part_regions = {
+        file: starts for file, starts in part.regions.items() if not paths or build_census.is_within(file, paths)
+    }
+    lines = sorted({*census.of_rule(RULE), *part_lines})
+    regions = merged_regions(census.regions, part_regions)
     reasons, problems = reasons_of(lines, regions)
     found = [*census.errors(RULE), *part.problems, *fixture_context.file_problems(), *problems]
     for item in lines:

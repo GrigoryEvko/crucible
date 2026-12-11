@@ -263,16 +263,16 @@ class Scratch:
         )
 
     def run(
-        self, rule: str = RULE, targets: tuple[str, ...] = runner.ALL_TARGETS
+        self, rule: str = RULE, targets: tuple[str, ...] = runner.ALL_TARGETS, paths: tuple[str, ...] = ()
     ) -> tuple[int, list[check_report.Finding], str]:
-        """Run one rule on the objects of the targets of the planted build, and return the status, the findings and
-        the written text."""
+        """Run one rule on the objects of the targets of the planted build, or on those under the paths, and return
+        the status, the findings and the written text."""
         with (
             check_report.github_actions(False),
             contextlib.redirect_stdout(io.StringIO()) as printed,
             contextlib.redirect_stderr(io.StringIO()) as said,
         ):
-            status = runner.run([RULES[rule]], self.root, self.build, None, targets)[0]
+            status = runner.run([RULES[rule]], self.root, self.build, None, targets, paths).statuses[0]
         found = [item for item in map(check_report.parse_line, printed.getvalue().splitlines()) if item]
         return status, found, printed.getvalue() + said.getvalue()
 
@@ -911,6 +911,34 @@ def problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
     (scratch.build / "b.o").unlink()
     status, _, _ = scratch.run()
     expect("a build that made only some targets does not apply", status == runner.SKIPPED)
+    status, found, text = scratch.run(paths=("a.cpp",))
+    expect(
+        "a partial read of a path whose unit the build made reads that unit, drops each finding at a file of the tree "
+        "outside the path, and tells the read is partial",
+        status == 0 and not found and "partial: the read holds 1 of the 1 units under a.cpp" in text,
+    )
+    status, _, text = scratch.run(paths=("b.cpp",))
+    expect(
+        "a partial read of a path whose units the build did not make does not apply, and the message says so",
+        status == runner.SKIPPED and "made none of the 1 units under b.cpp" in text,
+    )
+    status, _, text = scratch.run(paths=("a.cpp", "b.cpp"))
+    expect(
+        "a partial read of two paths counts each unit under them, also the unit that the build did not make",
+        status == 0 and "partial: the read holds 1 of the 2 units under a.cpp b.cpp" in text,
+    )
+    scratch.add("d", ["quarantine std-entity test/test_d.cpp:1:1 std::swap"])
+    (scratch.build / "b.o").unlink()
+    status, _, text = scratch.run(paths=("d.cpp", "test/"))
+    holds = (
+        status == 1
+        and "test/ has 1 findings of the kind std-entity" in text
+        and "partial: the read holds 1 of the 1 units under d.cpp test/" in text
+    )
+    label = "a finding under the paths counts against its row, so a rise in a partial read is an error"
+    expect(label if holds else f"{label}.  The run gives {status}:\n{text}", holds)
+    scratch.drop("d")
+    (scratch.build / "b.o").unlink()
     built = [line for line in (scratch.build / "inputs.txt").read_text(encoding="utf-8").splitlines() if line != "b.o"]
     (scratch.build / "inputs-made.txt").write_text("".join(f"{line}\n" for line in built), encoding="utf-8")
     status, _, text = scratch.run(targets=("made",))
@@ -1254,7 +1282,7 @@ def contract_cases(expect: testing.Expect) -> None:
         )
         scratch.write(rule_ledger.WriteMode.RAISE)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            statuses = runner.run([RULES[CONTRACT], RULES[RULE]], scratch.root, scratch.build, None)
+            statuses = runner.run([RULES[CONTRACT], RULES[RULE]], scratch.root, scratch.build, None).statuses
         expect("one run of the engine gives the status of each rule", statuses == [1, 0])
         status, text = scratch.listed(None, CONTRACT)
         expect("the list gives the findings of each rule", status == 0 and "2 findings" in text)

@@ -29,6 +29,21 @@ Targets
     target that the build did not make gives SKIPPED, as a build of only some
     targets does for all.
 
+Partial read
+    A call can name paths (`guard check --path`).  The census then reads only
+    the objects of the targets whose source is under a path, and only those
+    that the build made (objects_within of assay.readers.census).  So an agent
+    can check the units of vessel/torch in a vessel build that made only some
+    of them.  The rules then judge the findings under the paths.  A finding at
+    a file or a directory of the tree outside the paths does not count, and a
+    finding at a path of no file, such as a problem of an object, stays.  A
+    count under the paths can only be lower than the count of a full build,
+    so a count above its row is a real rise and an error.  A pass is no full
+    check: each rule writes one line that tells the read is partial, with
+    the count of the units that it read (PartialRead), and the call gives
+    that read with its statuses (PluginRun).  The call gives SKIPPED only when
+    the build made no unit under the paths.
+
 Problems
     The census gives a problem for each object with a compile that loads the
     plugin and with no section.  It also gives a problem for each section
@@ -86,8 +101,8 @@ Status
 
 import os
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from assay.core import configuration as build_config
@@ -143,17 +158,37 @@ class ObjectSection:
 
 
 @dataclass(frozen=True, slots=True)
+class PartialRead:
+    """A census of the units under some paths of a build that made only some of them (the partial read).
+
+    `read` counts the units under the paths that the build made, and `total` counts each unit under the paths that the
+    targets list.
+    """
+
+    paths: tuple[str, ...]
+    read: int
+    total: int
+
+    @property
+    def text(self) -> str:
+        """The words that tell the read: partial, with the count of the units that it read."""
+        return f"partial: the read holds {self.read} of the {self.total} units under {' '.join(self.paths)}"
+
+
+@dataclass(frozen=True, slots=True)
 class Census:
     """The finding lines of the objects of all, the opt-out regions, and the problems of the objects.
 
     `findings` holds each finding line one time, with no line of the kind region.  `regions` holds the first line
-    and the reason of each region of each file, sorted.
+    and the reason of each region of each file, sorted.  `partial` tells the read of a census of some paths, and it is
+    None for a census of each unit of the targets (the partial read).
     """
 
     objects: int
     findings: frozenset[quarantine_sections.Finding] = frozenset()
     regions: Mapping[str, tuple[tuple[int, str], ...]] = field(default_factory=dict)
     problems: tuple[Problem, ...] = ()
+    partial: PartialRead | None = None
 
     def of_rule(self, rule_id: str) -> list[quarantine_sections.Finding]:
         """Return the finding lines of one rule, sorted."""
@@ -247,11 +282,50 @@ def plugin_objects(
     """
     try:
         objects = {str(path) for path, _ in build_census.objects_of_targets(build_dir, root, targets, has_objects)}
-        rows = compdb.entries(build_dir)
     except build_census.NotApplicable as reason:
         raise NotApplicable(str(reason)) from None
     except build_census.CensusError as problem:
         raise BuildError(str(problem)) from None
+    return stamped_objects(build_dir, objects)
+
+
+def plugin_objects_within(
+    build_dir: Path, root: Path, paths: Sequence[str], has_objects: bool = True, targets: Sequence[str] = ALL_TARGETS
+) -> tuple[list[tuple[Path, str, str]], PartialRead]:
+    """Return each object under the paths that the build made with a compile that loads the plugin, and the read.
+
+    the partial read gives the rule.  Complexity: linear in the rows of the compile database and the inputs of the
+    targets.
+
+    Raises:
+        NotApplicable: If the build made no unit under the paths, or its generator is not Ninja
+        BuildError: If the compile database or the inputs of a target cannot be read
+    """
+    try:
+        listing = build_census.objects_within(build_dir, root, targets, paths, has_objects)
+    except build_census.NotApplicable as reason:
+        raise NotApplicable(str(reason)) from None
+    except build_census.CensusError as problem:
+        raise BuildError(str(problem)) from None
+    if not listing.objects:
+        raise NotApplicable(
+            f"the build made none of the {listing.total} units under {' '.join(paths)} of the target "
+            f"{' and '.join(targets)}"
+        )
+    read = PartialRead(tuple(paths), len(listing.objects), listing.total)
+    return stamped_objects(build_dir, {str(path) for path, _ in listing.objects}), read
+
+
+def stamped_objects(build_dir: Path, objects: Collection[str]) -> list[tuple[Path, str, str]]:
+    """Return each of the objects with a compile that loads the plugin, with the stamp and the compile command, sorted.
+
+    Complexity: linear in the rows of the compile database.
+
+    Raises:
+        BuildError: If the compile database cannot be read
+    """
+    try:
+        rows = compdb.entries(build_dir)
     except compdb.CompdbError as problem:
         raise BuildError(f"the compile database cannot be read: {problem}") from None
     found: list[tuple[Path, str, str]] = []
@@ -342,14 +416,16 @@ def census_of(items: Sequence[ObjectSection]) -> Census:
     )
 
 
-def read_census(build_dir: Path, root: Path, targets: Sequence[str] = ALL_TARGETS) -> Census:
+def read_census(build_dir: Path, root: Path, targets: Sequence[str] = ALL_TARGETS, paths: Sequence[str] = ()) -> Census:
     """Read the section of each object of the targets with a compile that loads the plugin (the sections).
 
-    Complexity: linear in the sections and the finding lines of the objects.
+    With paths, the census reads only the objects under the paths that the build made, and it keeps only the finding
+    lines and the regions of the files under the paths (the partial read).  Complexity: linear in the sections and the
+    finding lines of the objects.
 
     Raises:
         NotApplicable: If the build has no build kind or did not make a target.  Also if its generator is not
-            Ninja, or no compile of the targets loads the plugin
+            Ninja, or no compile of the targets loads the plugin.  With paths, if the build made no unit under them
         BuildError: If the compile database or the inputs of a target cannot be read
     """
     from concurrent.futures import ThreadPoolExecutor
@@ -359,13 +435,25 @@ def read_census(build_dir: Path, root: Path, targets: Sequence[str] = ALL_TARGET
             f"{build_census.shown(build_dir, root)} has no build-kind.txt, which cmake/BuildLauncher.cmake writes"
         )
     is_parse = build_config.is_parse_build(build_dir)
-    objects = plugin_objects(build_dir, root, has_objects=not is_parse, targets=targets)
+    partial: PartialRead | None = None
+    if paths:
+        objects, partial = plugin_objects_within(build_dir, root, paths, has_objects=not is_parse, targets=targets)
+    else:
+        objects = plugin_objects(build_dir, root, has_objects=not is_parse, targets=targets)
     if not objects:
         raise NotApplicable(f"no compile of the target {' and '.join(targets)} loads the quarantine plugin")
     reader = read_parsed if is_parse else read_object
     with ThreadPoolExecutor(max_workers=READERS) as pool:
         items = list(pool.map(lambda item: reader(item[0], item[1], build_dir), objects))
-    return census_of(items)
+    census = census_of(items)
+    if partial is None:
+        return census
+    return replace(
+        census,
+        findings=frozenset(item for item in census.findings if build_census.is_within(item.file, paths)),
+        regions={file: starts for file, starts in census.regions.items() if build_census.is_within(file, paths)},
+        partial=partial,
+    )
 
 
 # ── The context ────────────────────────────────────────────────────
@@ -375,10 +463,11 @@ class PluginContext:
     """The build that the rules of the engine plugin read: the root of the tree, the build directory and its census.
 
     The context reads the census one time, on the first use.  A test or a witness can give a planted census, and then
-    no build directory.
+    no build directory.  With paths, the census reads only the units under them, and the findings of a rule hold only
+    the findings under them (the partial read).
     """
 
-    __slots__ = ("_census", "build_dir", "root", "targets")
+    __slots__ = ("_census", "build_dir", "paths", "root", "targets")
 
     def __init__(
         self,
@@ -386,12 +475,20 @@ class PluginContext:
         build_dir: Path | None = None,
         census: Census | None = None,
         targets: Sequence[str] = ALL_TARGETS,
+        paths: Sequence[str] = (),
     ) -> None:
-        """Keep the root, the build directory, a planted census, and the targets whose objects the census reads."""
+        """Keep the root, the build directory, a planted census, the targets whose objects the census reads, and the
+        paths of a partial read."""
         self.root = root
         self.build_dir = build_dir
         self._census = census
         self.targets = tuple(targets)
+        self.paths = tuple(paths)
+
+    @property
+    def partial(self) -> PartialRead | None:
+        """The read of a census of some paths that the context read, or None (the partial read)."""
+        return self._census.partial if self._census is not None else None
 
     def build_shown(self) -> str:
         """Return the build directory as a message shows it, relative to the root when the root holds it."""
@@ -409,17 +506,27 @@ class PluginContext:
                 raise NotApplicable(
                     "the engine plugin reads the objects of a build, and the call gives no --build-dir DIR"
                 )
-            self._census = read_census(self.build_dir, self.root, self.targets)
+            self._census = read_census(self.build_dir, self.root, self.targets, self.paths)
         return self._census
 
     def findings_of(self, rule: rule_registry.Rule) -> list[check_report.Finding]:
         """Return the findings of the function findings(context) of the module of a rule.
 
+        A context with paths drops each finding at a file or a directory of the tree outside them.  A finding at a
+        path of no file of the tree, such as a problem of an object of the census, stays (the partial read).
+
         Raises:
             NotApplicable: If the rule does not apply to the build
             BuildError: If the build cannot be read
         """
-        return list(meta_runner.rule_module(rule).findings(self))
+        found = list(meta_runner.rule_module(rule).findings(self))
+        if not self.paths:
+            return found
+        return [
+            item
+            for item in found
+            if build_census.is_within(item.path, self.paths) or not (self.root / item.path).exists()
+        ]
 
 
 # ── The runs ───────────────────────────────────────────────────────
@@ -456,17 +563,36 @@ def run_rule(rule: rule_registry.Rule, context: PluginContext, warnings_dir: Pat
     return meta_runner.run(rule, context, warnings_dir)
 
 
+@dataclass(frozen=True, slots=True)
+class PluginRun:
+    """The statuses of the rules of one run, in the sequence of the rules, and the read of a census of some paths, or
+    None (the partial read)."""
+
+    statuses: list[int]
+    partial: PartialRead | None = None
+
+
 def run(
     rules: Sequence[rule_registry.Rule],
     root: Path,
     build_dir: Path | None,
     warnings_dir: Path | None,
     targets: Sequence[str] = ALL_TARGETS,
-) -> list[int]:
+    paths: Sequence[str] = (),
+) -> PluginRun:
     """Run the rules on one context of the targets, and give the status of each.  The call then reads each section
-    one time."""
-    context = PluginContext(root, build_dir, targets=targets)
-    return [run_rule(rule, context, warnings_dir) for rule in rules]
+    one time.
+
+    With paths, the context reads only the units under them, and each rule that read the census writes one line that
+    tells the read is partial (the partial read).
+    """
+    context = PluginContext(root, build_dir, targets=targets, paths=paths)
+    statuses: list[int] = []
+    for rule in rules:
+        statuses.append(run_rule(rule, context, warnings_dir))
+        if context.partial is not None:
+            check_report.write_line(f"{rule.id}: {context.partial.text}")
+    return PluginRun(statuses, context.partial)
 
 
 def judged(rule: rule_registry.Rule, context: PluginContext) -> list[check_report.Finding]:

@@ -27,7 +27,13 @@ build).  A plugin rule or an elf rule with no --build-dir is a usage error.
 The build rules of one call read each input of the build one time
 (assay.guard.engines.buildsys.runner, the context).  --path names the paths
 that a build rule reads, and the run then judges only their ledger rows (the
-paths of that module).  A rule with a holder has no run of its own: the
+paths of that module).  A plugin rule takes --path too: it reads only the
+units under the paths that the build made, also in a build that made only
+some of them, and it gives the findings under the paths (the partial read of
+assay.guard.engines.plugin.runner).  Such a read gives the status 77 only when
+the build made no unit under the paths.  The last line of the call then tells
+that the read was partial, with the count of the units that it read, so a
+pass is no full check of the paths.  A rule with a holder has no run of its own: the
 holder applies it.
 
 Each run also holds the cache of the compiled modules of the package in its
@@ -60,6 +66,10 @@ RUNNERS = (rule_registry.Engine.META, rule_registry.Engine.TSAST, rule_registry.
 BUILD_ENGINES = (rule_registry.Engine.PLUGIN, rule_registry.Engine.ELF)
 # The engines of the rules that can read a part of their files (the parts of assay.guard.engines.meta.runner).
 PART_ENGINES = (rule_registry.Engine.TSAST,)
+# The engines of the rules that read the paths of --path: a build rule judges only their rows, and a plugin rule reads
+# only the units under them, also in a build that made only some of them (the partial read of
+# assay.guard.engines.plugin.runner).
+PATH_ENGINES = (rule_registry.Engine.BUILD, rule_registry.Engine.PLUGIN)
 
 
 def load_registry() -> rule_registry.Registry | None:
@@ -173,8 +183,8 @@ def main(argv: list[str]) -> int:
             chosen = (f"the rule {', '.join(whole)} reads no part of its files.  Give --part only to a tsast rule "
                       f"whose module sets READS_PARTS")
     if not isinstance(chosen, str) and options.paths \
-            and any(rule.engine != rule_registry.Engine.BUILD for rule in chosen):
-        chosen = "only a rule of the engine build reads the paths of --path"
+            and any(rule.engine not in PATH_ENGINES for rule in chosen):
+        chosen = "only a rule of the engine build or plugin reads the paths of --path"
     if not isinstance(chosen, str) and options.targets \
             and any(rule.engine != rule_registry.Engine.PLUGIN for rule in chosen):
         chosen = "only a rule of the engine plugin reads the objects of the targets of --target"
@@ -194,12 +204,15 @@ def main(argv: list[str]) -> int:
         from assay.guard.engines.tsast import runner as tree_runner
 
         statuses += tree_runner.run(tree_rules, root, build_dir, options.warnings_dir, part)
+    partial = None
     plugin_rules = [rule for rule in chosen if rule.engine == rule_registry.Engine.PLUGIN]
     if plugin_rules:
         from assay.guard.engines.plugin import runner as plugin_runner
 
         targets = tuple(options.targets) or plugin_runner.ALL_TARGETS
-        statuses += plugin_runner.run(plugin_rules, root, build_dir, options.warnings_dir, targets)
+        plugin_run = plugin_runner.run(plugin_rules, root, build_dir, options.warnings_dir, targets, options.paths)
+        statuses += plugin_run.statuses
+        partial = plugin_run.partial
     elf_rules = [rule for rule in chosen if rule.engine == rule_registry.Engine.ELF]
     if elf_rules:
         from assay.guard.engines.elf import runner as elf_runner
@@ -210,6 +223,10 @@ def main(argv: list[str]) -> int:
         from assay.guard.engines.buildsys import runner as build_runner
 
         statuses += build_runner.run(build_rules, root, build_dir, options.warnings_dir, options.paths)
-    if any(status == 1 for status in statuses):
+    is_red = any(status == 1 for status in statuses)
+    if partial is not None:
+        print(f"guard check: {'a refusal' if is_red else 'a pass'} of a {partial.text}, so it is no full check of the "
+              f"paths")
+    if is_red:
         return 1
     return runner.SKIPPED if all(status == runner.SKIPPED for status in statuses) else 0

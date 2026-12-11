@@ -87,7 +87,7 @@ def judged_build(context: BuildContext, preset: str, build: Path) -> list[check_
 
     registry = context.registry if context.registry is not None else rule_registry.load()
     counted = [registry.rules[rule] for rule in COUNTED_RULES]
-    statuses = plugin_runner.run(counted, context.root, build, None)
+    statuses = plugin_runner.run(counted, context.root, build, None).statuses
     found: list[check_report.Finding] = []
     for rule, status in zip(counted, statuses, strict=True):
         if status == 0:
