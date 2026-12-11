@@ -374,7 +374,8 @@ public:
     friend constexpr decltype(auto) lend_frame_run_(detail::FrameKey const& /*key*/, SmallList& list,
                                                     Body&& body) noexcept {
         [[maybe_unused]] auto const lend = list.state_.lends.lend();
-        return static_cast<Body&&>(body)(View<T>{SmallList::run_key_(), list.first_(), list.state_.count});
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body),
+                                               View<T>{SmallList::run_key_(), list.first_(), list.state_.count});
     }
 
     // A body whose result holds a borrow binds to this overload, so the

@@ -1034,7 +1034,7 @@ private:
         auto const key = detail::OwnerDoorFutexKey::make_();
         substrate_.lock(key);
         LockHold<substrate_t> const hold{substrate_, key};
-        return static_cast<Body&&>(body)(data_);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), data_);
     }
     template <class Body>
         requires(waits_in_kernel(Strategy)) && GateBody<Body, detail::BodyArgs<T const&>>
@@ -1043,7 +1043,7 @@ private:
         substrate_.lock(key);
         LockHold<substrate_t> const hold{substrate_, key};
         T const& data = data_;
-        return static_cast<Body&&>(body)(data);
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), data);
     }
 
     // The try of try_with: the hold of the lock with the key when the try

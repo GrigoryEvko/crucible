@@ -112,8 +112,8 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
 with_session(Ctx const& ctx, Resource resource, Body body, MintSite site = {}) noexcept(
     std::is_nothrow_invocable_v<
         Body, detail::owned_head_t<Proto, Resource, Policy, Body, ::foundation::effects::brand_of_t<Ctx>>>) {
-    return detail::late_door_t<SessionMintDoor, Proto>::template run<Proto, Policy, Ctx, Resource>(
-        ctx, std::forward<Resource>(resource), std::move(body), site);
+    return SessionMintDoor::run<Proto, Policy, Ctx, Resource>(ctx, std::forward<Resource>(resource), std::move(body),
+                                                              site);
 }
 
 }  // namespace fixy::session

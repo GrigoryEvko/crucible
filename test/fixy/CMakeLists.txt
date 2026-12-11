@@ -4093,6 +4093,12 @@ fixy_neg_compile_test(neg_sess_ctx_with_session_foreign_end
   "no matching function for call to .with_session<foreign_end_fixture::Stream>"
   "satisfaction of .CtxFitsSessionBody<Ctx, Proto, Resource, Policy, Body>."
   "satisfaction of .carries_brand<typename H::loop_ctx, Brand>.")
+# A body that names its own type through deducing this cannot open a first
+# handle under its own brand: the opener takes a key that only the door of the
+# mints makes.
+fixy_neg_compile_test(neg_sess_ctx_with_session_body_mints_its_own_brand
+  ".constexpr fixy::session::SessionOpenKey::SessionOpenKey\\(\\). is private within this context"
+  "neg_sess_ctx_with_session_body_mints_its_own_brand\\.cpp:[0-9]+:[0-9]+: error:")
 fixy_neg_compile_test(neg_sess_ctx_with_session_copies_resource
   "use of deleted function .copies_resource_fixture::Channel::Channel\\(const copies_resource_fixture::Channel&\\)."
   "initializing argument 2 of .constexpr Resource fixy::session::with_session\\(const Ctx&, Resource, Body, MintSite\\)")

@@ -724,10 +724,11 @@ namespace detail {
         // return.  The body runs in this frame, so no closure captures it.
         SharedPermissionGuard<typename Pool::tag_type, typename Pool::brand_type> const guard = std::move(lent);
         if constexpr (std::is_void_v<Result>) {
-            std::forward<Body>(body)(guard.token());
+            ::foundation::linear::call_lent(std::forward<Body>(body), guard.token());
             return true;
         } else {
-            return ::foundation::core::Option<Result>::some(std::forward<Body>(body)(guard.token()));
+            return ::foundation::core::Option<Result>::some(
+                ::foundation::linear::call_lent(std::forward<Body>(body), guard.token()));
         }
     }
 

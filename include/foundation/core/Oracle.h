@@ -57,6 +57,7 @@
 // does: a cell with no state refuses no use, so it gives true.  So a Release
 // build folds each test of admits to true.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Fatal.h>
 
@@ -206,7 +207,7 @@ public:
     // Runs body on the state.
     template <class Body>
     constexpr void write(Body&& body) noexcept {
-        static_cast<Body&&>(body)(state_);
+        ::foundation::linear::call_lent(static_cast<Body&&>(body), state_);
     }
 
     // Ends the process when holds gives false for the state.  The site is a
