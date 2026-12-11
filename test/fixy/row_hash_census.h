@@ -2354,6 +2354,17 @@ inline constexpr StatedZero kZeros[] = {
      "the keys of some system calls, each one from a mint: it holds no value, and it is never a template argument of "
      "a kernel signature"},
     {^^::fixy::topology::NumaDistanceTag, "the tag of the id of a NUMA distance: it holds no value and makes no claim"},
+    {^^::fixy::topology::CoreSlotTag, "the tag of the slot of a core: it holds no value and makes no claim"},
+    {^^::fixy::topology::L3SlotTag, "the tag of the slot of an L3 group: it holds no value and makes no claim"},
+    {^^::fixy::topology::PackageSlotTag, "the tag of the slot of a package: it holds no value and makes no claim"},
+    {^^::fixy::topology::CpuPastCapacity,
+     "the refusal of a CPU list past the capacity of a mask: a plain value that makes no claim"},
+    {^^::fixy::topology::CpuFacts,
+     "the facts of one CPU of the map of a topology: a plain value that makes no claim and is never a template "
+     "argument of a kernel signature"},
+    {^^::fixy::topology::Victim, "a victim of a walk of a steal order: a plain value that makes no claim"},
+    {^^::fixy::topology::StealOrder,
+     "the order of the victims of the workers of a pool, read by the pool and never a value in a kernel signature"},
     {^^::fixy::session::witness::AtProtocol, kVocabulary},
     {^^::fixy::session::witness::UnderRow, kVocabulary},
 };

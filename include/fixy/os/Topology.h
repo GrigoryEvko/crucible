@@ -54,6 +54,121 @@ inline constexpr std::size_t numa_node_capacity = 254;
 // One distance row of a node, with one entry for each node of the host.
 using NumaDistanceRow = FixedList<NumaDistance, numa_node_capacity>;
 
+// The position of a core in the table of the SMT groups of a topology, of an
+// L3 group in l3_groups(), and of a package in packages().  A slot is a
+// position, not an id of the kernel.
+struct CoreSlotTag final {};
+using CoreSlot = ::foundation::core::Id<CoreSlotTag, std::uint16_t>;
+struct L3SlotTag final {};
+using L3Slot = ::foundation::core::Id<L3SlotTag, std::uint16_t>;
+struct PackageSlotTag final {};
+using PackageSlot = ::foundation::core::Id<PackageSlotTag, std::uint16_t>;
+
+// Whether isolcpus took a CPU from the scheduler, and whether nohz_full
+// stopped its periodic tick.
+enum class Isolation : std::uint8_t {
+    Shared,
+    Isolated,
+};
+enum class Tick : std::uint8_t {
+    Periodic,
+    NohzFull,
+};
+
+// The facts of one online CPU in 8 bytes: its core, its L3 group, its
+// package, its NUMA node and two flags.  A fact that no file of sysfs gave
+// has no value, and never a default value.  The three slots keep 0xFFFF as
+// "no value" in private, behind the Option of each accessor.
+class CpuFacts {
+public:
+    // The position that no table of a topology reaches: a table holds at
+    // most cpu_capacity entries.
+    static constexpr std::uint16_t kNoSlot = 0xFFFF;
+
+    constexpr CpuFacts() noexcept = default;
+
+    constexpr CpuFacts(Option<CoreSlot> core, Option<L3Slot> l3, Option<PackageSlot> package, NumaNodeId node,
+                       Isolation isolation, Tick tick) noexcept
+        : core_{raw_of_(std::move(core))},
+          l3_{raw_of_(std::move(l3))},
+          package_{raw_of_(std::move(package))},
+          node_{static_cast<std::uint8_t>(node)},
+          flags_{wrapping_narrow<std::uint8_t>((isolation == Isolation::Isolated ? kIsolatedBit : 0U)
+                                               | (tick == Tick::NohzFull ? kNohzFullBit : 0U))} {}
+
+    [[nodiscard]] constexpr Option<CoreSlot> core() const noexcept { return slot_of_<CoreSlot>(core_); }
+    [[nodiscard]] constexpr Option<L3Slot> l3() const noexcept { return slot_of_<L3Slot>(l3_); }
+    [[nodiscard]] constexpr Option<PackageSlot> package() const noexcept { return slot_of_<PackageSlot>(package_); }
+
+    // The node of the CPU, or NumaNodeId::None when no node lists it.
+    [[nodiscard]] constexpr NumaNodeId node() const noexcept { return NumaNodeId{node_}; }
+
+    [[nodiscard]] constexpr Isolation isolation() const noexcept {
+        return (flags_ & kIsolatedBit) != 0 ? Isolation::Isolated : Isolation::Shared;
+    }
+    [[nodiscard]] constexpr Tick tick() const noexcept {
+        return (flags_ & kNohzFullBit) != 0 ? Tick::NohzFull : Tick::Periodic;
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(CpuFacts const&, CpuFacts const&) noexcept = default;
+
+private:
+    static constexpr std::uint8_t kIsolatedBit = 1;
+    static constexpr std::uint8_t kNohzFullBit = 2;
+
+    // A slot keeps its position below kNoSlot, so a position never reads as
+    // no value.
+    template <class Slot>
+    [[nodiscard]] static constexpr std::uint16_t raw_of_(Option<Slot> slot) noexcept {
+        std::uint16_t raw = kNoSlot;
+        for (Slot const held : slot) {
+            CRUCIBLE_FATAL_INVARIANT(held.raw() != kNoSlot);
+            raw = held.raw();
+        }
+        return raw;
+    }
+
+    template <class Slot>
+    [[nodiscard]] static constexpr Option<Slot> slot_of_(std::uint16_t raw) noexcept {
+        if (raw == kNoSlot) return none;
+        return Option<Slot>::some(Slot{raw});
+    }
+
+    std::uint16_t core_ = kNoSlot;
+    std::uint16_t l3_ = kNoSlot;
+    std::uint16_t package_ = kNoSlot;
+    std::uint8_t node_ = static_cast<std::uint8_t>(NumaNodeId::None);
+    std::uint8_t flags_ = 0;
+};
+
+// How near two CPUs are: the finest level of the topology that holds both.
+// Same is one CPU, Sibling is one core, L3Group is one L3 cache, Node is one
+// NUMA node and Package is one socket.  Remote shares none of them, and a
+// fact that a CPU lacks never matches, so an unknown answer reads as far.
+// The order from near to far is the level order of the topology
+// (Topology::level_order): on a host whose node holds each of its L3 groups
+// it is the order of the enum, and on a host whose L3 group holds more than
+// one node, Node comes before L3Group.
+enum class CpuDistance : std::uint8_t {
+    Same,
+    Sibling,
+    L3Group,
+    Node,
+    Package,
+    Remote,
+};
+
+// How the L3 groups and the NUMA nodes of a host nest.  L3InNode: each L3
+// group lies in one node, as on most hosts.  NodeInL3: each node lies in one
+// L3 group, as under sub-NUMA clustering, where one L3 spans a socket of more
+// than one node.  LevelsCross: neither holds, so the steal order drops the L3
+// level and keeps the node.
+enum class LevelOrder : std::uint8_t {
+    L3InNode,
+    NodeInL3,
+    LevelsCross,
+};
+
 namespace topology_detail {
 
 // Sysfs writes cache sizes with a K, M or G suffix, or none at all.  Zero on
@@ -267,8 +382,40 @@ public:
     [[nodiscard]] AffinityMask cores_on_node(NumaNodeId node) const noexcept;
 
     // The id of the node whose CPUs hold the CPU, or no value when no node
-    // of this host holds it.  Complexity: linear in the nodes.
+    // of this host holds it.  Complexity: O(1), through the map of the CPUs.
     [[nodiscard]] Option<NumaNodeId> numa_node_of_cpu(CpuIndex cpu) const noexcept;
+
+    // The map of the CPUs.  It is a snapshot of the probe: a CPU that goes
+    // offline or online after the probe is not in it.  A probe that reads no
+    // sysfs maps the fallback CPUs of the one fallback node, with no other
+    // fact, and a refused tree keeps that fallback map.
+
+    // The facts of a CPU that was online at the probe, or no value for each
+    // other CPU.  Complexity: O(1).
+    [[nodiscard]] Option<CpuFacts> facts_of(CpuIndex cpu) const noexcept;
+
+    // The CPUs of the map: the CPUs that were online at the probe.
+    [[nodiscard]] AffinityMask const& online_cpus() const& noexcept { return online_; }
+    void online_cpus() const&& = delete("the mask names a member of a temporary topology");
+
+    // The other hardware threads of the core of the CPU, as the probe read
+    // them, or the empty mask for a CPU with no core or with no sibling.
+    // Complexity: O(1).
+    [[nodiscard]] AffinityMask siblings_of(CpuIndex cpu) const noexcept;
+
+    // The CPUs that the kernel command line withheld from the scheduler
+    // (isolcpus), and the CPUs with no periodic tick (nohz_full), of the
+    // online CPUs of the probe.  Empty when the kernel names none.
+    [[nodiscard]] AffinityMask const& isolated_cpus() const& noexcept { return isolated_; }
+    [[nodiscard]] AffinityMask const& nohz_full_cpus() const& noexcept { return nohz_full_; }
+    void isolated_cpus() const&& = delete("the mask names a member of a temporary topology");
+    void nohz_full_cpus() const&& = delete("the mask names a member of a temporary topology");
+
+    // How the L3 groups and the nodes of the host nest.
+    [[nodiscard]] LevelOrder level_order() const noexcept { return level_order_; }
+
+    // How near two CPUs are (CpuDistance).  Complexity: O(1).
+    [[nodiscard]] CpuDistance distance_of(CpuIndex from, CpuIndex to) const noexcept;
 
     [[nodiscard]] Source source() const noexcept { return source_; }
 
@@ -355,6 +502,16 @@ private:
     Package packages_[package_capacity]{};
     std::size_t package_count_ = 0;
 
+    // The map of the CPUs: the facts of each CPU id below cpu_capacity, the
+    // online CPUs of the probe, the SMT group of each core slot, and the
+    // isolated and nohz_full CPUs.
+    HeapArray<CpuFacts> facts_{};
+    AffinityMask online_{};
+    HeapArray<AffinityMask> core_masks_{};
+    AffinityMask isolated_{};
+    AffinityMask nohz_full_{};
+    LevelOrder level_order_ = LevelOrder::L3InNode;
+
     // The position of a node id, or no value for an id that names no node.
     // Complexity: linear in the nodes.
     [[nodiscard]] Option<std::size_t> numa_position_(NumaNodeId node) const noexcept;
@@ -369,6 +526,111 @@ private:
     void probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
                       ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
 };
+
+// A victim of a thief of a pool: a worker, and the ring of its distance from
+// the thief.
+struct Victim {
+    CpuIndex cpu = CpuIndex{0};
+    CpuDistance ring = CpuDistance::Remote;
+};
+
+// Whether a walk of the victims goes on to the next victim.
+enum class StealStep : std::uint8_t {
+    next,
+    stop,
+};
+
+// The order in which each worker of a pool tries the other workers for work,
+// near first.  The rings of a worker are its core, its two middle levels in
+// the level order of the topology, its package, and then each other worker.
+// In each ring the walk starts at the worker after the thief and wraps, so the
+// thieves of one group start at different victims.  A walk never names the
+// thief, and it names each other worker one time.
+//
+// The order sorts the workers one time by the key (package, coarse level,
+// fine level, core, CPU), so each level of each worker is one contiguous
+// range of the sorted workers.  Each worker keeps its position and the four
+// ranges of its levels, and no list of victims.  A fact that a worker lacks
+// makes its range of that level and of each finer level the worker alone.
+//
+// order_steals below gives the order of a topology, or its refusal.
+class StealOrder {
+public:
+    // The order of no worker.
+    constexpr StealOrder() noexcept = default;
+
+    // The order of the workers that the map of the topology holds.  A
+    // topology whose probe refused its tree holds no map, and its order holds
+    // no worker.  Complexity: n log n in the workers, one time.
+    StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& topology, AffinityMask const& workers) noexcept;
+
+    // The count of the workers.
+    [[nodiscard]] std::size_t count() const noexcept { return order_.size(); }
+
+    // The workers in the order of the rings.
+    [[nodiscard]] View<CpuIndex const> workers() const& noexcept { return order_.view(); }
+    void workers() const&& = delete("the View names the storage of a temporary steal order");
+
+    // Calls visit(Victim) for each victim of the thief, near first, until
+    // visit gives StealStep::stop.  False when the thief is no worker of the
+    // order.  Complexity: linear in the workers, with no allocation.
+    template <class Visit>
+    [[nodiscard]] bool visit_victims(CpuIndex thief, Visit&& visit) const noexcept {
+        if (thief.raw() >= position_of_cpu_.size()) return false;
+        std::uint16_t const position =
+            *position_of_cpu_.view().get(thief.raw()).expect("the test above bounds the CPU");
+        if (position == CpuFacts::kNoSlot) return false;
+        Rings const& rings = *rings_.view().get(position).expect("each worker has its rings");
+        std::size_t inner_low = position;
+        std::size_t inner_high = std::size_t{position} + 1;
+        for (Index<kRingCount> const ring : FixedArray<std::uint16_t, kRingCount>::indices()) {
+            std::uint16_t const low = rings.low.at(ring);
+            std::uint16_t const high = rings.high.at(ring);
+            std::size_t const width = std::size_t{high} - low;
+            for (std::size_t step = 1; step < width; ++step) {
+                std::size_t const index = low + (std::size_t{position} - low + step) % width;
+                if (index >= inner_low && index < inner_high) continue;
+                CpuIndex const cpu = *order_.view().get(index).expect("a ring lies in the order");
+                if (visit(Victim{.cpu = cpu, .ring = ring_names_.at(ring)}) == StealStep::stop) return true;
+            }
+            inner_low = low;
+            inner_high = high;
+        }
+        return true;
+    }
+
+private:
+    // The rings of a worker: core, fine level, coarse level, package and all.
+    static constexpr std::size_t kRingCount = 5;
+
+    // The range [low, high) of the order of each ring of a worker, near
+    // first.  Each range holds the range before it.
+    struct Rings {
+        FixedArray<std::uint16_t, kRingCount> low{};
+        FixedArray<std::uint16_t, kRingCount> high{};
+    };
+
+    HeapArray<CpuIndex> order_{};
+    HeapArray<Rings> rings_{};
+    HeapArray<std::uint16_t> position_of_cpu_{};
+    FixedArray<CpuDistance, kRingCount> ring_names_{};
+};
+
+// The refusal of a topology whose probe refused its tree, so it holds no map
+// to order the workers by.
+enum class StealOrderRefusal : std::uint8_t {
+    CpuPastCapacity,
+    NodePastCapacity,
+};
+
+// The steal order of the workers that the map of the topology holds, or the
+// refusal of a topology whose probe refused its tree.
+[[nodiscard]] inline Result<StealOrder, StealOrderRefusal>
+order_steals(::foundation::effects::cap::Alloc alloc, Topology const& topology, AffinityMask const& workers) noexcept {
+    if (topology.source() == Topology::Source::CpuPastCapacity) return err(StealOrderRefusal::CpuPastCapacity);
+    if (topology.source() == Topology::Source::NodePastCapacity) return err(StealOrderRefusal::NodePastCapacity);
+    return StealOrder{alloc, topology, workers};
+}
 
 // The CPUs of the given node of the topology that the affinity mask allowed
 // holds.  apply_affinity_to_mask of fixy/os/Sched.h pins a thread to the

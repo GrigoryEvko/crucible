@@ -450,11 +450,69 @@ public:
         write(path.c_text(), contents.value());
     }
 
+    // The facts of one CPU for the map of the CPUs: its directory, its
+    // package and core ids, its SMT group and the CPUs of its L3 cache.
+    void add_cpu_facts(std::uint32_t cpu, std::uint32_t package, std::uint32_t core, ::fixy::TextView siblings,
+                       ::fixy::TextView l3) const {
+        TreePath directory{};
+        directory.append(::fixy::TextView{"devices/system/cpu/cpu"}).expect("the path of a CPU fits a path");
+        directory.append_decimal(cpu).expect("the path of a CPU fits a path");
+        make_directory(directory.c_text());
+        make_directory_under(directory, "/topology");
+        make_directory_under(directory, "/cache");
+        make_directory_under(directory, "/cache/index3");
+        ::fixy::FixedText<16> const package_text = number_text(package);
+        ::fixy::FixedText<16> const core_text = number_text(core);
+        write_under(directory, "/topology/physical_package_id", package_text.view());
+        write_under(directory, "/topology/core_id", core_text.view());
+        write_under(directory, "/topology/thread_siblings_list", siblings);
+        write_under(directory, "/cache/index3/level", ::fixy::TextView{"3"});
+        write_under(directory, "/cache/index3/shared_cpu_list", l3);
+    }
+
+    // The online file of a CPU directory, with its directory.
+    void add_cpu_online(std::uint32_t cpu, ::fixy::TextView online) const {
+        TreePath directory{};
+        directory.append(::fixy::TextView{"devices/system/cpu/cpu"}).expect("the path of a CPU fits a path");
+        directory.append_decimal(cpu).expect("the path of a CPU fits a path");
+        make_directory(directory.c_text());
+        write_under(directory, "/online", online);
+    }
+
+    // A file beside the CPU directories, such as isolated and nohz_full.
+    void add_cpu_dir_file(::fixy::TextView name, ::fixy::TextView contents) const {
+        TreePath path{};
+        path.append(::fixy::TextView{"devices/system/cpu/"}).expect("the path of a CPU file fits a path");
+        path.append(name).expect("the path of a CPU file fits a path");
+        write(path.c_text(), contents);
+    }
+
     // The root of the tree, for the probe.  The text borrows the tree.
     [[nodiscard]] ::fixy::TextView root() const& { return scratch_.path().view(); }
     void root() const&& = delete("the root names the path of a temporary tree");
 
 private:
+    // Makes the directory leaf under the directory.
+    void make_directory_under(TreePath const& directory, ::fixy::TextView leaf) const {
+        TreePath path = directory;
+        path.append(leaf).expect("the path of a CPU file fits a path");
+        make_directory(path.c_text());
+    }
+
+    // Writes the file leaf under the directory.
+    void write_under(TreePath const& directory, ::fixy::TextView leaf, ::fixy::TextView contents) const {
+        TreePath path = directory;
+        path.append(leaf).expect("the path of a CPU file fits a path");
+        write(path.c_text(), contents);
+    }
+
+    // The decimal text of a number.
+    [[nodiscard]] static ::fixy::FixedText<16> number_text(std::uint32_t value) {
+        ::fixy::FixedText<16> text{};
+        static_cast<void>(::fixy::format(text, "{}", value).expect("a number fits sixteen characters"));
+        return text;
+    }
+
     void make_directory(::fixy::CText path) const {
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::make_directory_at(kTest, scratch_.ref(), path).is_ok());
     }
@@ -641,6 +699,294 @@ void test_node_cpu_mask_of_two_sockets() {
     CRUCIBLE_FATAL_INVARIANT(::fixy::topology::node_cpu_mask(topo, NumaNodeId::None, every_cpu) == AffinityMask{});
 }
 
+// A text of the files of a planted tree.
+using PlantText = ::fixy::FixedText<64>;
+
+// The text of one CPU, of a pair of CPUs, and of two ranges of CPUs.
+[[nodiscard]] PlantText plant_one(std::uint32_t cpu) {
+    PlantText text{};
+    static_cast<void>(::fixy::format(text, "{}", cpu).expect("a planted text fits 64 characters"));
+    return text;
+}
+
+[[nodiscard]] PlantText plant_pair(std::uint32_t first, std::uint32_t second) {
+    PlantText text{};
+    static_cast<void>(::fixy::format(text, "{},{}", first, second).expect("a planted text fits 64 characters"));
+    return text;
+}
+
+[[nodiscard]] PlantText plant_ranges(std::uint32_t first, std::uint32_t last, std::uint32_t second_first,
+                                     std::uint32_t second_last) {
+    PlantText text{};
+    static_cast<void>(::fixy::format(text, "{}-{},{}-{}", first, last, second_first, second_last)
+                          .expect("a planted text fits 64 characters"));
+    return text;
+}
+
+// The scaled bench host: 2 packages, each of 3 L3 groups of 4 cores.  Core k
+// is CPU k, and its sibling is CPU k + 24, apart from the cores 3 and 15,
+// whose SMT is off.  CPU 27 has no directory, and CPU 39 has one with online
+// 0.  The package 0 holds node 0 (its group 0) and node 1 (its groups 1 and
+// 2), and the package 1 holds node 2 and node 3 in the same way.  CPUs 20 to
+// 23 and 44 to 47 are isolated, and CPUs 22 and 23 have no tick.
+void plant_scaled_host(FakeSysfsTree const& tree) {
+    for (std::uint32_t core = 0; core < 24; ++core) {
+        std::uint32_t const package = core / 12;
+        std::uint32_t const first = core - core % 4;
+        bool const is_smt_off = core == 3 || core == 15;
+        bool const is_first_group = first % 12 == 0;
+        PlantText const l3 = plant_ranges(first, first + 3, first + 24, first + (is_first_group ? 26 : 27));
+        PlantText const siblings = is_smt_off ? plant_one(core) : plant_pair(core, core + 24);
+        tree.add_cpu_facts(core, package, core % 12, siblings.view(), l3.view());
+        if (!is_smt_off) tree.add_cpu_facts(core + 24, package, core % 12, siblings.view(), l3.view());
+    }
+    tree.add_cpu_online(39, "0");
+    tree.add_node(NodeNumber{0}, CpuList{"0-3,24-26"}, DistanceRow{"10 12 32 32"});
+    tree.add_node(NodeNumber{1}, CpuList{"4-11,28-35"}, DistanceRow{"12 10 32 32"});
+    tree.add_node(NodeNumber{2}, CpuList{"12-15,36-38"}, DistanceRow{"32 32 10 12"});
+    tree.add_node(NodeNumber{3}, CpuList{"16-23,40-47"}, DistanceRow{"32 32 12 10"});
+    tree.add_cpu_dir_file("isolated", "20-23,44-47");
+    tree.add_cpu_dir_file("nohz_full", "22-23");
+}
+
+// The mask of a list of CPUs, for a check.
+[[nodiscard]] AffinityMask mask_of_list(::fixy::TextView list) {
+    return parse_cpu_list(list).expect("a planted list names CPUs of a mask");
+}
+
+// The victims of a thief of an order, as the CPUs and the rings of the walk.
+struct Victims {
+    ::fixy::FixedList<Victim, 1024> walk{};
+    bool is_worker = false;
+};
+
+[[nodiscard]] Victims victims_of(StealOrder const& order, std::uint32_t thief) {
+    Victims victims{};
+    victims.is_worker = order.visit_victims(CpuIndex{thief}, [&victims](Victim victim) noexcept {
+        static_cast<void>(victims.walk.append(victim).expect("an order holds at most 1024 workers"));
+        return StealStep::next;
+    });
+    return victims;
+}
+
+// True when the walk is the CPUs of the list, each in the ring.
+template <std::size_t Count>
+[[nodiscard]] bool is_walk(::fixy::View<Victim const> walk, std::size_t first,
+                           ::fixy::FixedArray<std::uint32_t, Count> const& cpus, CpuDistance ring) {
+    std::size_t position = first;
+    for (std::uint32_t const cpu : cpus) {
+        bool const is_victim = walk.get(position).is_some_and([cpu, ring](auto const& victim) noexcept {
+            return (*victim).cpu == CpuIndex{cpu} && (*victim).ring == ring;
+        });
+        if (!is_victim) return false;
+        ++position;
+    }
+    return true;
+}
+
+// The map of the scaled host: the facts of each CPU, its siblings, its node in
+// O(1), the isolated and nohz_full CPUs, and no facts for a CPU with no
+// directory or with online 0.  The map is a snapshot of the probe.
+void test_map_of_the_scaled_host() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+
+    CRUCIBLE_TEST_ASSERT(kTest, topo.source() == Topology::Source::Sysfs);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.online_cpus() == mask_of_list("0-26,28-38,40-47"));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.facts_of(CpuIndex{27}).is_none() && topo.facts_of(CpuIndex{39}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, topo.siblings_of(CpuIndex{0}) == AffinityMask::single(24));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.siblings_of(CpuIndex{24}) == AffinityMask::single(0));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.siblings_of(CpuIndex{3}) == AffinityMask{});
+    CRUCIBLE_TEST_ASSERT(kTest, topo.isolated_cpus() == mask_of_list("20-23,44-47"));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.nohz_full_cpus() == mask_of_list("22-23"));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.facts_of(CpuIndex{22}).is_some_and([](CpuFacts const& facts) noexcept {
+        return facts.isolation() == Isolation::Isolated && facts.tick() == Tick::NohzFull;
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, topo.facts_of(CpuIndex{0}).is_some_and([](CpuFacts const& facts) noexcept {
+        return facts.isolation() == Isolation::Shared && facts.tick() == Tick::Periodic && facts.core().is_some()
+            && facts.l3().is_some() && facts.package().is_some() && facts.node() == NumaNodeId{0};
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, is_node(topo.numa_node_of_cpu(CpuIndex{5}), 1)
+                                    && is_node(topo.numa_node_of_cpu(CpuIndex{38}), 2)
+                                    && topo.numa_node_of_cpu(CpuIndex{39}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, topo.level_order() == LevelOrder::L3InNode);
+}
+
+// The distance classes of the scaled host, nearest level first.  A CPU with
+// no facts is far from each CPU.
+void test_distances_of_the_scaled_host() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{0}) == CpuDistance::Same);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{24}) == CpuDistance::Sibling);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{1}) == CpuDistance::L3Group);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{4}, CpuIndex{8}) == CpuDistance::Node);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{4}) == CpuDistance::Package);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{12}) == CpuDistance::Remote);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{27}) == CpuDistance::Remote);
+}
+
+// The steal order of the scaled host.  CPU 0 tries its sibling, then its L3
+// group, then the other node of its package, then the other package.  Its
+// node holds only its L3 group, so that ring is empty.  CPU 1 starts its L3
+// ring at the worker after it, and wraps.  A CPU of no worker has no walk.
+void test_steal_order_of_the_scaled_host() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    StealOrder const order = order_steals(eff::testing::test().alloc, topo, AffinityMask::range(0, 47))
+                                 .expect("the scaled host is no refused tree");
+    CRUCIBLE_TEST_ASSERT(kTest, order.count() == 46);
+
+    Victims const of_zero = victims_of(order, 0);
+    ::fixy::View<Victim const> const walk = of_zero.walk.view();
+    CRUCIBLE_TEST_ASSERT(kTest, of_zero.is_worker && walk.size() == 45);
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 0, ::fixy::FixedArray<std::uint32_t, 1>{24}, CpuDistance::Sibling));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_walk(walk, 1, ::fixy::FixedArray<std::uint32_t, 5>{1, 25, 2, 26, 3}, CpuDistance::L3Group));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_walk(walk, 6,
+                       ::fixy::FixedArray<std::uint32_t, 16>{4, 28, 5, 29, 6, 30, 7, 31, 8, 32, 9, 33, 10, 34, 11, 35},
+                       CpuDistance::Package));
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(walk, 22, ::fixy::FixedArray<std::uint32_t, 7>{12, 36, 13, 37, 14, 38, 15},
+                                        CpuDistance::Remote));
+
+    Victims const of_one = victims_of(order, 1);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_walk(of_one.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 1>{25}, CpuDistance::Sibling));
+    CRUCIBLE_TEST_ASSERT(kTest, is_walk(of_one.walk.view(), 1, ::fixy::FixedArray<std::uint32_t, 5>{2, 26, 3, 0, 24},
+                                        CpuDistance::L3Group));
+    CRUCIBLE_TEST_ASSERT(kTest, !victims_of(order, 27).is_worker && !victims_of(order, 1023).is_worker);
+}
+
+// For each worker of the order, no ring names the worker itself, and each
+// other worker appears one time across its rings.
+void test_steal_order_names_each_other_worker_once() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    AffinityMask const workers = mask_of_list("0-11,16-26,30-47");
+    StealOrder const order =
+        order_steals(eff::testing::test().alloc, topo, workers).expect("the scaled host is no refused tree");
+    AffinityMask const known = ::foundation::algebra::lattices::AffinityLattice::meet(workers, topo.online_cpus());
+    CRUCIBLE_TEST_ASSERT(kTest, order.count() == known.popcount());
+    for (CpuIndex const thief : known) {
+        AffinityMask seen{};
+        bool is_once = true;
+        bool const is_worker = order.visit_victims(thief, [&seen, &is_once, thief](Victim victim) noexcept {
+            is_once = is_once && victim.cpu != thief && !seen.holds(victim.cpu);
+            seen = ::foundation::algebra::lattices::AffinityLattice::join(
+                seen, ::foundation::algebra::lattices::mask_of_cpu(victim.cpu).value_or(AffinityMask{}));
+            return StealStep::next;
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, is_worker && is_once && seen.popcount() + 1U == known.popcount());
+    }
+}
+
+// A host whose L3 group holds two nodes, as under sub-NUMA clustering, orders
+// the node before the L3 group.  A host whose L3 groups and nodes cross drops
+// the L3 level from the steal order.
+void test_level_orders_of_planted_hosts() {
+    const auto ctx = TreeCtx{eff::testing::test()};
+    {
+        FakeSysfsTree const tree{};
+        for (std::uint32_t cpu = 0; cpu < 4; ++cpu) {
+            PlantText const self = plant_one(cpu);
+            tree.add_cpu_facts(cpu, 0, cpu, self.view(), "0-3");
+        }
+        tree.add_node(NodeNumber{0}, CpuList{"0-1"}, DistanceRow{"10 12"});
+        tree.add_node(NodeNumber{1}, CpuList{"2-3"}, DistanceRow{"12 10"});
+        const auto topo = Topology::probe_tree(ctx, tree.root());
+        CRUCIBLE_TEST_ASSERT(kTest, topo.level_order() == LevelOrder::NodeInL3);
+        CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{1}) == CpuDistance::Node);
+        CRUCIBLE_TEST_ASSERT(kTest, topo.distance_of(CpuIndex{0}, CpuIndex{2}) == CpuDistance::L3Group);
+        StealOrder const order = order_steals(eff::testing::test().alloc, topo, AffinityMask::range(0, 3))
+                                     .expect("the tree is no refused tree");
+        Victims const of_zero = victims_of(order, 0);
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 1>{1}, CpuDistance::Node)
+                && is_walk(of_zero.walk.view(), 1, ::fixy::FixedArray<std::uint32_t, 2>{2, 3}, CpuDistance::L3Group));
+    }
+    {
+        FakeSysfsTree const tree{};
+        for (std::uint32_t cpu = 0; cpu < 4; ++cpu) {
+            PlantText const self = plant_one(cpu);
+            tree.add_cpu_facts(cpu, 0, cpu, self.view(), cpu < 2 ? ::fixy::TextView{"0-1"} : ::fixy::TextView{"2-3"});
+        }
+        tree.add_node(NodeNumber{0}, CpuList{"0,2"}, DistanceRow{"10 12"});
+        tree.add_node(NodeNumber{1}, CpuList{"1,3"}, DistanceRow{"12 10"});
+        const auto topo = Topology::probe_tree(ctx, tree.root());
+        CRUCIBLE_TEST_ASSERT(kTest, topo.level_order() == LevelOrder::LevelsCross);
+        StealOrder const order = order_steals(eff::testing::test().alloc, topo, AffinityMask::range(0, 3))
+                                     .expect("the tree is no refused tree");
+        Victims const of_zero = victims_of(order, 0);
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 1>{2}, CpuDistance::Node)
+                && is_walk(of_zero.walk.view(), 1, ::fixy::FixedArray<std::uint32_t, 2>{1, 3}, CpuDistance::Package));
+    }
+}
+
+// A list of the map that names a CPU past the capacity of a mask refuses the
+// whole tree: a sibling list and the isolated list each do.  The steal order
+// of a refused tree is the refusal.
+void test_map_refuses_a_cpu_past_the_capacity() {
+    const auto ctx = TreeCtx{eff::testing::test()};
+    {
+        FakeSysfsTree const tree{};
+        tree.add_cpu_facts(0, 0, 0, "0,1024", "0-1");
+        tree.add_cpu_facts(1, 0, 1, "1", "0-1");
+        const auto topo = Topology::probe_tree(ctx, tree.root());
+        CRUCIBLE_TEST_ASSERT(kTest, topo.source() == Topology::Source::CpuPastCapacity);
+        CRUCIBLE_TEST_ASSERT(kTest, order_steals(eff::testing::test().alloc, topo, AffinityMask::range(0, 1))
+                                        .is_err_and([](StealOrderRefusal refusal) noexcept {
+                                            return refusal == StealOrderRefusal::CpuPastCapacity;
+                                        }));
+    }
+    {
+        FakeSysfsTree const tree{};
+        tree.add_cpu_facts(0, 0, 0, "0", "0-1");
+        tree.add_cpu_facts(1, 0, 1, "1", "0-1");
+        tree.add_cpu_dir_file("isolated", "1,4096");
+        const auto topo = Topology::probe_tree(ctx, tree.root());
+        CRUCIBLE_TEST_ASSERT(kTest, topo.source() == Topology::Source::CpuPastCapacity);
+        CRUCIBLE_TEST_ASSERT(kTest, topo.cache_clusters().size() == 0);
+    }
+}
+
+// Two probes of one tree give the same map and the same steal order.
+void test_two_probes_give_one_map() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto first = Topology::probe_tree(ctx, tree.root());
+    const auto second = Topology::probe_tree(ctx, tree.root());
+    for (std::uint32_t cpu = 0; cpu < 48; ++cpu) {
+        CRUCIBLE_TEST_ASSERT(kTest, first.facts_of(CpuIndex{cpu}) == second.facts_of(CpuIndex{cpu}));
+    }
+    StealOrder const one = order_steals(eff::testing::test().alloc, first, AffinityMask::range(0, 47))
+                               .expect("the scaled host is no refused tree");
+    StealOrder const two = order_steals(eff::testing::test().alloc, second, AffinityMask::range(0, 47))
+                               .expect("the scaled host is no refused tree");
+    bool is_same_order = one.count() == two.count();
+    std::size_t position = 0;
+    for (CpuIndex const cpu : one.workers()) {
+        is_same_order = is_same_order && two.workers().get(position).is_some_and([cpu](auto const& other) noexcept {
+            return *other == cpu;
+        });
+        ++position;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, is_same_order);
+}
+
 }  // namespace
 
 int main() {
@@ -673,6 +1019,13 @@ int main() {
     test_packages_of_two_sockets();
     test_split_l3_group_refuses_the_packages();
     test_node_cpu_mask_of_two_sockets();
-    pass(test, "test_topology: 26 groups, ALL PASSED\n");
+    test_map_of_the_scaled_host();
+    test_distances_of_the_scaled_host();
+    test_steal_order_of_the_scaled_host();
+    test_steal_order_names_each_other_worker_once();
+    test_level_orders_of_planted_hosts();
+    test_map_refuses_a_cpu_past_the_capacity();
+    test_two_probes_give_one_map();
+    pass(test, "test_topology: 33 groups, ALL PASSED\n");
     return 0;
 }
