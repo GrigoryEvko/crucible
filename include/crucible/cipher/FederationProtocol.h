@@ -419,6 +419,14 @@ deserialize_federation_entry(const ::foundation::permissions::Permission<
 // role must first ask ::fixy::session::CarrierImplements with the global
 // type and the carrier.
 //
+// The protocol of a role is its local type under a Versioned root, so it
+// can travel between hosts, and each label has a wire number.  A carrier
+// joins two roles, so a role opens one carrier for each peer through the
+// versioned door (fixy/session/VersionedSession.h).  The protocol of that
+// carrier is pair_view_t<SenderProto<>, CoordRole> of
+// fixy/session/Projection.h, and the coordinator opens its dual,
+// pair_view_t<CoordProto<>, SenderRole>.
+//
 // No production file makes the handle of a role, so this header carries
 // the types and no mint.
 
@@ -426,31 +434,54 @@ struct SenderRole {};
 struct ReceiverRole {};
 struct CoordRole {};
 
-// The label of each message of the global type.
-struct HeaderLabel {};
-struct AckLabel {};
-struct PullLabel {};
-struct BodyLabel {};
+// The label of each message of the global type, with its wire number.
+struct[[= ::fixy::session::label_number{1}]] HeaderLabel {};
+struct[[= ::fixy::session::label_number{2}]] AckLabel {};
+struct[[= ::fixy::session::label_number{3}]] PullLabel {};
+struct[[= ::fixy::session::label_number{4}]] BodyLabel {};
+
+// The versions of the session protocol.  They are not the version of the
+// entry header, FEDERATION_PROTOCOL_V2, which the entry carries.
+inline constexpr ::fixy::session::Versions FEDERATION_SESSION_VERSIONS{.oldest = 1, .current = 1};
 
 struct AnyFederationKey {};
 
-template <typename KeyTag = AnyFederationKey>
-struct Ack {
-    using key_tag = KeyTag;
+// The acknowledgement of a header by the coordinator: the key of the entry.
+struct FederationAck {
     FederationKey key{};
 };
 
-template <typename KeyTag = AnyFederationKey>
-struct PullRequest {
-    using key_tag = KeyTag;
+// The request of the coordinator for the body of an entry: its key.
+struct FederationPull {
     FederationKey key{};
 };
 
-template <typename KeyTag = AnyFederationKey>
-struct FederationEntryPayload {
-    using key_tag = KeyTag;
-    ::fixy::View<std::byte const> bytes{};
+// The body of an entry in a message.  A message can cross hosts, so it owns
+// its bytes, and a borrow of the input buffer cannot stand in a message.
+// The codec reads an entry in place through the View of FederationEntryView,
+// and copy_federation_body below makes the one copy of the body.
+struct FederationEntryBody {
+    ::fixy::HeapArray<std::byte> bytes{};
 };
+
+// The owned body of a decoded entry: a copy of its payload bytes in new
+// storage of allocation.  Complexity: one allocation and a copy of each byte.
+[[nodiscard]] inline FederationEntryBody copy_federation_body(::foundation::effects::Alloc allocation,
+                                                              FederationEntryView const& entry) noexcept {
+    return FederationEntryBody{.bytes = ::fixy::mint_heap_array_copy<std::byte>(allocation, entry.payload)};
+}
+
+// The messages of one federation key.  The tag names the computation whose
+// key the message carries, so a message of one computation does not stand
+// in the protocol of another.
+template <typename KeyTag = AnyFederationKey>
+using Ack = ::fixy::Tagged<FederationAck, KeyTag>;
+
+template <typename KeyTag = AnyFederationKey>
+using PullRequest = ::fixy::Tagged<FederationPull, KeyTag>;
+
+template <typename KeyTag = AnyFederationKey>
+using FederationEntryPayload = ::fixy::Tagged<FederationEntryBody, KeyTag>;
 
 template <typename KeyTag = AnyFederationKey>
 using HeaderPayload = ::fixy::session::ContentAddressed<FederationEntryHeader>;
@@ -469,26 +500,38 @@ using FederationGlobal = ::fixy::session::global::Rec<::fixy::session::global::M
                                                                   ::fixy::session::global::Var>>>>>;
 
 // A projection gives a queue and a local type.  At the start of the
-// protocol each queue is empty, so a role protocol is the local type.
+// protocol each queue is empty, so the local type of a role is the local
+// type of the projection.
 template <typename KeyTag = AnyFederationKey>
-using SenderProto = ::fixy::session::Loop<::fixy::session::Send<
+using SenderLocal = ::fixy::session::Loop<::fixy::session::Send<
     ::fixy::session::PeerMsg<CoordRole, HeaderLabel, HeaderPayload<KeyTag>>,
     ::fixy::session::Recv<::fixy::session::PeerMsg<CoordRole, AckLabel, Ack<KeyTag>>, ::fixy::session::Continue>>>;
 
 template <typename KeyTag = AnyFederationKey>
-using ReceiverProto = ::fixy::session::Loop<
+using ReceiverLocal = ::fixy::session::Loop<
     ::fixy::session::Recv<::fixy::session::PeerMsg<CoordRole, PullLabel, PullRequest<KeyTag>>,
                           ::fixy::session::Send<::fixy::session::PeerMsg<CoordRole, BodyLabel, BodyPayload<KeyTag>>,
                                                 ::fixy::session::Continue>>>;
 
 template <typename KeyTag = AnyFederationKey>
-using CoordProto = ::fixy::session::Loop<::fixy::session::Recv<
+using CoordLocal = ::fixy::session::Loop<::fixy::session::Recv<
     ::fixy::session::PeerMsg<SenderRole, HeaderLabel, HeaderPayload<KeyTag>>,
     ::fixy::session::Send<::fixy::session::PeerMsg<SenderRole, AckLabel, Ack<KeyTag>>,
                           ::fixy::session::Send<::fixy::session::PeerMsg<ReceiverRole, PullLabel, PullRequest<KeyTag>>,
                                                 ::fixy::session::Recv<::fixy::session::PeerMsg<ReceiverRole, BodyLabel,
                                                                                                BodyPayload<KeyTag>>,
                                                                       ::fixy::session::Continue>>>>>;
+
+// The protocol of each role: its local type under the versions of the
+// session protocol.
+template <typename KeyTag = AnyFederationKey>
+using SenderProto = ::fixy::session::Versioned<FEDERATION_SESSION_VERSIONS, SenderLocal<KeyTag>>;
+
+template <typename KeyTag = AnyFederationKey>
+using ReceiverProto = ::fixy::session::Versioned<FEDERATION_SESSION_VERSIONS, ReceiverLocal<KeyTag>>;
+
+template <typename KeyTag = AnyFederationKey>
+using CoordProto = ::fixy::session::Versioned<FEDERATION_SESSION_VERSIONS, CoordLocal<KeyTag>>;
 
 template <typename Role, typename Proto, typename KeyTag = AnyFederationKey>
 struct role_protocol_matches : std::false_type {};

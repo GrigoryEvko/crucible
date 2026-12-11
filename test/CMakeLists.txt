@@ -757,6 +757,7 @@ crucible_test(test_computation_cache)
 crucible_test(test_computation_cache_integration)
 crucible_test(test_computation_cache_invalidation)
 crucible_test(test_federation_protocol)
+crucible_test(test_federation_session)
 crucible_test(test_cipher_record_event)
 crucible_test(test_background_thread_run_in_row test_background_thread_run_in_row.cpp
   test_background_thread_run_in_row_drain.cpp test_background_thread_run_in_row_publish.cpp

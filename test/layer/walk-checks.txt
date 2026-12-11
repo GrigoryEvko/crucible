@@ -32,7 +32,7 @@ crucible/cipher/CipherDurable.cpp | 0.0 | ::fixy::session::combinators
 crucible/cipher/CipherTierPromotion.cpp | 0.2 | ::fixy::session::combinators, unknown
 crucible/cipher/ComputationCache.cpp | 0.4 | ::foundation::effects::resource, ::foundation::permissions::permission_rows
 crucible/cipher/ComputationCacheFederation.cpp | 2.9 | ::fixy::session::combinators, ::fixy::tags::admitted_retags
-crucible/cipher/FederationProtocol.cpp | 1.5 | ::fixy::session::combinators
+crucible/cipher/FederationProtocol.cpp | 1.5 | ::fixy::session::combinators, ::fixy::tags::admitted_retags
 crucible/cntp/Backpressure.cpp | 0.6 | ::fixy::tags::admitted_retags
 crucible/cntp/ConnectionPool.cpp | 0.6 | ::fixy::tags::admitted_retags
 crucible/cntp/GossipMulticast.cpp | 2.7 | ::fixy::tags::admitted_retags

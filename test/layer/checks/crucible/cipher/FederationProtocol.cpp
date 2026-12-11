@@ -63,16 +63,22 @@ static_assert(::fixy::session::global::is_global_well_formed_v<FederationGlobal<
 static_assert(::fixy::session::project_t<FederationGlobal<>, SenderRole>::queue::size == 0);
 static_assert(::fixy::session::project_t<FederationGlobal<>, ReceiverRole>::queue::size == 0);
 static_assert(::fixy::session::project_t<FederationGlobal<>, CoordRole>::queue::size == 0);
-static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<>, SenderRole>::local, SenderProto<>>);
-static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<>, ReceiverRole>::local, ReceiverProto<>>);
-static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<>, CoordRole>::local, CoordProto<>>);
+static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<>, SenderRole>::local, SenderLocal<>>);
+static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<>, ReceiverRole>::local, ReceiverLocal<>>);
+static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<>, CoordRole>::local, CoordLocal<>>);
 struct CheckKey {};
 static_assert(
-    std::is_same_v<::fixy::session::project_t<FederationGlobal<CheckKey>, SenderRole>::local, SenderProto<CheckKey>>);
+    std::is_same_v<::fixy::session::project_t<FederationGlobal<CheckKey>, SenderRole>::local, SenderLocal<CheckKey>>);
 static_assert(std::is_same_v<::fixy::session::project_t<FederationGlobal<CheckKey>, ReceiverRole>::local,
-                             ReceiverProto<CheckKey>>);
+                             ReceiverLocal<CheckKey>>);
 static_assert(
-    std::is_same_v<::fixy::session::project_t<FederationGlobal<CheckKey>, CoordRole>::local, CoordProto<CheckKey>>);
+    std::is_same_v<::fixy::session::project_t<FederationGlobal<CheckKey>, CoordRole>::local, CoordLocal<CheckKey>>);
+
+// The protocol of each role is well formed under its versions, so each label
+// has a wire number.
+static_assert(::fixy::session::is_well_formed_v<SenderProto<>>);
+static_assert(::fixy::session::is_well_formed_v<ReceiverProto<>>);
+static_assert(::fixy::session::is_well_formed_v<CoordProto<>>);
 static_assert(role_protocol_matches_v<SenderRole, SenderProto<>>);
 static_assert(role_protocol_matches_v<ReceiverRole, ReceiverProto<>>);
 static_assert(role_protocol_matches_v<CoordRole, CoordProto<>>);
