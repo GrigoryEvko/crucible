@@ -1556,8 +1556,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= 
 
     // A moved-from or consumed Box holds no object.  The use-after-move
     // guard refuses a use of it that it can see, and each build tests it
-    // here.
-    [[nodiscard]] T* held_() const noexcept {
+    // here.  The door always inlines, so the cold path of each read calls the
+    // fatal exit itself.  A split part of the door that two reads of one unit
+    // share would put a call of that part, not of the fatal exit, on the
+    // cold path.
+    [[nodiscard]] CRUCIBLE_INLINE T* held_() const noexcept {
         if (this->state_.object == nullptr) [[unlikely]] {
             fatal("a borrow of a Box that holds no object: the Box was moved from or consumed");
         }
