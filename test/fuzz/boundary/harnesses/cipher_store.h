@@ -28,6 +28,7 @@
 // That refusal is a correct outcome.  A log of frames and of a torn last
 // frame always opens.
 
+#include "../../../cipher_session_log.h"
 #include "../harness.h"
 #include "region.h"
 
@@ -291,13 +292,12 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
             detail::append_store_frame(index.c_text(), line.c_text().view());
         }
 
-        // The store's own writer takes only events, and only the decoder
-        // turns bytes into an event.
-        auto decoded = ::fixy::session::decode_session_log(test_alloc(), records.view());
-        if (decoded.is_ok()) {
-            const ::fixy::HeapArray<SessionEvent> events = std::move(decoded).expect("the batch decoded");
-            (void)cipher.persist_session_events(kHarnessCtx, view, test_alloc(), events.view());
-        }
+        // The store's own writer takes only a persisted log, which a recorder
+        // that hashes by number writes.  The bytes choose the count of the
+        // ticks of the session, so the batch has from 1 to 64 events.
+        ::fixy::session::PersistedSessionEventLog log{::fixy::session::SessionTagId{session_raw}};
+        cipher_session_log::record_ticks(kHarnessCtx, test_alloc(), log, (records.size() % 64) + 1);
+        (void)cipher.persist_session_events(kHarnessCtx, view, test_alloc(), log);
     }
     // Lines an attacker appends to the index after the writer ran: frames when
     // the first byte of the chunk is even, and raw bytes when it is odd.  A
@@ -324,9 +324,10 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
             [](LoadError) {});
     }
 
-    const auto loaded_events =
-        cipher.load_session_events(kHarnessCtx, view, test_alloc(), ::fixy::session::SessionTagId{session_raw});
-    for (const SessionEvent& event : loaded_events.events) {
+    ::fixy::session::RestoredSessionEventLog restored{test_alloc(), ::fixy::session::SessionTagId{session_raw}};
+    static_cast<void>(cipher.load_session_events(kHarnessCtx, view, test_alloc(),
+                                                 ::fixy::session::SessionTagId{session_raw}, restored));
+    for (const SessionEvent& event : restored.events()) {
         CRUCIBLE_FUZZ_CLAIM("cipher_store", names_enumerator(event.op()));
         CRUCIBLE_FUZZ_CLAIM("cipher_store", event.session().raw() == session_raw);
         auto const record = event.encode();

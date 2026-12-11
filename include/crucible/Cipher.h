@@ -39,6 +39,7 @@
 #include <fixy/os/Fs.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/EventLog.h>
+#include <fixy/session/Recording.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
@@ -253,10 +254,6 @@ public:
         empty_batch,
         // The batch holds more than MAX_SESSION_EVENT_BATCH_EVENTS events.
         batch_above_limit,
-        // The events of the batch belong to more than one session.
-        mixed_sessions,
-        // The step ids of the events are not consecutive.
-        steps_not_consecutive,
         // The federation entry of the batch does not encode.
         entry_encode_failed,
         // The directory of the session does not open, or its sync fails.
@@ -532,19 +529,39 @@ public:
         return advance_head(file_ctx_(ctx), view, content_hash, step_id);
     }
 
-    // Stores one batch of session events and indexes it, and gives the
-    // content hash of the batch.  The events must belong to one session and
-    // carry consecutive step ids.  A refused or failed batch gives its
-    // reason.  A batch file of the hash that the store holds already and
-    // that does not read gives the LoadError of its read.  The encode of the
-    // batch takes the allocation capability.
+    // The steps of a log that one batch stores, from first to last, both
+    // included.  The preset window holds each step of the log.
+    struct SessionEventWindow {
+        ::fixy::session::StepId first{std::uint64_t{0}};
+        ::fixy::session::StepId last{::fixy::max_of<std::uint64_t>};
+    };
+
+    // Stores the events of a persisted log in the window as one batch and
+    // indexes it, and gives the content hash of the batch.  Only a recorder
+    // that hashes by number writes a persisted log
+    // (fixy/session/EventLog.h), so each stored hash reads numbers and no
+    // name.  The Cipher takes no other log and no View of events.  A log has
+    // one session and consecutive steps, so each batch does too.  A refused or
+    // failed batch gives its reason.  A batch file of the hash that the store
+    // holds already and that does not read gives the LoadError of its read.
+    // The copy of the window and the encode of the batch take the allocation
+    // capability.  Complexity: linear in the events of the log.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[nodiscard]] PersistResult persist_session_events(CtxT const& ctx, OpenView const& view,
-                                                       ::foundation::effects::Alloc allocation,
-                                                       ::fixy::View<SessionEvent const> events) {
-        return persist_session_events_(file_ctx_(ctx), view, allocation, events);
+    [[nodiscard]] PersistResult
+    persist_session_events(CtxT const& ctx, OpenView const& view, ::foundation::effects::Alloc allocation,
+                           ::fixy::session::PersistedSessionEventLog const& log, SessionEventWindow window = {}) {
+        return persist_window_(file_ctx_(ctx), view, allocation, log, window);
     }
+    template <typename CtxT, typename Events>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+                  && (!std::is_same_v<Events, ::fixy::session::PersistedSessionEventLog>)
+    void persist_session_events(CtxT const&, OpenView const&, ::foundation::effects::Alloc, Events const&,
+                                SessionEventWindow = {}) =
+        delete("[Cipher_Takes_Only_A_Persisted_Log] the Cipher stores only a "
+               "PersistedSessionEventLog, whose recorder hashes by number.  "
+               "Record the session into a persisted log "
+               "(mint_persisted_session_event_writer)");
 
     // The events of a load, in step order, and the number of batches of the
     // index that the load skips.  A batch is skipped when its file does not
@@ -560,21 +577,30 @@ public:
         refused,
     };
 
+    // The account of a load: the count of the batches that it skips, and how
+    // the index read.
     struct SessionEventLoad {
-        ::fixy::SegmentList<SessionEvent> events{};
         std::size_t skipped_batches = 0;
         IndexRead index_read = IndexRead::whole;
     };
 
-    // The events of one session from the step from_step on, in step order.
-    // The read of the index takes the allocation capability.
+    // Restores the events of one session from the step from_step on, in step
+    // order, into a restored log, and gives the account of the load.  The
+    // bytes of a batch come from the disk, so a batch file that holds two
+    // sessions or a gap in its steps is a skip with its LoadError, never an
+    // end of the process.  A replay over the restored log hashes by number,
+    // as the recorder of the log did.  The read of the index takes the
+    // allocation capability.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
     [[nodiscard]] SessionEventLoad
     load_session_events(CtxT const& ctx, OpenView const& view, ::foundation::effects::Alloc a,
-                        ::fixy::session::SessionTagId session,
+                        ::fixy::session::SessionTagId session, ::fixy::session::RestoredSessionEventLog& into,
                         ::fixy::session::StepId from_step = ::fixy::session::StepId{0}) const {
-        return load_session_events_(file_ctx_(ctx), view, a, session, from_step);
+        LoadedEvents loaded = load_session_events_(file_ctx_(ctx), view, a, session, from_step);
+        for (const SessionEvent& event : loaded.events)
+            into.restore(event);
+        return loaded.account;
     }
 
     [[nodiscard]] ContentHash hash_at_step(OpenView const&, ::fixy::session::StepId step_id) const;
@@ -699,10 +725,16 @@ private:
                                                      ::foundation::effects::Alloc a, ContentHash content_hash,
                                                      ::fixy::BumpArena<DagArena>& arena) const;
 
-    [[nodiscard]] SessionEventLoad load_session_events_(FileCtx const& file_ctx, OpenView const&,
-                                                        ::foundation::effects::Alloc a,
-                                                        ::fixy::session::SessionTagId session,
-                                                        ::fixy::session::StepId from_step) const;
+    // The events of a load in step order, and its account.
+    struct LoadedEvents {
+        ::fixy::SegmentList<SessionEvent> events{};
+        SessionEventLoad account{};
+    };
+
+    [[nodiscard]] LoadedEvents load_session_events_(FileCtx const& file_ctx, OpenView const&,
+                                                    ::foundation::effects::Alloc a,
+                                                    ::fixy::session::SessionTagId session,
+                                                    ::fixy::session::StepId from_step) const;
 
     // The commit that record_event starts.  The commit takes the next place
     // of commits_, and the in-memory event and the log line each hold that
@@ -713,6 +745,13 @@ private:
     [[nodiscard]] PersistResult persist_session_events_(FileCtx const& file_ctx, OpenView const&,
                                                         ::foundation::effects::Alloc allocation,
                                                         ::fixy::View<SessionEvent const> events);
+
+    // The events of the log in the window, copied into one array, and the
+    // store of that array as one batch.
+    [[nodiscard]] PersistResult persist_window_(FileCtx const& file_ctx, OpenView const& view,
+                                                ::foundation::effects::Alloc allocation,
+                                                ::fixy::session::PersistedSessionEventLog const& log,
+                                                SessionEventWindow window);
 
     // The head hash that the text of a HEAD file names, or none when the
     // text before its first newline is no hexadecimal number.

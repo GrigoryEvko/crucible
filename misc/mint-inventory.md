@@ -45,7 +45,7 @@ that the axis does not apply to the row.
 |---|---|---|---|---|---|---|---|---|
 | `CKernelTable::mint_mutable_view` | `include/crucible/CKernel.h` | Y | - | Y | · | member | · | HS14: 5 |
 | `CKernelTable::mint_sealed_view` | `include/crucible/CKernel.h` | Y | - | Y | · | member | · | HS14: 2 |
-| `Cipher::mint_open_view` | `include/crucible/Cipher.h` | Y | · | Y | Y | member | · | HS14: 17 |
+| `Cipher::mint_open_view` | `include/crucible/Cipher.h` | Y | · | Y | Y | member | · | HS14: 18 |
 | `PoolAllocator::mint_initialized_view` | `include/crucible/PoolAllocator.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `ReplayEngine::mint_active_view` | `include/crucible/ReplayEngine.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | - | Y | · | member | · | HS14: 9 |
@@ -323,9 +323,11 @@ that the axis does not apply to the row.
 | `mint_mode_writer` | `include/fixy/session/VigilModeCell.h` | Y | - | Y | · | token | · | HS14: 4 |
 | `mint_permission_hold` | `include/fixy/session/Flow.h` | Y | Y | Y | Y | token | · | HS14: 33 |
 | `mint_permissioned_session` | `include/fixy/session/Mint.h` | Y | Y | Y | Y | ctx | Y | HS14: 22 |
-| `mint_recorded_session` | `include/fixy/session/Recording.h` | Y | Y | Y | Y | token | · | HS14: 13 |
-| `mint_replayed_session` | `include/fixy/session/Replay.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
-| `mint_session` | `include/fixy/session/Entry.h` | Y | Y | Y | Y | ctx | Y | HS14: 116 |
+| `mint_persisted_session_event_writer` | `include/fixy/session/Recording.h` | Y | - | Y | · | token | · | HS14: 3 |
+| `mint_recorded_session(T0_0, T0_1, fixy::session::RoleTagId, fixy::session::RoleTagId)` | `include/fixy/session/Recording.h` | Y | Y | Y | Y | token | · | HS14: 14 |
+| `mint_recorded_session(T0_0, fixy::session::SessionEventWriter, fixy::session::RoleTagId, fixy::session::RoleTagId)` | `include/fixy/session/Recording.h` | Y | Y | Y | Y | token | · | HS14: 14 |
+| `mint_replayed_session` | `include/fixy/session/Replay.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |
+| `mint_session` | `include/fixy/session/Entry.h` | Y | Y | Y | Y | ctx | Y | HS14: 117 |
 | `mint_session_event_writer` | `include/fixy/session/EventLog.h` | Y | - | Y | · | token | · | HS14: 21 |
 | `mint_session_from_machine` | `include/fixy/session/MachineBridge.h` | Y | Y | Y | Y | token | · | HS14: 7 |
 | `mint_test_channel` | `include/fixy/session/Mint.h` | Y | Y | Y | Y | ctx | Y | HS14: 12 |
@@ -465,4 +467,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 85 | 48 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 216 | 83 | 129 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 218 | 83 | 131 | 4 | 0 | 0 |

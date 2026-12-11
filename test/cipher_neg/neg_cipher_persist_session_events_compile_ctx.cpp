@@ -15,7 +15,7 @@ int main() {
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
     const ::fixy::BgCompileCtx compile{::foundation::effects::testing::bg()};
-    const auto hash = cipher.persist_session_events(compile, view, store_ctx.cap().alloc,
-                                                    ::fixy::View<const ::crucible::Cipher::SessionEvent>{});
+    const ::fixy::session::PersistedSessionEventLog log{::fixy::session::SessionTagId{1}};
+    const auto hash = cipher.persist_session_events(compile, view, store_ctx.cap().alloc, log);
     return hash.is_ok() ? 0 : 1;
 }

@@ -413,7 +413,8 @@ crucible_test(test_serialize)
 crucible_test(test_serialize_release_gate)
 set_tests_properties(test_serialize test_serialize_release_gate PROPERTIES
   LABELS "determinism;axiom-detsafe")
-crucible_test(test_cipher)
+crucible_test(test_cipher test_cipher.cpp test_cipher_ticks.cpp)
+crucible_test(test_cipher_session_log)
 crucible_test(test_transaction)
 # The identity checks and the claim check of a draft hold under the ignore
 # semantic, where a CRUCIBLE_PRE is only an assumption.
@@ -4691,6 +4692,9 @@ crucible_neg_compile_test(neg_cipher_open_non_context
 crucible_neg_compile_test(neg_cipher_persist_session_events_fg_ctx
   "no matching function for call to .crucible::Cipher::persist_session_events."
   "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >")
+crucible_neg_compile_test(neg_cipher_persist_session_events_raw_view
+  "use of deleted function .void crucible::Cipher::persist_session_events"
+  "Cipher_Takes_Only_A_Persisted_Log")
 crucible_neg_compile_test(neg_cipher_persist_session_events_compile_ctx
   "no matching function for call to .crucible::Cipher::persist_session_events."
   "required for the satisfaction of .CtxFitsCipherPersistence<CtxT>. .with CtxT = foundation::effects::Ctx<foundation::effects::Bg, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >")

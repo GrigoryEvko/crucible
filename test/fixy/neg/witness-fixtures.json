@@ -1902,6 +1902,16 @@
       "constructor": "(?<!~)\\bPermHold\\("
     },
     {
+      "name": "neg_witness_session_persistedsessioneventlog_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bPersistedSessionEventLog\\("
+    },
+    {
+      "name": "neg_witness_session_persistedsessioneventwriter_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bPersistedSessionEventWriter\\("
+    },
+    {
       "name": "neg_witness_session_recorded_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bRecorded\\("
@@ -2483,7 +2493,7 @@
       "header": "fixy/session/Recording.h"
     },
     {
-      "type": "fixy::session::Replayed<fixy::session::SessionHandle<fixy::session::End, fixy::session::ReplayCursor>>",
+      "type": "fixy::session::Replayed<fixy::session::SessionHandle<fixy::session::End, fixy::session::ReplayCursor<>>>",
       "header": "fixy/session/Replay.h"
     },
     {
@@ -2493,6 +2503,14 @@
     {
       "type": "fixy::session::SessionEventWriter",
       "header": "fixy/session/EventLog.h"
+    },
+    {
+      "type": "fixy::session::PersistedSessionEventLog",
+      "header": "fixy/session/Recording.h"
+    },
+    {
+      "type": "fixy::session::PersistedSessionEventWriter",
+      "header": "fixy/session/Recording.h"
     },
     {
       "type": "fixy::session::PermHold<foundation::permissions::PermSet<foundation::permissions::Permission<foundation::permissions::tag::HugePageTag, forge::brand>>>",

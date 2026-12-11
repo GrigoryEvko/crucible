@@ -1125,6 +1125,37 @@ void mint_session_event_writer(::foundation::core::Alloc, SessionEventLog&&) noe
     "[Event_Log_Writer_From_Temporary_Log] the log is a temporary.  The writer keeps its address, so the log "
     "must outlive each handle that records into it.");
 
+// A log that the Cipher gives back: the events of a persisted log, read from
+// the store in the order of their steps.  It holds no image, because the
+// Cipher stores the events of a log and not its images.  A replay over it
+// hashes by number, as the recorder of the log did, and the Cipher takes no
+// restored log, so a restored log adds nothing to the store.
+class [[nodiscard]] RestoredSessionEventLog : ::foundation::Pinned<RestoredSessionEventLog> {
+    SessionEventLog log_;
+    SessionEventWriter writer_;
+
+public:
+    using event_type = SessionEvent;
+    using events_type = SessionEventLog::events_type;
+    using images_type = SessionEventLog::images_type;
+
+    RestoredSessionEventLog(::foundation::core::Alloc allocation, SessionTagId id) noexcept
+        : log_{id}, writer_{mint_session_event_writer(allocation, log_)} {}
+
+    // Appends an event read from the store, with its own step.  The steps
+    // keep their order, as each append of a log asks.
+    void restore(SessionEvent const& event) noexcept { writer_.record(event); }
+
+    [[nodiscard]] SessionTagId session() const noexcept { return log_.session(); }
+    [[nodiscard]] std::size_t size() const noexcept { return log_.size(); }
+    [[nodiscard]] bool empty() const noexcept { return log_.empty(); }
+
+    [[nodiscard]] events_type events() const& noexcept { return log_.events(); }
+    void events() const&& = delete(CRUCIBLE_LOG_TEMPORARY_REFUSAL);
+    [[nodiscard]] images_type images() const& noexcept { return log_.images(); }
+    void images() const&& = delete(CRUCIBLE_LOG_TEMPORARY_REFUSAL);
+};
+
 // ── The reader of the logs of a run ──────────────────────────────────
 
 namespace detail::event_log {

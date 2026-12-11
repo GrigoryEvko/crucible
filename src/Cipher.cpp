@@ -675,16 +675,15 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     const ::fixy::session::SessionTagId session = events.get(0).expect("the batch holds an event")->session();
     const uint64_t first_step = events.get(0).expect("the batch holds an event")->step_id().raw();
     const uint64_t last_step = events.get(events.size() - 1).expect("the batch holds an event")->step_id().raw();
+    // The events are a window of one persisted log, so they belong to one
+    // session and carry consecutive steps by the type of the log.
     bool has_previous = false;
     uint64_t previous_step = 0;
     for (const SessionEvent& event : events) {
-        if (event.session() != session) [[unlikely]] {
-            return ::fixy::err(PersistRefusal::mixed_sessions);
-        }
+        CRUCIBLE_FATAL_INVARIANT(event.session() == session);
         const uint64_t step = event.step_id().raw();
-        if (has_previous && (previous_step == ::fixy::max_of<uint64_t> || previous_step + 1 != step)) [[unlikely]] {
-            return ::fixy::err(PersistRefusal::steps_not_consecutive);
-        }
+        CRUCIBLE_FATAL_INVARIANT(!has_previous
+                                 || (previous_step != ::fixy::max_of<uint64_t> && previous_step + 1 == step));
         previous_step = step;
         has_previous = true;
     }
@@ -789,11 +788,44 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
     return hash;
 }
 
-Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, OpenView const&,
-                                                      ::foundation::effects::Alloc allocation,
-                                                      ::fixy::session::SessionTagId session,
-                                                      ::fixy::session::StepId from_step) const {
-    SessionEventLoad loaded{};
+Cipher::PersistResult Cipher::persist_window_(FileCtx const& file_ctx, OpenView const& view,
+                                              ::foundation::effects::Alloc allocation,
+                                              ::fixy::session::PersistedSessionEventLog const& log,
+                                              SessionEventWindow window) {
+    const auto is_in_window = [window](SessionEvent const& event) noexcept {
+        const uint64_t step = event.step_id().raw();
+        return window.first.raw() <= step && step <= window.last.raw();
+    };
+    std::size_t count = 0;
+    std::size_t first_place = 0;
+    std::size_t place = 0;
+    for (const SessionEvent& event : log.events()) {
+        if (is_in_window(event)) {
+            if (count == 0) first_place = place;
+            ++count;
+        }
+        ++place;
+    }
+    if (count == 0) return ::fixy::err(PersistRefusal::empty_batch);
+    if (count > MAX_SESSION_EVENT_BATCH_EVENTS) return ::fixy::err(PersistRefusal::batch_above_limit);
+
+    // The window of the log, in one array, so the batch encodes from one run.
+    ::fixy::HeapArray<SessionEvent> window_events = ::fixy::mint_heap_array(
+        allocation, ::fixy::ElementCount{count}, *log.events().get(first_place).expect("the window holds an event"));
+    std::size_t position = 0;
+    for (const SessionEvent& event : log.events()) {
+        if (!is_in_window(event)) continue;
+        window_events.set(position, event);
+        ++position;
+    }
+    return persist_session_events_(file_ctx, view, allocation, window_events.view());
+}
+
+Cipher::LoadedEvents Cipher::load_session_events_(FileCtx const& file_ctx, OpenView const&,
+                                                  ::foundation::effects::Alloc allocation,
+                                                  ::fixy::session::SessionTagId session,
+                                                  ::fixy::session::StepId from_step) const {
+    LoadedEvents loaded{};
     // A session with no directory or no index holds no event, and the index
     // reads whole.  Each other error of the open or of the read refuses the
     // load: a read that stops gives a part of the index, and a load of a part
@@ -808,7 +840,7 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
         return ::fixy::fs::open_directory_at(ctx, root_directory_.ref(), session_directory.c_text());
     });
     if (opened.is_err()) {
-        if (!opened.err().is_some_and(is_missing)) loaded.index_read = IndexRead::refused;
+        if (!opened.err().is_some_and(is_missing)) loaded.account.index_read = IndexRead::refused;
         return loaded;
     }
     auto session_dir = std::move(opened).expect("an open with no error gives the directory");
@@ -831,7 +863,7 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
             return ::fixy::fs::read_frames_at(ctx, session_dir.ref(), "index", take_record);
         });
     if (read.is_err() || index_bytes > MAX_INDEX_BYTES) {
-        if (!read.is_err_and(is_missing_file_)) loaded.index_read = IndexRead::refused;
+        if (!read.is_err_and(is_missing_file_)) loaded.account.index_read = IndexRead::refused;
         return loaded;
     }
 
@@ -941,7 +973,7 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
                         ::fixy::Sink::Err,
                         "[crucible] the Cipher store skips the session-event batch {} of the steps {} to {}: {}\n",
                         hash_digits.view(), index_line.first, index_line.last, load_error_text(reason));
-                    ++loaded.skipped_batches;
+                    ++loaded.account.skipped_batches;
                 });
     };
 
@@ -1183,10 +1215,6 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the batch holds no event"};
         case PersistRefusal::batch_above_limit:
             return ::fixy::TextView{"the batch holds more events than the limit of a batch"};
-        case PersistRefusal::mixed_sessions:
-            return ::fixy::TextView{"the events of the batch belong to more than one session"};
-        case PersistRefusal::steps_not_consecutive:
-            return ::fixy::TextView{"the step ids of the events of the batch are not consecutive"};
         case PersistRefusal::entry_encode_failed:
             return ::fixy::TextView{"the federation entry of the batch does not encode"};
         case PersistRefusal::session_directory_failed:

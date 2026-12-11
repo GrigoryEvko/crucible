@@ -1,4 +1,5 @@
 #include "cipher_log_text.h"
+#include "cipher_session_log.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
@@ -88,19 +89,35 @@ static void commit_head(crucible::Cipher& cipher, crucible::Cipher::OpenView con
     CRUCIBLE_TEST_ASSERT(kTest, committed.is_ok() && "record_event must commit when the writes pass");
 }
 
-// The events of one session, at steps first, first + 1, ..., first + count - 1.
-static ::fixy::HeapArray<crucible::Cipher::SessionEvent> session_batch(std::uint64_t first, std::size_t count) {
-    return ::fixy::mint_heap_array_with<crucible::Cipher::SessionEvent>(
-        g_test.alloc, ::fixy::ElementCount{count}, [first](std::size_t position) noexcept {
-            const std::uint64_t step = first + position;
-            return crucible::Cipher::SessionEvent::cipher_event(
-                ::fixy::session::SessionOp::StoreCommitted, ::fixy::session::StepId{step},
-                ::fixy::session::StateHash{0x5E550000u + step}, ::fixy::session::CipherEventOrder{step});
-        });
+// The window of the log of the tests at steps first, first + 1, ...,
+// first + count - 1: one batch.
+[[nodiscard]] static crucible::Cipher::SessionEventWindow session_batch(std::uint64_t first, std::size_t count) {
+    return crucible::Cipher::SessionEventWindow{.first = ::fixy::session::StepId{first},
+                                                .last = ::fixy::session::StepId{first + count - 1}};
+}
+
+// The events of a load, copied out of the restored log that the load fills,
+// and the account of the load.
+struct LoadedEvents {
+    ::fixy::SegmentList<crucible::Cipher::SessionEvent> events{};
+    std::size_t skipped_batches = 0;
+    crucible::Cipher::IndexRead index_read = crucible::Cipher::IndexRead::whole;
+};
+
+[[nodiscard]] static LoadedEvents load_events(crucible::Cipher const& cipher, crucible::Cipher::OpenView const& view,
+                                              ::fixy::session::SessionTagId session,
+                                              ::fixy::session::StepId from_step = ::fixy::session::StepId{0}) {
+    ::fixy::session::RestoredSessionEventLog restored{g_test.alloc, session};
+    const crucible::Cipher::SessionEventLoad account =
+        cipher.load_session_events(store_ctx(), view, g_test.alloc, session, restored, from_step);
+    LoadedEvents loaded{.skipped_batches = account.skipped_batches, .index_read = account.index_read};
+    for (const crucible::Cipher::SessionEvent& event : restored.events())
+        loaded.events.append(g_test.alloc, event);
+    return loaded;
 }
 
 // The step of the event at position of a list of loaded events.
-[[nodiscard]] static std::uint64_t step_at(crucible::Cipher::SessionEventLoad const& loaded, std::size_t position) {
+[[nodiscard]] static std::uint64_t step_at(LoadedEvents const& loaded, std::size_t position) {
     return loaded.events.get(position).expect("the position is inside the list of loaded events")->step_id().raw();
 }
 
@@ -767,18 +784,19 @@ static void test_two_writers_of_one_object(::fixy::TextView root) {
 // the two batches.  The index of the text form joined the line of the second
 // batch to the torn line, and the load skipped the second batch.
 static void test_batch_after_a_torn_index_line(::fixy::TextView root) {
+    ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
+    cipher_session_log::record_test_ticks(ticks);
     auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_index"});
     auto ov = cipher.mint_open_view(store_ctx());
     const auto first_batch = session_batch(10, 5);
     const auto second_batch = session_batch(15, 5);
     CRUCIBLE_TEST_ASSERT(kTest,
-                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, first_batch.view()).is_ok());
-    const ::fixy::session::SessionTagId session =
-        first_batch.view().get(0).expect("the first batch holds five events")->session();
+                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch).is_ok());
+    const ::fixy::session::SessionTagId session = cipher_session_log::kSession;
     append_index_line(cipher, session, ::fixy::TextView{"15,1"});
     CRUCIBLE_TEST_ASSERT(kTest,
-                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, second_batch.view()).is_ok());
-    const auto loaded = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, second_batch).is_ok());
+    const auto loaded = load_events(cipher, ov, session);
     CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 10 && loaded.skipped_batches == 0
                                     && "the batch after a torn index line loads");
     CRUCIBLE_TEST_ASSERT(kTest, step_at(loaded, 0) == 10 && step_at(loaded, 9) == 19);
@@ -852,22 +870,23 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
 // the test lets the batch file pass whole, and it cuts the index line after
 // five bytes, as a full disk does.
 static void test_failed_index_append_cuts_back(::fixy::TextView root) {
+    ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
+    cipher_session_log::record_test_ticks(ticks);
     auto cipher = open_cipher_under(root, ::fixy::TextView{"index_fault"});
     auto ov = cipher.mint_open_view(store_ctx());
     const auto first_batch = session_batch(10, 5);
     const auto second_batch = session_batch(15, 5);
     CRUCIBLE_TEST_ASSERT(kTest,
-                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, first_batch.view()).is_ok());
-    const ::fixy::session::SessionTagId session =
-        first_batch.view().get(0).expect("the first batch holds five events")->session();
+                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch).is_ok());
+    const ::fixy::session::SessionTagId session = cipher_session_log::kSession;
     const ::fixy::HeapText before = index_text_of(cipher, session);
     {
         const ::foundation::core::ByteCount budget{crucible::cipher::federation::FEDERATION_HEADER_BYTES
-                                                   + second_batch.size() * sizeof(crucible::Cipher::SessionEvent) + 5};
+                                                   + 5 * sizeof(crucible::Cipher::SessionEvent) + 5};
         const ::fixy::fs::WriteFaultScope fault =
             ::fixy::fs::WriteFaultScope::arm(kTest, budget, ::fixy::fs::WriteFailure::no_space);
         const crucible::Cipher::PersistResult persisted =
-            cipher.persist_session_events(store_ctx(), ov, g_test.alloc, second_batch.view());
+            cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, second_batch);
         CRUCIBLE_TEST_ASSERT(kTest, persisted.is_err_and([](crucible::Cipher::PersistError const& error) {
             return error.match(
                 [](crucible::Cipher::PersistRefusal refusal) {
@@ -881,7 +900,7 @@ static void test_failed_index_append_cuts_back(::fixy::TextView root) {
 
     const crucible::Cipher reopened = open_cipher_under(root, ::fixy::TextView{"index_fault"});
     const auto reopened_ov = reopened.mint_open_view(store_ctx());
-    const auto loaded = reopened.load_session_events(store_ctx(), reopened_ov, g_test.alloc, session);
+    const auto loaded = load_events(reopened, reopened_ov, session);
     CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 5 && loaded.skipped_batches == 0);
     CRUCIBLE_TEST_ASSERT(kTest, step_at(loaded, 0) == 10 && step_at(loaded, 4) == 14);
 }
@@ -901,18 +920,20 @@ static void test_failed_index_append_cuts_back(::fixy::TextView root) {
 // gives index_append_failed, and each next persist of the session gives
 // index_poisoned.
 static void test_failed_index_sync_poisons_the_index(::fixy::TextView root) {
+    ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
+    cipher_session_log::record_test_ticks(ticks);
     auto cipher = open_cipher_under(root, ::fixy::TextView{"index_poison"});
     auto ov = cipher.mint_open_view(store_ctx());
     const auto batch = session_batch(10, 5);
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, batch).is_ok());
     {
         const ::fixy::fs::SyncFaultScope fault = ::fixy::fs::SyncFaultScope::arm(kTest);
         CRUCIBLE_TEST_ASSERT(kTest,
-                             is_refused_with(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()),
+                             is_refused_with(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, batch),
                                              crucible::Cipher::PersistRefusal::index_append_failed));
     }
     CRUCIBLE_TEST_ASSERT(kTest,
-                         is_refused_with(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()),
+                         is_refused_with(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, batch),
                                          crucible::Cipher::PersistRefusal::index_poisoned));
 }
 
@@ -986,16 +1007,18 @@ static void test_log_past_the_room_opens(::fixy::TextView root) {
 // The load of the text form read the whole file, and it refused such an
 // index.
 static void test_index_past_the_room_loads(::fixy::TextView root) {
+    ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
+    cipher_session_log::record_test_ticks(ticks);
     auto cipher = open_cipher_under(root, ::fixy::TextView{"roomless_index"});
     auto ov = cipher.mint_open_view(store_ctx());
     const auto batch = session_batch(10, 5);
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(store_ctx(), ov, g_test.alloc, batch.view()).is_ok());
-    const ::fixy::session::SessionTagId session = batch.view().get(0).expect("the batch holds five events")->session();
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, batch).is_ok());
+    const ::fixy::session::SessionTagId session = cipher_session_log::kSession;
     ::foundation::os::PathText<64> index = session_events_path(session);
     index.append(::fixy::TextView{"index"}).expect("the index path fits its text");
     grow_store_file(cipher, index.c_text());
     require_in_read_room([&cipher, &ov, session] noexcept {
-        const auto loaded = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+        const auto loaded = load_events(cipher, ov, session);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.index_read == crucible::Cipher::IndexRead::whole);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 5 && loaded.skipped_batches == 0);
     });
@@ -1303,6 +1326,8 @@ int main() {
     // to 24.  A load from a step inside the first batch gives the rest of
     // that batch and all of the second, in step order.
     {
+        ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
+        cipher_session_log::record_test_ticks(ticks);
         const ::fixy::fs::TemporaryDirectory dir_events = make_temporary_directory();
         CRUCIBLE_TEST_ASSERT(kTest, dir_events.is_open());
         auto cipher = open_cipher(dir_events.path().view());
@@ -1310,32 +1335,29 @@ int main() {
         const auto first_batch = session_batch(10, 10);
         const auto second_batch = session_batch(20, 5);
         const crucible::ContentHash first_hash =
-            persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, first_batch.view()));
+            persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch));
         CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(first_hash));
         const crucible::ContentHash second_hash =
-            persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, second_batch.view()));
+            persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, second_batch));
         CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(second_hash));
         // A batch whose file the store holds gives its hash again, after a
         // compare of the stored bytes with the bytes of the batch.
         CRUCIBLE_TEST_ASSERT(
-            kTest, persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, first_batch.view()))
+            kTest, persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch))
                        == first_hash);
 
-        const ::fixy::session::SessionTagId session =
-            first_batch.view().get(0).expect("the first batch holds ten events")->session();
-        const auto from_middle =
-            cipher.load_session_events(store_ctx(), ov, g_test.alloc, session, ::fixy::session::StepId{15});
+        const ::fixy::session::SessionTagId session = cipher_session_log::kSession;
+        const auto from_middle = load_events(cipher, ov, session, ::fixy::session::StepId{15});
         CRUCIBLE_TEST_ASSERT(kTest, from_middle.events.size() == 10 && from_middle.skipped_batches == 0);
         for (std::size_t i = 0; i < from_middle.events.size(); ++i) {
             CRUCIBLE_TEST_ASSERT(kTest, step_at(from_middle, i) == 15 + i);
         }
         // The index holds the line of the first batch two times, and the
         // second line is no skip.
-        const auto every_event = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+        const auto every_event = load_events(cipher, ov, session);
         CRUCIBLE_TEST_ASSERT(kTest, every_event.events.size() == 15 && every_event.skipped_batches == 0);
         CRUCIBLE_TEST_ASSERT(kTest, step_at(every_event, 0) == 10 && step_at(every_event, 14) == 24);
-        const auto second_only =
-            cipher.load_session_events(store_ctx(), ov, g_test.alloc, session, ::fixy::session::StepId{20});
+        const auto second_only = load_events(cipher, ov, session, ::fixy::session::StepId{20});
         CRUCIBLE_TEST_ASSERT(kTest, second_only.events.size() == 5 && step_at(second_only, 0) == 20);
 
         // A batch at steps 35 to 39, and then a batch at steps 30 to 34.  The
@@ -1344,10 +1366,10 @@ int main() {
         const auto latest_batch = session_batch(35, 5);
         const auto late_batch = session_batch(30, 5);
         CRUCIBLE_TEST_ASSERT(kTest,
-                             cipher.persist_session_events(store_ctx(), ov, g_test.alloc, latest_batch.view()).is_ok());
+                             cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, latest_batch).is_ok());
         CRUCIBLE_TEST_ASSERT(kTest,
-                             cipher.persist_session_events(store_ctx(), ov, g_test.alloc, late_batch.view()).is_ok());
-        const auto out_of_order = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+                             cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, late_batch).is_ok());
+        const auto out_of_order = load_events(cipher, ov, session);
         CRUCIBLE_TEST_ASSERT(kTest, out_of_order.events.size() == 20 && step_at(out_of_order, 15) == 35);
         CRUCIBLE_TEST_ASSERT(kTest, out_of_order.skipped_batches == 1
                                         && "a batch that overlaps the events of the load is a skip");
@@ -1356,7 +1378,7 @@ int main() {
         // the first batch gives the LoadError of the read, and no hash.
         overwrite_batch_file(cipher, session, first_hash, ::fixy::View<std::byte const>{});
         const bool is_unreadable_reported =
-            cipher.persist_session_events(store_ctx(), ov, g_test.alloc, first_batch.view())
+            cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch)
                 .match([](crucible::ContentHash) { return false; },
                        [](crucible::Cipher::PersistError error) {
                            return error.match(
@@ -1368,15 +1390,17 @@ int main() {
         // A load skips the first batch at each of its two lines, and the
         // batch at steps 30 to 34.  It counts each skip and reports it.  The
         // load runs in a child, so the test reads the report.
-        const auto without_first = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+        const auto without_first = load_events(cipher, ov, session);
         CRUCIBLE_TEST_ASSERT(kTest, without_first.events.size() == 10 && step_at(without_first, 0) == 20);
         CRUCIBLE_TEST_ASSERT(kTest, step_at(without_first, 5) == 35 && without_first.skipped_batches == 3);
         const ::fixy::TestRunnerCtx child_ctx = store_ctx();
         const ::fixy::process::ChildReport report =
             ::fixy::process::wait(::fixy::process::spawn_child(child_ctx,
                                                                [&cipher, &ov, &child_ctx, session] noexcept {
+                                                                   ::fixy::session::RestoredSessionEventLog restored{
+                                                                       g_test.alloc, session};
                                                                    static_cast<void>(cipher.load_session_events(
-                                                                       child_ctx, ov, g_test.alloc, session));
+                                                                       child_ctx, ov, g_test.alloc, session, restored));
                                                                })
                                       .expect("the test starts a child"))
                 .expect("the test waits for its child");
@@ -1396,7 +1420,7 @@ int main() {
         // the 5 steps 60 to 64.  The load skips the two, and the batch at
         // steps 30 to 34 then overlaps no loaded step.
         const crucible::ContentHash latest_hash =
-            persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, latest_batch.view()));
+            persisted_hash(cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, latest_batch));
         ::fixy::FixedArray<std::byte, 24> garbage{};
         garbage.fill(std::byte{0x5A});
         overwrite_batch_file(cipher, session, latest_hash, garbage.view());
@@ -1406,15 +1430,17 @@ int main() {
         append_index_line(cipher, session,
                           ::fixy::format(counted_line, "60,64,3,{}\n", latest_digits.view())
                               .expect("an index line fits 96 characters"));
-        const auto damaged = cipher.load_session_events(store_ctx(), ov, g_test.alloc, session);
+        const auto damaged = load_events(cipher, ov, session);
         CRUCIBLE_TEST_ASSERT(kTest, damaged.events.size() == 10 && step_at(damaged, 5) == 30);
         CRUCIBLE_TEST_ASSERT(kTest, damaged.skipped_batches == 5
                                         && "two lines of each damaged batch, and the line of the wrong count");
         const ::fixy::process::ChildReport damaged_report =
             ::fixy::process::wait(::fixy::process::spawn_child(child_ctx,
                                                                [&cipher, &ov, &child_ctx, session] noexcept {
+                                                                   ::fixy::session::RestoredSessionEventLog restored{
+                                                                       g_test.alloc, session};
                                                                    static_cast<void>(cipher.load_session_events(
-                                                                       child_ctx, ov, g_test.alloc, session));
+                                                                       child_ctx, ov, g_test.alloc, session, restored));
                                                                })
                                       .expect("the test starts a child"))
                 .expect("the test waits for its child");

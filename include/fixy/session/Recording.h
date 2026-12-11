@@ -56,6 +56,7 @@
 #include <fixy/session/CrashTransport.h>
 #include <fixy/session/EventLog.h>
 #include <fixy/session/Handle.h>
+#include <fixy/session/ShapeNumbers.h>
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -83,26 +84,74 @@ struct recorded;
 
 namespace fixy::session {
 
-template <typename Inner>
-class Recorded;
-
 // ── Hashes of types ─────────────────────────────────────────────────
 //
-// An event names a payload, a protocol or a permission set by the stable id
-// of its spelling with each brand erased (brand_erased of
-// fixy/session/Classification.h).  A fresh brand is a closure type, whose
-// name depends on its unit, so no brand enters a stored hash.  Two units give
-// one hash for one payload, and a type with no brand keeps the stable id of
-// its own spelling.
+// An event names a payload, a protocol or a permission set by the id of its
+// type with each brand erased (brand_erased of fixy/session/Classification.h).
+// A fresh brand is a closure type, whose name depends on its unit, so no brand
+// enters a stored hash.
+//
+// A recorder hashes in one of two ways, and its type names the way:
+//   hashes_by_name    the stable id of the spelling of the type, for a log
+//                     that stays in its process
+//   hashes_by_number  the numbered id of the type (persisted_type_id of
+//                     fixy/session/ShapeNumbers.h), for a log that the Cipher
+//                     stores.  A rename of a payload, a label or a shape keeps
+//                     the hash.
+// Only a persisted log reaches the Cipher, and only a recorder that hashes by
+// number writes a persisted log, so no hash of a name reaches the disk.
+struct hashes_by_name {};
+struct hashes_by_number {};
 
+// The hashing of a log that the Cipher gives back: by number, as its recorder
+// hashed, and with no payload image, because the Cipher stores the events of
+// a log and not its images.  Only a replay reads it, and a replay over it
+// refuses each step that needs an image (fixy/session/Replay.h).
+struct restored_by_number {};
+
+template <typename Hashing>
+concept RecorderHashing = std::is_same_v<Hashing, hashes_by_name> || std::is_same_v<Hashing, hashes_by_number>
+                       || std::is_same_v<Hashing, restored_by_number>;
+
+template <typename Inner, RecorderHashing Hashing = hashes_by_name>
+class Recorded;
+
+// The hash of a payload by name, and by number.
 template <typename T>
 inline constexpr SchemaHash default_schema_hash{detail::brand_erased_type_id(^^T)};
+template <typename T>
+inline constexpr SchemaHash numbered_schema_hash{persisted_type_id(^^T)};
 
 // The hash of a protocol reads its binders by position (binders_by_position_t
 // of fixy/session/Protocol.h), so a rename of a binder changes no hash in a
 // log.
 template <typename T>
 inline constexpr StateHash default_proto_hash{detail::brand_erased_type_id(^^binders_by_position_t<T>)};
+template <typename T>
+inline constexpr StateHash numbered_proto_hash{persisted_type_id(^^binders_by_position_t<T>)};
+
+namespace detail::recording {
+
+// The id of a type under the hashing of a recorder.  Only the way of the
+// hashing is evaluated, so a recorder by name asks no number.
+template <RecorderHashing Hashing, typename T>
+[[nodiscard]] consteval std::uint64_t type_hash_of() {
+    if constexpr (std::is_same_v<Hashing, hashes_by_name>) {
+        return brand_erased_type_id(^^T);
+    } else {
+        return persisted_type_id(^^T);
+    }
+}
+
+// The hashes of a recorder of the hashing.
+template <RecorderHashing Hashing, typename T>
+inline constexpr SchemaHash schema_hash_v{type_hash_of<Hashing, T>()};
+template <RecorderHashing Hashing, typename T>
+inline constexpr StateHash proto_hash_v{type_hash_of<Hashing, binders_by_position_t<T>>()};
+template <RecorderHashing Hashing, typename T>
+inline constexpr InnerPermSetHash perm_set_hash_v{type_hash_of<Hashing, T>()};
+
+}  // namespace detail::recording
 
 namespace detail::recording {
 
@@ -173,25 +222,25 @@ using hand_off_protocol_t = [:hand_off_protocol_of(^^T):];
 template <typename T>
 using hand_off_set_t = [:rule_argument_of(^^T, payload_rule_of(^^T).entry.set_argument):];
 
-template <typename T>
+template <RecorderHashing Hashing, typename T>
 [[nodiscard]] constexpr SessionEvent event_for_send(RoleTagId self, RoleTagId peer, DeliveryFate fate,
                                                     PayloadHash payload = no_payload_hash) noexcept {
     if constexpr (is_delegation_shape<T>::value) {
-        return SessionEvent::delegate_handoff(self, peer, default_proto_hash<hand_off_protocol_t<T>>,
-                                              InnerPermSetHash{brand_erased_type_id(^^hand_off_set_t<T>)});
+        return SessionEvent::delegate_handoff(self, peer, proto_hash_v<Hashing, hand_off_protocol_t<T>>,
+                                              perm_set_hash_v<Hashing, hand_off_set_t<T>>);
     } else {
-        return SessionEvent::send(self, peer, default_schema_hash<T>, payload, fate);
+        return SessionEvent::send(self, peer, schema_hash_v<Hashing, T>, payload, fate);
     }
 }
 
-template <typename T>
+template <RecorderHashing Hashing, typename T>
 [[nodiscard]] constexpr SessionEvent event_for_recv(RoleTagId self, RoleTagId peer,
                                                     PayloadHash payload = no_payload_hash) noexcept {
     if constexpr (is_delegation_shape<T>::value) {
-        return SessionEvent::accept_handoff(self, peer, default_proto_hash<hand_off_protocol_t<T>>,
-                                            InnerPermSetHash{brand_erased_type_id(^^hand_off_set_t<T>)});
+        return SessionEvent::accept_handoff(self, peer, proto_hash_v<Hashing, hand_off_protocol_t<T>>,
+                                            perm_set_hash_v<Hashing, hand_off_set_t<T>>);
     } else {
-        return SessionEvent::recv(self, peer, default_schema_hash<T>, payload);
+        return SessionEvent::recv(self, peer, schema_hash_v<Hashing, T>, payload);
     }
 }
 
@@ -283,7 +332,7 @@ template <typename Reason>
 
 // The checkpoint kind of a branch, or no event.  The branch is read under
 // its vendor pins and its names, as the checkpoint door reads it.
-template <typename Branch>
+template <RecorderHashing Hashing, typename Branch>
 [[nodiscard]] constexpr ::foundation::core::Option<SessionEvent> checkpoint_event(RoleTagId self, RoleTagId peer,
                                                                                   CheckpointRole role) noexcept {
     using Bare = ::fixy::session::detail::checkpoint::bare_t<Branch>;
@@ -293,7 +342,7 @@ template <typename Branch>
         return ::foundation::core::some(SessionEvent::checkpoint_abort(self, peer, role));
     } else if constexpr (is_checkpoint_primitive<Bare>::value) {
         return ::foundation::core::some(
-            SessionEvent::checkpoint_commit(self, peer, role, default_proto_hash<typename Bare::next>));
+            SessionEvent::checkpoint_commit(self, peer, role, proto_hash_v<Hashing, typename Bare::next>));
     } else {
         return ::foundation::core::none;
     }
@@ -343,6 +392,77 @@ concept RecordableHandle = requires {
     typename detail::recording::wire_protocol<H>::type;
 };
 
+// ── The persisted log ────────────────────────────────────────────────
+//
+// A log that the Cipher stores.  Only a recorder that hashes by number
+// writes it, and the mint of such a recorder asks that each payload, label
+// and shape of its protocol declares a stable number (NumberedProtocol of
+// fixy/session/ShapeNumbers.h).  So each hash of a persisted log reads numbers
+// and no name, and a rename of a type moves no stored byte and no file name.
+// The Cipher takes only this log, so no hash of a name reaches the disk.
+
+class PersistedSessionEventWriter;
+
+class [[nodiscard]] PersistedSessionEventLog : ::foundation::Pinned<PersistedSessionEventLog> {
+    SessionEventLog log_;
+
+    friend PersistedSessionEventWriter mint_persisted_session_event_writer(::foundation::core::Alloc allocation,
+                                                                           PersistedSessionEventLog& log) noexcept;
+
+public:
+    using event_type = SessionEvent;
+    using events_type = SessionEventLog::events_type;
+    using images_type = SessionEventLog::images_type;
+
+    explicit PersistedSessionEventLog(SessionTagId id) noexcept : log_{id} {}
+
+    [[nodiscard]] SessionTagId session() const noexcept { return log_.session(); }
+    [[nodiscard]] std::size_t size() const noexcept { return log_.size(); }
+    [[nodiscard]] bool empty() const noexcept { return log_.empty(); }
+
+    [[nodiscard]] events_type events() const& noexcept { return log_.events(); }
+    void events() const&& = delete(CRUCIBLE_LOG_TEMPORARY_REFUSAL);
+    [[nodiscard]] images_type images() const& noexcept { return log_.images(); }
+    void images() const&& = delete(CRUCIBLE_LOG_TEMPORARY_REFUSAL);
+};
+
+// The one writer of a persisted log.  It records nothing by itself: only the
+// mint of a recorder that hashes by number takes it, so each event of the log
+// comes from such a recorder.
+class [[nodiscard]] PersistedSessionEventWriter {
+    SessionEventWriter writer_;
+
+    explicit PersistedSessionEventWriter(SessionEventWriter writer) noexcept : writer_{std::move(writer)} {}
+
+    friend class RecordingDoor;
+    friend PersistedSessionEventWriter mint_persisted_session_event_writer(::foundation::core::Alloc allocation,
+                                                                           PersistedSessionEventLog& log) noexcept;
+
+public:
+    PersistedSessionEventWriter(PersistedSessionEventWriter&&) noexcept = default;
+    PersistedSessionEventWriter& operator=(PersistedSessionEventWriter&&) noexcept = default;
+    PersistedSessionEventWriter(const PersistedSessionEventWriter&) =
+        delete("a session event log has one writer, and a copy is a second");
+    PersistedSessionEventWriter& operator=(const PersistedSessionEventWriter&) =
+        delete("a session event log has one writer, and a copy is a second");
+    ~PersistedSessionEventWriter() = default;
+};
+
+// Mints the one writer of a persisted log, as mint_session_event_writer of
+// fixy/session/EventLog.h does for a log in the memory of the process.
+[[nodiscard]] inline PersistedSessionEventWriter
+mint_persisted_session_event_writer(::foundation::core::Alloc allocation, PersistedSessionEventLog& log) noexcept {
+    return PersistedSessionEventWriter{mint_session_event_writer(allocation, log.log_)};
+}
+
+void mint_persisted_session_event_writer(::foundation::core::Alloc, const PersistedSessionEventLog&) noexcept = delete(
+    "[Event_Log_Writer_From_Const_Log] a const log is a view of the record, and a view gives no right to "
+    "append.  Mint the writer from the log that this endpoint owns.");
+
+void mint_persisted_session_event_writer(::foundation::core::Alloc, PersistedSessionEventLog&&) noexcept = delete(
+    "[Event_Log_Writer_From_Temporary_Log] the log is a temporary.  The writer keeps its address, so the log "
+    "must outlive each handle that records into it.");
+
 // ── The door of the recorder ────────────────────────────────────────
 //
 // The one class that builds a recorder and steps it.  The recorder
@@ -361,41 +481,42 @@ concept RecordableHandle = requires {
 class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
     // Moves the writer of the log from the recorder of a step to the
     // recorder of its successor, so each step records before it wraps.
-    template <typename Inner, typename Next>
-    [[nodiscard]] static constexpr Recorded<Next> wrap_(Recorded<Inner>& from, Next next) noexcept {
-        return Recorded<Next>{std::move(next), std::move(from.writer_), from.self_, from.peer_};
+    template <typename Inner, typename Hashing, typename Next>
+    [[nodiscard]] static constexpr Recorded<Next, Hashing> wrap_(Recorded<Inner, Hashing>& from, Next next) noexcept {
+        return Recorded<Next, Hashing>{std::move(next), std::move(from.writer_), from.self_, from.peer_};
     }
 
-    template <typename Inner>
-    static void record_(Recorded<Inner>& recorder, SessionEvent event) {
+    template <typename Inner, typename Hashing>
+    static void record_(Recorded<Inner, Hashing>& recorder, SessionEvent event) {
         recorder.record_(event);
     }
 
     // Records the event of a send or a receive, with the image of its message
     // when the recorder writes one (the digest and the image of a payload).
-    template <typename Inner, std::size_t Bytes>
-    static void record_message_(Recorded<Inner>& recorder, SessionEvent event,
+    template <typename Inner, typename Hashing, std::size_t Bytes>
+    static void record_message_(Recorded<Inner, Hashing>& recorder, SessionEvent event,
                                 ::foundation::core::FixedArray<std::byte, Bytes> const& image) {
         recorder.writer_.record_now(event, image.view());
     }
-    template <typename Inner>
-    static void record_message_(Recorded<Inner>& recorder, SessionEvent event, ::foundation::core::Unit /*none*/) {
+    template <typename Inner, typename Hashing>
+    static void record_message_(Recorded<Inner, Hashing>& recorder, SessionEvent event,
+                                ::foundation::core::Unit /*none*/) {
         recorder.record_(event);
     }
 
     // Records the receive of a value, and gives the value and the recorder
     // of the successor in one Record.  The transport form and the pole form
     // of a receive both end here.  A structured binding gives the two out.
-    template <typename Inner, typename Value, typename Next>
-    [[nodiscard]] static constexpr auto received_(Recorded<Inner>& recorder, Value value, Next next) {
+    template <typename Inner, typename Hashing, typename Value, typename Next>
+    [[nodiscard]] static constexpr auto received_(Recorded<Inner, Hashing>& recorder, Value value, Next next) {
         using Message = typename Inner::protocol::message_type;
         if constexpr (std::is_same_v<Value, Message>) {
             record_message_(recorder,
-                            detail::recording::event_for_recv<Message>(
+                            detail::recording::event_for_recv<Hashing, Message>(
                                 recorder.self_, recorder.peer_, detail::recording::payload_digest<Message>(value)),
                             detail::recording::recorded_image<Message>(value));
         } else {
-            record_(recorder, detail::recording::event_for_recv<Message>(recorder.self_, recorder.peer_));
+            record_(recorder, detail::recording::event_for_recv<Hashing, Message>(recorder.self_, recorder.peer_));
         }
         return ::foundation::core::Record{std::move(value), wrap_(recorder, std::move(next))};
     }
@@ -403,14 +524,14 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
     // Records the select of branch I with its fate, and the checkpoint of the
     // branch when it opens one, and gives the recorder of the successor.  The
     // transport form and the form of a pole of a select both end here.
-    template <std::size_t I, typename Inner, typename Next>
-    [[nodiscard]] static constexpr auto selected_(Recorded<Inner>& recorder, Next next, DeliveryFate fate) {
+    template <std::size_t I, typename Inner, typename Hashing, typename Next>
+    [[nodiscard]] static constexpr auto selected_(Recorded<Inner, Hashing>& recorder, Next next, DeliveryFate fate) {
         using Wire = detail::recording::wire_protocol_t<Inner>;
         record_(recorder, SessionEvent::select(recorder.self_, recorder.peer_, BranchIndex{std::uint8_t{I}}, fate,
                                                detail::recording::label_word_for_select<Wire, I>()));
         using Branch = std::tuple_element_t<I, typename Inner::protocol::branches_tuple>;
-        for (SessionEvent const& event :
-             detail::recording::checkpoint_event<Branch>(recorder.self_, recorder.peer_, CheckpointRole::Active))
+        for (SessionEvent const& event : detail::recording::checkpoint_event<Hashing, Branch>(
+                 recorder.self_, recorder.peer_, CheckpointRole::Active))
             record_(recorder, event);
         return wrap_(recorder, std::move(next));
     }
@@ -425,17 +546,17 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
 
     // Records the passive checkpoint of branch I, when the peer took that
     // branch and it opens one.
-    template <typename Branch, std::size_t I>
+    template <typename Hashing, typename Branch, std::size_t I>
     static void record_passive_branch_(seat& held, std::size_t taken) {
         if (taken != I) return;
         for (SessionEvent const& event :
-             detail::recording::checkpoint_event<Branch>(held.self, held.peer, CheckpointRole::Passive))
+             detail::recording::checkpoint_event<Hashing, Branch>(held.self, held.peer, CheckpointRole::Passive))
             held.writer.record_now(event);
     }
 
-    template <typename Branches, std::size_t... Is>
+    template <typename Hashing, typename Branches, std::size_t... Is>
     static void record_passive_checkpoint_(seat& held, std::size_t taken, std::index_sequence<Is...>) {
-        (record_passive_branch_<std::tuple_element_t<Is, Branches>, Is>(held, taken), ...);
+        (record_passive_branch_<Hashing, std::tuple_element_t<Is, Branches>, Is>(held, taken), ...);
     }
 
 public:
@@ -449,6 +570,16 @@ public:
         return Recorded<H>{std::move(handle), std::move(writer), self, peer};
     }
 
+    // The recorder of a persisted log: it hashes by number, so the protocol
+    // reduces to numbers (NumberedProtocol of fixy/session/ShapeNumbers.h).
+    template <typename H, typename Writer>
+        requires std::same_as<Writer, PersistedSessionEventWriter> && RecordableHandle<H>
+              && NumberedProtocol<typename H::protocol>
+    [[nodiscard]] static constexpr Recorded<H, hashes_by_number> make(H handle, Writer writer, RoleTagId self,
+                                                                      RoleTagId peer) noexcept {
+        return Recorded<H, hashes_by_number>{std::move(handle), std::move(writer.writer_), self, peer};
+    }
+
     // The recorder hands the inner handle a write of the same shape as the
     // transport, which notes when the transport took the payload.  A payload
     // that no transport took, because the peer had crashed, is recorded as
@@ -457,11 +588,11 @@ public:
     // The value goes by reference to the send of the inner handle, which
     // takes it by value.  So the recorder moves a payload one time, as a
     // plain send does.  It keeps no moved-from copy of the payload.
-    template <typename Inner, typename T, typename Transport>
+    template <typename Inner, typename Hashing, typename T, typename Transport>
         requires is_send_v<typename Inner::protocol> && (!is_keyed_step_v<typename Inner::protocol>)
               && (!ChannelPole<typename Inner::resource_type>)
               && WriteTransport<Transport, typename Inner::resource_type, typename Inner::protocol::message_type>
-    [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, T&& value, Transport transport) {
+    [[nodiscard]] static constexpr auto send(Recorded<Inner, Hashing>&& recorder, T&& value, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using Message = typename Inner::protocol::message_type;
         // The send moves the value, so the digest and the image come first.
@@ -472,7 +603,7 @@ public:
             std::move(transport), [&is_delivered]() noexcept { is_delivered = true; });
         auto result = std::move(recorder.inner_).send(std::forward<T>(value), std::move(marked));
         record_message_(recorder,
-                        detail::recording::event_for_send<Message>(
+                        detail::recording::event_for_send<Hashing, Message>(
                             recorder.self_, recorder.peer_,
                             is_delivered ? DeliveryFate::Delivered : DeliveryFate::LostToCrashedPeer, digest),
                         image);
@@ -484,11 +615,11 @@ public:
         }
     }
 
-    template <typename Inner, typename Transport>
+    template <typename Inner, typename Hashing, typename Transport>
         requires is_recv_v<typename Inner::protocol> && (!is_keyed_step_v<typename Inner::protocol>)
               && (!ChannelPole<typename Inner::resource_type>)
               && ReadTransport<Transport, typename Inner::resource_type, typename Inner::protocol::message_type>
-    [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder, Transport transport) {
+    [[nodiscard]] static constexpr auto recv(Recorded<Inner, Hashing>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         auto [value, next] = std::move(recorder.inner_).recv(std::move(transport));
         return received_(recorder, std::move(value), std::move(next));
@@ -499,25 +630,25 @@ public:
     // mint wraps a pole in a crash watch (fixy/channels/EndpointMint.h), so a
     // send of a pole returns only when the write of its table took the
     // payload, and the event records the payload as delivered.
-    template <typename Inner, typename Ctx, typename T>
+    template <typename Inner, typename Hashing, typename Ctx, typename T>
         requires is_send_v<typename Inner::protocol> && (!is_keyed_step_v<typename Inner::protocol>)
               && PoleWritesIn<typename Inner::resource_type, Ctx, typename Inner::protocol::message_type>
-    [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, Ctx const& ctx, T&& value) {
+    [[nodiscard]] static constexpr auto send(Recorded<Inner, Hashing>&& recorder, Ctx const& ctx, T&& value) {
         using Message = typename Inner::protocol::message_type;
         PayloadHash const digest = detail::recording::payload_digest<Message>(value);
         auto const image = detail::recording::recorded_image<Message>(value);
         auto next = std::move(recorder.inner_).send(ctx, std::forward<T>(value));
-        record_message_(
-            recorder,
-            detail::recording::event_for_send<Message>(recorder.self_, recorder.peer_, DeliveryFate::Delivered, digest),
-            image);
+        record_message_(recorder,
+                        detail::recording::event_for_send<Hashing, Message>(recorder.self_, recorder.peer_,
+                                                                            DeliveryFate::Delivered, digest),
+                        image);
         return wrap_(recorder, std::move(next));
     }
 
-    template <typename Inner, typename Ctx>
+    template <typename Inner, typename Hashing, typename Ctx>
         requires is_recv_v<typename Inner::protocol> && (!is_keyed_step_v<typename Inner::protocol>)
               && PoleReadsIn<typename Inner::resource_type, Ctx, typename Inner::protocol::message_type>
-    [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder, Ctx const& ctx) {
+    [[nodiscard]] static constexpr auto recv(Recorded<Inner, Hashing>&& recorder, Ctx const& ctx) {
         auto [value, next] = std::move(recorder.inner_).recv(ctx);
         return received_(recorder, std::move(value), std::move(next));
     }
@@ -527,20 +658,20 @@ public:
     // records the message as a send, delivered unless the peer had
     // crashed.  The value step that follows is a plain send, and it records
     // one more Send event, of the payload.
-    template <typename Inner, typename Transport>
+    template <typename Inner, typename Hashing, typename Transport>
         requires is_send_v<typename Inner::protocol> && is_keyed_step_v<typename Inner::protocol>
               && (!ChannelPole<typename Inner::resource_type>)
               && WriteTransport<Transport, typename Inner::resource_type, LabelWord>
-    [[nodiscard]] static constexpr auto send(Recorded<Inner>&& recorder, Transport transport) {
+    [[nodiscard]] static constexpr auto send(Recorded<Inner, Hashing>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using Message = typename Inner::protocol::message_type;
         bool is_delivered = false;
         auto marked = detail::observed_write<LabelWord, typename Inner::resource_type>(
             std::move(transport), [&is_delivered]() noexcept { is_delivered = true; });
         auto result = std::move(recorder.inner_).send(std::move(marked));
-        record_(recorder, detail::recording::event_for_send<Message>(recorder.self_, recorder.peer_,
-                                                                     is_delivered ? DeliveryFate::Delivered
-                                                                                  : DeliveryFate::LostToCrashedPeer));
+        record_(recorder, detail::recording::event_for_send<Hashing, Message>(
+                              recorder.self_, recorder.peer_,
+                              is_delivered ? DeliveryFate::Delivered : DeliveryFate::LostToCrashedPeer));
         if constexpr (detail::recording::is_crash_send_shape<decltype(result)>::value) {
             // The crash decorator gives back the label word, not the message.
             using Wrapped = decltype(wrap_(recorder, std::move(result.next)));
@@ -555,22 +686,22 @@ public:
     // The keyed receive reads the label word.  It gives the handle at the
     // value step, or past the message when the payload is void, and no
     // value.
-    template <typename Inner, typename Transport>
+    template <typename Inner, typename Hashing, typename Transport>
         requires is_recv_v<typename Inner::protocol> && is_keyed_step_v<typename Inner::protocol>
               && (!ChannelPole<typename Inner::resource_type>)
               && ReadTransport<Transport, typename Inner::resource_type, LabelWord>
-    [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder, Transport transport) {
+    [[nodiscard]] static constexpr auto recv(Recorded<Inner, Hashing>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         auto next = std::move(recorder.inner_).recv(std::move(transport));
-        record_(recorder, detail::recording::event_for_recv<typename Inner::protocol::message_type>(recorder.self_,
-                                                                                                    recorder.peer_));
+        record_(recorder, detail::recording::event_for_recv<Hashing, typename Inner::protocol::message_type>(
+                              recorder.self_, recorder.peer_));
         return wrap_(recorder, std::move(next));
     }
 
     // The crash record of a crash branch.
-    template <typename Inner>
+    template <typename Inner, typename Hashing>
         requires is_recv_v<typename Inner::protocol> && detail::recording::inner_can_detect_crash<Inner>
-    [[nodiscard]] static constexpr auto recv(Recorded<Inner>&& recorder) {
+    [[nodiscard]] static constexpr auto recv(Recorded<Inner, Hashing>&& recorder) {
         auto [record, next] = std::move(recorder.inner_).recv();
         record_(recorder, SessionEvent::stop(recorder.self_, recorder.peer_, recorder.peer_,
                                              StopReasonKind::PeerCrashed, record.cause));
@@ -580,11 +711,11 @@ public:
     // A select over a pole of a channel takes only no_label, and the inner
     // handle takes no_label itself: the choice puts no word on the wire, so
     // it is delivered.
-    template <std::size_t I, typename Inner, typename Transport>
+    template <std::size_t I, typename Inner, typename Hashing, typename Transport>
         requires is_select_v<typename Inner::protocol>
               && WriteTransport<Transport, typename Inner::resource_type, LabelWord>
               && (!ChannelPole<typename Inner::resource_type> || std::is_same_v<Transport, no_label_t>)
-    [[nodiscard]] static constexpr auto select(Recorded<Inner>&& recorder, Transport transport) {
+    [[nodiscard]] static constexpr auto select(Recorded<Inner, Hashing>&& recorder, Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using Wire = detail::recording::wire_protocol_t<Inner>;
         static_assert(Wire::branch_count <= detail::recording::recordable_branch_limit,
@@ -592,14 +723,14 @@ public:
                       "index in one byte, and this Select has more than 256 branches.");
         if constexpr (ChannelPole<typename Inner::resource_type>) {
             auto next = std::move(recorder.inner_).template select<I>(transport);
-            return selected_<I, Inner>(recorder, std::move(next), DeliveryFate::Delivered);
+            return selected_<I, Inner, Hashing>(recorder, std::move(next), DeliveryFate::Delivered);
         } else {
             bool is_delivered = false;
             auto marked = detail::observed_write<LabelWord, typename Inner::resource_type>(
                 std::move(transport), [&is_delivered]() noexcept { is_delivered = true; });
             auto next = std::move(recorder.inner_).template select<I>(std::move(marked));
-            return selected_<I, Inner>(recorder, std::move(next),
-                                       is_delivered ? DeliveryFate::Delivered : DeliveryFate::LostToCrashedPeer);
+            return selected_<I, Inner, Hashing>(
+                recorder, std::move(next), is_delivered ? DeliveryFate::Delivered : DeliveryFate::LostToCrashedPeer);
         }
     }
 
@@ -608,10 +739,10 @@ public:
     // polling read for a crash-watched one.  The recorder hands the inner
     // handle a read of the same shape, keeps the word it read, and names
     // the branch that the word names in the protocol of the wire.
-    template <typename Inner, typename Reader, typename Handler>
+    template <typename Inner, typename Hashing, typename Reader, typename Handler>
         requires is_offer_v<typename Inner::protocol> && (!ChannelPole<typename Inner::resource_type>)
               && ReadTransport<Reader, typename Inner::resource_type, LabelWord>
-    static constexpr auto branch(Recorded<Inner>&& recorder, Reader reader, Handler handler) {
+    static constexpr auto branch(Recorded<Inner, Hashing>&& recorder, Reader reader, Handler handler) {
         ::foundation::linear::lend_kept(reader);
         using P = typename Inner::protocol;
         using Wire = detail::recording::wire_protocol_t<Inner>;
@@ -648,14 +779,15 @@ public:
                 }
                 held.writer.record_now(
                     SessionEvent::offer(held.self, held.peer, BranchIndex{static_cast<std::uint8_t>(taken)}, label));
-                record_passive_checkpoint_<Branches>(held, taken, std::make_index_sequence<count>{});
+                record_passive_checkpoint_<Hashing, Branches>(held, taken, std::make_index_sequence<count>{});
                 return ::foundation::linear::call_once(
-                    std::move(handler), Recorded<Next>{std::move(next), std::move(held.writer), held.self, held.peer});
+                    std::move(handler),
+                    Recorded<Next, Hashing>{std::move(next), std::move(held.writer), held.self, held.peer});
             });
     }
 };
 
-template <typename Inner>
+template <typename Inner, RecorderHashing Hashing>
 class [[nodiscard]] Recorded {
     Inner inner_;
     // The one writer of the log.  Each step moves it to the recorder of
@@ -880,8 +1012,8 @@ public:
     template <typename Reason>
         requires DetachReason<Reason>
     void detach(Reason reason) && {
-        record_(
-            SessionEvent::detach(self_, peer_, detail::recording::detach_kind<Reason>(), default_schema_hash<Reason>));
+        record_(SessionEvent::detach(self_, peer_, detail::recording::detach_kind<Reason>(),
+                                     detail::recording::schema_hash_v<Hashing, Reason>));
         std::move(inner_).detach(reason);
     }
 
@@ -904,6 +1036,19 @@ template <typename H>
     requires RecordableHandle<H>
 [[nodiscard]] constexpr auto mint_recorded_session(H handle, SessionEventWriter writer, RoleTagId self,
                                                    RoleTagId peer) noexcept {
+    return RecordingDoor::make<H>(std::move(handle), std::move(writer), self, peer);
+}
+
+// The mint of a recorder of a persisted log, which the Cipher stores: it
+// takes the writer of a persisted log, and its protocol reduces to numbers.
+// A protocol with a type of no stable_number stops the build, and the
+// refusal names the type and the family.
+// The writer is a parameter of the template, so a call with the writer of a
+// log in the memory of the process asks no number of its protocol.
+template <typename H, typename Writer>
+    requires std::same_as<Writer, PersistedSessionEventWriter> && RecordableHandle<H>
+          && NumberedProtocol<typename H::protocol>
+[[nodiscard]] constexpr auto mint_recorded_session(H handle, Writer writer, RoleTagId self, RoleTagId peer) noexcept {
     return RecordingDoor::make<H>(std::move(handle), std::move(writer), self, peer);
 }
 

@@ -14,8 +14,8 @@ int main() {
                                                ::fixy::TextView{"/tmp/crucible_neg_persist_events_fg"}))
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
+    const ::fixy::session::PersistedSessionEventLog log{::fixy::session::SessionTagId{1}};
     const auto hash =
-        cipher.persist_session_events(::foundation::effects::testing::foreground(), view, store_ctx.cap().alloc,
-                                      ::fixy::View<const ::crucible::Cipher::SessionEvent>{});
+        cipher.persist_session_events(::foundation::effects::testing::foreground(), view, store_ctx.cap().alloc, log);
     return hash.is_ok() ? 0 : 1;
 }

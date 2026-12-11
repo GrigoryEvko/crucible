@@ -3617,6 +3617,12 @@ fixy_neg_compile_test(neg_sess_mint_mixed_label_keys
 fixy_neg_compile_test(neg_sess_label_number_repeated
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Select<fixy::session::Send<fixy::session::Labelled<neg_sess_label_number_repeated_types::Grow, void>"
   "two labels of the choice declare one wire number, so the peer cannot tell the two labels apart")
+fixy_neg_compile_test(neg_sess_persisted_recorder_of_an_unnumbered_payload
+  "the type neg_sess_persisted_recorder_of_an_unnumbered_payload_types::Unnumbered of the family a persisted session protocol declares no number"
+  "no matching function for call to .mint_recorded_session")
+fixy_neg_compile_test(neg_sess_replay_restored_log_value_receive
+  "use of deleted function .void fixy::session::Replayed<H>::recv"
+  "Replay_Restored_Log_Has_No_Image")
 fixy_neg_compile_test(neg_sess_otherwise_not_last
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Offer<fixy::session::Recv<fixy::session::Labelled<neg_sess_otherwise_not_last_types::Grow, void>"
   "a label branch follows a branch that is no label, so its wire label is not its position")
@@ -4469,7 +4475,7 @@ fixy_neg_compile_test(neg_sess_crash_between_keyed_label_and_value
   "CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::crash\\(.*\\[with P = fixy::session::Send<int, fixy::session::End>. Handle = fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::End>, neg_sess_crash_between_keyed_label_and_value_types::Wire")
 fixy_neg_compile_test(neg_sess_crash_recorded_between_label_and_payload
   "fixy::session::diagnostic \\[Crash_Splits_A_Message\\]"
-  "required from .fixy::session::Recorded<Inner>::resource_type fixy::session::Recorded<Inner>::crash\\(")
+  "required from .fixy::session::Recorded<Inner, Hashing>::resource_type fixy::session::Recorded<Inner, Hashing>::crash\\(")
 fixy_neg_compile_test(neg_sess_crash_recv_blocking_read
   "fixy::session::diagnostic \\[Crash_Read_Must_Poll\\]: recv\\(\\)"
   "CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Read\\)")
@@ -4481,13 +4487,13 @@ fixy_neg_compile_test(neg_sess_crash_token_send_without_refusal
   "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(fixy::session::detail::sent_value_t<typename P::message_type>, Transport\\)")
 fixy_neg_compile_test(neg_sess_crash_recorded_token_send_without_refusal
   ": \\[Crash_Write_Must_Try\\] the write of a crash session is a trying write"
-  "In instantiation of .static constexpr auto fixy::session::RecordingDoor::send\\(fixy::session::Recorded<Inner>&&, T&&, Transport\\)")
+  "In instantiation of .static constexpr auto fixy::session::RecordingDoor::send\\(fixy::session::Recorded<Inner, Hashing>&&, T&&, Transport\\)")
 fixy_neg_compile_test(neg_sess_crash_send_transport_result
   ": \\[Crash_Write_Must_Try\\] the write of a crash session is a trying write"
   "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(fixy::session::detail::sent_value_t<typename P::message_type>, Transport\\)")
 fixy_neg_compile_test(neg_sess_crash_recorded_send_transport_result
   ": \\[Transport_Shape\\] a write either tries, as bool\\(Resource&, T&\\)"
-  "use of deleted function .void fixy::session::Recorded<Inner>::send\\(T, Transport\\)")
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::send\\(T, Transport\\)")
 fixy_neg_compile_test(neg_sess_crash_delegation_undefined_template
   "Payload_Refused.: the payload cannot travel on a session channel, because it reaches a class or a template that is only declared"
   "In instantiation of .struct fixy::session::detail::payload_readable_gate<.anonymous.::Names<.anonymous.::OpaqueChannel<int> > >.")
@@ -4531,6 +4537,7 @@ fixy_test(test_session_versioned)
 fixy_test(test_session_hello)
 fixy_test(test_session_versioned_open)
 fixy_test(test_session_otherwise)
+fixy_test(test_session_combinator_numbers)
 fixy_neg_compile_test(neg_sess_var_has_no_binder
   "static assertion failed"
   "fixy::session::diagnostic \\[Var_Has_No_Binder\\]: the node fixy::session::Var<neg_sess_var_has_no_binder_types::Outer>")
@@ -4681,12 +4688,12 @@ fixy_test(test_session_replay test_session_replay.cpp)
 # a replayed handle refuses a crash-watched inner handle.
 fixy_neg_compile_test(neg_sess_replay_mint_from_a_log
   "no matching function for call to .mint_replayed_session<fixy::session::Send<int, fixy::session::End> >"
-  "cannot convert .log. \\(type .fixy::session::SessionEventLog.\\) to type .fixy::session::ReplayCursor.")
+  ".fixy::session::SessionEventLog. is not derived from .fixy::session::ReplayCursor<Hashing>.")
 fixy_neg_compile_test(neg_sess_replay_mint_not_a_context
   "no matching function for call to .mint_replayed_session<fixy::session::Send<int, fixy::session::End> >\\(const int&"
-  "requires  CtxFitsSession<Ctx, Proto, fixy::session::ReplayCursor>")
+  "requires  CtxFitsSession<Ctx, Proto, fixy::session::ReplayCursor<Hashing> >")
 fixy_neg_compile_test(neg_sess_replay_cursor_of_a_temporary_log
-  "use of deleted function .fixy::session::ReplayCursor::ReplayCursor\\(const fixy::session::SessionEventLog&&\\)"
+  "use of deleted function .fixy::session::ReplayCursor<Hashing>::ReplayCursor\\(const fixy::session::SessionEventLog&&\\)"
   "\\[Replay_Log_Temporary\\] the log is a temporary")
 fixy_neg_compile_test(neg_sess_replay_payload_has_no_image
   "use of deleted function .void fixy::session::Replayed<H>::send\\(T&&\\) &&"
@@ -4751,6 +4758,12 @@ fixy_neg_compile_test(neg_sess_event_writer_copied
 fixy_neg_compile_test(neg_sess_event_writer_from_const_log
   "use of deleted function .void fixy::session::mint_session_event_writer\\(foundation::core::Alloc, const SessionEventLog&\\)"
   "\\[Event_Log_Writer_From_Const_Log\\] a const log is a view of the record")
+fixy_neg_compile_test(neg_sess_persisted_writer_from_const_log
+  "use of deleted function .void fixy::session::mint_persisted_session_event_writer\\(foundation::core::Alloc, const PersistedSessionEventLog&\\)"
+  "\\[Event_Log_Writer_From_Const_Log\\] a const log is a view of the record")
+fixy_neg_compile_test(neg_sess_persisted_writer_from_temporary_log
+  "use of deleted function .void fixy::session::mint_persisted_session_event_writer\\(foundation::core::Alloc, PersistedSessionEventLog&&\\)"
+  "\\[Event_Log_Writer_From_Temporary_Log\\] the log is a temporary")
 
 # A temporary log gives no event.  A body of a frame door reaches a log, and
 # keeps no View of events past its frame.
@@ -4849,7 +4862,7 @@ fixy_neg_compile_test(neg_sess_send_linear_write_is_a_function
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\).*\\[with Transport = foundation::core::Option<.*\\(\\*\\)\\(")
 fixy_neg_compile_test(neg_sess_recorded_linear_write_is_a_null_pointer
   ": \\[Transport_Shape\\] a trying write of a linear payload is a closure"
-  "use of deleted function .void fixy::session::Recorded<Inner>::send\\(T, Transport\\).*Transport = foundation::core::Option<.*\\(\\*\\)\\(")
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::send\\(T, Transport\\).*Transport = foundation::core::Option<.*\\(\\*\\)\\(")
 # A handle over a plain Resource is linear at each position that owes a
 # message, so an Option of it is a linear sum that cannot end full.
 fixy_neg_compile_test(neg_sess_handle_in_option_dropped
@@ -6259,22 +6272,22 @@ fixy_neg_compile_test(neg_sess_mint_site_from_a_run_time_location
   "call to consteval function .fixy::session::MintSite\\(\\(is_this_file \\?.*\\). is not a constant expression"
   "the value of .is_this_file. is not usable in a constant expression")
 fixy_neg_compile_test(neg_sess_recorded_pole_send_with_a_caller_transport
-  "use of deleted function .void fixy::session::Recorded<Inner>::send\\(First&&, Second&&\\) &&"
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::send\\(First&&, Second&&\\) &&"
   "Pole_Owns_Its_Transport. a session over a pole of a channel sends through the write that the pole table")
 fixy_neg_compile_test(neg_sess_recorded_pole_recv_with_a_caller_transport
-  "use of deleted function .void fixy::session::Recorded<Inner>::recv\\(Arg&&\\) &&"
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::recv\\(Arg&&\\) &&"
   "Pole_Owns_Its_Transport. a session over a pole of a channel receives through the read that the pole table")
 fixy_neg_compile_test(neg_sess_recorded_pole_select_with_a_caller_transport
-  "use of deleted function .void fixy::session::Recorded<Inner>::select\\(Transport\\) &&"
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::select\\(Transport\\) &&"
   "Pole_Owns_Its_Transport. a select over a pole of a channel puts no label on the wire")
 fixy_neg_compile_test(neg_sess_recorded_pole_keyed_send_with_a_caller_transport
-  "use of deleted function .void fixy::session::Recorded<Inner>::send\\(Arg&&\\) &&"
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::send\\(Arg&&\\) &&"
   "Pole_Owns_Its_Transport. a keyed send over a pole of a channel writes a label word")
 fixy_neg_compile_test(neg_sess_recorded_pole_keyed_recv_with_a_caller_transport
-  "use of deleted function .void fixy::session::Recorded<Inner>::recv\\(Arg&&\\) &&"
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::recv\\(Arg&&\\) &&"
   "Pole_Owns_Its_Transport. a keyed receive over a pole of a channel reads a label word")
 fixy_neg_compile_test(neg_sess_recorded_pole_branch_with_a_caller_transport
-  "use of deleted function .void fixy::session::Recorded<Inner>::branch\\(Reader, Handler\\) &&"
+  "use of deleted function .void fixy::session::Recorded<Inner, Hashing>::branch\\(Reader, Handler\\) &&"
   "Pole_Owns_Its_Transport. a branch over a pole of a channel reads a label word")
 fixy_neg_compile_test(neg_substrate_session_lvalue_handle
   "no matching function for call to .mint_substrate_session<substrate_lvalue_fixture::Channel"

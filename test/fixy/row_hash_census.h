@@ -794,7 +794,7 @@ using CrashWatchedHandle =
 using RecordedHandle = ::fixy::session::Recorded<PlainHandle>;
 using RecordedCrashWatchedHandle = ::fixy::session::Recorded<CrashWatchedHandle>;
 using ReplayedHandle =
-    ::fixy::session::Replayed<::fixy::session::SessionHandle<::fixy::session::End, ::fixy::session::ReplayCursor>>;
+    ::fixy::session::Replayed<::fixy::session::SessionHandle<::fixy::session::End, ::fixy::session::ReplayCursor<>>>;
 using CheckpointAtEnd = ::fixy::session::CheckpointHandle<
     PlainHandle, ::fixy::session::End, void,
     ::fixy::session::CheckpointFrame<::fixy::session::End, ::fixy::session::End, void>>;
@@ -2108,6 +2108,14 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::SessionEventWriter,
      "the one writer of one session event log: it holds a pointer to the log, a recorder mint consumes it, and it "
      "is never a template argument of a kernel signature"},
+    {^^::fixy::session::PersistedSessionEventLog, kDescriptor},
+    {^^::fixy::session::RestoredSessionEventLog, kDescriptor},
+    {^^::fixy::session::PersistedSessionEventWriter,
+     "the one writer of one persisted session log: it holds the writer of the log, the mint of a recorder that "
+     "hashes by number consumes it, and it is never a template argument of a kernel signature"},
+    {^^::fixy::session::hashes_by_name, kVocabulary},
+    {^^::fixy::session::hashes_by_number, kVocabulary},
+    {^^::fixy::session::restored_by_number, kVocabulary},
     {^^::fixy::session::EventLogDecodeFailure, kPayload},
     {^^::fixy::session::ImageIndexKind,
      "the kind of the place of a payload image: an incomplete class that an Id names, and never a value"},

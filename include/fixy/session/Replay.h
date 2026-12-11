@@ -77,11 +77,12 @@ class ReplayDoor;
 
 // ── The cursor of a replay ──────────────────────────────────────────
 
-// The Resource of a replayed handle: the prefix of the events and of the
-// images of one log, the place of the next event and of the next image, and
-// the two roles of the replayed endpoint.  It is built from a log that
-// outlives it, and the mint of the replay gives it the two roles.
-class ReplayCursor final {
+namespace detail::replay {
+
+// The state of a cursor, which the hashing of its log does not change: the
+// prefix of the events and of the images of one log, the place of the next
+// event and of the next image, and the two roles of the replayed endpoint.
+struct cursor_state {
     SessionEventLog::events_type events_;
     SessionEventLog::images_type images_;
     std::size_t next_event_ = 0;
@@ -89,18 +90,47 @@ class ReplayCursor final {
     std::size_t image_offset_ = 0;
     RoleTagId self_{no_role};
     RoleTagId peer_{no_role};
+};
+
+}  // namespace detail::replay
+
+// The Resource of a replayed handle.  It is built from a log that outlives
+// it, and the mint of the replay gives it the two roles.  Hashing is the
+// hashing of the recorder of the log (fixy/session/Recording.h): a log in
+// the memory of the process hashes by name, and a persisted log and a log
+// that the Cipher gives back hash by number.  The replay forms each expected
+// event under the same hashing, so a replay of a stored log reads numbered
+// hashes only.
+template <RecorderHashing Hashing = hashes_by_name>
+class ReplayCursor final : detail::replay::cursor_state {
     [[no_unique_address]] MoveOnlyResource one_holder_{};
 
     friend class ReplayDoor;
 
 public:
+    using hashing = Hashing;
+
     // The cursor reads a log in the memory of its process.
     static constexpr SessionReach session_reach = SessionReach::Local;
 
     // The cursor at the first event of the log.  It reads the events and the
     // images that the writer published before this call.
-    explicit ReplayCursor(SessionEventLog const& log) noexcept : events_{log.events()}, images_{log.images()} {}
+    explicit ReplayCursor(SessionEventLog const& log) noexcept
+        requires std::is_same_v<Hashing, hashes_by_name>
+        : cursor_state{log.events(), log.images()} {}
+    explicit ReplayCursor(PersistedSessionEventLog const& log) noexcept
+        requires std::is_same_v<Hashing, hashes_by_number>
+        : cursor_state{log.events(), log.images()} {}
+    explicit ReplayCursor(RestoredSessionEventLog const& log) noexcept
+        requires std::is_same_v<Hashing, restored_by_number>
+        : cursor_state{log.events(), log.images()} {}
     ReplayCursor(SessionEventLog const&&) = delete(
+        "[Replay_Log_Temporary] the log is a temporary.  The cursor reads the events of the log in place, so the log "
+        "must outlive the replay");
+    ReplayCursor(PersistedSessionEventLog const&&) = delete(
+        "[Replay_Log_Temporary] the log is a temporary.  The cursor reads the events of the log in place, so the log "
+        "must outlive the replay");
+    ReplayCursor(RestoredSessionEventLog const&&) = delete(
         "[Replay_Log_Temporary] the log is a temporary.  The cursor reads the events of the log in place, so the log "
         "must outlive the replay");
 
@@ -109,6 +139,22 @@ public:
     // True when the replay took each event of the prefix that it read.
     [[nodiscard]] bool is_at_end() const noexcept { return next_event_ == events_.size(); }
 };
+
+ReplayCursor(SessionEventLog const&) -> ReplayCursor<hashes_by_name>;
+ReplayCursor(PersistedSessionEventLog const&) -> ReplayCursor<hashes_by_number>;
+ReplayCursor(RestoredSessionEventLog const&) -> ReplayCursor<restored_by_number>;
+
+// True when the replay reads a log that holds the images of its payloads: a
+// log of the process and a persisted log do, and a log that the Cipher gives
+// back does not.
+template <typename Cursor>
+inline constexpr bool replays_images_v = !std::is_same_v<typename Cursor::hashing, restored_by_number>;
+
+// True when the type is a ReplayCursor of either hashing.
+template <typename T>
+inline constexpr bool is_replay_cursor_v = false;
+template <typename Hashing>
+inline constexpr bool is_replay_cursor_v<ReplayCursor<Hashing>> = true;
 
 namespace detail::replay {
 
@@ -227,8 +273,8 @@ using branch_t = typename decltype(branch_box_<I>(static_cast<typename Choice::b
 // What a replay drives: a plain handle over a ReplayCursor.  A crash-watched
 // handle or a checkpoint handle is no such handle.
 template <typename H>
-concept ReplayableHandle = detail::replay::is_session_handle(^^H)
-                        && requires { requires std::meta::dealias(^^typename H::resource_type) == ^^ReplayCursor; };
+concept ReplayableHandle =
+    detail::replay::is_session_handle(^^H) && requires { requires is_replay_cursor_v<typename H::resource_type>; };
 
 // ── The door of the replay ──────────────────────────────────────────
 //
@@ -252,13 +298,13 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
         return ::foundation::core::some(Divergence{position, kind, expected, found});
     }
 
-    [[nodiscard]] static bool has_next_(ReplayCursor const& cursor) noexcept {
+    [[nodiscard]] static bool has_next_(detail::replay::cursor_state const& cursor) noexcept {
         return cursor.next_event_ < cursor.events_.size();
     }
 
     // The next event of the log, which the replay has not taken.  The caller
     // proves that the log holds one (has_next_).
-    [[nodiscard]] static SessionEvent next_(ReplayCursor const& cursor) noexcept {
+    [[nodiscard]] static SessionEvent next_(detail::replay::cursor_state const& cursor) noexcept {
         return *cursor.events_.get(cursor.next_event_).expect("the place of the next event lies below the prefix");
     }
 
@@ -286,7 +332,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     }
 
     // Takes the next event when it records the step of expected.
-    [[nodiscard]] static Checked take_(ReplayCursor& cursor, SessionEvent const& expected) noexcept {
+    [[nodiscard]] static Checked take_(detail::replay::cursor_state& cursor, SessionEvent const& expected) noexcept {
         std::uint64_t const position = cursor.next_event_;
         if (!has_next_(cursor)) return diverged_(position, DivergenceKind::LogEnded, expected.op(), expected.op());
         Checked checked = compare_(position, next_(cursor), expected);
@@ -298,8 +344,8 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // position, whose payload has Bytes bytes, and gives its offset in the
     // image list.  The image must be the next image of the log.
     template <std::size_t Bytes>
-    [[nodiscard]] static Checked take_image_(ReplayCursor& cursor, SessionEvent const& recorded, std::uint64_t position,
-                                             std::size_t& offset) noexcept {
+    [[nodiscard]] static Checked take_image_(detail::replay::cursor_state& cursor, SessionEvent const& recorded,
+                                             std::uint64_t position, std::size_t& offset) noexcept {
         SessionOp const op = recorded.op();
         return recorded.image_ref().match(
             [&cursor, &offset, position, op](ImageRef image) noexcept {
@@ -370,9 +416,9 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     }
 
     // The check of a send of value.
-    template <typename Message>
-    [[nodiscard]] static Checked check_send_(ReplayCursor& cursor, Message const& value) noexcept {
-        SessionEvent const expected = detail::recording::event_for_send<Message>(
+    template <typename Message, typename Hashing>
+    [[nodiscard]] static Checked check_send_(ReplayCursor<Hashing>& cursor, Message const& value) noexcept {
+        SessionEvent const expected = detail::recording::event_for_send<Hashing, Message>(
             cursor.self_, cursor.peer_, DeliveryFate::Delivered, detail::recording::payload_digest<Message>(value));
         std::uint64_t const position = cursor.next_event_;
         Checked checked = take_(cursor, expected);
@@ -383,14 +429,15 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     }
 
     // The event at a place that the replay took.
-    [[nodiscard]] static SessionEvent next_at_(ReplayCursor const& cursor, std::uint64_t position) noexcept {
+    [[nodiscard]] static SessionEvent next_at_(detail::replay::cursor_state const& cursor,
+                                               std::uint64_t position) noexcept {
         return *cursor.events_.get(position).expect("the replay took the event at this place");
     }
 
     // The check of a receive, which writes the value of the image of the
     // next event to received.
-    template <typename Message>
-    [[nodiscard]] static Checked receive_(ReplayCursor& cursor, Message& received) noexcept {
+    template <typename Message, typename Hashing>
+    [[nodiscard]] static Checked receive_(ReplayCursor<Hashing>& cursor, Message& received) noexcept {
         std::uint64_t const position = cursor.next_event_;
         if (!has_next_(cursor)) return diverged_(position, DivergenceKind::LogEnded, SessionOp::Recv, SessionOp::Recv);
         SessionEvent const recorded = next_(cursor);
@@ -398,7 +445,8 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
         // compares each lane but the digest.  The digest of the decoded value
         // is checked against it below.
         PayloadHash const digest = recorded.op() == SessionOp::Recv ? recorded.payload_hash() : no_payload_hash;
-        Checked checked = take_(cursor, detail::recording::event_for_recv<Message>(cursor.self_, cursor.peer_, digest));
+        Checked checked =
+            take_(cursor, detail::recording::event_for_recv<Hashing, Message>(cursor.self_, cursor.peer_, digest));
         if (checked.is_some()) return checked;
         constexpr std::size_t bytes = detail::recording::payload_image_bytes<Message>;
         std::size_t offset = 0;
@@ -417,8 +465,8 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
 
     // The check of a select of branch I, and of the active checkpoint event
     // of the branch.
-    template <typename Choice, std::size_t I>
-    [[nodiscard]] static Checked check_select_(ReplayCursor& cursor) noexcept {
+    template <typename Choice, std::size_t I, typename Hashing>
+    [[nodiscard]] static Checked check_select_(ReplayCursor<Hashing>& cursor) noexcept {
         Checked checked = take_(cursor, SessionEvent::select(cursor.self_, cursor.peer_, BranchIndex{std::uint8_t{I}},
                                                              DeliveryFate::Delivered,
                                                              detail::recording::label_word_for_select<Choice, I>()));
@@ -428,18 +476,18 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
 
     // The check of the checkpoint event of a branch that opens one, and no
     // check for another branch.
-    template <typename Branch>
-    [[nodiscard]] static Checked check_checkpoint_(ReplayCursor& cursor, CheckpointRole role) noexcept {
+    template <typename Branch, typename Hashing>
+    [[nodiscard]] static Checked check_checkpoint_(ReplayCursor<Hashing>& cursor, CheckpointRole role) noexcept {
         for (SessionEvent const& expected :
-             detail::recording::checkpoint_event<Branch>(cursor.self_, cursor.peer_, role))
+             detail::recording::checkpoint_event<Hashing, Branch>(cursor.self_, cursor.peer_, role))
             return take_(cursor, expected);
         return ::foundation::core::none;
     }
 
     // The check of the passive checkpoint event of the branch at the place
     // taken.  Complexity: linear in the branches.
-    template <typename Choice, std::size_t... Is>
-    [[nodiscard]] static Checked check_passive_(ReplayCursor& cursor, std::size_t taken,
+    template <typename Choice, typename Hashing, std::size_t... Is>
+    [[nodiscard]] static Checked check_passive_(ReplayCursor<Hashing>& cursor, std::size_t taken,
                                                 std::index_sequence<Is...>) noexcept {
         Checked checked{::foundation::core::none};
         static_cast<void>(
@@ -453,8 +501,8 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // The check of the next Offer of the log, which writes the word of the
     // branch that it names to word, and of the passive checkpoint event of
     // that branch.
-    template <typename Choice>
-    [[nodiscard]] static Checked check_offer_(ReplayCursor& cursor, LabelWord& word) noexcept {
+    template <typename Choice, typename Hashing>
+    [[nodiscard]] static Checked check_offer_(ReplayCursor<Hashing>& cursor, LabelWord& word) noexcept {
         std::uint64_t const position = cursor.next_event_;
         if (!has_next_(cursor)) {
             return diverged_(position, DivergenceKind::LogEnded, SessionOp::Offer, SessionOp::Offer);
@@ -479,9 +527,9 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
 public:
     // mint_replayed_session: opens a handle of Proto over the cursor, with
     // self and peer as the two roles of the replayed endpoint.
-    template <typename Proto, typename Ctx>
-        requires CtxFitsSession<Ctx, Proto, ReplayCursor>
-    [[nodiscard]] static constexpr auto make(Ctx const& ctx, ReplayCursor cursor, RoleTagId self,
+    template <typename Proto, typename Ctx, typename Hashing>
+        requires CtxFitsSession<Ctx, Proto, ReplayCursor<Hashing>>
+    [[nodiscard]] static constexpr auto make(Ctx const& ctx, ReplayCursor<Hashing> cursor, RoleTagId self,
                                              RoleTagId peer) noexcept {
         cursor.self_ = self;
         cursor.peer_ = peer;
@@ -495,8 +543,9 @@ public:
               && detail::recording::records_payload_image<typename H::protocol::message_type>
     [[nodiscard]] static constexpr auto send(Replayed<H>&& replayed, T&& value) {
         using Message = typename H::protocol::message_type;
+        using Cursor = typename H::resource_type;
         return wrap_(
-            std::move(replayed.inner_).send(std::forward<T>(value), [](ReplayCursor& cursor, Message& sent) noexcept {
+            std::move(replayed.inner_).send(std::forward<T>(value), [](Cursor& cursor, Message& sent) noexcept {
                 detail::replay::end_on_divergence(check_send_<Message>(cursor, sent));
                 return true;
             }));
@@ -510,7 +559,8 @@ public:
               && detail::recording::records_payload_image<typename H::protocol::message_type>
     [[nodiscard]] static constexpr auto recv(Replayed<H>&& replayed) {
         using Message = typename H::protocol::message_type;
-        auto [value, next] = std::move(replayed.inner_).recv([](ReplayCursor& cursor) noexcept {
+        using Cursor = typename H::resource_type;
+        auto [value, next] = std::move(replayed.inner_).recv([](Cursor& cursor) noexcept {
             Message received{};
             detail::replay::end_on_divergence(receive_<Message>(cursor, received));
             return ::fixy::Option<Message>{::foundation::core::some(received)};
@@ -522,7 +572,8 @@ public:
         requires is_select_v<typename H::protocol>
     [[nodiscard]] static constexpr auto select(Replayed<H>&& replayed) {
         using Choice = typename H::protocol;
-        return wrap_(std::move(replayed.inner_).template select<I>([](ReplayCursor& cursor, LabelWord) noexcept {
+        using Cursor = typename H::resource_type;
+        return wrap_(std::move(replayed.inner_).template select<I>([](Cursor& cursor, LabelWord) noexcept {
             detail::replay::end_on_divergence(check_select_<Choice, I>(cursor));
             return true;
         }));
@@ -534,9 +585,10 @@ public:
         requires is_offer_v<typename H::protocol>
     static constexpr auto branch(Replayed<H>&& replayed, Handler handler) {
         using Choice = typename H::protocol;
+        using Cursor = typename H::resource_type;
         return std::move(replayed.inner_)
             .branch(
-                [](ReplayCursor& cursor) noexcept {
+                [](Cursor& cursor) noexcept {
                     LabelWord word{};
                     detail::replay::end_on_divergence(check_offer_<Choice>(cursor, word));
                     return ::fixy::Option<LabelWord>{::foundation::core::some(word)};
@@ -550,14 +602,23 @@ public:
     // The close checks the Close event, and gives the cursor back.
     template <typename H>
         requires is_end_v<typename H::protocol>
-    [[nodiscard]] static ReplayCursor close(Replayed<H>&& replayed) noexcept {
-        ReplayCursor cursor = std::move(replayed.inner_).close();
+    [[nodiscard]] static typename H::resource_type close(Replayed<H>&& replayed) noexcept {
+        typename H::resource_type cursor = std::move(replayed.inner_).close();
         detail::replay::end_on_divergence(take_(cursor, SessionEvent::close(cursor.self_, cursor.peer_)));
         return cursor;
     }
 };
 
 // ── The replayed handle ─────────────────────────────────────────────
+
+// The refusal of a step that carries a value, in a replay of a log that the
+// Cipher gives back.  The Cipher stores the events of a log and not the
+// images of its payloads, so such a replay has no value to give and no image
+// to check, and it refuses the step instead of passing it unchecked.
+#define CRUCIBLE_REPLAY_RESTORED_LOG_REFUSAL                                                                        \
+    "[Replay_Restored_Log_Has_No_Image] the Cipher stores the events of a session log and not the images of its "   \
+    "payloads, so a replay of a log that the Cipher gives back cannot check a sent value or give a received one.  " \
+    "Replay a step that carries a value from a log of the process or from a persisted log"
 
 template <typename H>
 class [[nodiscard]] Replayed {
@@ -575,7 +636,7 @@ class [[nodiscard]] Replayed {
 public:
     using inner_type = H;
     using protocol = typename H::protocol;
-    using resource_type = ReplayCursor;
+    using resource_type = typename H::resource_type;
 
     // The row-hash shape of a discipline carrier.  The inner handle folds its
     // own claim, so a replayed handle and the handle that it wraps take two
@@ -592,9 +653,15 @@ public:
     template <typename T>
         requires is_send_v<protocol> && (!is_keyed_step_v<protocol>)
               && detail::recording::records_payload_image<typename protocol::message_type>
+              && replays_images_v<resource_type>
     [[nodiscard]] constexpr auto send(T&& value) && {
         return ReplayDoor::send(std::move(*this), std::forward<T>(value));
     }
+    template <typename T>
+        requires is_send_v<protocol> && (!is_keyed_step_v<protocol>)
+                  && detail::recording::records_payload_image<typename protocol::message_type>
+                  && (!replays_images_v<resource_type>)
+    void send(T&&) && = delete(CRUCIBLE_REPLAY_RESTORED_LOG_REFUSAL);
     template <typename T>
         requires is_send_v<protocol> && detail::recording::is_delegation_shape<typename protocol::message_type>::value
     void send(T&&) && = delete("[Replay_Hand_Off] a replay does not hand a session off.  The log records the "
@@ -611,9 +678,16 @@ public:
         requires is_recv_v<protocol> && (!is_keyed_step_v<protocol>)
               && detail::replay::DecodesImage<typename protocol::message_type>
               && detail::recording::records_payload_image<typename protocol::message_type>
+              && replays_images_v<resource_type>
     {
         return ReplayDoor::recv(std::move(*this));
     }
+    void recv() &&
+        requires is_recv_v<protocol> && (!is_keyed_step_v<protocol>)
+                  && detail::replay::DecodesImage<typename protocol::message_type>
+                  && detail::recording::records_payload_image<typename protocol::message_type>
+                  && (!replays_images_v<resource_type>)
+    = delete(CRUCIBLE_REPLAY_RESTORED_LOG_REFUSAL);
     void recv() &&
         requires is_recv_v<protocol> && detail::recording::is_delegation_shape<typename protocol::message_type>::value
     = delete("[Replay_Hand_Off] a replay does not accept a session.  The log records the protocol of a hand-off, and "
@@ -638,7 +712,7 @@ public:
         return ReplayDoor::branch(std::move(*this), std::move(handler));
     }
 
-    [[nodiscard]] ReplayCursor close() &&
+    [[nodiscard]] resource_type close() &&
         requires is_end_v<protocol>
     {
         return ReplayDoor::close(std::move(*this));
@@ -648,10 +722,12 @@ public:
 // Opens a replayed handle of Proto over the cursor of a log, with self and
 // peer as the two roles of the endpoint that the log recorded.  Each step of
 // the handle checks the next event of the log, and a step that diverges ends
-// the process with the place of the event.
-template <typename Proto, typename Ctx>
-    requires CtxFitsSession<Ctx, Proto, ReplayCursor>
-[[nodiscard]] constexpr auto mint_replayed_session(Ctx const& ctx, ReplayCursor cursor, RoleTagId self,
+// the process with the place of the event.  The cursor of a persisted or a
+// restored log hashes by number, and the replay forms each expected event by
+// number too.
+template <typename Proto, typename Ctx, typename Hashing>
+    requires CtxFitsSession<Ctx, Proto, ReplayCursor<Hashing>>
+[[nodiscard]] constexpr auto mint_replayed_session(Ctx const& ctx, ReplayCursor<Hashing> cursor, RoleTagId self,
                                                    RoleTagId peer) noexcept {
     return ReplayDoor::make<Proto>(ctx, std::move(cursor), self, peer);
 }
